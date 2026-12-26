@@ -12,11 +12,16 @@ use crate::{Model, Moved, Publish, ReadError, Reading, Source, lock};
 /// Gets each refusal or failure of a reading the user is told of in a notice, from any thread.
 pub type Tell = Arc<dyn Fn(ReadError) + Send + Sync>;
 
+/// Called once the service was stopped, by any holder and on its thread, after the last
+/// `Publish`. The next start waits for its return, so it never starts or stops the service.
+pub type Stopped = Arc<dyn Fn() + Send + Sync>;
+
 /// What the running service tells the one who started it.
 pub struct Hooks {
     pub publish: Publish,
     pub tell: Tell,
     pub moved: Moved,
+    pub stopped: Stopped,
 }
 
 /// Starts the model; called by `ReadAloudService::start` only.
@@ -28,6 +33,7 @@ pub type AsSet = Arc<dyn Fn(Source) -> Reading + Send + Sync>;
 struct Running {
     model: Arc<dyn Model>,
     as_set: AsSet,
+    stopped: Stopped,
 }
 
 struct Shared {
@@ -65,20 +71,24 @@ impl ReadAloudService {
         if let Some(model) = self.model() {
             return Ok(model);
         }
+        let stopped = hooks.stopped.clone();
         let model = (self.0.start_model)(keep, hooks)?;
         *lock(&self.0.running) = Some(Running {
             model: model.clone(),
             as_set,
+            stopped,
         });
         Ok(model)
     }
 
-    /// Stops the model (`Model::stop`); whether it was started. `start` starts it anew.
+    /// Stops the model (`Model::stop`) and tells its starter (`Hooks::stopped`); whether it was
+    /// started. `start` starts it anew.
     pub fn stop(&self) -> bool {
         let _life = lock(&self.0.life);
         let running = lock(&self.0.running).take();
         if let Some(running) = &running {
             running.model.stop();
+            (running.stopped)();
         }
         running.is_some()
     }
@@ -106,17 +116,19 @@ impl ReadAloudService {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::testing::{FakeFetch, deps, folder, install, until};
-    use crate::{LANGUAGES, Outcome, State, language_of};
+    use crate::testing::{FakeFetch, FakeSounds, deps, folder, install, until};
+    use crate::{Deps, LANGUAGES, Outcome, Reason, State, language_of};
 
     fn hooks() -> Hooks {
         Hooks {
             publish: Arc::new(|_| ()),
             tell: Arc::new(|_| ()),
             moved: Arc::new(|| ()),
+            stopped: Arc::new(|| ()),
         }
     }
 
@@ -174,6 +186,85 @@ mod tests {
         assert!(user.model().is_some());
         service.stop();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A service over the fakes in a fresh folder, without the model's files.
+    fn without_files(name: &str, sounds: &Arc<FakeSounds>) -> (ReadAloudService, PathBuf) {
+        let dir = folder(name);
+        let (at, sounds) = (dir.clone(), sounds.clone());
+        let service = ReadAloudService::new(Box::new(move |keep, hooks| {
+            let deps = Deps {
+                sounds: sounds.clone(),
+                ..deps(&at, true, Arc::new(FakeFetch::default()), None)
+            };
+            Ok(crate::start(deps, keep, hooks.publish)? as Arc<dyn Model>)
+        }));
+        (service, dir)
+    }
+
+    #[test]
+    fn the_starter_hears_each_stop_once_whoever_asks_and_nothing_after_it() {
+        let (service, dir) = without_files("service-stopped", &Arc::default());
+        let told = Arc::<Mutex<Vec<&str>>>::default();
+        let start = || {
+            let (status, stopped) = (told.clone(), told.clone());
+            let hooks = Hooks {
+                publish: Arc::new(move |_| lock(&status).push("status")),
+                stopped: Arc::new(move || lock(&stopped).push("stopped")),
+                ..hooks()
+            };
+            service
+                .start(Keep::default(), noting(&Arc::default()), hooks)
+                .unwrap()
+        };
+        let stops = || {
+            lock(&told)
+                .iter()
+                .filter(|told| **told == "stopped")
+                .count()
+        };
+        let holder = service.clone();
+        holder.stop();
+        assert_eq!(stops(), 0, "nothing ran");
+        for round in 1..=2 {
+            let model = start();
+            until("the look", || {
+                model.status().state == State::Unready(Reason::NoModel)
+            });
+            assert_eq!(stops(), round - 1, "it runs");
+            holder.stop();
+            service.stop();
+            assert_eq!(stops(), round);
+            assert_eq!(lock(&told).last(), Some(&"stopped"), "no status after it");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_that_meets_the_stop_is_refused_in_silence() {
+        for meets in [false, true] {
+            let sounds = Arc::<FakeSounds>::default();
+            let (service, dir) = without_files("service-meets-stop", &sounds);
+            // `read_text` asks for the settings once it has the model.
+            let holder = service.clone();
+            let as_set = noting(&Arc::default());
+            let as_set: AsSet = Arc::new(move |source| {
+                if meets {
+                    assert!(holder.stop());
+                }
+                as_set(source)
+            });
+            let model = service.start(Keep::default(), as_set, hooks()).unwrap();
+            until("the look", || {
+                model.status().state == State::Unready(Reason::NoModel)
+            });
+            assert_eq!(service.read_text("Hello.".into(), Vec::new()), None);
+            let told = usize::from(!meets);
+            assert_eq!(sounds.cues().len(), told, "met the stop: {meets}");
+            assert_eq!(sounds.notices().len(), told, "met the stop: {meets}");
+            service.stop();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

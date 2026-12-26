@@ -12,7 +12,9 @@ use toolcrab_tts::models::{ModelSet, Q4, Q8};
 use toolcrab_tts::{Language, Quant, tier};
 
 use super::*;
-use crate::service::testing::{FakeFetch, FakeSources, SET, deps, folder, install, until};
+use crate::service::testing::{
+    FakeFetch, FakeSounds, FakeSources, SET, deps, folder, install, until,
+};
 use crate::service::{DeleteFailure, Deps, SAMPLES};
 
 const GIB: u64 = 1 << 30;
@@ -34,6 +36,7 @@ impl Shared {
             publish: Arc::new(|_| ()),
             tell: Arc::new(|_| ()),
             moved: Arc::new(|| ()),
+            stopped: Arc::new(|| ()),
         };
         let keep = Keep::default();
         self.service.start(keep, self.as_set(), hooks).unwrap();
@@ -1630,4 +1633,92 @@ fn a_given_text_is_not_read_while_the_voice_model_is_not_ready_or_the_module_is_
     std::fs::remove_dir_all(&dir).unwrap();
     let off = feature.service();
     assert_eq!(off.read_text("Words.".into(), Vec::new()), None);
+}
+
+#[test]
+fn what_a_refused_reading_tells_may_take_the_settings() {
+    let (done, wait) = std::sync::mpsc::channel();
+    // On a thread of its own: a deadlock fails the test and does not hang the run.
+    std::thread::spawn(move || {
+        let dir = folder("feature-hooks-settings");
+        let at = dir.clone();
+        let service = ReadAloudService::new(Box::new(move |keep, hooks| {
+            let deps = Deps {
+                sounds: Arc::new(FakeSounds {
+                    tell: Some(hooks.tell),
+                    ..FakeSounds::default()
+                }),
+                ..deps(&at, true, Arc::new(FakeFetch::default()), None)
+            };
+            Ok(service::start(deps, keep, hooks.publish)? as Arc<dyn Model>)
+        }));
+        let mut feature = ReadAloudFeature {
+            hold_selections: Holds::default().source(),
+            ..ReadAloudFeature::new(service)
+        };
+        feature.start().unwrap();
+        wait_for_state(&mut feature, "no_model");
+        let shared = feature.shared();
+        let (changes, refusals) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (count, seen) = (changes.clone(), Arc::downgrade(&shared));
+        shared.set_on_change(Arc::new(move || {
+            let _ = lock(&seen.upgrade().unwrap().settings).speed();
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let (count, seen) = (refusals.clone(), Arc::downgrade(&shared));
+        shared.set_on_refused(Arc::new(move |_| {
+            seen.upgrade()
+                .unwrap()
+                .set_settings(ReadAloudSettings::default());
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        for (asked, name) in [READ_SELECTION, READ_CLIPBOARD].into_iter().enumerate() {
+            assert!(run(&mut feature, name).is_err(), "{name}: no model");
+            assert_eq!(refusals.load(Ordering::SeqCst), asked + 1, "{name}");
+        }
+        assert!(changes.load(Ordering::SeqCst) >= 2);
+        feature.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(10))
+        .expect("the refused readings end");
+}
+
+#[test]
+fn another_holders_stop_leaves_no_status_and_the_module_can_start_again() {
+    let (mut feature, dir) = reading_feature("feature-foreign-stop", true, Arc::default());
+    let shared = feature.shared();
+    let holder = feature.service().clone();
+    wait_for_state(&mut feature, "ready");
+    until("the published status", || {
+        shared
+            .status()
+            .is_some_and(|status| status.state == State::Ready)
+    });
+    let seen = Arc::<Mutex<Vec<bool>>>::default();
+    let (into, of) = (seen.clone(), Arc::downgrade(&shared));
+    shared.set_on_change(Arc::new(move || {
+        lock(&into).push(of.upgrade().unwrap().status().is_some());
+    }));
+
+    assert!(holder.stop());
+    assert!(shared.status().is_none(), "the page shows it not running");
+    assert_eq!(*lock(&seen), [false], "the UI hears of it, with the truth");
+    for name in [STATUS, READ_CLIPBOARD, STOP] {
+        assert_eq!(
+            run(&mut feature, name).unwrap_err().to_string(),
+            "Read aloud is not running",
+            "{name}"
+        );
+    }
+
+    feature.stop();
+    assert!(shared.status().is_none());
+    feature.start().unwrap();
+    wait_for_state(&mut feature, "ready");
+    until("the status again", || shared.status().is_some());
+    feature.stop();
+    assert!(shared.status().is_none(), "its own stop too");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

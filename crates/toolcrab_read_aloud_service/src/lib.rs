@@ -38,7 +38,7 @@ pub use read::{
     ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
 };
 use read::{Job, silence};
-pub use service::{AsSet, Hooks, ReadAloudService, StartModel, Tell};
+pub use service::{AsSet, Hooks, ReadAloudService, StartModel, Stopped, Tell};
 pub use system::{start_system, this_tier};
 
 /// The name of the holder's unloading thread.

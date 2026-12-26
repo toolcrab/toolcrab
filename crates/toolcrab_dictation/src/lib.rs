@@ -272,6 +272,13 @@ struct Running {
     calls: Calls,
 }
 
+impl Running {
+    /// `None` once the service was stopped: every holder of it can.
+    fn live(&self) -> Option<&Self> {
+        self.handle.runs().then_some(self)
+    }
+}
+
 /// What the feature and its UI share: the settings, the running service, the UI's hook.
 #[derive(Default)]
 pub struct Shared {
@@ -287,34 +294,38 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// `ask` of the running service; `None` while it does not run, also when another holder of
+    /// it stopped it.
+    fn with_running<R>(&self, ask: impl FnOnce(&Running) -> R) -> Option<R> {
+        lock(&self.running)
+            .as_ref()
+            .and_then(Running::live)
+            .map(ask)
+    }
+
     /// Tells a running service whether the review's window is on screen
     /// (`DictationHandle::review_on_screen`).
     pub fn review_on_screen(&self, on: bool) {
-        if let Some(running) = lock(&self.running).as_ref() {
-            running.handle.review_on_screen(on);
-        }
+        self.with_running(|running| running.handle.review_on_screen(on));
     }
 
     /// Takes `[dictation]`; a running service gets it on the call thread.
     pub fn set_settings(&self, settings: DictationSettings) {
         *lock(&self.settings) = settings.clone();
-        if let Some(running) = lock(&self.running).as_ref() {
-            let handle = running.handle.clone();
-            running.calls.run(move || {
-                if let Err(error) = handle.apply_settings(settings) {
-                    log::error!("the dictation settings: {error}");
-                }
-            });
-        }
+        self.run(move |handle| {
+            if let Err(error) = handle.apply_settings(settings) {
+                log::error!("the dictation settings: {error}");
+            }
+        });
     }
 
     /// Queues `work` on the call thread; false while the service does not run.
     fn run(&self, work: impl FnOnce(&DictationHandle) + Send + 'static) -> bool {
-        lock(&self.running).as_ref().is_some_and(|running| {
+        self.with_running(|running| {
             let handle = running.handle.clone();
             running.calls.run(move || work(&handle));
-            true
         })
+        .is_some()
     }
 
     /// Calls `on_change` after each change of the service, also its start and its stop.
@@ -324,62 +335,49 @@ impl Shared {
 
     /// Whether a dictation records now; never waits for the service.
     pub fn recording(&self) -> bool {
-        lock(&self.running)
-            .as_ref()
-            .is_some_and(|running| running.handle.elapsed().is_some())
+        self.elapsed().is_some()
     }
 
     /// The chosen model's state; `None` while the service does not run. Never waits for it.
     pub fn model(&self) -> Option<service::ModelState> {
-        lock(&self.running).as_ref().map(|running| {
-            running
-                .handle
-                .read_snapshot(|snapshot| snapshot.model.clone())
-        })
+        self.read_snapshot(|snapshot| snapshot.model.clone())
     }
 
     /// Whether a dictation records or one of this session awaits its text; `Idle` while the
     /// service does not run. Never waits for it.
     pub fn phase(&self) -> ui::panel::Phase {
-        lock(&self.running)
-            .as_ref()
-            .map_or(ui::panel::Phase::Idle, |running| {
-                running.handle.read_snapshot(ui::panel::phase)
-            })
+        self.read_snapshot(ui::panel::phase)
+            .unwrap_or(ui::panel::Phase::Idle)
     }
 
     /// The microphone's level per frequency band, lowest first, in dB relative to a full-scale
     /// sine (`f32::NEG_INFINITY` is silence); `None` while nothing records or the service does
     /// not run.
     pub fn bands(&self) -> Option<[f32; BANDS]> {
-        let running = lock(&self.running);
-        let handle = &running.as_ref()?.handle;
-        handle.elapsed().map(|_| handle.bands())
+        self.with_running(|Running { handle, .. }| handle.elapsed().map(|_| handle.bands()))?
     }
 
     /// `read` of the service's latest snapshot; `None` while it does not run. Never waits for
     /// it; `read` must stay short.
     pub fn read_snapshot<R>(&self, read: impl FnOnce(&service::Snapshot) -> R) -> Option<R> {
-        lock(&self.running)
-            .as_ref()
-            .map(|running| running.handle.read_snapshot(read))
+        self.with_running(|running| running.handle.read_snapshot(read))
     }
 
     /// How long the recording runs; `None` while nothing records or the service does not run.
     pub fn elapsed(&self) -> Option<Duration> {
-        lock(&self.running).as_ref()?.handle.elapsed()
+        self.with_running(|running| running.handle.elapsed())?
     }
 
     /// How long the recording has been paused; `None` while it writes, nothing records or the
     /// service does not run.
     pub fn paused_for(&self) -> Option<Duration> {
-        lock(&self.running).as_ref()?.handle.paused_for()
+        self.with_running(|running| running.handle.paused_for())?
     }
 
     /// Where the playback is (`service::Snapshot::playing` says what plays); `None` while
     /// nothing plays or the service does not run. Never waits for it.
     pub fn play_position(&self) -> Option<Duration> {
-        lock(&self.running).as_ref()?.handle.play_position()
+        self.with_running(|running| running.handle.play_position())?
     }
 
     fn changed(&self) {
@@ -522,7 +520,7 @@ impl Feature for DictationFeature {
 
     fn handle(&mut self, command: Command) -> Result<Value> {
         let running = lock(&self.shared.running);
-        let Some(Running { handle, calls }) = running.as_ref() else {
+        let Some(Running { handle, calls }) = running.as_ref().and_then(Running::live) else {
             bail!("{}", commands::reason(&service::Error::Stopped));
         };
         let handle = handle.clone();
@@ -1925,6 +1923,98 @@ mod feature_tests {
         assert_eq!(json!(handle.snapshot().recording), started["started"]);
         registry.sync(&|_| false);
         assert!(service.handle().is_none(), "off again for every holder");
+    }
+
+    #[test]
+    fn another_holders_stop_is_the_truth_for_the_ui_and_the_commands() {
+        let rig = Arc::new(rig("feature-foreign-stop"));
+        rig.install();
+        let service = over(&rig);
+        let feature = DictationFeature {
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
+            explain: granted,
+            ..DictationFeature::new(service.clone())
+        };
+        let shared = feature.shared();
+        shared.set_settings(settings());
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| true).is_empty());
+        let ready = || shared.model() == Some(service::ModelState::Ready);
+        wait_for("the model", ready);
+        call(&mut registry, START, json!({})).unwrap();
+        assert!(shared.recording());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (into, of) = (seen.clone(), Arc::downgrade(&shared));
+        shared.set_on_change(Arc::new(move || {
+            lock(&into).push(of.upgrade().unwrap().model().is_some());
+        }));
+
+        service.stop();
+        assert_eq!(lock(&seen).last(), Some(&false), "the UI hears the truth");
+        assert_eq!(shared.model(), None, "the page shows no model as ready");
+        assert!(shared.read_snapshot(|_| ()).is_none());
+        assert!(!shared.recording());
+        assert_eq!(shared.phase(), ui::panel::Phase::Idle);
+        assert!(shared.bands().is_none() && shared.elapsed().is_none());
+        assert!(!shared.run(|_| panic!("work for a stopped service")));
+        shared.set_settings(settings());
+        shared.review_on_screen(true);
+        for name in [STATUS, LIST, START, TOGGLE] {
+            let error = run(&mut registry, name, json!({})).unwrap_err();
+            let stopped = commands::reason(&service::Error::Stopped);
+            assert_eq!(error.message, stopped, "{name}");
+        }
+
+        registry.sync(&|_| false);
+        assert!(registry.sync(&|_| true).is_empty());
+        wait_for("the model again", ready);
+        call(&mut registry, START, json!({})).unwrap();
+        assert!(shared.recording());
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn after_a_second_start_the_ui_is_told_each_change_once() {
+        let rig = Arc::new(rig("feature-told-once"));
+        let service = over(&rig);
+        let feature = DictationFeature {
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
+            explain: granted,
+            ..DictationFeature::new(service.clone())
+        };
+        let shared = feature.shared();
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = told.clone();
+        shared.set_on_change(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        for on in [true, false, true] {
+            assert!(registry.sync(&|_| on).is_empty());
+        }
+        // Added after the module's callback, so it runs after it in each change.
+        let at_each = Arc::new(Mutex::new(Vec::new()));
+        let into = at_each.clone();
+        service.handle().unwrap().on_change(move || {
+            lock(&into).push(told.load(Ordering::SeqCst));
+        });
+        for name in [START, PAUSE, RESUME, DISCARD] {
+            call(&mut registry, name, json!({})).unwrap();
+        }
+        let at_each = lock(&at_each).clone();
+        assert!(at_each.len() >= 4, "{at_each:?}");
+        for pair in at_each.windows(2) {
+            assert_eq!(pair[1] - pair[0], 1, "{at_each:?}");
+        }
+        registry.sync(&|_| false);
     }
 
     #[test]

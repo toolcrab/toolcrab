@@ -930,7 +930,8 @@ fn next_reminder(since: u64, every: u64, now: u64) -> Option<u64> {
 
 struct Shared {
     snapshot: Mutex<Snapshot>,
-    on_change: Mutex<Vec<OnChange>>,
+    /// `None` from the shutdown on.
+    on_change: Mutex<Option<Vec<OnChange>>>,
     meter: Mutex<Option<Meter>>,
     /// `None` while nothing records.
     timing: Mutex<Option<Timing>>,
@@ -945,21 +946,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn publish(&self, mut snapshot: Snapshot) {
-        {
-            let mut current = lock(&self.snapshot);
-            snapshot.revision =
-                if current.dictations == snapshot.dictations && current.revision != 0 {
-                    current.revision
-                } else {
-                    REVISION.fetch_add(1, Ordering::Relaxed) + 1
-                };
-            *current = snapshot;
-        }
+    fn publish(&self, snapshot: Snapshot) {
+        self.store(snapshot);
         let on_change = lock(&self.on_change).clone();
-        for on_change in on_change {
+        for on_change in on_change.into_iter().flatten() {
             on_change();
         }
+    }
+
+    /// `publish` for the last time: the callbacks hear it with `DictationHandle::runs` false
+    /// already, then they are dropped.
+    fn publish_last(&self, snapshot: Snapshot) {
+        let on_change = lock(&self.on_change).take();
+        self.store(snapshot);
+        for on_change in on_change.into_iter().flatten() {
+            on_change();
+        }
+    }
+
+    fn store(&self, mut snapshot: Snapshot) {
+        let mut current = lock(&self.snapshot);
+        snapshot.revision = if current.dictations == snapshot.dictations && current.revision != 0 {
+            current.revision
+        } else {
+            REVISION.fetch_add(1, Ordering::Relaxed) + 1
+        };
+        *current = snapshot;
     }
 }
 
@@ -982,7 +994,7 @@ impl DictationHandle {
         let (calls, inbox) = mpsc::channel();
         let shared = Arc::new(Shared {
             snapshot: Mutex::default(),
-            on_change: Mutex::default(),
+            on_change: Mutex::new(Some(Vec::new())),
             meter: Mutex::new(None),
             timing: Mutex::new(None),
             position: Mutex::new(None),
@@ -1531,10 +1543,19 @@ impl DictationHandle {
         read(&lock(&self.shared.snapshot))
     }
 
-    /// Adds a callback, called on the controller thread after each change of the snapshot until
-    /// the shutdown; keep it short.
+    /// Adds a callback, called on the controller thread after each change of the snapshot; keep
+    /// it short. The shutdown is the last change it hears, then it is dropped; one added later is
+    /// dropped at once.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
-        lock(&self.shared.on_change).push(Arc::new(callback));
+        if let Some(on_change) = lock(&self.shared.on_change).as_mut() {
+            on_change.push(Arc::new(callback));
+        }
+    }
+
+    /// False once a `shutdown` ended the service, whoever asked for it; never waits for the
+    /// controller.
+    pub fn runs(&self) -> bool {
+        lock(&self.shared.on_change).is_some()
     }
 
     /// The microphone's level per frequency band, lowest first, in dB relative to a full-scale
@@ -4364,7 +4385,7 @@ impl Controller {
         }
         let mut last = self.snapshot(false);
         last.recording = None;
-        self.shared.publish(last);
+        self.shared.publish_last(last);
     }
 }
 

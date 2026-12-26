@@ -7499,7 +7499,6 @@ dependencies = [
  "serde_json",
  "toolcrab_core",
  "toolcrab_dictation_service",
- "toolcrab_fetch",
  "toolcrab_platform",
  "toolcrab_speech",
  "toolcrab_text_service",
@@ -7708,7 +7707,6 @@ dependencies = [
  "toolcrab_fetch",
  "toolcrab_platform",
  "toolcrab_read_aloud_service",
- "toolcrab_speech",
  "toolcrab_tts",
  "toolcrab_ui",
 ]

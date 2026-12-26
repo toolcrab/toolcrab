@@ -111,6 +111,8 @@ pub struct FakeSounds {
     pub on_output: Hook,
     pub cues: Mutex<Vec<Cue>>,
     pub notices: Mutex<Vec<ReadError>>,
+    /// Also gets each notice.
+    pub tell: Option<Tell>,
     /// Outputs opened so far.
     pub opened: AtomicUsize,
     /// Outputs started and not stopped.
@@ -158,6 +160,9 @@ impl Sounds for FakeSounds {
 
     fn notice(&self, error: &ReadError) {
         lock(&self.notices).push(error.clone());
+        if let Some(tell) = &self.tell {
+            tell(error.clone());
+        }
     }
 }
 

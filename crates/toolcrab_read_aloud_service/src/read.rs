@@ -980,8 +980,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// Tells the user why a reading was refused or failed: its cue, and a notice when
-    /// `ReadError::notified`.
+    /// `ReadError::notified`. Silent once the service stopped: the user turned it off.
     pub(super) fn tell(&self, error: &ReadError) {
+        if self.is_stopped() {
+            return;
+        }
         if let Some(cue) = error.cue() {
             self.sounds.cue(cue);
         }

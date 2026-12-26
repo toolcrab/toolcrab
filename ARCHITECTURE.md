@@ -96,14 +96,14 @@ flowchart TD
     read_aloud --> read_aloud_service
     dictation_service & read_aloud_service --> core
     dictation_service & read_aloud_service --> platform
-    dictation & read_aloud & dictation_service & read_aloud_service --> speech
+    dictation & dictation_service & read_aloud_service --> speech
     dictation_service & text_module --> llm
     dictation & dictation_service & text_module --> text
     text --> llm
     text --> fetch
     dictation_service & speech & llm & text & tts_engine & read_aloud & read_aloud_service --> kit
     read_aloud & read_aloud_service & text_module --> tts_engine
-    dictation & dictation_service & read_aloud & read_aloud_service & tts_engine & text_module --> fetch
+    dictation_service & read_aloud & read_aloud_service & tts_engine & text_module --> fetch
     speech --> fetch
     speech --> platform
     update --> fetch

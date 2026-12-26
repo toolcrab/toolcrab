@@ -3901,3 +3901,39 @@ fn a_draft_does_its_command_from_the_pause_on_in_any_language_case_and_punctuati
     }
     assert_eq!(COMMAND_SILENCE, 300 * SAMPLE_RATE / 1000);
 }
+
+#[test]
+fn the_shutdown_is_the_last_change_a_callback_hears_and_lets_it_go() {
+    let rig = rig("callbacks-end");
+    let handle = rig.start();
+    let state = Arc::downgrade(&handle.shared);
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let (own, into) = (handle.clone(), heard.clone());
+    handle.on_change(move || into.lock().unwrap().push(own.runs()));
+    handle.start_recording().unwrap();
+    handle.stop_quietly().unwrap();
+    assert!(handle.runs());
+    let before = heard.lock().unwrap().clone();
+    assert!(!before.is_empty() && before.iter().all(|runs| *runs));
+
+    handle.shutdown();
+    assert!(!handle.runs());
+    let after = heard.lock().unwrap().clone();
+    let ended = after.iter().filter(|runs| !**runs).count();
+    assert_eq!(ended, 1, "the end is told once: {after:?}");
+    assert_eq!(after.last(), Some(&false), "nothing after it: {after:?}");
+    assert_eq!(Arc::strong_count(&heard), 1, "the callback is dropped");
+
+    let late = Arc::new(());
+    let kept = late.clone();
+    handle.on_change(move || drop(kept.clone()));
+    assert_eq!(Arc::strong_count(&late), 1, "one added after the end too");
+    handle.shutdown();
+    assert_eq!(
+        heard.lock().unwrap().len(),
+        after.len(),
+        "a second shutdown"
+    );
+    drop(handle);
+    assert!(state.upgrade().is_none(), "nothing keeps the dictations");
+}

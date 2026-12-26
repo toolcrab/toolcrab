@@ -29,8 +29,8 @@ use toolcrab_ui::key;
 
 use service::{
     AsSet, Chosen, Control, ControlError, Hooks, MAX_READ_CHARS, Model, Moved, Outcome, Publish,
-    ReadAloudService, ReadError, ReadPlace, Reading, Reason, Source, State, Status, Tell, code_of,
-    language_of, sample, this_tier,
+    ReadAloudService, ReadError, ReadPlace, Reading, Reason, Source, State, Status, Stopped, Tell,
+    code_of, language_of, sample, this_tier,
 };
 use toolcrab_read_aloud_service as service;
 pub use toolcrab_read_aloud_service::LANGUAGES;
@@ -644,10 +644,17 @@ impl Feature for ReadAloudFeature {
                 shared.notify();
             }
         });
+        let shared = Arc::downgrade(&self.shared);
+        let stopped: Stopped = Arc::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.publish(None);
+            }
+        });
         let hooks = Hooks {
             publish,
             tell,
             moved,
+            stopped,
         };
         match self.shared.service.start(keep, self.shared.as_set(), hooks) {
             Ok(model) => {
@@ -669,9 +676,8 @@ impl Feature for ReadAloudFeature {
 
     fn stop(&mut self) {
         self.hold = None;
-        if self.shared.service.stop() {
-            self.shared.publish(None);
-        }
+        // The status goes with `Hooks::stopped`, whichever holder stops the service.
+        self.shared.service.stop();
     }
 
     fn commands(&self) -> Vec<CommandSpec> {
@@ -886,7 +892,9 @@ impl Feature for ReadAloudFeature {
                     READ_CLIPBOARD => Source::Clipboard,
                     _ => Source::Selection,
                 };
-                read(&*model, reading(&lock(&self.shared.settings), source))
+                // The settings are let go before the read: what it tells may take them.
+                let reading = reading(&lock(&self.shared.settings), source);
+                read(&*model, reading)
             }
             PLAY_SAMPLE => {
                 let Some(code) = command.args["language"].as_str().and_then(read_code) else {
