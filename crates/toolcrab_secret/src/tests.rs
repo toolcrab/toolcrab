@@ -637,6 +637,47 @@ fn old_filter_random_mix_from_20_to_160_chars() {
 }
 
 #[test]
+fn a_retina_mark_before_an_extension_is_no_symbol() {
+    for text in [
+        "assets/v3/images/header-logo@2x.png",
+        "assets/v3/images/header-logo@3x.png",
+        "assets/v3/images/header-logo@1.5x.png",
+        "assets/v3/images/header-logo@10x.png",
+        "assets/v3/images/header-logo@2x.PNG",
+        "assets/v3/images/header-logo@2x.webp",
+        "header_logo-v3-large@2x.svg",
+        "see assets/v3/images/header-logo@2x.png.",
+        "(assets/v3/images/header-logo@2x.png), then",
+        "cp \"assets/v3/images/header-logo@2x.png\" out",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // Another symbol.
+        "assets/v3/images/header#logo@2x.png",
+        "assets/v3@4/images/header-logo@2x.png",
+        "assets/v3/images/header-logo@2x.png?v=3",
+        // No scale.
+        "assets/v3/images/header-logo@x.png",
+        "assets/v3/images/header-logo@.2x.png",
+        "assets/v3/images/header-logo@a2x.png",
+        "assets/v3/images/header-logo@2ax.png",
+        "assets/v3/images/header-logo@2.png",
+        // No extension of 3 to 5 characters.
+        "assets/v3/images/header-logo@2x",
+        "assets/v3/images/header-logo@2x.",
+        "assets/v3/images/header-logo@2x.pn",
+        "assets/v3/images/header-logo@2x.pngpng",
+        "assets/v3/images/header-logo@2x.p-g",
+        "user:pa55@word.x/Yabcdef",
+        "see xK9@mP2qL8vN4wR7tY1z now",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::RandomMix));
+    }
+    assert_steady("xK9@mP2qL8vN4wR7tY1z", Verdict::Likely(Reason::HighEntropy));
+}
+
+#[test]
 fn old_filter_exempt_shapes_stay_no() {
     assert_no(&[
         "https://example.com/callback?code=Xk9mP2vL5nQ8wR3&state=a1!b2",

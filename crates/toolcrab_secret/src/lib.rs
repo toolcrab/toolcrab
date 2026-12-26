@@ -211,13 +211,27 @@ fn is_joiner(c: char) -> bool {
 }
 
 /// `MIX_CHARS` characters that mix letters, digits and symbols. Joiners do not count as symbols,
-/// so identifiers, versions, file names and paths pass.
+/// so identifiers, versions, file names and paths pass, with a retina mark too.
 fn is_random_mix(word: &str) -> bool {
     let length = word.chars().count();
     let has_letter = word.chars().any(char::is_alphabetic);
     let has_digit = word.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = word.chars().any(|c| !c.is_alphanumeric() && !is_joiner(c));
+    let has_symbol = before_retina_mark(word)
+        .unwrap_or(word)
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !is_joiner(c));
     MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol
+}
+
+/// `img/logo` of `img/logo@2x.png` or `img/logo@1.5x.png`, also with a dot after it.
+fn before_retina_mark(word: &str) -> Option<&str> {
+    let (name, mark) = word.trim_end_matches('.').rsplit_once('@')?;
+    let (scale, extension) = mark.split_once("x.")?;
+    let is_scale = scale.starts_with(|c: char| c.is_ascii_digit())
+        && scale.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let is_extension =
+        (3..=5).contains(&extension.len()) && extension.chars().all(|c| c.is_ascii_alphanumeric());
+    (is_scale && is_extension).then_some(name)
 }
 
 /// A credential key, a separator and a value: the value is the last word on the line, or
