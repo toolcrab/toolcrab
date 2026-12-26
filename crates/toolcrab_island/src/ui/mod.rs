@@ -2075,10 +2075,13 @@ impl Render for IslandView {
                     )
             });
 
-        let ears = frame
-            .ear_content
-            .zip(self.ear_item.as_ref())
-            .map(|((layout, opacity), item)| render_ears(item, layout, opacity, &ear_looks));
+        let ears =
+            frame
+                .ear_content
+                .zip(self.ear_item.as_ref())
+                .map(|((layout, opacity), item)| {
+                    render_ears(item, layout, opacity, &ear_looks, ear_detail_colour(look))
+                });
 
         div()
             .key_context(CONTEXT)
@@ -2446,13 +2449,23 @@ fn ring_element(left: f32, foreground: gpui::Hsla) -> gpui::AnyElement {
     .into_any_element()
 }
 
+/// The colour of an ear item's detail text: a quiet grey on the island's black, stronger where
+/// `look` lets a light background through.
+fn ear_detail_colour(look: glass::Look) -> gpui::Hsla {
+    // Opaque: `readable_muted` does not see a text's own opacity.
+    let quiet = gpui::hsla(0.0, 0.0, 0.7, 1.0);
+    glass::readable_muted(quiet, gpui::white(), &[gpui::black()], look)
+}
+
 /// The icons and text (left part) and the detail or meter (right part) of an ear item; each
-/// glyph as its look in `looks` (one per glyph, in order) says.
+/// glyph as its look in `looks` (one per glyph, in order) says, a detail text in
+/// `detail_colour`.
 fn render_ears(
     item: &EarItem,
     layout: EarLayout,
     opacity: f32,
     looks: &[MarkLook],
+    detail_colour: gpui::Hsla,
 ) -> gpui::AnyElement {
     let foreground = gpui::white();
     let icons: Vec<_> = item
@@ -2497,7 +2510,7 @@ fn render_ears(
             .min_w_0()
             .truncate()
             .text_size(px(NOTICE_TEXT_SIZE))
-            .text_color(foreground.opacity(0.7))
+            .text_color(detail_colour)
             .child(text)
             .into_any_element(),
         EarDetail::Meter(level) => div()
@@ -2812,6 +2825,39 @@ mod tests {
             let cover = cover(&strip, state, look);
             assert_near(cover((line.x + 10.0, 2.0)), 0.7 * 0.3, "peeking strip");
             assert_near(cover((WINDOW / 2.0, 15.0)), 0.7, "notice");
+        }
+    }
+
+    #[test]
+    fn the_ears_detail_text_reads_over_a_white_window_as_far_as_white_can() {
+        // Greys only: the contrast on the island's black over white, mixed in sRGB.
+        let contrast = |text: gpui::Hsla, opacity: f32| {
+            let luminance = |grey: f32| {
+                if grey <= 0.04045 {
+                    grey / 12.92
+                } else {
+                    ((grey + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            (luminance(text.l) + 0.05) / (luminance(1.0 - opacity) + 0.05)
+        };
+        let quiet = gpui::white().opacity(0.7);
+        let on_black = gpui::black().blend(quiet);
+        let at = |opacity| ear_detail_colour(see_through(opacity));
+        assert_near(at(1.0).l, on_black.l, "nothing shows through");
+        let solid = glass::Look {
+            glass: false,
+            ..see_through(1.0)
+        };
+        assert_near(ear_detail_colour(solid).l, on_black.l, "solid");
+
+        assert!(contrast(on_black, 0.7) < 4.5, "too weak without help");
+        assert!(contrast(at(0.7), 0.7) >= 4.5);
+        assert!(at(0.7).l < 1.0, "still quieter than the text beside it");
+        assert!(contrast(gpui::white(), 0.4) < 4.5, "nothing is enough");
+        assert_near(at(0.4).l, 1.0, "the strongest there is");
+        for opacity in [0.4, 0.7, 1.0] {
+            assert_eq!((at(opacity).s, at(opacity).a), (0.0, 1.0));
         }
     }
 
