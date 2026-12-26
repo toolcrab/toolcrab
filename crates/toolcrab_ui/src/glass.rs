@@ -660,47 +660,13 @@ mod tests {
         );
     }
 
-    /// Prints the contrast at each opacity: `cargo test -p toolcrab_ui contrast_table --
-    /// --nocapture`.
     #[test]
-    fn contrast_table() {
+    fn body_text_reads_at_the_default_opacity() {
         use gpui_component::ThemeColor;
-        for (name, theme) in [("light", ThemeColor::light()), ("dark", ThemeColor::dark())] {
-            let rows = [
-                ("body", theme.foreground, theme.background),
-                ("muted", theme.muted_foreground, theme.background),
-                ("sidebar body", theme.sidebar_foreground, theme.sidebar),
-                ("sidebar muted", theme.muted_foreground, theme.sidebar),
-                ("popup body", theme.popover_foreground, theme.popover),
-                ("island ears", gpui::white(), gpui::black()),
-            ];
-            for (what, text, surface) in rows {
-                let cells: Vec<String> = [50, 60, 70, 80, 85, 90, 95, 100]
-                    .iter()
-                    .map(|percent| {
-                        let alpha = *percent as f32 / 100.0;
-                        let [black, white] =
-                            [0.0, 1.0].map(|wall| contrast_over(text, surface, alpha, wall));
-                        format!("{percent}%: {black:.2}/{white:.2}")
-                    })
-                    .collect();
-                let least = |ratio: f32| {
-                    (0..=100)
-                        .rev()
-                        .take_while(|p| worst(text, surface, *p as f32 / 100.0) >= ratio)
-                        .last()
-                };
-                println!(
-                    "{name} {what} (black/white wall) {} | 7:1 from {:?}, 4.5:1 from {:?}",
-                    cells.join("  "),
-                    least(7.0),
-                    least(4.5)
-                );
-            }
-        }
         let default = f32::from(DEFAULT_OPACITY) / 100.0;
-        for theme in [ThemeColor::light(), ThemeColor::dark()] {
-            assert!(worst(theme.foreground, theme.background, default) >= 7.0);
+        for (name, theme) in [("light", ThemeColor::light()), ("dark", ThemeColor::dark())] {
+            let ratio = worst(theme.foreground, theme.background, default);
+            assert!(ratio >= 7.0, "{name}: {ratio}");
         }
     }
 
