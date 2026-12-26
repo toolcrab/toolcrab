@@ -1366,6 +1366,9 @@ audio:
       peak: "Cloche"
       low_shelf: "Plateau grave"
       high_shelf: "Plateau aigu"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Point %{number} : %{kind}"
+    select_point: "Ajoutez ou sélectionnez d'abord un point."
     default: "Par défaut"
     default_tooltip: "Suivre l'égaliseur pour toutes les apps"
     reset: "Réinitialiser"

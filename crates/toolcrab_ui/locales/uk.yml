@@ -1402,6 +1402,9 @@ audio:
       peak: "Дзвін"
       low_shelf: "Полиця низьких"
       high_shelf: "Полиця високих"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Точка %{number}: %{kind}"
+    select_point: "Спочатку додайте або виберіть точку."
     default: "Спільний"
     default_tooltip: "Слідувати еквалайзеру для всіх застосунків"
     reset: "Скинути"

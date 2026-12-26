@@ -9,8 +9,8 @@ use gpui::{
     MouseUpEvent, Orientation, PathBuilder, Pixels, Point, Role, SharedString, Stateful,
     Subscription, TextAlign, TextRun, Window, canvas, div, fill, point, px, quad, relative, size,
 };
-use gpui_component::button::Button;
-use gpui_component::{ActiveTheme, Disableable, Sizable, ThemeStyled, h_flex, v_flex};
+use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, ThemeStyled, h_flex, v_flex};
 use toolcrab_platform::equalizer::{BANDS, BandKind, EqBand, EqCurve, MAX_BAND_DB};
 use toolcrab_ui::{t, tokens};
 
@@ -25,6 +25,8 @@ const STROKE: f32 = 2.0;
 /// Outer radius of the ring around the selected handle, within the plot's side room.
 const RING_RADIUS: f32 = HANDLE_RADIUS + 3.5;
 const _: () = assert!(RING_RADIUS <= PLOT_SIDE_ROOM);
+/// The kinds of a point, in the order of their buttons.
+const KINDS: [BandKind; 3] = [BandKind::Peak, BandKind::LowShelf, BandKind::HighShelf];
 /// The key context of a focused point.
 const POINT_CONTEXT: &str = "EqGraphPoint";
 
@@ -68,8 +70,8 @@ pub enum GraphEvent {
     /// The curve changed under a drag that goes on: play it, do not save it yet.
     Dragged(EqCurve),
     /// A finished change: play this curve and save it. Once at the end of a drag that sent
-    /// `Dragged`; once per key step that moved a point and per point added or removed, with no
-    /// `Dragged` before it.
+    /// `Dragged`; once per key step that changed the curve, per point added or removed and per
+    /// new kind, with no `Dragged` before it.
     DragEnded(EqCurve),
 }
 
@@ -191,7 +193,19 @@ impl GraphView {
         }
         // The owner may have selected another point, or none.
         self.select(Some(slot), cx);
-        let next = graph::nudge(&self.curve, slot, way, large);
+        self.change(graph::nudge(&self.curve, slot, way, large), cx);
+    }
+
+    /// Makes the point in `slot` one of `kind`; nothing while the mouse holds a point. The focus
+    /// stays where it is.
+    fn set_kind(&mut self, slot: usize, kind: BandKind, cx: &mut Context<Self>) {
+        if !self.disabled && !self.dragging() {
+            self.change(graph::set_kind(&self.curve, slot, kind), cx);
+        }
+    }
+
+    /// Shows and reports `next` as a finished change, unless it is the curve shown already.
+    fn change(&mut self, next: EqCurve, cx: &mut Context<Self>) {
         if next != self.curve {
             self.curve = next;
             cx.emit(GraphEvent::DragEnded(next));
@@ -394,20 +408,86 @@ impl GraphView {
             })
     }
 
-    /// The controls under the graph; those that are always there come first.
+    /// The choice of the selected point's kind; any point may be of any kind.
+    fn kind_buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = self.selected();
+        let current = selected.and_then(|slot| Some(self.curve.bands[slot]?.kind));
+        let buttons = KINDS.map(|kind| {
+            let id = kind_id(kind);
+            let on = current == Some(kind);
+            let button = Button::new(id)
+                .debug_selector(move || id.into())
+                .label(kind_label(kind))
+                // Only outline buttons draw a border; the same one keeps the row still.
+                .border_1()
+                .selected(on)
+                .toggled(on)
+                .disabled(self.disabled || selected.is_none());
+            let button = match selected {
+                Some(slot) => button
+                    .when_some(kind_name(&self.curve, slot, kind), |this, name| {
+                        this.accessibility_label(name)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_kind(slot, kind, cx))),
+                None => button.tooltip(toolcrab_ui::tooltip::text(t!(
+                    "audio.equalizer.select_point"
+                ))),
+            };
+            if on {
+                button.primary()
+            } else {
+                button.outline()
+            }
+        });
+        ButtonGroup::new("eq-kind").xsmall().children(buttons)
+    }
+
+    /// The controls under the graph, `CONTROL_LINES` lines; on each, those that are always there
+    /// come first.
     fn controls(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let empty = self.curve.bands.iter().all(Option::is_none);
-        h_flex()
-            .h(px(BALANCE_ROW_HEIGHT))
+        let line = || h_flex().h(px(BALANCE_ROW_HEIGHT)).flex_none().gap_1();
+        v_flex()
+            .flex_none()
             .gap_1()
             // Backspace held until the last point is gone must not go on to reset the volume.
             .when(empty, |this| {
                 this.key_context(POINT_CONTEXT)
                     .on_action(|_: &RemovePoint, _, _| {})
             })
-            .child(self.add_button(cx))
-            .child(self.remove_button(cx))
+            .child(
+                line()
+                    .child(self.add_button(cx))
+                    .child(self.remove_button(cx)),
+            )
+            .child(line().child(self.kind_buttons(cx)))
     }
+}
+
+/// The element id of the button for `kind`.
+fn kind_id(kind: BandKind) -> &'static str {
+    match kind {
+        BandKind::Peak => "eq-kind-peak",
+        BandKind::LowShelf => "eq-kind-low-shelf",
+        BandKind::HighShelf => "eq-kind-high-shelf",
+    }
+}
+
+/// The name of `kind` on screen.
+fn kind_label(kind: BandKind) -> String {
+    match kind {
+        BandKind::Peak => t!("audio.equalizer.kind.peak"),
+        BandKind::LowShelf => t!("audio.equalizer.kind.low_shelf"),
+        BandKind::HighShelf => t!("audio.equalizer.kind.high_shelf"),
+    }
+}
+
+/// The name of the button that makes the point in `slot` one of `kind`, for assistive
+/// technology: "Point 2: High shelf".
+fn kind_name(curve: &EqCurve, slot: usize, kind: BandKind) -> Option<String> {
+    let number = graph::point_label(curve, slot)?.number;
+    let kind = kind_label(kind);
+    Some(t!("audio.equalizer.kind_of", number = number, kind = kind))
 }
 
 /// Why no point can be added to `curve`; `None` while there is room.
@@ -420,16 +500,11 @@ fn no_room(curve: &EqCurve) -> Option<String> {
 /// +4.5 dB".
 fn point_name(curve: &EqCurve, slot: usize) -> Option<String> {
     let label = graph::point_label(curve, slot)?;
-    let kind = match label.kind {
-        BandKind::Peak => t!("audio.equalizer.kind.peak"),
-        BandKind::LowShelf => t!("audio.equalizer.kind.low_shelf"),
-        BandKind::HighShelf => t!("audio.equalizer.kind.high_shelf"),
-    };
     Some(
         t!(
             "audio.equalizer.point",
             number = label.number,
-            kind = kind,
+            kind = kind_label(label.kind),
             hz = label.hz,
             db = label.db
         )
@@ -664,7 +739,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, accesskit};
+    use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, accesskit};
 
     use super::*;
     use crate::ui::graph::HIT_RADIUS;
@@ -1146,11 +1221,15 @@ mod tests {
         shown.tab(true);
         assert!(shown.add_focused(), "then the buttons");
         assert_eq!(shown.selected(), Some(HIGH), "still, for the buttons");
-        shown.tab(true);
-        assert!(!shown.add_focused() && shown.focused().is_none());
+        // "Remove point" and the kinds.
+        for _ in 0..1 + KINDS.len() {
+            shown.tab(true);
+            assert!(!shown.add_focused() && shown.focused().is_none());
+        }
         shown.tab(true);
         assert_eq!(shown.focused(), Some(9), "round again");
-        for _ in order {
+        // Over the kinds, the two buttons and the last point.
+        for _ in 0..KINDS.len() + 4 {
             shown.tab(false);
         }
         assert_eq!(shown.focused(), Some(0), "backwards over the buttons");
@@ -1710,5 +1789,129 @@ mod tests {
         shown.cx.update(|window, cx| window.focus(&page, cx));
         shown.start(EqCurve::default());
         assert!(!shown.add_focused(), "the focus was elsewhere");
+    }
+
+    const KIND_IDS: [&str; 3] = ["eq-kind-peak", "eq-kind-low-shelf", "eq-kind-high-shelf"];
+
+    impl Shown<'_> {
+        /// `key` down and up: a button is pressed when it comes up.
+        fn press_key(&mut self, key: &'static str) {
+            self.cx.simulate_keystrokes(key);
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+            self.cx.run_until_parked();
+        }
+
+        fn select(&mut self, slot: Option<usize>) {
+            self.set(|graph, cx| graph.set_selected(slot, cx));
+        }
+
+        fn kinds(&mut self) -> Vec<BandKind> {
+            let bands = self.curve().bands;
+            bands.iter().flatten().map(|band| band.kind).collect()
+        }
+    }
+
+    #[gpui::test]
+    fn any_point_takes_any_kind_and_the_others_stay(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        // The only point, then the first, a middle and the last one by frequency.
+        for (count, slot) in [(1, 0), (3, 0), (3, 1), (3, 2)] {
+            shown.start(filled(count));
+            shown.select(Some(slot));
+            // From a peak to each shelf, from one shelf to the other and back to a peak.
+            for (id, kind) in [
+                ("eq-kind-low-shelf", BandKind::LowShelf),
+                ("eq-kind-high-shelf", BandKind::HighShelf),
+                ("eq-kind-peak", BandKind::Peak),
+            ] {
+                let next = graph::set_kind(&shown.curve(), slot, kind);
+                shown.click(id);
+                assert_eq!(shown.curve(), next, "{id}, point {slot} of {count}");
+                assert_eq!(next.bands[slot].map(|band| band.kind), Some(kind));
+                assert_eq!(shown.events(), [GraphEvent::DragEnded(next)]);
+                assert_eq!(shown.selected(), Some(slot));
+                shown.click(id);
+                assert_eq!(shown.events(), [], "{id} is on already");
+                for other in (0..count).filter(|&other| other != slot) {
+                    assert_eq!(next.bands[other], filled(count).bands[other]);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_shelf_dragged_past_its_neighbour_stays_a_shelf(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.select(Some(LOW));
+        shown.click("eq-kind-low-shelf");
+        let before = shown.curve();
+        let from = handle(&before, LOW);
+        let to = (handle(&before, HIGH).0 + 40.0, from.1);
+        shown.down(from, MouseButton::Left);
+        shown.drag(to);
+        // Nor does a press under a drag change it.
+        shown.set(|graph, cx| graph.set_kind(LOW, BandKind::Peak, cx));
+        shown.up(to, MouseButton::Left);
+        let after = shown.curve();
+        assert_eq!(graph::by_frequency(&before), [LOW, HIGH]);
+        assert_eq!(graph::by_frequency(&after), [HIGH, LOW]);
+        assert_eq!(after.bands[LOW].map(|b| b.kind), Some(BandKind::LowShelf));
+        assert_eq!(after.bands[HIGH], before.bands[HIGH]);
+        shown.click("eq-kind-high-shelf");
+        assert_eq!(shown.kinds(), [BandKind::Peak, BandKind::HighShelf]);
+    }
+
+    #[gpui::test]
+    fn without_a_selected_point_there_is_no_kind_to_choose(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let places = KIND_IDS.map(|id| shown.cx.debug_bounds(id).expect("shown"));
+        for (selected, disabled) in [(None, false), (Some(LOW), true)] {
+            shown.select(selected);
+            shown.set(|graph, cx| graph.set_disabled(disabled, cx));
+            for id in KIND_IDS {
+                shown.click(id);
+            }
+            assert_eq!((shown.curve(), shown.events()), (curve(), vec![]));
+        }
+        shown.set(|graph, cx| graph.set_disabled(false, cx));
+        shown.select(Some(LOW));
+        assert_eq!(
+            KIND_IDS.map(|id| shown.cx.debug_bounds(id).expect("shown")),
+            places,
+            "in place"
+        );
+    }
+
+    #[gpui::test]
+    fn the_keyboard_sets_the_kind_and_stays_on_its_button(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        // The last point by frequency, then "Add point", "Remove point" and the kinds.
+        shown.focus(HIGH);
+        for _ in 0..4 {
+            shown.tab(true);
+        }
+        for key in ["space", "enter"] {
+            shown.start(curve());
+            shown.press_key(key);
+            assert_eq!(shown.kinds(), [BandKind::LowShelf, BandKind::Peak], "{key}");
+            assert_eq!(shown.selected(), Some(HIGH));
+        }
+        shown.tab(true);
+        shown.press_key("space");
+        assert_eq!(shown.kinds(), [BandKind::HighShelf, BandKind::Peak]);
+    }
+
+    #[test]
+    fn a_kinds_button_tells_its_point() {
+        // By frequency the low one is the first.
+        for (slot, number) in [(LOW, "1"), (HIGH, "2")] {
+            for kind in KINDS {
+                let name = kind_name(&curve(), slot, kind).expect("a point");
+                assert!(name.contains(number) && name.contains(&kind_label(kind)));
+                assert!(!name.contains('%'), "{name}");
+            }
+        }
+        assert_eq!(kind_name(&curve(), 0, BandKind::Peak), None);
     }
 }

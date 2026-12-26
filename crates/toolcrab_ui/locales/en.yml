@@ -1351,6 +1351,9 @@ audio:
       peak: "Peak"
       low_shelf: "Low shelf"
       high_shelf: "High shelf"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Point %{number}: %{kind}"
+    select_point: "Add or select a point first."
     default: "Default"
     default_tooltip: "Follow the equalizer for all apps"
     reset: "Reset"

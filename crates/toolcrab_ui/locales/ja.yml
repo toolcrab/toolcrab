@@ -1294,6 +1294,9 @@ audio:
       peak: "ピーク"
       low_shelf: "ローシェルフ"
       high_shelf: "ハイシェルフ"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "ポイント %{number}：%{kind}"
+    select_point: "先にポイントを追加するか選択してください。"
     default: "デフォルト"
     default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"

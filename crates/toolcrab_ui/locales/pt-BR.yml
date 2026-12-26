@@ -1366,6 +1366,9 @@ audio:
       peak: "Sino"
       low_shelf: "Prateleira de graves"
       high_shelf: "Prateleira de agudos"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Ponto %{number}: %{kind}"
+    select_point: "Primeiro adicione ou selecione um ponto."
     default: "Padrão"
     default_tooltip: "Seguir o equalizador para todos os apps"
     reset: "Redefinir"

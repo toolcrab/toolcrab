@@ -1330,6 +1330,9 @@ audio:
       peak: "Glocke"
       low_shelf: "Tiefen-Shelf"
       high_shelf: "Höhen-Shelf"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Punkt %{number}: %{kind}"
+    select_point: "Füge zuerst einen Punkt hinzu oder wähle einen aus."
     default: "Standard"
     default_tooltip: "Dem Equalizer für alle Apps folgen"
     reset: "Zurücksetzen"

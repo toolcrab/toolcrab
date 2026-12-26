@@ -1402,6 +1402,9 @@ audio:
       peak: "Колокол"
       low_shelf: "Полка низких"
       high_shelf: "Полка высоких"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Точка %{number}: %{kind}"
+    select_point: "Сначала добавьте или выберите точку."
     default: "Общий"
     default_tooltip: "Следовать эквалайзеру для всех приложений"
     reset: "Сбросить"

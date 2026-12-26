@@ -240,7 +240,7 @@ mod tests {
     };
     use serde_json::{Value, json};
     use toolcrab_platform::TapError;
-    use toolcrab_platform::equalizer::{BANDS, EqCurve, EqGains, EqPreset};
+    use toolcrab_platform::equalizer::{BANDS, BandKind, EqCurve, EqGains, EqPreset};
     use toolcrab_ui::Presentation;
 
     use super::*;
@@ -620,7 +620,7 @@ mod tests {
                     "at the right edge"
                 );
                 if mode == EqMode::Points {
-                    for id in [ADD, REMOVE] {
+                    for id in [ADD, REMOVE, "eq-kind-peak", "eq-kind-high-shelf"] {
                         let button = shown.cx.debug_bounds(id).expect(id);
                         assert!(button.bottom() <= row.bottom() && button.right() <= row.right());
                     }
@@ -1036,5 +1036,78 @@ mod tests {
         shown.draw();
         shown.press("backspace");
         assert_eq!(music(&shown.setup).volume, 100, "the mixer's own key");
+    }
+
+    const LOW_SHELF: &str = "eq-kind-low-shelf";
+
+    /// `points` with the kind of the one in `slot` changed, as stored.
+    fn with_kind(points: EqPoints, slot: usize, kind: BandKind) -> EqPoints {
+        EqPoints::from_curve(&graph::set_kind(&points.curve(), slot, kind))
+    }
+
+    impl Shown<'_> {
+        /// Selects the point in `slot` with a click on its handle.
+        fn pick(&mut self, slot: usize) {
+            let at = self.handle(slot);
+            self.down(at);
+            self.up(at);
+        }
+    }
+
+    #[gpui::test]
+    fn a_new_kind_is_heard_at_once_and_saved(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-kind", NARROW, cx);
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        shown.set_points(before);
+        let source = shown.setup.source.clone();
+        wait_until("tap", || !source.tap_equalizers().is_empty());
+        shown.pick(1);
+        shown.click(LOW_SHELF);
+        let set = music(&shown.setup).equalizer_points;
+        assert_eq!(set, with_kind(before, 1, BandKind::LowShelf));
+        assert_ne!(set, before);
+        assert_eq!(source.tap_equalizers()[0].2, set.curve());
+        assert_eq!(shown.graph(), Some(set.curve()));
+        shown.wait_saved(set);
+    }
+
+    #[gpui::test]
+    fn a_follower_that_changes_a_kind_gets_its_own_points(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-kind-follow", WIDE, cx);
+        let handle = shown.setup.handle.clone();
+        let master = points(&[(300.0, 4.0), (5000.0, 2.0)]);
+        handle.set_master_equalizer_on(true);
+        handle.set_master_equalizer_points(master).unwrap();
+        shown.sync();
+        shown.pick(0);
+        assert_eq!(shown.own(), None, "a selection changes nothing");
+        shown.click(LOW_SHELF);
+        assert_eq!(shown.own(), Some(EqChoice::Points));
+        let own = music(&shown.setup).equalizer_points;
+        assert_eq!(own, with_kind(master, 0, BandKind::LowShelf));
+        assert_eq!(handle.master_equalizer().points, master);
+    }
+
+    #[gpui::test]
+    fn a_failed_tap_puts_the_kind_chosen_before_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-kind-fail", WIDE, cx);
+        // At 0 dB no kind needs a tap; the gain does.
+        let flat = points(&[(500.0, 0.0)]);
+        shown.set_points(flat);
+        shown.setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        shown.pick(0);
+        shown.click(LOW_SHELF);
+        let shelf = with_kind(flat, 0, BandKind::LowShelf);
+        let (x, y) = shown.handle(0);
+        shown.down((x, y));
+        shown.up((x, y));
+        shown.press("up");
+        wait_until("failure", || music(&shown.setup).tap_error.is_some());
+        shown.sync();
+        assert_eq!(shown.graph(), Some(shelf.curve()));
+        assert_eq!(music(&shown.setup).equalizer_points, shelf);
     }
 }

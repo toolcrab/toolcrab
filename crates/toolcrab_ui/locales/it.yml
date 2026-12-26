@@ -1366,6 +1366,9 @@ audio:
       peak: "Campana"
       low_shelf: "Shelf dei bassi"
       high_shelf: "Shelf degli acuti"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Punto %{number}: %{kind}"
+    select_point: "Prima aggiungi o seleziona un punto."
     default: "Predefinito"
     default_tooltip: "Segui l'equalizzatore per tutte le app"
     reset: "Ripristina"

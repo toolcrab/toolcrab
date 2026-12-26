@@ -38,8 +38,11 @@ pub const HIT_RADIUS: f32 = 16.0;
 pub const PLOT_HEIGHT: f32 = 160.0;
 /// Height of the whole graph: the plot and the frequencies under it.
 pub const GRAPH_HEIGHT: f32 = PLOT_HEIGHT + EQ_LABEL_HEIGHT;
-/// Height of the graph with the line of controls under it.
-pub const GRAPH_BODY_HEIGHT: f32 = GRAPH_HEIGHT + ROW_PART_GAP + BALANCE_ROW_HEIGHT;
+/// The lines of controls under the graph: the points, the kind of the selected one.
+pub const CONTROL_LINES: f32 = 2.0;
+/// Height of the graph with the lines of controls under it.
+pub const GRAPH_BODY_HEIGHT: f32 =
+    GRAPH_HEIGHT + CONTROL_LINES * (ROW_PART_GAP + BALANCE_ROW_HEIGHT);
 /// Room at each side of the plot for the half of a handle that overhangs its end.
 pub const PLOT_SIDE_ROOM: f32 = 12.0;
 /// Room for the gain labels, left of the plot and its side room.
