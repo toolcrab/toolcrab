@@ -149,7 +149,8 @@ pre-release.
   gone by the time they are ready, for example after a restart. Before, nothing was said.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
   “Nothing heard”, also when it already said that the recording is saved, even minutes ago. It says
-  nothing if you closed that message yourself or are already recording again.
+  nothing if you closed that message yourself, are already recording again, or if another
+  dictation is still being turned into text or is in review.
 - Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
   also when no words are found. Before, it was deleted without a word.
 - Dictation: when you close the review panel before the text is ready and that cannot be saved, for

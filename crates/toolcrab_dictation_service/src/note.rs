@@ -53,11 +53,12 @@ impl Controller {
 
     /// The decoding of `id` ended: kept, or deleted as `empty`, which also takes back a note
     /// that says saved, or that said so until its time was up. A note the user closed does not
-    /// come back, nor does one while the next recording runs or in place of another's.
+    /// come back, nor does one in place of another's or while another dictation is at work
+    /// (`other_at_work`): of several empty ones in a row only the last is reported.
     pub(super) fn note_decoded(&mut self, id: &str, empty: bool) {
         let until_ms = self.clock.now_ms() + self.settings.saved_note_ms();
         let closed = self.note_closed.as_deref() == Some(id);
-        if empty && !closed && self.saved_note.is_none() && self.recording.is_none() {
+        if empty && !closed && self.saved_note.is_none() && !self.other_at_work() {
             self.note_stopped(id, true);
         }
         if let Some(note) = self
@@ -72,6 +73,17 @@ impl Controller {
             };
             self.dirty = true;
         }
+    }
+
+    /// Whether a dictation is recording, in review or on its way to its text, so that "nothing
+    /// heard" would seem to be about it. One recovered is never handed on, so it does not count.
+    fn other_at_work(&self) -> bool {
+        self.recording.is_some()
+            || self.review.is_some()
+            || self
+                .list
+                .iter()
+                .any(|d| !d.recovered && matches!(d.state, State::Pending | State::Transcribing))
     }
 
     /// Moves the note on: gone when its time is up at `now` or its dictation went, saved when
