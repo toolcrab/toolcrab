@@ -1295,6 +1295,7 @@ audio:
     slider: "Ses düzeyi (← → 5'er, %{shift_key} ile 1'er; ↑ ↓ seç)"
     # Read by a screen reader.
     volume_of: "%{app} ses düzeyi"
+    balance_of: "%{app} dengesi"
     balance: "Denge: %{balance}"
     equalizer: "Ekolayzer: %{preset}"
     # Read by a screen reader.
@@ -1376,6 +1377,7 @@ audio:
     # Read by a screen reader.
     volume: "Ana ses düzeyi"
     microphone_volume: "Mikrofon ses düzeyi"
+    balance: "Ana denge"
     listen: "Mikrofon seviyesini dinle"
     stop_listening: "Dinlemeyi durdur"
     equalizer: "Tüm uygulamalar için ekolayzer: %{preset}"

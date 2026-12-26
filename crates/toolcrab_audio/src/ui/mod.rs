@@ -1633,6 +1633,7 @@ impl Render for MixerSection {
             let entity = cx.entity();
             balance_row(
                 "mixer-balance",
+                logic::device_balance_name(),
                 &self.balance_slider,
                 balance,
                 move |cx| entity.update(cx, |this, cx| this.set_balance(0, cx)),
@@ -1711,6 +1712,7 @@ impl Render for MixerSection {
                             tracking_press(
                                 balance_row(
                                     "app-balance",
+                                    logic::app_balance_name(app),
                                     &self.app_balance_slider,
                                     app.balance,
                                     move |cx| {
@@ -1910,9 +1912,11 @@ impl MixerSection {
 }
 
 /// A balance row: "L", the slider, "R", `balance` as text and a reset to the centre, which
-/// calls `on_reset`. `id` keeps the element ids of each row apart.
+/// calls `on_reset`. `id` keeps the element ids of each row apart; `name` tells a screen reader
+/// what the slider is and whose.
 fn balance_row(
     id: &str,
+    name: String,
     slider: &Entity<SliderState>,
     balance: i32,
     on_reset: impl Fn(&mut App) + 'static,
@@ -1929,7 +1933,7 @@ fn balance_row(
         .text_size(px(tokens::TEXT_SMALL))
         .text_color(theme.muted_foreground)
         .child(side(t!("audio.balance.left_side")))
-        .child(div().flex_1().min_w_0().child(Slider::new(slider)))
+        .child(div().flex_1().min_w_0().child(named_slider(slider, name)))
         .child(side(t!("audio.balance.right_side")))
         .child(
             div()
@@ -2085,10 +2089,10 @@ fn render_problem(text: String, width: f32, cx: &App) -> gpui::Stateful<gpui::Di
         )
 }
 
-/// A volume slider; `name` tells a screen reader what it is and whose.
-fn volume_slider(state: &Entity<SliderState>, name: String) -> Slider {
+/// A volume or balance slider; `name` tells a screen reader what it is and whose.
+fn named_slider(state: &Entity<SliderState>, name: String) -> Slider {
     #[cfg(test)]
-    tests::VOLUME_NAMES.with_borrow_mut(|names| names.push(name.clone()));
+    tests::SLIDER_NAMES.with_borrow_mut(|names| names.push(name.clone()));
     Slider::new(state).accessibility_label(name)
 }
 
@@ -2686,7 +2690,7 @@ impl MixerSection {
             .child(mark)
             .when_some(slider, |this, state| {
                 this.child(
-                    volume_slider(&state, logic::app_volume_name(app))
+                    named_slider(&state, logic::app_volume_name(app))
                         .disabled(!controllable)
                         .when(boosted, |this| this.bg(theme.warning)),
                 )
@@ -3227,8 +3231,8 @@ mod tests {
     }
 
     thread_local! {
-        /// The names `volume_slider` was called with.
-        pub(super) static VOLUME_NAMES: std::cell::RefCell<Vec<String>> = const {
+        /// The names `named_slider` was called with.
+        pub(super) static SLIDER_NAMES: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
         };
     }
@@ -3252,10 +3256,48 @@ mod tests {
             });
             assert!(owners.len() > 1 && owners.contains("Volume of Music"));
             owners.extend(["Master volume".into(), "Microphone volume".into()]);
-            VOLUME_NAMES.take();
+            SLIDER_NAMES.take();
             drawn_at(&model, Presentation::Window, width, &[], cx);
-            let named = BTreeSet::from_iter(VOLUME_NAMES.take());
+            let named = BTreeSet::from_iter(SLIDER_NAMES.take());
             assert_eq!(named, owners, "{layout:?} {width}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_balance_slider_is_named_after_its_owner_in_the_rows_and_the_strips_panel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-balance-names", file, true, true, cx);
+        model.update(cx, |model, _| model.output_balance = Some(0));
+        let of_music = ExtraRow::App(MUSIC.into(), AppExtra::Balance);
+        let cases = [
+            (None, None, None),
+            (Some(of_music), Some(MUSIC), Some("Balance of Music")),
+            (
+                Some(ExtraRow::DeviceBalance),
+                Some(logic::SPEAKERS_STRIP),
+                Some("Master balance"),
+            ),
+        ];
+        for (layout, width) in [
+            (MixerLayout::Rows, 332.0),
+            (MixerLayout::Rows, 800.0),
+            (MixerLayout::Strips, 800.0),
+        ] {
+            for (extra, strip, name) in &cases {
+                model.update(cx, |model, cx| {
+                    model.layout = layout;
+                    model.extra_open = extra.clone();
+                    model.set_strip_selected(strip.map(str::to_string), cx);
+                });
+                SLIDER_NAMES.take();
+                drawn_at(&model, Presentation::Window, width, &[], cx);
+                let mut named = BTreeSet::from_iter(SLIDER_NAMES.take());
+                named.retain(|name| !name.contains("olume"));
+                let wanted = name.iter().map(|name| name.to_string()).collect();
+                assert_eq!(named, wanted, "{layout:?} {width} {extra:?}");
+            }
         }
     }
 

@@ -1367,6 +1367,7 @@ audio:
     slider: "Гучність (← → на 5, %{shift_key} на 1; ↑ ↓ вибір)"
     # Read by a screen reader.
     volume_of: "Гучність програми %{app}"
+    balance_of: "Баланс програми %{app}"
     balance: "Баланс: %{balance}"
     equalizer: "Еквалайзер: %{preset}"
     # Read by a screen reader.
@@ -1448,6 +1449,7 @@ audio:
     # Read by a screen reader.
     volume: "Загальна гучність"
     microphone_volume: "Гучність мікрофона"
+    balance: "Загальний баланс"
     listen: "Слухати рівень мікрофона"
     stop_listening: "Перестати слухати"
     equalizer: "Еквалайзер для всіх застосунків: %{preset}"

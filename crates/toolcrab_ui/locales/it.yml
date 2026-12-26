@@ -1331,6 +1331,7 @@ audio:
     slider: "Volume (← → di 5, %{shift_key} di 1; ↑ ↓ seleziona)"
     # Read by a screen reader.
     volume_of: "Volume di %{app}"
+    balance_of: "Bilanciamento di %{app}"
     balance: "Bilanciamento: %{balance}"
     equalizer: "Equalizzatore: %{preset}"
     # Read by a screen reader.
@@ -1412,6 +1413,7 @@ audio:
     # Read by a screen reader.
     volume: "Volume generale"
     microphone_volume: "Volume del microfono"
+    balance: "Bilanciamento generale"
     listen: "Ascolta il livello del microfono"
     stop_listening: "Smetti di ascoltare"
     equalizer: "Equalizzatore per tutte le app: %{preset}"

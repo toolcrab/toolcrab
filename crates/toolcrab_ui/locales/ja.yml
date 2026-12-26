@@ -1259,6 +1259,7 @@ audio:
     slider: "音量（← →で5ずつ、%{shift_key}で1ずつ。↑ ↓で選択）"
     # Read by a screen reader.
     volume_of: "%{app} の音量"
+    balance_of: "%{app} のバランス"
     balance: "バランス：%{balance}"
     equalizer: "イコライザー：%{preset}"
     # Read by a screen reader.
@@ -1340,6 +1341,7 @@ audio:
     # Read by a screen reader.
     volume: "マスター音量"
     microphone_volume: "マイクの音量"
+    balance: "マスターバランス"
     listen: "マイクのレベルを聞く"
     stop_listening: "聞くのをやめる"
     equalizer: "すべてのアプリのイコライザー：%{preset}"

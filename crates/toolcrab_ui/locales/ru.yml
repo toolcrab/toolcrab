@@ -1367,6 +1367,7 @@ audio:
     slider: "Громкость (← → на 5, %{shift_key} на 1; ↑ ↓ выбор)"
     # Read by a screen reader.
     volume_of: "Громкость приложения %{app}"
+    balance_of: "Баланс приложения %{app}"
     balance: "Баланс: %{balance}"
     equalizer: "Эквалайзер: %{preset}"
     # Read by a screen reader.
@@ -1448,6 +1449,7 @@ audio:
     # Read by a screen reader.
     volume: "Общая громкость"
     microphone_volume: "Громкость микрофона"
+    balance: "Общий баланс"
     listen: "Слушать уровень микрофона"
     stop_listening: "Перестать слушать"
     equalizer: "Эквалайзер для всех приложений: %{preset}"

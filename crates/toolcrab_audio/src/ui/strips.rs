@@ -416,6 +416,7 @@ impl MixerSection {
                 Some(app) => tracking_press(
                     balance_row(
                         "strip-panel-app-balance",
+                        logic::app_balance_name(app),
                         &self.app_balance_slider,
                         app.balance,
                         move |cx| entity.update(cx, |this, cx| this.set_app_balance(0, cx)),
@@ -426,6 +427,7 @@ impl MixerSection {
                 .into_any_element(),
                 None => balance_row(
                     "strip-panel-balance",
+                    logic::device_balance_name(),
                     &self.balance_slider,
                     self.model.read(cx).output_balance.unwrap_or(0),
                     move |cx| entity.update(cx, |this, cx| this.set_balance(0, cx)),
@@ -716,7 +718,7 @@ impl MixerSection {
             .justify_center()
             .when_some(fader.slider, |this, state| {
                 this.child(
-                    volume_slider(&state, fader.name)
+                    named_slider(&state, fader.name)
                         .vertical()
                         .h(px(FADER_TRACK_HEIGHT))
                         .disabled(fader.disabled)

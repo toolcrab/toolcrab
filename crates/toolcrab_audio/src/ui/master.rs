@@ -316,7 +316,7 @@ impl MixerSection {
             .flex_1()
             .min_w_0()
             .child(
-                volume_slider(self.master.state(side), logic::device_volume_name(side))
+                named_slider(self.master.state(side), logic::device_volume_name(side))
                     .disabled(volume.is_none()),
             )
             .tooltip(move |window, cx| {

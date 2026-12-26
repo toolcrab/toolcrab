@@ -92,6 +92,16 @@ pub fn device_volume_name(side: AudioSide) -> String {
     }
 }
 
+/// The name of `app`'s balance slider for a screen reader.
+pub fn app_balance_name(app: &AudioApp) -> String {
+    t!("audio.row.balance_of", app = spoken_name(app))
+}
+
+/// The name of the output device's balance slider for a screen reader.
+pub fn device_balance_name() -> String {
+    t!("audio.master.balance")
+}
+
 /// The name of `app`'s equalizer block for a screen reader.
 pub fn app_equalizer_name(app: &AudioApp) -> String {
     t!("audio.row.equalizer_of", app = spoken_name(app))
@@ -3702,6 +3712,7 @@ mod tests {
             let app = app(name, Some("com.example.app"));
             assert_eq!(app_volume_name(&app), format!("Volume of {name}"));
             assert_eq!(app_equalizer_name(&app), format!("Equalizer of {name}"));
+            assert_eq!(app_balance_name(&app), format!("Balance of {name}"));
         }
     }
 
@@ -3711,9 +3722,11 @@ mod tests {
             let known = app(blank, Some("com.example.app"));
             assert_eq!(app_volume_name(&known), "Volume of com.example.app");
             assert_eq!(app_equalizer_name(&known), "Equalizer of com.example.app");
+            assert_eq!(app_balance_name(&known), "Balance of com.example.app");
             let unknown = app(blank, None);
             assert_eq!(app_volume_name(&unknown), "Volume of Process 100");
             assert_eq!(app_equalizer_name(&unknown), "Equalizer of Process 100");
+            assert_eq!(app_balance_name(&unknown), "Balance of Process 100");
         }
         let short = app("X", None);
         assert_eq!(app_volume_name(&short), "Volume of X");
@@ -3724,14 +3737,19 @@ mod tests {
         assert_eq!(device_volume_name(AudioSide::Output), "Master volume");
         assert_eq!(device_volume_name(AudioSide::Input), "Microphone volume");
         assert_eq!(master_equalizer_name(), "Master equalizer");
+        assert_eq!(device_balance_name(), "Master balance");
     }
 
     #[test]
     fn the_names_tell_owners_and_controls_apart_in_every_language() {
         let app = "Tom & \"Jerry\"";
         for locale in i18n::available() {
-            let of_app = ["audio.row.volume_of", "audio.row.equalizer_of"]
-                .map(|key| i18n::text_in(locale, key, &[("app", &app)]));
+            let of_app = [
+                "audio.row.volume_of",
+                "audio.row.balance_of",
+                "audio.row.equalizer_of",
+            ]
+            .map(|key| i18n::text_in(locale, key, &[("app", &app)]));
             for name in &of_app {
                 assert_eq!(name.matches(app).count(), 1, "{locale}: {name}");
                 assert!(
@@ -3743,10 +3761,11 @@ mod tests {
                 "audio.master.volume",
                 "audio.master.microphone_volume",
                 "audio.master.equalizer_name",
+                "audio.master.balance",
             ]
             .map(|key| i18n::text_in(locale, key, &[]));
             let names: BTreeSet<_> = of_app.iter().chain(&of_master).collect();
-            assert_eq!(names.len(), 5, "{locale}: {names:?}");
+            assert_eq!(names.len(), 7, "{locale}: {names:?}");
             let setting = i18n::text_in(
                 locale,
                 "settings.specs.audio.master_equalizer_on.label",
