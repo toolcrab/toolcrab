@@ -318,7 +318,8 @@ impl MixerSection {
     ) -> Option<gpui::AnyElement> {
         let model = self.model.read(cx);
         let key = model.shown_strip(&self.order)?;
-        let lines = logic::strip_panel(model.panel_subject(&self.order));
+        let lines =
+            logic::strip_panel(model.panel_subject(&self.order), model.presets.list().len());
         let app = apps
             .iter()
             .find(|app| is_listed(app) && row_key(app) == key);

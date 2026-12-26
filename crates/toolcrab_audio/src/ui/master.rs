@@ -262,7 +262,7 @@ impl MixerSection {
             icon_button(
                 "master-equalizer",
                 Lucide::SlidersVertical,
-                logic::master_equalizer_tooltip(master.choice),
+                logic::master_equalizer_tooltip(master.choice, &model.presets),
             )
             .flex_none()
             .selected(highlighted)

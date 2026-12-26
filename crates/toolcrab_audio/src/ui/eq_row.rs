@@ -156,7 +156,8 @@ impl MixerSection {
         }
         let kept = model.kept_points(target);
         let master = model.master_choice_played();
-        let step = eq_mode::switch_step(to, &shown, kept, view.sliders, master);
+        let before = view.sliders.and_then(|chip| chip.current(&model.presets));
+        let step = eq_mode::switch_step(to, &shown, kept, before, master);
         let sliders = match to {
             EqMode::Points => Some(shown.picked()),
             EqMode::Sliders => view.sliders,
@@ -165,18 +166,15 @@ impl MixerSection {
         self.take_eq_step(target, step, cx);
     }
 
-    /// `chip` in `target`'s row was pressed; the row keeps its mode where both can show it.
+    /// `chip` in `target`'s row was pressed (`eq_mode::chip_step`).
     pub(super) fn pick_eq_chip(&mut self, target: &EqTarget, chip: EqChip, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
-        let (Some(shown), Some(mode)) = (model.equalizer_shown(target), model.eq_mode(target))
-        else {
+        let Some(shown) = model.equalizer_shown(target) else {
             return;
         };
-        let step = eq_mode::chip_step(chip, mode, &shown, model.kept_points(target));
-        let view = EqView {
-            asked: mode,
-            ..model.eq_view(target)
-        };
+        let view = model.eq_view(target);
+        let step = eq_mode::chip_step(chip, view.asked, &shown, model.kept_points(target));
+        let view = eq_mode::view_after_pick(chip, &shown, view);
         self.remember_eq_view(target, view, cx);
         self.take_eq_step(target, step, cx);
     }
@@ -281,7 +279,7 @@ mod tests {
     };
     use crate::ui::FOCUS_GUARD;
     use crate::ui::graph::{self, GRAPH_BODY_HEIGHT, Plot};
-    use crate::ui::logic::{APP_EQ_CELLS, AppExtra, ExtraRow, MASTER_EQ_CELLS};
+    use crate::ui::logic::{AppExtra, ExtraRow, app_eq_cells, master_eq_cells};
     use crate::ui::processing::LINE_HEIGHT;
 
     const MUSIC: &str = "com.apple.Music";
@@ -672,7 +670,7 @@ mod tests {
                 let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
                 assert_eq!(
                     f32::from(row.size.height),
-                    logic::switched_equalizer_row_height(mode, APP_EQ_CELLS, width),
+                    logic::switched_equalizer_row_height(mode, app_eq_cells(0), width),
                     "{mode:?} at {width}"
                 );
                 let switch = shown.cx.debug_bounds(TO_POINTS).expect("the switch");
@@ -784,7 +782,7 @@ mod tests {
             let rock = EqPreset::Rock.gains().0;
             let line = LINE_HEIGHT + logic::ROW_PART_GAP;
             for (id, mode) in [(TO_SLIDERS, EqMode::Sliders), (TO_POINTS, EqMode::Points)] {
-                let own_height = logic::switched_equalizer_row_height(mode, APP_EQ_CELLS, width);
+                let own_height = logic::switched_equalizer_row_height(mode, app_eq_cells(0), width);
                 let mut counted = Vec::new();
                 for on in [false, true, false] {
                     handle.set_master_equalizer_on(on);
@@ -881,7 +879,7 @@ mod tests {
                 shown.cx.update(|window, cx| window.focus_prev(cx));
             }
         };
-        back(&mut shown, APP_EQ_CELLS + 2);
+        back(&mut shown, app_eq_cells(0) + 2);
         press(&mut shown, "space");
         assert_eq!(shown.graph(), None, "Sliders");
         shown.cx.update(|window, cx| window.focus_next(cx));
@@ -1565,7 +1563,7 @@ mod tests {
                     assert_eq!(shown.graph().is_some(), mode == EqMode::Points, "{at}");
                     let line = LINE_HEIGHT + logic::ROW_PART_GAP;
                     assert_eq!(shown.line_space(), line, "{at}");
-                    let own = logic::switched_equalizer_row_height(mode, MASTER_EQ_CELLS, width);
+                    let own = logic::switched_equalizer_row_height(mode, master_eq_cells(0), width);
                     assert_eq!(shown.row_height(), own + line, "{at}");
                     let gap = toolcrab_ui::tokens::GAP;
                     assert_eq!(shown.counted() - closed, own + line + gap, "{at}");
@@ -1668,7 +1666,7 @@ mod tests {
         let moved = points(&[(1000.0, 3.5)]);
         assert_eq!(shown.graph(), Some(moved.curve()));
         // Back over "Reset" and the chips to the switch.
-        for _ in 0..MASTER_EQ_CELLS + 2 {
+        for _ in 0..master_eq_cells(0) + 2 {
             shown.cx.update(|window, cx| window.focus_prev(cx));
         }
         shown.press("space");
@@ -1891,8 +1889,8 @@ mod tests {
             let mut shown = Shown::strip(name, width, MUSIC, cx);
             let panel = logic::panel_content_width(width);
             for (strip, cells) in [
-                (MUSIC, APP_EQ_CELLS),
-                (logic::SPEAKERS_STRIP, MASTER_EQ_CELLS),
+                (MUSIC, app_eq_cells(0)),
+                (logic::SPEAKERS_STRIP, master_eq_cells(0)),
             ] {
                 shown.select(Some(strip));
                 for (count, set) in [0, 1, BANDS].into_iter().zip(sets) {
@@ -2452,7 +2450,7 @@ mod tests {
         assert_eq!(shown.graph(), Some(moved.curve()));
 
         // Back over "Reset" and the chips to the switch.
-        for _ in 0..APP_EQ_CELLS + 2 {
+        for _ in 0..app_eq_cells(0) + 2 {
             shown.cx.update(|window, cx| window.focus_prev(cx));
         }
         shown.press("space");
@@ -3089,6 +3087,270 @@ mod tests {
                 }
                 assert_eq!(music(&shown.setup).volume, 40, "{at}");
                 set = wide;
+            }
+        }
+    }
+
+    mod saved_presets {
+        use super::*;
+        use crate::service::{MAX_PRESETS, Preset, PresetSource, SavedCurve};
+
+        const NIGHT: SavedCurve = SavedCurve::Bands([-3, 4, 0, 0, 0, 12, -12, 0, 1, 2]);
+        const LONG: &str = "Evening headphones quiet";
+
+        fn desk() -> SavedCurve {
+            SavedCurve::Points(points(&[(100.0, 3.0), (2500.0, -4.5)]))
+        }
+
+        fn choice(preset: &Preset) -> Option<EqChoice> {
+            Some(preset.saved().into())
+        }
+
+        impl Shown<'_> {
+            fn preset(&mut self, name: &str, curve: SavedCurve) -> Preset {
+                let source = PresetSource::Curve(curve);
+                let preset = self.setup.handle.save_preset(name, source, &[]).unwrap();
+                self.sync();
+                preset
+            }
+
+            /// The equalizer at `place`, with "Night" (sliders, `saved-1`) and "Desk" (points,
+            /// `saved-2`) saved.
+            fn with_two<'a>(
+                name: &str,
+                place: &str,
+                cx: &'a mut TestAppContext,
+            ) -> (Shown<'a>, &'static str, Preset, Preset) {
+                let (mut shown, of) = Shown::at_place(name, place, points(&[]), cx);
+                let (night, desk) = (shown.preset("Night", NIGHT), shown.preset("Desk", desk()));
+                assert_eq!((night.id, desk.id), (1, 2));
+                (shown, of, night, desk)
+            }
+
+            fn set_curve(&mut self, of: &str, curve: &[i64; BANDS]) {
+                let handle = &self.setup.handle;
+                if of == logic::SPEAKERS_STRIP {
+                    handle.set_master_equalizer_bands(curve).unwrap();
+                } else {
+                    handle.set_equalizer_bands(of, curve).unwrap();
+                }
+                self.sync();
+            }
+
+            /// The ids of the lit chips of the equalizer of strip `of`.
+            fn lit(&mut self, of: &str) -> Vec<String> {
+                let target = EqTarget::of_strip(of);
+                self.model.read_with(self.cx, |model, _| {
+                    let shown = model.equalizer_shown(&target).unwrap();
+                    let mode = model.eq_mode(&target).unwrap();
+                    let chips = shown.chips(mode, &model.presets).into_iter();
+                    chips
+                        .filter(|(_, on)| *on)
+                        .map(|(chip, _)| chip.id())
+                        .collect()
+                })
+            }
+        }
+
+        const CURVE: [i64; BANDS] = [5, 0, 0, -1, 0, 0, 0, 0, 0, -3];
+
+        #[gpui::test]
+        fn a_sliders_user_comes_back_from_a_preset_of_points_with_custom(cx: &mut TestAppContext) {
+            for place in PLACES {
+                let (mut shown, of, night, desk) = Shown::with_two("au-eq-sv-sl", place, cx);
+                shown.set_curve(of, &CURVE);
+                assert_eq!(shown.graph(), None, "{place}");
+                // Straight back, and by way of a second preset.
+                for ways in [
+                    &["eq-chip-saved-2"][..],
+                    &["eq-chip-saved-2", "eq-chip-saved-1"],
+                ] {
+                    for way in ways {
+                        shown.click(way);
+                    }
+                    let wanted = if ways.len() == 1 { &desk } else { &night };
+                    assert_eq!(shown.choice(of).0, choice(wanted), "{place}");
+                    assert_eq!(shown.lit(of), [format!("saved-{}", wanted.id)], "{place}");
+                    let graph = (ways.len() == 1).then(|| desk.curve.curve());
+                    assert_eq!(shown.graph(), graph, "{place}: only points force the graph");
+                    shown.click("eq-chip-custom");
+                    assert_eq!(shown.choice(of).0, Some(EqChoice::Custom), "{place}");
+                    assert_eq!(shown.graph(), None, "{place}");
+                    assert_eq!(shown.sliders().map(|db| db as i64), CURVE, "{place}");
+                    assert_eq!(shown.lit(of), ["custom"], "{place}");
+                }
+            }
+        }
+
+        #[gpui::test]
+        fn a_points_user_comes_back_from_a_preset_of_sliders_with_custom(cx: &mut TestAppContext) {
+            let set = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+            for place in PLACES {
+                let (mut shown, of, night, _) = Shown::with_two("au-eq-sv-pt", place, cx);
+                shown.set_strip_points(of, set);
+                shown.click("eq-chip-saved-1");
+                assert_eq!(shown.choice(of), (choice(&night), set), "{place}: kept");
+                let gains = shown.graph().expect("the graph stays").bands;
+                assert_eq!(gains[1].map(|band| band.db), Some(4.0), "{place}");
+                shown.click("eq-chip-custom");
+                assert_eq!(shown.choice(of), (Some(EqChoice::Points), set), "{place}");
+                assert_eq!(shown.graph(), Some(set.curve()), "{place}");
+            }
+        }
+
+        #[gpui::test]
+        fn the_switch_goes_back_to_the_preset_the_sliders_showed_while_it_exists(
+            cx: &mut TestAppContext,
+        ) {
+            for place in PLACES {
+                let (mut shown, of, night, desk) = Shown::with_two("au-eq-sv-sw", place, cx);
+                shown.set_curve(of, &CURVE);
+                shown.click("eq-chip-saved-1");
+                shown.click("eq-chip-saved-2");
+                shown.click(TO_SLIDERS);
+                assert_eq!(shown.choice(of).0, choice(&night), "{place}");
+                assert_eq!(shown.graph(), None, "{place}");
+
+                shown.click("eq-chip-saved-2");
+                assert_eq!(shown.choice(of).0, choice(&desk), "{place}");
+                shown.setup.handle.delete_preset(night.id).unwrap();
+                shown.sync();
+                assert!(!shown.drawn("eq-chip-saved-1"), "{place}");
+                shown.click(TO_SLIDERS);
+                assert_eq!(shown.choice(of).0, Some(EqChoice::Custom), "{place}");
+                assert_eq!(shown.sliders().map(|db| db as i64), CURVE, "{place}");
+            }
+        }
+
+        #[gpui::test]
+        fn an_edit_of_a_preset_lights_custom_and_leaves_the_preset(cx: &mut TestAppContext) {
+            for place in PLACES {
+                let (mut shown, of, ..) = Shown::with_two("au-eq-sv-ed", place, cx);
+                let before = shown.setup.handle.presets();
+                shown.set_curve(of, &CURVE);
+                shown.click("eq-chip-saved-1");
+                assert_eq!(shown.lit(of), ["saved-1"], "{place}");
+                let target = EqTarget::of_strip(of);
+                shown.section.update(shown.cx, |section, cx| {
+                    section.change_equalizer(&target, EqChange::Band(2, 6), cx)
+                });
+                shown.draw();
+                assert_eq!(shown.lit(of), ["custom"], "{place}: a slider");
+                let moved = [-3.0, 4.0, 6.0, 0.0, 0.0, 12.0, -12.0, 0.0, 1.0, 2.0];
+                assert_eq!(shown.sliders(), moved, "{place}");
+
+                shown.click("eq-chip-saved-2");
+                assert_eq!(shown.lit(of), ["saved-2"], "{place}");
+                let (x, y) = shown.handle(0);
+                shown.down((x, y));
+                shown.drag((x, y - 20.0));
+                shown.up((x, y - 20.0));
+                assert_eq!(shown.lit(of), ["custom"], "{place}: a point");
+                let (own, set) = shown.choice(of);
+                assert_eq!(own, Some(EqChoice::Points), "{place}");
+                let was = desk().points();
+                assert_ne!(set.0[0], was.0[0], "{place}: moved");
+                assert_eq!(set.0[1], was.0[1], "{place}: the other stays");
+                assert_eq!(shown.setup.handle.presets(), before, "{place}");
+            }
+        }
+
+        #[gpui::test]
+        fn a_follower_shows_and_names_the_masters_preset(cx: &mut TestAppContext) {
+            let (mut shown, _, night, desk) = Shown::with_two("au-eq-sv-fo", "strip", cx);
+            let handle = shown.setup.handle.clone();
+            handle.follow_master_equalizer(MUSIC).unwrap();
+            for (preset, name) in [(&night, "Night"), (&desk, "Desk")] {
+                handle.set_master_equalizer(preset.saved().into()).unwrap();
+                shown.sync();
+                let app = music(&shown.setup);
+                assert_eq!(
+                    (app.equalizer_own, Some(app.equalizer)),
+                    (None, choice(preset))
+                );
+                let tooltip = shown.model.read_with(shown.cx, |model, _| {
+                    logic::row_equalizer_tooltip(&app, &model.presets)
+                });
+                assert_eq!(tooltip, format!("Equalizer: {name}"));
+                assert_eq!(shown.lit(MUSIC), ["default"]);
+                assert!(shown.drawn("eq-processing-line"), "{name}");
+            }
+            assert_eq!(
+                shown.graph(),
+                Some(desk.curve.curve()),
+                "points show the graph"
+            );
+        }
+
+        #[gpui::test]
+        fn tab_reaches_every_chip_in_order_and_enter_and_space_press_it(cx: &mut TestAppContext) {
+            let set = points(&[(1000.0, 3.0)]);
+            let (mut shown, of, night, desk) = Shown::with_two("au-eq-sv-tab", "app", cx);
+            shown.set_strip_points(of, set);
+            shown.pick(0);
+            // Back over "Reset" and the chips to the first chip.
+            for _ in 0..app_eq_cells(2) {
+                shown.cx.update(|window, cx| window.focus_prev(cx));
+            }
+            let wanted = std::iter::once(None)
+                .chain(EqPreset::ALL.map(|preset| Some(preset.into())))
+                .chain([Some(EqChoice::Points), choice(&night), choice(&desk)]);
+            for (at, wanted) in wanted.enumerate() {
+                if at > 0 {
+                    shown.tab();
+                }
+                shown.press(if at % 2 == 0 { "enter" } else { "space" });
+                assert_eq!(shown.choice(of).0, wanted, "stop {at}");
+            }
+            shown.cx.update(|window, cx| window.focus_prev(cx));
+            shown.press("enter");
+            assert_eq!(shown.choice(of).0, choice(&night), "Enter too");
+        }
+
+        #[gpui::test]
+        fn the_chip_of_a_long_name_is_as_wide_as_the_others(cx: &mut TestAppContext) {
+            for (name, width) in [("au-eq-sv-w", WIDE), ("au-eq-sv-n", NARROW)] {
+                let mut shown = Shown::new(name, width, cx);
+                shown.preset(LONG, NIGHT);
+                let long = shown.cx.debug_bounds("eq-chip-saved-1").expect("the chip");
+                let rock = shown.cx.debug_bounds("eq-chip-rock").expect("a neighbour");
+                // Each edge is rounded to half a point on its own.
+                let wider = f32::from(long.size.width - rock.size.width);
+                assert!(wider.abs() <= 0.5, "{width}: {wider}");
+                assert_eq!(long.size.height, rock.size.height, "{width}");
+                let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
+                assert!(long.right() <= row.right(), "{width}");
+            }
+        }
+
+        #[gpui::test]
+        fn the_row_with_presets_is_as_high_as_the_mixer_counts(cx: &mut TestAppContext) {
+            for place in PLACES {
+                let (mut shown, of) =
+                    Shown::at_place("au-eq-sv-high", place, points(&[(500.0, 3.0)]), cx);
+                let mut saved = 0;
+                for count in [0, 1, MAX_PRESETS] {
+                    while saved < count {
+                        saved += 1;
+                        shown.preset(&format!("Preset {saved}"), NIGHT);
+                    }
+                    let cells = if of == logic::SPEAKERS_STRIP {
+                        master_eq_cells(count)
+                    } else {
+                        app_eq_cells(count)
+                    };
+                    for (id, mode) in [(TO_POINTS, EqMode::Points), (TO_SLIDERS, EqMode::Sliders)] {
+                        shown.click(id);
+                        let at = format!("{place}, {count}, {mode:?}");
+                        let own = logic::switched_equalizer_row_height(mode, cells, WIDE);
+                        assert_eq!(shown.row_height(), own + shown.line_space(), "{at}");
+                        let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
+                        for chip in ["eq-chip-custom", RESET] {
+                            let chip = shown.cx.debug_bounds(chip).expect("a cell");
+                            assert!(chip.bottom() < row.bottom(), "{at}");
+                        }
+                    }
+                }
             }
         }
     }
