@@ -185,31 +185,18 @@ pub trait AudioSource: Send {
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>>;
 
     /// Starts a volume tap on the processes `pids` (an app and its helpers) towards the output
-    /// device `output` (a device UID; `TapError::NoOutputDevice` when it is not there), at
-    /// `gain` and, where the tap plays an equalizer (`Capability::AppEqualizer`), with the
-    /// curve `equalizer` from its first buffer on. While the tap exists the processes are heard
-    /// only through it. Dropping the tap ends it and their sound returns to normal. Never call
-    /// it on the main thread: it talks to the audio server.
+    /// device `output` (a device UID; `TapError::NoOutputDevice` when it is not there). From
+    /// its first buffer on it plays at the whole of `level` and, where the tap plays an
+    /// equalizer (`Capability::AppEqualizer`), with the curve `equalizer`. While the tap exists
+    /// the processes are heard only through it. Dropping the tap ends it and their sound
+    /// returns to normal. Never call it on the main thread: it talks to the audio server.
     fn start_tap(
         &self,
         pids: &[crate::Pid],
-        gain: f32,
+        level: TapGain,
         equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError>;
-
-    /// `start_tap` with `TapGain::relative` on from the start, so the processes' own volume
-    /// is never replaced, not even before the first gain arrives. A macOS tap is always
-    /// relative, so by default this is `start_tap`.
-    fn start_relative_tap(
-        &self,
-        pids: &[crate::Pid],
-        gain: f32,
-        equalizer: EqCurve,
-        output: &str,
-    ) -> Result<Box<dyn VolumeTap>, TapError> {
-        self.start_tap(pids, gain, equalizer, output)
-    }
 
     /// True where starting or removing a volume tap while its app plays is heard (the app's
     /// sound is handed over with a short gap), so a tap no longer needed is better kept until
@@ -529,6 +516,15 @@ pub struct TapGain {
 const BALANCE_STEPS: f32 = 1_000_000.0;
 
 impl TapGain {
+    /// `gain` in place of the app's own volume, in the centre.
+    pub fn centred(gain: f32) -> Self {
+        Self {
+            gain,
+            relative: false,
+            balance: 0.0,
+        }
+    }
+
     /// All three in one number: the gain's f32 bits in the low half, the flag in bit 32, the
     /// balance's steps from full left above it. A balance beyond ±1 is clamped, NaN is the
     /// centre.
@@ -537,6 +533,14 @@ impl TapGain {
         let steps = (self.balance.clamp(-1.0, 1.0) * BALANCE_STEPS).round() as i32;
         let from_left = (steps + BALANCE_STEPS as i32) as u64;
         from_left << 33 | u64::from(self.relative) << 32 | u64::from(self.gain.to_bits())
+    }
+
+    /// With a gain never below 0 (`to_bits` limits the balance).
+    fn limited(self) -> Self {
+        Self {
+            gain: self.gain.max(0.0),
+            ..self
+        }
     }
 
     /// The state in `bits` (`to_bits`).
@@ -551,14 +555,15 @@ impl TapGain {
 }
 
 impl TapMeter {
+    /// A meter at `TapGain::centred(gain)`.
     pub fn new(gain: f32) -> Self {
-        let level = TapGain {
-            gain,
-            relative: false,
-            balance: 0.0,
-        };
+        Self::at(TapGain::centred(gain))
+    }
+
+    /// A meter whose first `level` is `level`, within the limits of `set_level`.
+    pub fn at(level: TapGain) -> Self {
         Self {
-            level: AtomicU64::new(level.to_bits()),
+            level: AtomicU64::new(level.limited().to_bits()),
             peak_in: AtomicU32::new(0),
             peak_out: AtomicU32::new(0),
             peak_display: AtomicU32::new(0),
@@ -802,11 +807,12 @@ impl TapMeter {
     /// balance, clamped to -1..=1 (NaN is the centre).
     pub fn set_level(&self, gain: f32, relative: bool, balance: f32) {
         let level = TapGain {
-            gain: gain.max(0.0),
+            gain,
             relative,
             balance,
         };
-        self.level.store(level.to_bits(), Ordering::Release);
+        self.level
+            .store(level.limited().to_bits(), Ordering::Release);
     }
 
     /// Records one buffer's peaks (called on the audio thread).
@@ -2567,6 +2573,25 @@ mod tests {
         let step = 1.0 / BALANCE_STEPS;
         assert_eq!((kept(0.4 * step), kept(0.6 * step)), (0.0, step));
         assert_eq!((kept(-0.4 * step), kept(-0.6 * step)), (0.0, -step));
+    }
+
+    #[test]
+    fn a_meter_starts_at_the_whole_level_within_the_limits() {
+        let level = |gain, relative, balance| TapGain {
+            gain,
+            relative,
+            balance,
+        };
+        for (given, first) in [
+            (level(0.25, true, 1.0), level(0.25, true, 1.0)),
+            (level(4.0, false, -0.3), level(4.0, false, -0.3)),
+            (level(0.0, true, 0.0), level(0.0, true, 0.0)),
+            (level(-0.5, false, -1.5), level(0.0, false, -1.0)),
+            (level(f32::NAN, true, f32::NAN), level(0.0, true, 0.0)),
+        ] {
+            assert_eq!(TapMeter::at(given).level(), first, "{given:?}");
+        }
+        assert_eq!(TapMeter::new(0.5).level(), level(0.5, false, 0.0));
     }
 
     #[test]

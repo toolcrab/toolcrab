@@ -105,7 +105,7 @@ pub fn loudest_own(volumes: impl IntoIterator<Item = f32>) -> f32 {
 pub struct Playing {
     pub gain: f32,
     pub balance: f32,
-    /// See `TapMeter::relative`.
+    /// See `TapGain::relative`.
     pub relative: bool,
     /// Whether a boost plays the app.
     pub boosted: bool,
@@ -456,7 +456,7 @@ pub fn channel_volumes(count: usize, balance: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The master and channel volumes a relative tap (`TapMeter::relative`) gives a session that
+/// The master and channel volumes a relative tap (`TapGain::relative`) gives a session that
 /// had `original`: each × its factor for `gain` and `balance` (`relative_level`), so a gain of 1
 /// at the centre keeps what it had.
 pub fn relative_volumes(original: &Original, gain: f32, balance: f32) -> (f32, Vec<f32>) {

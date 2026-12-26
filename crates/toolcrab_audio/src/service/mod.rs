@@ -59,7 +59,7 @@ use toolcrab_core::notice::Notifier;
 use toolcrab_platform::equalizer::BANDS;
 use toolcrab_platform::{
     AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, Capabilities, Capability,
-    OutputDevice, Pid, TapCounters, TapError, TapLevels, TapMeter, Transport, VolumeTap,
+    OutputDevice, Pid, TapCounters, TapError, TapGain, TapLevels, TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -2837,20 +2837,21 @@ impl Controller {
             self.shared.as_played(setting)
         };
         // Not the planned gain: the setting may have changed since, and the gain must belong to
-        // the same setting as the relative flag.
+        // the same setting as the balance and the relative flag.
         let gain = if joins {
             Setting::default().gain()
         } else {
             self.shared.gain_now(&app, &setting)
         };
         let equalizer = setting.equalizer_curve();
-        let started = if duck_only || (setting.keeps_own_volume() && !routed) {
-            self.source
-                .start_relative_tap(&target.pids, gain, equalizer, &target.output)
-        } else {
-            self.source
-                .start_tap(&target.pids, gain, equalizer, &target.output)
+        let level = TapGain {
+            gain,
+            relative: duck_only || (setting.keeps_own_volume() && !routed),
+            balance: setting.balance_factor(),
         };
+        let started = self
+            .source
+            .start_tap(&target.pids, level, equalizer, &target.output);
         match started {
             Ok(tap) => {
                 if duck_only && let Some(began) = self.duck_began {

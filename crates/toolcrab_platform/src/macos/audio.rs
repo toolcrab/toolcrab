@@ -31,7 +31,7 @@ use objc2_core_foundation::{CFRetained, CFString};
 
 use crate::audio::{
     AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
-    TapError, VolumeTap,
+    TapError, TapGain, VolumeTap,
 };
 use crate::equalizer::EqCurve;
 
@@ -47,13 +47,13 @@ impl AudioSource for MacAudioSource {
     fn start_tap(
         &self,
         pids: &[crate::Pid],
-        gain: f32,
+        level: TapGain,
         equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         super::tap::start(
             pids,
-            gain,
+            level,
             equalizer,
             super::tap::Kind::Volume,
             Some(output),
@@ -61,7 +61,13 @@ impl AudioSource for MacAudioSource {
     }
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-        super::tap::start(pids, 1.0, EqCurve::flat(), super::tap::Kind::Meter, None)
+        super::tap::start(
+            pids,
+            TapGain::centred(1.0),
+            EqCurve::flat(),
+            super::tap::Kind::Meter,
+            None,
+        )
     }
 
     /// A "muted when tapped" process tap cuts the app's direct sound at once, and its copy

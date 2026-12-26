@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use super::meter::{Hears, Recorder};
 use super::restore::{self, Ledger, StateFile, Touched, current, memory_keys};
 use super::server::{Call, Recorded, Server, Stream, VOLUME_MAX, VOLUME_NORM};
-use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
+use crate::audio::{ChannelGains, TapError, TapGain, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
 const GAIN_POLL: Duration = Duration::from_millis(100);
@@ -700,13 +700,11 @@ impl Drop for ServerTap {
 fn start(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
-    gain: f32,
-    relative: bool,
+    level: TapGain,
     kind: Kind,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     hub.recover();
-    let meter = Arc::new(TapMeter::new(gain));
-    meter.set_level(gain, relative, 0.0);
+    let meter = Arc::new(TapMeter::at(level));
     let level = meter.level();
     meter.set_sample_rate(super::meter::RATE as f32);
     let mut worker = Worker {
@@ -721,7 +719,11 @@ fn start(
         meter: meter.clone(),
         streams: BTreeMap::new(),
         output_index: None,
-        applied: (level.gain.to_bits(), level.balance.to_bits(), relative),
+        applied: (
+            level.gain.to_bits(),
+            level.balance.to_bits(),
+            level.relative,
+        ),
         changed_at: None,
         recheck: false,
     };
@@ -765,21 +767,19 @@ fn start(
     }
 }
 
-/// Starts a volume tap on `pids` towards the sink `output`, at `gain`; `relative` as
-/// `TapGain::relative` from the start.
+/// Starts a volume tap on `pids` towards the sink `output`, at `level` from the
+/// start.
 pub fn start_volume(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
-    gain: f32,
-    relative: bool,
+    level: TapGain,
     output: &str,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     let output = super::source::checked_name(output).map_err(|_| TapError::NoOutputDevice)?;
     start(
         hub,
         pids,
-        gain,
-        relative,
+        level,
         Kind::Volume {
             output: output.to_owned(),
         },
@@ -788,7 +788,7 @@ pub fn start_volume(
 
 /// Starts a meter tap on `pids`.
 pub fn start_meter(hub: &Arc<Hub>, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-    start(hub, pids, 1.0, false, Kind::Meter)
+    start(hub, pids, TapGain::centred(1.0), Kind::Meter)
 }
 
 #[cfg(test)]

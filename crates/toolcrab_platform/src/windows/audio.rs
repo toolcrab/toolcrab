@@ -2120,15 +2120,14 @@ impl State {
     }
 
     /// Starts a volume tap (`volume`), which plays `equalizer`, or a passive meter on `pids`; a
-    /// tap whose `output` is not the default output sends its apps there; `relative` as
-    /// `TapMeter::relative`.
+    /// tap whose `output` is not the default output sends its apps there. A volume tap plays at
+    /// `level` from its first pass on.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
-        gain: f32,
+        level: TapGain,
         equalizer: EqCurve,
         volume: bool,
-        relative: bool,
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
         self.take_hush();
@@ -2146,8 +2145,7 @@ impl State {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let meter = Arc::new(TapMeter::new(gain));
-        meter.set_level(gain, relative, 0.0);
+        let meter = Arc::new(TapMeter::at(level));
         meter.set_equalizer(equalizer);
         let hush = Hush::new(
             &pids,
@@ -3001,26 +2999,13 @@ impl AudioSource for WindowsAudioSource {
     fn start_tap(
         &self,
         pids: &[crate::Pid],
-        gain: f32,
+        level: TapGain,
         equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
         let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, equalizer, true, false, Some(&output)))
-            .map(tap)
-    }
-
-    fn start_relative_tap(
-        &self,
-        pids: &[crate::Pid],
-        gain: f32,
-        equalizer: EqCurve,
-        output: &str,
-    ) -> Result<Box<dyn VolumeTap>, TapError> {
-        let pids = pids.to_vec();
-        let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, equalizer, true, true, Some(&output)))
+        ask_tap(move |state| state.start_hold(&pids, level, equalizer, true, Some(&output)))
             .map(tap)
     }
 
@@ -3031,8 +3016,8 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, 1.0, EqCurve::flat(), false, false, None))
-            .map(tap)
+        let level = TapGain::centred(1.0);
+        ask_tap(move |state| state.start_hold(&pids, level, EqCurve::flat(), false, None)).map(tap)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {

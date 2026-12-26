@@ -932,7 +932,7 @@ pub(crate) mod tests {
     use toolcrab_platform::equalizer::{BANDS, EqPreset};
     use toolcrab_platform::{
         AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid,
-        TapError, TapMeter, VolumeTap,
+        TapError, TapGain, TapMeter, VolumeTap,
     };
 
     pub(crate) use toolcrab_core::testing::TempDir;
@@ -965,6 +965,8 @@ pub(crate) mod tests {
         started_relative: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
         started_equalizers: Vec<toolcrab_platform::equalizer::EqCurve>,
+        /// The level each `start_tap` was given, before any later change.
+        started_levels: Vec<TapGain>,
         fail_with: Option<TapError>,
         /// Holds each `start_tap` until the test answers it.
         tap_gate: Option<TapGate>,
@@ -1308,7 +1310,7 @@ pub(crate) mod tests {
         fn start_tap(
             &self,
             pids: &[Pid],
-            gain: f32,
+            level: TapGain,
             equalizer: toolcrab_platform::equalizer::EqCurve,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -1323,13 +1325,17 @@ pub(crate) mod tests {
             state.started.push(raw(pids));
             state.started_at.push(std::time::Instant::now());
             state.started_equalizers.push(equalizer);
+            state.started_levels.push(level);
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
             }
             if state.fail_on.as_deref() == Some(output) {
                 return Err(TapError::NoOutputDevice);
             }
-            let meter = Arc::new(TapMeter::new(gain));
+            if level.relative {
+                state.started_relative.push(raw(pids));
+            }
+            let meter = Arc::new(TapMeter::at(level));
             meter.set_equalizer(equalizer);
             state
                 .taps
@@ -1342,19 +1348,6 @@ pub(crate) mod tests {
                 state: self.0.clone(),
                 meter,
             }))
-        }
-
-        fn start_relative_tap(
-            &self,
-            pids: &[Pid],
-            gain: f32,
-            equalizer: toolcrab_platform::equalizer::EqCurve,
-            output: &str,
-        ) -> Result<Box<dyn VolumeTap>, TapError> {
-            let tap = self.start_tap(pids, gain, equalizer, output)?;
-            tap.meter().set_level(gain, true, 0.0);
-            self.0.lock().unwrap().started_relative.push(raw(pids));
-            Ok(tap)
         }
 
         fn set_output_mute(&self, muted: bool) -> Result<()> {
@@ -7303,6 +7296,79 @@ pub(crate) mod tests {
             json!({ "app": "us.zoom.xos", "balance": 50 }),
         );
         assert!(zoom.unwrap_err().message.contains("call app"));
+    }
+
+    /// What each `start_tap` on `pids` was given: gain, relative, balance.
+    fn started_levels(setup: &Setup, pids: &[u32]) -> Vec<(f32, bool, f32)> {
+        let state = setup.source.0.lock().unwrap();
+        state
+            .started
+            .iter()
+            .zip(&state.started_levels)
+            .filter(|(started, _)| started.as_slice() == pids)
+            .map(|(_, level)| (level.gain, level.relative, level.balance))
+            .collect()
+    }
+
+    #[test]
+    fn a_tap_starts_with_the_balance_of_its_app_each_time_it_is_made() {
+        for balance in [100, 40, 0, -100] {
+            let mut setup = setup(&format!("au-start-balance{balance}"));
+            started(&mut setup);
+            setup.handle.set_volume("com.apple.Music", 50).unwrap();
+            planned(&setup);
+            setup
+                .handle
+                .set_balance("com.apple.Music", balance)
+                .unwrap();
+            planned(&setup);
+            let level = (0.25, false, balance as f32 / 100.0);
+
+            setup.source.emit(scene(), Some("headphones"));
+            wait_until("a tap for the new device", || {
+                started_levels(&setup, &[200]).len() == 2
+            });
+            planned(&setup);
+            starve(&setup.source.tap_meter(&[200]));
+            wait_until("a tap for the starved one", || {
+                started_levels(&setup, &[200]).len() == 3
+            });
+            assert_eq!(
+                started_levels(&setup, &[200])[1..],
+                [level, level],
+                "{balance}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_tap_of_an_app_starts_with_its_balance() {
+        let mut setup = setup("au-first-balance");
+        started(&mut setup);
+        setup.handle.set_balance("com.apple.Music", 100).unwrap();
+        wait_until("balance tap", || setup.source.taps().len() == 1);
+        assert_eq!(started_levels(&setup, &[200]), [(1.0, false, 1.0)]);
+    }
+
+    #[test]
+    fn a_relative_tap_starts_with_a_balance_set_after_it_was_planned() {
+        let (mut setup, ducking) = ducked_at_once("au-relative-balance");
+        ducking.set(Some(0.5));
+        wait_until("lowered", || gain_on(&setup, BROWSER).is_some());
+        set_volume(&mut setup, "Music", 50);
+        planned(&setup);
+        let before = started_levels(&setup, BROWSER);
+        assert_eq!(before, [(before[0].0, true, 0.0)], "ducked only");
+
+        // Both taps are made again; Music's comes first and the balance arrives during it.
+        let handle = setup.handle.clone();
+        setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+            handle.set_balance("com.example.Browser", -70).unwrap();
+        }));
+        setup.source.emit(scene(), Some("headphones"));
+        wait_until("made again", || started_levels(&setup, BROWSER).len() == 2);
+        let (_, relative, balance) = started_levels(&setup, BROWSER)[1];
+        assert_eq!((relative, balance), (true, -0.7));
     }
 
     #[test]

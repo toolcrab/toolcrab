@@ -53,7 +53,8 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 use super::audio::{address, default_output, process_object, read_scoped, read_value, write_value};
 use super::tap_dump::{self, Cycle, TapDump};
 use crate::audio::{
-    ChannelGains, Mixdown, TapCounters, TapError, TapMeter, VolumeTap, fade_frames, peak_of,
+    ChannelGains, Mixdown, TapCounters, TapError, TapGain, TapMeter, VolumeTap, fade_frames,
+    peak_of,
 };
 use crate::equalizer::{EqCurve, Equalizer};
 
@@ -533,10 +534,10 @@ fn refused(step: &'static str, status: i32) -> TapError {
 }
 
 /// `output`: the device UID to play to; `None` for the current default (meters). A volume tap
-/// plays `equalizer` from its first buffer on.
+/// plays at `level` and with `equalizer` from its first buffer on.
 pub(crate) fn start(
     pids: &[crate::Pid],
-    gain: f32,
+    level: TapGain,
     equalizer: EqCurve,
     kind: Kind,
     output: Option<&str>,
@@ -563,7 +564,7 @@ pub(crate) fn start(
             (true, true) => "on (forced)",
             (false, true) => "off (forced)",
         };
-        let meter = Arc::new(TapMeter::new(gain));
+        let meter = Arc::new(TapMeter::at(level));
         meter.set_equalizer(equalizer);
         let glide = Arc::new(Glide::new());
         let mut parts = Parts {
