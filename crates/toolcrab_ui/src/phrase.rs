@@ -86,7 +86,8 @@ impl Setup {
 }
 
 /// The percent in the line's accessible label while `percent` shows: the whole ten below it, 100
-/// only at 100. A screen reader reads it when the user moves to the line; nothing announces it.
+/// only at 100. The app does not announce it; whether a change is spoken is up to the screen
+/// reader.
 fn spoken_percent(percent: u8) -> u8 {
     percent - percent % 10
 }

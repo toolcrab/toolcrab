@@ -123,6 +123,15 @@ pre-release.
 - Dictation: after you chose a speech model that is not downloaded while recordings were being
   transcribed, “Say the phrase” now says that the model is missing instead of that a dictation is
   being transcribed, and the recordings that wait are transcribed oldest first once it is there.
+- Dictation: a recording you stopped while its first words were being transcribed now says that it
+  waits for the speech model when you then choose one that is not downloaded. It keeps the words it
+  has, and the rest is transcribed once the model is there. Before, it said “Transcribing…” though
+  nothing ran.
+- Dictation: a recording you stopped with Escape stays only in the list, also when Toolcrab was
+  restarted before its words were transcribed. Before, its text could be copied or pasted once the
+  speech model was there.
+- Dictation: after Escape the panel no longer goes on showing “Saving…” while the recording waits
+  for the speech model. It says that the recording is saved and closes after the usual time.
 - Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
   or “Stop the recording”. Before, only a click did.
 

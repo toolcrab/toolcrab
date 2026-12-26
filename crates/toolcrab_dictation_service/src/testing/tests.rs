@@ -426,11 +426,7 @@ fn files_found_on_the_disk_at_any_refresh_queue_the_waiting_dictations() {
     assert_eq!(rig.decoded(), [4, 8], "the oldest first");
     assert_eq!(find(&handle, &old).waiting, None);
     refresh();
-    // The worker decodes in order: a second decode of the first two would come before this one.
-    rig.clock.advance(1_000);
-    let last = rig.dictate(&handle, &one(12));
-    wait_state(&handle, &last, State::Done);
-    assert_eq!(rig.decoded(), [4, 8, 12], "nothing is decoded twice");
+    rig.assert_decoded(&handle, &[4, 8], "nothing is decoded twice");
     assert!(lock(&rig.fetch.fetched).is_empty());
     handle.shutdown();
 }
@@ -438,11 +434,7 @@ fn files_found_on_the_disk_at_any_refresh_queue_the_waiting_dictations() {
 #[test]
 fn a_failed_dictation_retried_without_the_model_keeps_its_place_before_newer_ones() {
     let rig = rig("retry-no-model");
-    let store = rig.store();
-    let old = "20261120T000000-0001";
-    let mut d = saved(&store, old, State::Transcribing, Some(&one(4)));
-    d.fail("boom".into()).unwrap();
-    store.save(&d).unwrap();
+    let old = rig.saved_failed(&one(4));
     let handle = rig.start();
     let new = rig.dictate(&handle, &one(8));
     let refresh = || assert_eq!(handle.model_delete(TURBO), Ok(false));
@@ -462,7 +454,7 @@ fn a_failed_dictation_retried_without_the_model_keeps_its_place_before_newer_one
     refresh();
     wait_state(&handle, old, State::Done);
     wait_state(&handle, &new, State::Done);
-    assert_eq!(rig.decoded(), [4, 8], "the oldest first, each once");
+    rig.assert_decoded(&handle, &[4, 8], "the oldest first, each once");
     handle.shutdown();
 }
 
@@ -485,10 +477,7 @@ fn a_dictation_queued_as_the_model_goes_missing_is_decoded_once_when_the_model_c
 
     rig.turbo_arrives(&handle);
     wait_state(&handle, &queued, State::Done);
-    rig.clock.advance(1_000);
-    let last = rig.dictate(&handle, &one(12));
-    wait_state(&handle, &last, State::Done);
-    assert_eq!(rig.decoded(), [4, 8, 12], "each once");
+    rig.assert_decoded(&handle, &[4, 8], "each once");
     handle.shutdown();
 }
 
@@ -510,7 +499,7 @@ fn an_older_dictation_retried_after_the_model_went_missing_goes_before_one_queue
     rig.turbo_arrives(&handle);
     wait_state(&handle, old, State::Done);
     wait_state(&handle, &queued, State::Done);
-    assert_eq!(rig.decoded(), [4, 5, 8], "the oldest first, each once");
+    rig.assert_decoded(&handle, &[4, 5, 8], "the oldest first, each once");
     handle.shutdown();
 }
 
@@ -532,10 +521,7 @@ fn a_model_changed_away_and_back_during_a_decode_queues_the_waiting_ones_oldest_
     rig.release_decode();
     wait_state(&handle, old, State::Done);
     wait_state(&handle, &queued, State::Done);
-    rig.clock.advance(1_000);
-    let last = rig.dictate(&handle, &one(12));
-    wait_state(&handle, &last, State::Done);
-    assert_eq!(rig.decoded(), [4, 5, 8, 12], "each once");
+    rig.assert_decoded(&handle, &[4, 5, 8], "each once");
     handle.shutdown();
 }
 
@@ -571,10 +557,7 @@ fn a_dictation_stopped_in_a_live_job_waits_for_the_model_once_that_job_ends() {
     let d = wait_state(&handle, &id, State::Done);
     assert_eq!((d.waiting, texts(&d)), (None, vec!["w1.", "w2."]));
     wait_state(&handle, &new, State::Done);
-    rig.clock.advance(1_000);
-    let last = rig.dictate(&handle, &one(12));
-    wait_state(&handle, &last, State::Done);
-    assert_eq!(rig.decoded(), [1, 2, 8, 12], "nothing lost, nothing twice");
+    rig.assert_decoded(&handle, &[1, 2, 8], "nothing lost, nothing twice");
     handle.shutdown();
 }
 
@@ -638,7 +621,7 @@ fn two_dictations_stopped_during_a_live_job_both_wait_for_the_model_and_go_oldes
         wait_state(&handle, id, State::Done);
     }
     assert_eq!(texts(&find(&handle, &first)), ["w1.", "w2."]);
-    assert_eq!(rig.decoded(), [1, 5, 2, 8], "the oldest first, each once");
+    rig.assert_decoded(&handle, &[1, 5, 2, 8], "the oldest first, each once");
     handle.shutdown();
 }
 
@@ -848,6 +831,15 @@ impl Rig {
         let id = self.hold_live_job(handle);
         handle.stop().unwrap();
         id
+    }
+
+    /// Asserts that exactly `pieces` were decoded, in this order. Dictates piece 12 first and
+    /// waits for it: the worker decodes in order, so a second decode of an earlier one shows.
+    fn assert_decoded(&self, handle: &DictationHandle, pieces: &[u32], what: &str) {
+        self.clock.advance(1_000);
+        let last = self.dictate(handle, &one(12));
+        wait_state(handle, &last, State::Done);
+        assert_eq!(self.decoded(), [pieces, &[12]].concat(), "{what}");
     }
 
     /// Waits until nothing runs, while the model is missing.
@@ -1609,18 +1601,9 @@ fn a_stop_during_a_live_job_waits_for_it_and_sends_only_the_tail() {
     let rig = rig("live-stop");
     rig.install();
     let handle = rig.start();
-    *lock(&rig.engines.hold) = Some(1);
-    let id = handle.start_recording().unwrap();
-    let mut samples = five()[..8 * S].to_vec();
-    samples.extend(audio(&[(1_500, None)]));
-    rig.record(&id, &samples, samples.len());
-    wait_for("the live decode", || {
-        rig.clock.advance(LIVE_CHECK_MS);
-        rig.engines.held.load(Ordering::SeqCst) == 1
-    });
-    handle.stop().unwrap();
+    let id = rig.stop_in_live_job(&handle);
     assert_eq!(find(&handle, &id).state, State::Transcribing);
-    *lock(&rig.engines.hold) = None;
+    rig.release_decode();
     let d = wait_state(&handle, &id, State::Done);
     assert_eq!(texts(&d), ["w1.", "w2."]);
     assert_eq!(rig.decoded(), [1, 2], "no chunk twice");
