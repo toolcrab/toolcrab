@@ -129,6 +129,12 @@ settings:
       theme_dark:
         label: "ダークテーマ"
         description: "ダークモードで使うカラーテーマの名前。空欄ならデフォルトのテーマです。不明な名前のときもデフォルトのテーマになります。"
+      window_background:
+        label: "ウインドウの背景"
+        description: "Toolcrab のウインドウの内容の後ろに見えるもの。単色：普通の色。透明：ウインドウの後ろがそのまま見えます。ぼかし：後ろがぼけて見えます。ガラス：すりガラス（macOS 26 以降。それより前はぼかし）。"
+      window_opacity:
+        label: "背景の不透明度"
+        description: "ウインドウの背景の濃さ。50～100 パーセント、5 刻みです。低いほど後ろがよく見え、文字は読みにくくなります。単色の背景では使われません。"
       hotkey:
         label: "ホットキー"
       launch_at_login:
@@ -447,6 +453,16 @@ settings:
       description: "ここに置いたテーマファイル（gpui-component 形式の .json）は、すぐに上のリストに表示されます。"
       show: "テーマフォルダを表示"
       unknown: "不明"
+    window_background:
+      solid: "単色"
+      transparent: "透明"
+      blur: "ぼかし"
+      glass: "ガラス"
+      reduce_transparency: "現在は使えません：システム設定 → アクセシビリティ → ディスプレイの「透明度を下げる」がオンのため、ウインドウは単色のままです。"
+      increase_contrast: "現在は使えません：システム設定 → アクセシビリティ → ディスプレイの「コントラストを上げる」がオンのため、ウインドウは単色のままです。"
+      saved: "保存しました。%{reason}"
+    window_opacity:
+      solid: "現在は使えません：単色の背景に不透明度はありません。先に別のウインドウの背景を選んでください。"
     tray_icon:
       label: "トレイアイコン"
       description: "Windowsは新しいアイコンを矢印の下に隠します。Toolcrabのアイコンを常に表示するには、タスクバーの設定でToolcrabをオンにしてください。"

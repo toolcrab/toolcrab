@@ -141,6 +141,12 @@ settings:
       theme_dark:
         label: "Tema oscuro"
         description: "El tema de colores en modo oscuro, por su nombre; vacío para el tema predeterminado. Un nombre desconocido muestra el tema predeterminado."
+      window_background:
+        label: "Fondo de las ventanas"
+        description: "Lo que hay detrás del contenido de las ventanas de Toolcrab. Sólido: un color liso. Transparente: se ve lo que hay detrás de la ventana. Desenfoque: lo mismo, pero borroso. Cristal: cristal esmerilado, en macOS 26 y posteriores (antes, desenfoque)."
+      window_opacity:
+        label: "Opacidad del fondo"
+        description: "Lo denso que es el fondo de las ventanas, del 50 al 100 por ciento, en pasos de 5. Cuanto más baja, más se ve a través y más cuesta leer el texto. Un fondo sólido no la usa."
       hotkey:
         label: "Función rápida"
       launch_at_login:
@@ -459,6 +465,16 @@ settings:
       description: "Los archivos de tema (.json, en el formato de gpui-component) que pongas aquí aparecen al instante en las listas de arriba."
       show: "Mostrar carpeta de temas"
       unknown: "Desconocida"
+    window_background:
+      solid: "Sólido"
+      transparent: "Transparente"
+      blur: "Desenfoque"
+      glass: "Cristal"
+      reduce_transparency: "Desactivado ahora: «Reducir transparencia» está activado en Ajustes del Sistema → Accesibilidad → Pantalla, así que las ventanas siguen sólidas."
+      increase_contrast: "Desactivado ahora: «Aumentar contraste» está activado en Ajustes del Sistema → Accesibilidad → Pantalla, así que las ventanas siguen sólidas."
+      saved: "Guardado. %{reason}"
+    window_opacity:
+      solid: "Desactivado ahora: un fondo sólido no tiene opacidad. Elige antes otro fondo de las ventanas."
     tray_icon:
       label: "Icono de la bandeja"
       description: "Windows oculta los iconos nuevos bajo la flecha. Para que el icono de Toolcrab siempre esté visible, activa Toolcrab en la configuración de la barra de tareas."

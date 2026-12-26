@@ -1,5 +1,5 @@
 //! What an overlay window at the top of the screen (the island) needs beyond GPUI: the notch
-//! geometry, Reduce Motion, screen-change, app-activation and pointer notifications, held
+//! geometry, Reduce Motion and the other display settings, screen-change, app-activation and pointer notifications, held
 //! modifier keys, and window settings (level, Spaces, shadow, click-through, key status without
 //! activating the app).
 
@@ -17,7 +17,8 @@ use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView,
     NSViewLayerContentsPlacement, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
-    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -26,8 +27,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{Observer, main_queue, primary_height, to_top_left};
 use crate::{
-    ActivationWatch, Display, Held, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect,
-    ScreenWatch, TopOfScreen,
+    ActivationWatch, Display, DisplayNeeds, DisplayNeedsWatch, Held, ModifierKey, NotchSize,
+    PointerEvent, PointerWatch, ScreenRect, ScreenWatch, TopOfScreen,
 };
 
 /// The primary screen (the one with the menu bar): its frame, menu bar height and notch.
@@ -103,7 +104,7 @@ pub(crate) fn overlay_window(window: &dyn HasWindowHandle) -> Result<Retained<NS
 }
 
 /// The `NSView` GPUI draws a window into (its layer is GPUI's Metal layer). Main thread only.
-fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
+pub(super) fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
     MainThreadMarker::new().context("windows are changed on the main thread")?;
     let handle = window
         .window_handle()
@@ -434,6 +435,37 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWa
         )
     };
     Ok(Box::new(MacScreenWatch {
+        _observer: observer,
+    }))
+}
+
+pub(crate) fn display_needs() -> DisplayNeeds {
+    let workspace = NSWorkspace::sharedWorkspace();
+    DisplayNeeds {
+        reduce_transparency: workspace.accessibilityDisplayShouldReduceTransparency(),
+        increase_contrast: workspace.accessibilityDisplayShouldIncreaseContrast(),
+    }
+}
+
+struct MacDisplayNeedsWatch {
+    _observer: Observer,
+}
+
+impl DisplayNeedsWatch for MacDisplayNeedsWatch {}
+
+pub(crate) fn watch_display_needs(on_change: Box<dyn Fn()>) -> Result<Box<dyn DisplayNeedsWatch>> {
+    MainThreadMarker::new().context("the display settings are watched from the main thread")?;
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| on_change());
+    // SAFETY: an AppKit constant, posted on the main thread, where the block may run; only the
+    // workspace's own centre posts it.
+    let observer = unsafe {
+        Observer::new(
+            NSWorkspace::sharedWorkspace().notificationCenter(),
+            NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+            &block,
+        )
+    };
+    Ok(Box::new(MacDisplayNeedsWatch {
         _observer: observer,
     }))
 }

@@ -27,6 +27,7 @@ use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem
 use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, StyledExt, h_flex, v_flex};
 use toolcrab_ui::feature::UiRegistry;
+use toolcrab_ui::glass::{self, Place};
 use toolcrab_ui::{
     APP_ICON_IMAGE, APP_ICON_TILE, CloseSection, Lucide, Presentation, Section, icon_button, tokens,
 };
@@ -275,6 +276,7 @@ fn show(request: Request, cx: &mut App) {
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
         app_id: Some(crate::APP_ID.into()),
+        window_background: glass::look(Place::Main, cx).window,
         ..Default::default()
     };
     let mut created = None;
@@ -283,7 +285,8 @@ fn show(request: Request, cx: &mut App) {
         created = Some(view.downgrade());
         cx.new(|cx| {
             toolcrab_ui::paste::report_focus(window, cx);
-            Root::new(view, window, cx)
+            glass::follow(Place::Main, window, cx);
+            glass::clear_root(Root::new(view, window, cx), cx)
         })
     });
     match (opened, created) {
@@ -580,7 +583,7 @@ impl MainWindow {
         let sidebar = Sidebar::new("main-window-tools")
             .collapsible(false)
             .w(px(tokens::WINDOW_SIDEBAR))
-            .refine_style(&header_room())
+            .refine_style(&header_room(cx))
             .header(
                 div()
                     .text_xs()
@@ -711,7 +714,7 @@ impl MainWindow {
         let id = format!("settings-{}", self.generation);
         // Room at the bottom of the settings sidebar for the back row laid over it (the
         // sidebar drops any padding it is given).
-        let mut sidebar_style = header_room();
+        let mut sidebar_style = header_room(cx);
         sidebar_style.border_widths.bottom = Some(px(tokens::WINDOW_PINNED_ROW).into());
         let sidebar_width = px(tokens::WINDOW_SIDEBAR);
         let back = pinned_row(
@@ -743,7 +746,9 @@ impl MainWindow {
                     .h(px(tokens::WINDOW_PINNED_ROW))
                     .px_3()
                     .pb_3()
-                    .bg(cx.theme().sidebar)
+                    .when(!glass::look(Place::Main, cx).translucent, |this| {
+                        this.bg(cx.theme().sidebar)
+                    })
                     .child(back),
             )
             .into_any_element()
@@ -773,10 +778,34 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
 
 /// Room at the top of a sidebar for `app_header` laid over it (a sidebar drops any padding it
 /// is given).
-fn header_room() -> StyleRefinement {
+fn header_room(cx: &App) -> StyleRefinement {
     let mut style = StyleRefinement::default();
     style.border_widths.top = Some(px(tokens::WINDOW_SIDEBAR_HEADER).into());
+    if glass::look(Place::Main, cx).translucent {
+        // `page_coats` paints the sidebar and its divider; a second coat would be denser.
+        style.background = Some(gpui::transparent_black().into());
+        style.border_color = Some(gpui::transparent_black());
+    }
     style
+}
+
+/// The sidebar's and the page's colours side by side under the whole window, each painted once.
+fn page_coats(look: glass::Look, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    h_flex()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .flex_none()
+                .h_full()
+                .w(px(tokens::WINDOW_SIDEBAR))
+                .bg(look.paint(theme.sidebar))
+                .border_r_1()
+                .border_color(theme.sidebar_border),
+        )
+        .child(div().flex_1().h_full().bg(look.paint(theme.background)))
+        .children(glass::material(Place::Main, None, px(0.0), cx))
 }
 
 /// The app icon and name at the top of the sidebar, like the account at the top of System
@@ -795,7 +824,9 @@ fn app_header(cx: &App) -> AnyElement {
         .pt_3()
         .px_3()
         .gap_2()
-        .bg(cx.theme().sidebar)
+        .when(!glass::look(Place::Main, cx).translucent, |this| {
+            this.bg(cx.theme().sidebar)
+        })
         .child(
             img(APP_ICON_IMAGE)
                 .flex_none()
@@ -864,6 +895,7 @@ impl Render for MainWindow {
         let visible = clipboard_visible(self.nav.mode, self.nav.tool);
         self.capture
             .apply(crate::capture::mode(cx), visible, window);
+        let look = glass::look(Place::Main, cx);
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -873,7 +905,13 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::close_window))
             .relative()
             .size_full()
-            .bg(cx.theme().background)
+            .map(|this| {
+                if look.translucent {
+                    this.child(page_coats(look, cx))
+                } else {
+                    this.bg(cx.theme().background)
+                }
+            })
             .text_color(cx.theme().foreground)
             .child(body)
             .child(app_header(cx))

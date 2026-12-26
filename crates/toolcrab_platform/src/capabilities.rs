@@ -98,6 +98,9 @@ pub struct Capabilities {
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
     pub model_gpu: Support,
+    /// Windows that show what is behind them, with a blur or without (`display_needs`,
+    /// `set_blur_mask`, `set_glass`).
+    pub translucency: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -138,11 +141,12 @@ pub enum Capability {
     SelectionCopy,
     DragOut,
     ModelGpu,
+    Translucency,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 34] = [
+    pub const ALL: [Capability; 35] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -177,6 +181,7 @@ impl Capability {
         Capability::SelectionCopy,
         Capability::DragOut,
         Capability::ModelGpu,
+        Capability::Translucency,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -216,6 +221,7 @@ impl Capability {
             Capability::SelectionCopy => "selection_copy",
             Capability::DragOut => "drag_out",
             Capability::ModelGpu => "model_gpu",
+            Capability::Translucency => "translucency",
         }
     }
 
@@ -485,6 +491,7 @@ impl Capabilities {
             selection_copy: support,
             drag_out: support,
             model_gpu: support,
+            translucency: support,
         }
     }
 
@@ -525,6 +532,7 @@ impl Capabilities {
             Capability::SelectionCopy => self.selection_copy,
             Capability::DragOut => self.drag_out,
             Capability::ModelGpu => self.model_gpu,
+            Capability::Translucency => self.translucency,
         }
     }
 
@@ -574,13 +582,14 @@ impl Capabilities {
             Capability::SelectionCopy => &mut self.selection_copy,
             Capability::DragOut => &mut self.drag_out,
             Capability::ModelGpu => &mut self.model_gpu,
+            Capability::Translucency => &mut self.translucency,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 34] {
+    pub fn entries(&self) -> [(&'static str, Support); 35] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -617,6 +626,7 @@ impl Capabilities {
             selection_copy,
             drag_out,
             model_gpu,
+            translucency,
         } = *self;
         [
             ("tray", tray),
@@ -653,6 +663,7 @@ impl Capabilities {
             ("selection_copy", selection_copy),
             ("drag_out", drag_out),
             ("model_gpu", model_gpu),
+            ("translucency", translucency),
         ]
     }
 }
@@ -934,6 +945,18 @@ mod tests {
             apple_silicon
         );
         assert_eq!(Capability::ModelGpu.requires(), None);
+    }
+
+    #[test]
+    fn windows_can_be_translucent_only_on_macos() {
+        assert_eq!(
+            capabilities().offers(Some(Capability::Translucency)),
+            cfg!(target_os = "macos")
+        );
+        if !cfg!(target_os = "macos") {
+            assert!(!crate::glass_available());
+            assert_eq!(crate::display_needs(), crate::DisplayNeeds::default());
+        }
     }
 
     #[test]

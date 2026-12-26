@@ -560,7 +560,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 22),
+            ("general", 24),
             ("modules", 15),
             ("agents", 3),
             ("clipboard", 9),
@@ -2091,6 +2091,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         "general.hide_from_capture",
         "island.hotkey",
         "general.hotkey",
+        "general.window_background",
+        "general.window_opacity",
         "features.homebrew",
         "homebrew.attention",
     ] {
@@ -2428,6 +2430,8 @@ fn the_theme_lists_sit_under_the_theme_row_and_open_on_default() {
             "general.theme_light",
             "general.theme_dark",
             "Themes folder",
+            "general.window_background",
+            "general.window_opacity",
             "general.language",
         ]
     );

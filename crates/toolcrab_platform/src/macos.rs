@@ -34,10 +34,12 @@ mod awake;
 mod ax;
 mod backup;
 mod balance;
+mod blur;
 mod caret;
 mod color;
 mod devices;
 mod downloads;
+mod glass;
 mod hotkey;
 mod icon;
 mod item_runs;
@@ -68,10 +70,12 @@ pub(crate) use app_list::{installed_apps, launch_app};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
+pub(crate) use blur::set_blur_mask;
 pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
 pub(crate) use devices::headset_call_mode;
 pub(crate) use downloads::forbid_downloads_on_this_thread;
+pub(crate) use glass::{glass_available, set_glass};
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
@@ -88,9 +92,10 @@ pub(crate) use mute::{Side as MuteSide, current_mute};
 pub(crate) use network::{is_network_folder, mounts};
 pub(crate) use notifications::{notifications, notifications_within, request_notifications};
 pub(crate) use overlay::{
-    displays, focus_overlay, modifier_held, overlay_debug, pointer_position, reduce_motion,
-    set_capture_hidden, set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen,
-    unfocus_overlay, watch_activations, watch_pointer, watch_screens,
+    display_needs, displays, focus_overlay, modifier_held, overlay_debug, pointer_position,
+    reduce_motion, set_capture_hidden, set_ignores_mouse, set_panel_frame, set_window_frame,
+    top_of_screen, unfocus_overlay, watch_activations, watch_display_needs, watch_pointer,
+    watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{

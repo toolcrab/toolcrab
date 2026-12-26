@@ -421,6 +421,7 @@ Capabilities:
   selection_copy    available
   drag_out          available
   model_gpu         available
+  translucency      available
 
 Permissions (of this process):
   accessibility     missing
@@ -478,6 +479,7 @@ Directories:
             "selection_copy": "available",
             "drag_out": "available",
             "model_gpu": "available",
+            "translucency": "available",
         });
         assert_eq!(
             json(&fixed()),
@@ -528,7 +530,7 @@ Directories:
         ];
         assert!(
             text(&facts).contains(
-                "  drag_out          available\n  model_gpu         available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
+                "  drag_out          available\n  model_gpu         available\n  translucency      available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
             ),
             "{}",
             text(&facts)

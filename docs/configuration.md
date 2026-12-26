@@ -86,6 +86,15 @@ language = "system"              # "system" (the first system language Toolcrab 
                                  # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
                                  # fr-FR, it, ja, pt-BR, tr
 launch_at_login = true           # start at login with only the tray icon
+window_background = "glass"      # macOS only: what is behind the content of the windows:
+                                 # "solid", "transparent", "blur" or "glass" (the default,
+                                 # also for a value Toolcrab does not know); "glass" shows
+                                 # as "blur" before macOS 26; always solid while the
+                                 # system's Reduce Transparency or Increase Contrast is on
+window_opacity = 70              # macOS only: how dense that background is, in percent:
+                                 # 50 to 100 in steps of 5, 70 by default; a whole number
+                                 # between two steps counts as the nearest step, one
+                                 # outside as 50 or 100; "solid" ignores it
 
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none

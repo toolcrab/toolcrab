@@ -1676,6 +1676,41 @@ pub fn reduce_motion() -> bool {
     false
 }
 
+/// What the user asked the system to change about how windows look (macOS: Accessibility →
+/// Display).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisplayNeeds {
+    /// Only opaque windows.
+    pub reduce_transparency: bool,
+    /// macOS turns `reduce_transparency` on with it.
+    pub increase_contrast: bool,
+}
+
+/// The needs as the system says now; none where this is not read (off macOS).
+pub fn display_needs() -> DisplayNeeds {
+    #[cfg(target_os = "macos")]
+    return macos::display_needs();
+
+    #[cfg(not(target_os = "macos"))]
+    DisplayNeeds::default()
+}
+
+/// An active watch of `display_needs`; dropping it stops it.
+pub trait DisplayNeedsWatch {}
+
+/// Calls `on_change` on the main thread when the system's display settings for accessibility
+/// may have changed; `Unsupported` off macOS. Main thread only.
+pub fn watch_display_needs(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn DisplayNeedsWatch>> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_display_needs(on_change);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_change;
+        Err(Unsupported("watching the display settings").into())
+    }
+}
+
 /// A pointer event anywhere on screen, in top-left screen coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
@@ -2393,6 +2428,94 @@ pub fn set_tip_frame(
     {
         let _ = (window, frame);
         Err(Unsupported("overlay windows").into())
+    }
+}
+
+/// The part of a window its system blur shows in (`set_blur_mask`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlurMask {
+    /// No blur anywhere.
+    Hidden,
+    /// The whole window with corners of this radius, at any window size.
+    Rounded(f64),
+    /// Several shapes, drawn over each other, for the window's size now.
+    Outlines(Vec<BlurOutline>),
+}
+
+/// A closed shape in points from the window's top-left corner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlurOutline {
+    pub steps: Vec<BlurStep>,
+    /// How strong the blur is in it, 0–1.
+    pub alpha: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlurStep {
+    Move((f64, f64)),
+    Line((f64, f64)),
+    /// A cubic curve with its two control points.
+    Curve {
+        to: (f64, f64),
+        first: (f64, f64),
+        second: (f64, f64),
+    },
+}
+
+/// Cuts the blur under a window with a blurred background to `mask`; a window without one stays
+/// as it is. With `changed` false only a blur without a mask, or with one drawn for another
+/// window size, gets it. Main thread only;
+/// `Unsupported` off macOS.
+pub fn set_blur_mask(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    mask: &BlurMask,
+    changed: bool,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_blur_mask(window, mask, changed);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, mask, changed);
+        Err(Unsupported("cutting the blur to a shape").into())
+    }
+}
+
+/// A rounded rectangle of glass, in points from the window's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassPane {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Of all four corners: the system's glass has one.
+    pub radius: f64,
+}
+
+/// Whether this system has a glass material for `set_glass` (macOS 26 and later).
+pub fn glass_available() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::glass_available();
+
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Puts `panes` of the system's glass, for a dark theme or a light one, under the window's
+/// content and removes those of an earlier call. The window needs a transparent background. Main thread only; `Unsupported`
+/// where `glass_available` is false.
+pub fn set_glass(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    panes: &[GlassPane],
+    dark: bool,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_glass(window, panes, dark);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, panes, dark);
+        Err(Unsupported("the system's glass").into())
     }
 }
 

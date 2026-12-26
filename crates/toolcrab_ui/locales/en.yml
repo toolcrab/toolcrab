@@ -143,6 +143,12 @@ settings:
       theme_dark:
         label: "Dark theme"
         description: "The colour theme in dark mode, by its name; empty for the default theme. An unknown name shows the default theme."
+      window_background:
+        label: "Window background"
+        description: "What is behind the content of Toolcrab's windows. Solid: a plain colour. Transparent: you see what is behind the window. Blur: the same, but blurred. Glass: frosted glass, on macOS 26 and later (blur before that)."
+      window_opacity:
+        label: "Background opacity"
+        description: "How dense the window background is, from 50 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it."
       hotkey:
         label: "Hotkey"
       launch_at_login:
@@ -461,6 +467,16 @@ settings:
       description: "Theme files (.json, in the gpui-component theme format) put here appear in the lists above at once."
       show: "Show themes folder"
       unknown: "Unknown"
+    window_background:
+      solid: "Solid"
+      transparent: "Transparent"
+      blur: "Blur"
+      glass: "Glass"
+      reduce_transparency: "Off now: Reduce Transparency is on in System Settings → Accessibility → Display, so windows stay solid."
+      increase_contrast: "Off now: Increase Contrast is on in System Settings → Accessibility → Display, so windows stay solid."
+      saved: "Saved. %{reason}"
+    window_opacity:
+      solid: "Off now: a solid background has no opacity. Choose another window background first."
     tray_icon:
       label: "Tray icon"
       description: "Windows hides new icons under the arrow. To keep the Toolcrab icon always visible, turn on Toolcrab in the taskbar settings."

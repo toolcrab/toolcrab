@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, Entity, Global, IntoElement, Render, Styled, Task,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowId, WindowKind,
-    WindowOptions, point, px, size,
+    Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use toolcrab_platform::{AppId, Caret, CaretSide, Display, Held, ScreenRect};
@@ -590,7 +589,7 @@ fn open_window(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background: crate::glass::look(crate::glass::Place::Shaped, cx).window,
         ..Default::default()
     };
     let shell = cx.new(|_| Shell {
@@ -598,7 +597,8 @@ fn open_window(
         capture: crate::capture::Flag::default(),
     });
     let window = cx.open_window(options, |window, cx| {
-        // The root paints the theme background over the whole window; the corners stay clear.
+        crate::glass::follow(crate::glass::Place::Shaped, window, cx);
+        // The root's default, the theme background, would fill the window's clear corners too.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);
             Root::new(shell.clone(), window, cx).bg(gpui::transparent_black())

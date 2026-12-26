@@ -141,6 +141,12 @@ settings:
       theme_dark:
         label: "Thème sombre"
         description: "Le thème de couleurs en mode sombre, par son nom ; vide pour le thème par défaut. Un nom inconnu affiche le thème par défaut."
+      window_background:
+        label: "Fond des fenêtres"
+        description: "Ce qu’il y a derrière le contenu des fenêtres de Toolcrab. Uni : une simple couleur. Transparent : on voit ce qui est derrière la fenêtre. Flou : la même chose, mais floutée. Verre : verre dépoli, à partir de macOS 26 (flou avant)."
+      window_opacity:
+        label: "Opacité du fond"
+        description: "La densité du fond des fenêtres, de 50 à 100 pour cent, par pas de 5. Plus elle est basse, plus on voit au travers et plus le texte est difficile à lire. Un fond uni l’ignore."
       hotkey:
         label: "Raccourci clavier"
       launch_at_login:
@@ -459,6 +465,16 @@ settings:
       description: "Les fichiers de thème (.json, au format gpui-component) placés ici apparaissent aussitôt dans les listes ci-dessus."
       show: "Afficher le dossier des thèmes"
       unknown: "Inconnu"
+    window_background:
+      solid: "Uni"
+      transparent: "Transparent"
+      blur: "Flou"
+      glass: "Verre"
+      reduce_transparency: "Désactivé pour l’instant : « Réduire la transparence » est activé dans Réglages Système → Accessibilité → Affichage, les fenêtres restent donc unies."
+      increase_contrast: "Désactivé pour l’instant : « Augmenter le contraste » est activé dans Réglages Système → Accessibilité → Affichage, les fenêtres restent donc unies."
+      saved: "Enregistré. %{reason}"
+    window_opacity:
+      solid: "Désactivé pour l’instant : un fond uni n’a pas d’opacité. Choisissez d’abord un autre fond des fenêtres."
     tray_icon:
       label: "Icône de la zone de notification"
       description: "Windows masque les nouvelles icônes sous la flèche. Pour que l'icône de Toolcrab reste toujours visible, activez Toolcrab dans les paramètres de la barre des tâches."

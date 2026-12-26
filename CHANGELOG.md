@@ -126,6 +126,19 @@ pre-release.
   sound of every app without its own equalizer and plays it again, so a short delay or a crackle is
   possible. A line in the master's equalizer row says so while it plays. If you already use a master
   equalizer that is not flat, it stays on after the update.
+- Window background (macOS): choose what is behind the content of Toolcrab's windows, in Settings →
+  General → Window background. Solid is a plain colour. Transparent shows what is behind the window.
+  Blur shows it blurred. Glass is the frosted glass of macOS 26 and later; an older macOS does not
+  offer it and shows Blur instead. Background opacity, below it, goes from 50 to 100 % in steps
+  of 5. A change shows at once in every window. While Reduce Transparency or Increase Contrast is on
+  in System Settings, the windows stay solid, and your choice is kept for later.
+
+### Changed
+
+- The windows look different by default (macOS): their background is now Glass at 70 % opacity, or
+  Blur before macOS 26, so what is behind them shows through. To get the old look back, choose Solid
+  in Settings → General → Window background. On Windows and Linux nothing changes: the windows stay
+  solid.
 
 ### Fixed
 
