@@ -1008,10 +1008,11 @@ mod tests {
         ] {
             let eq = equalizer(EqGains([6.0; BANDS]), rate);
             assert!(eq.is_flat(), "{rate}");
+
+            let mut eq = equalizer(EqGains([6.0; BANDS]), RATE);
+            eq.set(EqGains([6.0; BANDS]).into(), rate);
+            assert!(eq.is_flat(), "{RATE} to {rate}: stops at once, no fade");
         }
-        let mut eq = equalizer(EqGains([6.0; BANDS]), RATE);
-        eq.set(EqGains([6.0; BANDS]).into(), f32::NAN);
-        assert!(eq.is_flat(), "a valid rate that goes invalid");
     }
 
     #[test]
@@ -1292,6 +1293,25 @@ mod tests {
         assert_eq!(EqPreset::default(), EqPreset::Flat);
         for unknown in ["", "Rock", "bass-boost", "loud", " flat"] {
             assert_eq!(EqPreset::from_id(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn each_preset_has_its_ten_gains() {
+        #[rustfmt::skip]
+        let expected = [
+            (EqPreset::Flat, [0.0; BANDS]),
+            (EqPreset::Rock, [5.0, 4.0, 3.0, 1.0, -1.0, -1.0, 1.0, 3.0, 4.0, 5.0]),
+            (EqPreset::Pop, [-1.0, 1.0, 3.0, 4.0, 3.0, 0.0, -1.0, -1.0, 1.0, 2.0]),
+            (EqPreset::Jazz, [3.0, 2.0, 1.0, 2.0, -1.0, -1.0, 0.0, 1.0, 2.0, 3.0]),
+            (EqPreset::Classical, [4.0, 3.0, 2.0, 1.0, -1.0, -1.0, 0.0, 2.0, 3.0, 4.0]),
+            (EqPreset::BassBoost, [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            (EqPreset::TrebleBoost, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0]),
+            (EqPreset::Vocal, [-2.0, -2.0, -1.0, 1.0, 3.0, 4.0, 4.0, 2.0, 0.0, -1.0]),
+        ];
+        assert_eq!(expected.map(|(preset, _)| preset), EqPreset::ALL);
+        for (preset, gains) in expected {
+            assert_eq!(preset.gains().0, gains, "{preset:?}");
         }
     }
 
@@ -1633,5 +1653,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_filter_whose_pole_rounds_onto_the_unit_circle_is_left_out() {
+        let rate = 1_536_000.0;
+        let (mut inside, mut on, mut outside) = (0, 0, 0);
+        for step in 0..400 {
+            let hz = MIN_HZ * 50f32.powf(step as f32 / 400.0);
+            for db in [-12.0, 6.0] {
+                let (fs, f0) = (Hertz::from_hz(rate).unwrap(), Hertz::from_hz(hz).unwrap());
+                let raw = Coefficients::<f32>::from_params(Type::PeakingEQ(db), fs, f0, 1.0);
+                let raw = raw.unwrap();
+                // The denominator at 0 Hz: 0 with a pole on the circle, where a constant input
+                // grows without end, and negative with a pole outside it.
+                let at_dc = 1.0 + f64::from(raw.a1) + f64::from(raw.a2);
+                let plays = band_coefficients(&band(Peak, hz, db, 1.0), rate).is_some();
+                assert_eq!(plays, at_dc > 0.0, "{hz} Hz, {db} dB: {at_dc}");
+                *match at_dc {
+                    0.0 => &mut on,
+                    below if below < 0.0 => &mut outside,
+                    _ => &mut inside,
+                } += 1;
+            }
+        }
+        assert!(
+            inside > 0 && on > 0 && outside > 0,
+            "the sweep meets each side: {inside} inside, {on} on, {outside} outside"
+        );
+    }
+
+    #[test]
+    fn the_preamp_covers_a_cut_shelf_that_rounding_lifts_at_a_high_rate() {
+        for rate in [192_000.0, 384_000.0] {
+            for kind in [LowShelf, HighShelf] {
+                let mut lifted = 0.0f32;
+                for hz in [20.0, 25.0, 30.0, 40.0, 60.0] {
+                    for db in [-1.0, -6.0] {
+                        let cut = lone(kind, hz, db, MAX_SHELF_Q);
+                        let highest = (0..=1000)
+                            .map(|step| MIN_HZ * (MAX_HZ / MIN_HZ).powf(step as f32 / 1000.0))
+                            .map(|hz| response_db(&cut, hz, rate))
+                            .fold(0.0, f32::max);
+                        let over = highest + 20.0 * equalizer(cut, rate).preamp.log10();
+                        assert!(
+                            over.abs() < 0.05,
+                            "{over} dB over full scale at {rate}: {cut:?}"
+                        );
+                        lifted = lifted.max(highest);
+                    }
+                }
+                assert!(
+                    lifted > 0.1,
+                    "{kind:?} at {rate}: no curve needs it, {lifted}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_preamp_follows_the_curve_up_to_the_nyquist_guard_only() {
+        // Rising past the guard (7200 Hz): what lies above it is left to the limiter.
+        let rate = 16_000.0;
+        let guard = MAX_CENTRE_SHARE * rate;
+        for corner in [4000.0, 7000.0, guard.next_down()] {
+            let shelf = lone(HighShelf, corner, MAX_BAND_DB, MAX_SHELF_Q);
+            let at_guard = response_db(&shelf, guard, rate);
+            let preamp = 20.0 * equalizer(shelf, rate).preamp.log10();
+            assert!(
+                (at_guard + preamp).abs() < 0.01,
+                "{corner} Hz: {preamp} dB for {at_guard} dB"
+            );
+        }
+        let past = lone(HighShelf, 7000.0, MAX_BAND_DB, MAX_SHELF_Q);
+        assert!(response_db(&past, 8000.0, rate) - response_db(&past, guard, rate) > 3.0);
     }
 }
