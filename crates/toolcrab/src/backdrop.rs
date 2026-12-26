@@ -189,7 +189,7 @@ pub(crate) fn show(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::rc::Rc;
     use toolcrab_core::testing::{capture_logs, logged_here};

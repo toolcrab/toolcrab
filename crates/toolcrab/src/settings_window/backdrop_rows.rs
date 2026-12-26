@@ -272,16 +272,10 @@ fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backdrop::tests::MAC;
     use gpui::{Element, Modifiers, TestAppContext, VisualTestContext, accesskit, point, size};
     use toolcrab_core::{Registry, Settings};
     use toolcrab_platform::Capabilities;
-
-    const MAC: System = System {
-        translucent: true,
-        glass: true,
-        reduce_transparency: false,
-        increase_contrast: false,
-    };
 
     #[test]
     fn each_control_says_what_locks_it() {
