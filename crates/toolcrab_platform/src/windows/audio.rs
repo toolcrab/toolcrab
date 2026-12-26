@@ -6,15 +6,15 @@
 //! through the undocumented `IAudioPolicyConfig` (listed by exe path in the same ledger as the
 //! volumes and given back the same way). One worker thread in the multithreaded apartment owns
 //! every COM object; the `AudioSource` methods send it jobs and wait for the answer, and the
-//! change callbacks (on COM threads) only send it a token. Every session volume changed is
-//! listed with what it had (`session_model::Ledger`), in a file while the list is not empty,
-//! and given back when its tap ends; an app above 100 % also has it back while it plays
-//! nothing, whether its boost still runs or was stopped for that (`session_model::LastPlayed`),
-//! as Windows keeps that for the app's next run. What a crash or an app closed
-//! mid-sound left is given back when the app plays again while Toolcrab runs
-//! (`give_back_at_start` starts the worker for it). A volume above 100 % and an equalizer
-//! play through `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
-//! `session_model`.
+//! change callbacks (on COM threads) only send it a token. Every session volume changed is listed
+//! with what it had (`session_model::Ledger`), in a file while the list is not empty, and given
+//! back when its tap ends, unless the user changed it since: that change is kept
+//! (`session_model::kept_write` says when). An app above 100 % also has it back while it plays
+//! nothing, its boost running or stopped for that (`session_model::LastPlayed`), as Windows keeps
+//! that for the app's next run. What a crash or an app closed mid-sound left is given back, or
+//! kept where changed since, when the app plays again while Toolcrab runs (`give_back_at_start`
+//! starts the worker for it). A volume above 100 % and an equalizer play through `audio_boost`.
+//! Nothing runs in a test build. The rules live in `audio_model` and `session_model`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
