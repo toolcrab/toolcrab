@@ -1513,9 +1513,8 @@ impl State {
         changed
     }
 
-    /// Lets hold `id` take every live session of its processes, keeping what each had (from
-    /// the list when it is there: an earlier tap or run changed it). A boost of an older hold
-    /// that loses a session to it stops.
+    /// Lets hold `id` take every live session of its processes, keeping what each had
+    /// (`Ledger::claim`). A boost of an older hold that loses a session to it stops.
     fn claim(&mut self, id: u64) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1524,8 +1523,9 @@ impl State {
             return;
         }
         let pids = hold.pids.clone();
-        let mut noted = false;
+        let mut new = Vec::new();
         let mut taken = false;
+        let mut claimed = false;
         let mut superseded = BTreeSet::new();
         for (instance, session) in &self.sessions {
             if !pids.contains(&session.pid) {
@@ -1544,27 +1544,33 @@ impl State {
                     if let Some(found) = &found {
                         session.left.borrow_mut().found(found.clone());
                     }
-                    let Some(original) = self.ledger.get(&session.identifier).cloned().or(found)
-                    else {
-                        continue;
-                    };
-                    noted |= self.ledger.note(&session.identifier, original.clone());
                     session.written.replace(None);
-                    self.claims.insert(
-                        instance.clone(),
-                        Claim {
-                            owner: id,
-                            identifier: session.identifier.clone(),
-                            original,
-                        },
-                    );
-                    taken = true;
+                    new.push((instance.clone(), session.identifier.clone(), found));
                 }
             }
         }
-        if noted {
+        let found = new
+            .iter()
+            .map(|(_, identifier, found)| (identifier.clone(), found.clone()))
+            .collect();
+        for ((instance, identifier, _), original) in new.into_iter().zip(self.ledger.claim(found)) {
+            let Some(original) = original else {
+                continue;
+            };
+            self.claims.insert(
+                instance,
+                Claim {
+                    owner: id,
+                    identifier,
+                    original,
+                },
+            );
+            claimed = true;
+        }
+        if claimed {
             self.save_ledger();
         }
+        taken |= claimed;
         if taken && let Some(hold) = self.holds.get_mut(&id) {
             hold.applied = None;
         }
@@ -1881,7 +1887,7 @@ impl State {
     /// Keeps a volume changed from outside on a session hold `id` lowered relatively as the
     /// session's own (`session_model::rebased_original`), in its claim and in the list.
     fn rebase(&mut self, id: u64) {
-        let mut noted = false;
+        let mut changed = Vec::new();
         for (instance, claim) in &mut self.claims {
             let Some(session) = self.sessions.get(instance).filter(|_| claim.owner == id) else {
                 continue;
@@ -1892,10 +1898,19 @@ impl State {
             };
             let original = sessions::rebased_original(&claim.original, &written, &observed);
             if original != claim.original {
-                noted |= self.ledger.replace(&claim.identifier, original.clone());
+                changed.push(claim.identifier.clone());
                 claim.original = original;
                 session.left.borrow_mut().found(observed);
             }
+        }
+        let mut noted = false;
+        for identifier in changed {
+            let originals = self
+                .claims
+                .values()
+                .filter(|claim| claim.identifier == identifier)
+                .map(|claim| &claim.original);
+            noted |= self.ledger.replace(&identifier, originals);
         }
         if noted {
             self.save_ledger();

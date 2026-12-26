@@ -1017,8 +1017,17 @@ pub fn route_give_back_at(released: Instant, unrouted_tap: bool, taps_left: bool
     }
 }
 
+/// The volumes listed for sessions with one identifier that have `originals`: one entry has to
+/// do for all of them after a crash, and the quietest makes none louder than it was.
+pub fn quietest<'a>(originals: impl IntoIterator<Item = &'a Original>) -> Option<&'a Original> {
+    originals
+        .into_iter()
+        .min_by(|a, b| a.volume.total_cmp(&b.volume))
+}
+
 /// The sessions Toolcrab changed, by session identifier (`GetSessionIdentifier`: the app and
-/// the device, the same across runs), with what each had first, and the apps it sent to
+/// the device, the same across runs and for two instances of an app), with what each had first
+/// (`quietest`), and the apps it sent to
 /// another device, by exe path (`route_key`: Windows keeps that choice per exe, across runs),
 /// with the device each had first. Kept in a file while not empty, so a crash leaves the list for the
 /// next start.
@@ -1102,21 +1111,40 @@ impl Ledger {
         self.sessions.get(id)
     }
 
-    /// Lists `id` with `original` unless it is listed already (the first original stays);
-    /// true when the list changed. A tap takes a session of `id`, which is then no longer owed.
-    pub fn note(&mut self, id: &str, original: Original) -> bool {
-        self.owed.remove(id);
-        if self.sessions.contains_key(id) {
-            return false;
+    /// What each of the sessions a tap takes together had before Toolcrab: (the identifier, the
+    /// volumes it was `found` at). One listed before has the listed volumes, as Windows may have
+    /// started it lowered; the others have their own, also two of one identifier (two instances
+    /// of an app), which is then listed with the `quietest`. `None`: not known, and not listed.
+    pub fn claim(&mut self, found: Vec<(String, Option<Original>)>) -> Vec<Option<Original>> {
+        let mut taken: BTreeMap<String, Vec<Original>> = BTreeMap::new();
+        let mut originals = Vec::new();
+        for (id, found) in found {
+            self.owed.remove(&id);
+            let original = self.get(&id).cloned().or(found);
+            if let Some(original) = &original {
+                taken.entry(id).or_default().push(original.clone());
+            }
+            originals.push(original);
         }
-        self.sessions.insert(id.to_owned(), original);
-        true
+        for (id, taken) in taken {
+            self.replace(&id, &taken);
+        }
+        originals
     }
 
-    /// Lists `id` with `original` in place of what it had (the user changed it); true when the
-    /// list changed.
-    pub fn replace(&mut self, id: &str, original: Original) -> bool {
-        self.sessions.insert(id.to_owned(), original.clone()) != Some(original)
+    /// Lists `id` with the `quietest` of `originals`, what its sessions have now, in place of
+    /// what it had; true when the list changed.
+    pub fn replace<'a>(
+        &mut self,
+        id: &str,
+        originals: impl IntoIterator<Item = &'a Original>,
+    ) -> bool {
+        quietest(originals).is_some_and(|original| {
+            self.sessions
+                .insert(id.to_owned(), original.clone())
+                .as_ref()
+                != Some(original)
+        })
     }
 
     /// True when `id` was listed.
@@ -1491,16 +1519,16 @@ mod tests {
         for own in MIXER {
             let had = original(own, &[1.0, 0.8]);
             let mut ledger = Ledger::default();
-            ledger.note("browser", had.clone());
+            note(&mut ledger, "browser", had.clone());
             let now = playing(1.0, true, own, &rock());
             let write = session_write(&had, &now, true).unwrap();
             let kept = rebased_original(&had, &write, &write.volumes);
             assert!(
-                !ledger.replace("browser", kept),
+                !ledger.replace("browser", [&kept]),
                 "{own}: the lowering is not kept"
             );
             assert!(
-                !ledger.note("browser", write.volumes.clone()),
+                !note(&mut ledger, "browser", write.volumes.clone()),
                 "nor by a new tap"
             );
             let next_run = Ledger::decode(&ledger.encode());
@@ -2005,9 +2033,9 @@ mod tests {
             "at most full"
         );
         let mut ledger = Ledger::default();
-        assert!(ledger.note("a", had.clone()));
-        assert!(!ledger.replace("a", had.clone()), "the same");
-        assert!(ledger.replace("a", turned.clone()));
+        assert!(note(&mut ledger, "a", had.clone()));
+        assert!(!ledger.replace("a", [&had]), "the same");
+        assert!(ledger.replace("a", [&turned]));
         assert_eq!(ledger.get("a"), Some(&turned));
     }
 
@@ -3073,16 +3101,24 @@ mod tests {
         }
     }
 
+    /// Lists `id` as a tap that takes one session of it found at `volumes`; true when that
+    /// changed the list.
+    fn note(ledger: &mut Ledger, id: &str, volumes: Original) -> bool {
+        let before = ledger.sessions.clone();
+        ledger.claim(vec![(id.to_owned(), Some(volumes))]);
+        ledger.sessions != before
+    }
+
     #[test]
     fn the_ledger_keeps_the_first_original_and_reads_back_what_it_wrote() {
         let mut ledger = Ledger::default();
         assert!(ledger.is_empty());
-        assert!(ledger.note("a", original(0.8, &[1.0, 0.5])));
+        assert!(note(&mut ledger, "a", original(0.8, &[1.0, 0.5])));
         assert!(
-            !ledger.note("a", original(QUIET, &[1.0, 1.0])),
+            !note(&mut ledger, "a", original(QUIET, &[1.0, 1.0])),
             "a lowered volume never replaces the original"
         );
-        assert!(ledger.note("b|{x}", original(1.0, &[])));
+        assert!(note(&mut ledger, "b|{x}", original(1.0, &[])));
         assert_eq!(ledger.get("a"), Some(&original(0.8, &[1.0, 0.5])));
         assert_eq!(Ledger::decode(&ledger.encode()), ledger);
         assert_eq!(ledger.ids(), ["a", "b|{x}"]);
@@ -3105,7 +3141,7 @@ mod tests {
     /// Whether the entry of an app that had `had` stays once its only session ended `left`.
     fn stays(had: &Original, left: &LeftWith) -> bool {
         let mut ledger = Ledger::default();
-        ledger.note("music", had.clone());
+        note(&mut ledger, "music", had.clone());
         let changed = ledger.forget_ended(&[("music".into(), left.is(had))], |_| false);
         assert_eq!(changed, ledger.is_empty());
         !Ledger::decode(&ledger.encode()).is_empty()
@@ -3184,17 +3220,17 @@ mod tests {
     fn a_mixer_volume_set_after_the_app_closed_is_not_overwritten() {
         let had = original(0.3, &[]);
         let mut ledger = Ledger::default();
-        ledger.note("music", had.clone());
+        note(&mut ledger, "music", had.clone());
         // Closed while lowered: the next session starts at that and needs the entry.
         ledger.forget_ended(&[("music".into(), false)], |_| false);
         let mut next_run = Ledger::decode(&ledger.encode());
         assert_eq!(next_run.get("music"), Some(&had));
-        assert!(!next_run.note("music", original(QUIET, &[])));
+        assert!(!note(&mut next_run, "music", original(QUIET, &[])));
         // Closed at its own volume then: nothing is left to write over a newer one.
         assert!(next_run.forget_ended(&[("music".into(), true)], |_| false));
         let mut later = Ledger::decode(&next_run.encode());
         assert_eq!(later.get("music"), None);
-        assert!(later.note("music", original(0.8, &[])));
+        assert!(note(&mut later, "music", original(0.8, &[])));
         assert_eq!(later.get("music"), Some(&original(0.8, &[])));
     }
 
@@ -3203,7 +3239,7 @@ mod tests {
         let ended = |own: bool| [("player".to_string(), own)];
         let listed = || {
             let mut ledger = Ledger::default();
-            ledger.note("player", original(0.3, &[]));
+            note(&mut ledger, "player", original(0.3, &[]));
             ledger
         };
         let mut ledger = listed();
@@ -3219,8 +3255,103 @@ mod tests {
         assert!(!ledger.forget_ended(&ended(true), |_| false), "one by one");
         assert!(ledger.get("player").is_some());
         // The app runs again and its session ends with the volume back.
-        ledger.note("player", original(QUIET, &[]));
+        note(&mut ledger, "player", original(QUIET, &[]));
         assert!(ledger.forget_ended(&ended(true), |_| false));
+    }
+
+    /// The volumes a tap takes sessions of "player" with, found at `volumes`.
+    fn claimed(ledger: &mut Ledger, volumes: &[f32]) -> Vec<f32> {
+        let found = volumes
+            .iter()
+            .map(|&volume| ("player".to_string(), Some(original(volume, &[]))))
+            .collect();
+        ledger
+            .claim(found)
+            .into_iter()
+            .map(|original| original.expect("known").volume)
+            .collect()
+    }
+
+    fn listed(ledger: &Ledger) -> Option<f32> {
+        ledger.get("player").map(|original| original.volume)
+    }
+
+    #[test]
+    fn two_sessions_of_one_app_keep_their_own_volumes_in_either_order() {
+        for volumes in [[1.0, 0.3], [0.3, 1.0], [0.5, 0.5], [0.0, 1.0]] {
+            let mut ledger = Ledger::default();
+            let owns = claimed(&mut ledger, &volumes);
+            assert_eq!(owns, volumes);
+            for gain in [1.0, 0.25] {
+                let now = playing(gain, true, loudest_own(owns.iter().copied()), &rock());
+                for own in &owns {
+                    let had = original(*own, &[]);
+                    let write = session_write(&had, &now, true).unwrap();
+                    let heard = loudness(&write, &now);
+                    assert!((heard - gain * own).abs() < 1e-5, "{own}: {heard}");
+                    let mut left = left_with(&had, &[Some(write)]);
+                    assert_eq!(left.is(&had), *own == 0.0);
+                    left.wrote(had.volume, None, true);
+                    assert!(left.is(&had), "each its own at the end");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_that_opens_later_has_the_listed_volume() {
+        let mut ledger = Ledger::default();
+        assert_eq!(claimed(&mut ledger, &[0.3]), [0.3]);
+        // Windows starts the next instance at the volume the first one was lowered to.
+        assert_eq!(claimed(&mut ledger, &[QUIET]), [0.3]);
+        assert_eq!(claimed(&mut ledger, &[QUIET, 1.0]), [0.3, 0.3]);
+        assert_eq!(listed(&ledger), Some(0.3));
+        let mut unread = Ledger::default();
+        let two = |a, b| vec![("player".to_string(), a), ("player".to_string(), b)];
+        let had = original(0.6, &[]);
+        assert_eq!(
+            unread.claim(two(None, Some(had.clone()))),
+            [None, Some(had.clone())],
+            "one that cannot be read takes no volume from its sibling"
+        );
+        assert_eq!(
+            unread.claim(two(None, None)),
+            [Some(had.clone()), Some(had)]
+        );
+        assert!(
+            Ledger::default()
+                .claim(two(None, None))
+                .iter()
+                .all(Option::is_none)
+        );
+    }
+
+    #[test]
+    fn a_crash_gives_two_sessions_of_one_app_the_quieter_volume() {
+        for volumes in [[1.0, 0.3], [0.3, 1.0]] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &volumes);
+            assert_eq!(listed(&ledger), Some(0.3));
+            let mut next_run = Ledger::decode(&ledger.encode());
+            assert_eq!(claimed(&mut next_run, &[QUIET, QUIET]), [0.3, 0.3]);
+        }
+        let quiet = original(0.3, &[0.5]);
+        assert_eq!(quietest([&original(1.0, &[1.0]), &quiet]), Some(&quiet));
+        assert_eq!(quietest([]), None);
+    }
+
+    #[test]
+    fn a_mixer_change_of_one_of_two_sessions_lists_the_quieter_of_both() {
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[1.0, 0.3]);
+        let (loud, raised) = (original(1.0, &[]), original(0.6, &[]));
+        assert!(ledger.replace("player", [&loud, &raised]));
+        assert_eq!(listed(&ledger), Some(0.6));
+        assert!(!ledger.replace("player", [&raised, &loud]), "the same");
+        assert!(ledger.replace("player", [&original(0.1, &[]), &raised]));
+        assert_eq!(listed(&ledger), Some(0.1));
+        assert!(!ledger.replace("player", []), "none left to tell");
+        assert_eq!(listed(&ledger), Some(0.1));
     }
 
     #[test]
@@ -3254,7 +3385,7 @@ mod tests {
             "Toolcrab's own route never replaces what the app had"
         );
         assert!(ledger.note_route(r"C:\Apps\edge.exe", had("speakers")));
-        assert!(ledger.note("a", original(0.5, &[])));
+        assert!(note(&mut ledger, "a", original(0.5, &[])));
         assert_eq!(Ledger::decode(&ledger.encode()), ledger);
         assert_eq!(ledger.route(r"C:\Apps\tone.exe"), Some(&had("")));
         assert_eq!(
