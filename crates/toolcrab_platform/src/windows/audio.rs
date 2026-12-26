@@ -2329,6 +2329,10 @@ impl State {
         // The copy goes silent before the sessions come back up.
         drop(hold);
         self.publish_pids();
+        if self.claims.values().any(|claim| claim.owner == id) {
+            // One that expired unnoticed is owed its volume before the open ones are written.
+            let _ = self.read_sessions();
+        }
         let mine: Vec<String> = self
             .claims
             .iter()

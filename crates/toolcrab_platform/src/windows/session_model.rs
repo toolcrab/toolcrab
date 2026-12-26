@@ -4498,6 +4498,27 @@ mod tests {
         assert_eq!(last_closed(&ended, |id| id == "player"), ended[1..]);
     }
 
+    #[test]
+    fn a_sibling_that_expired_before_the_tap_ends_is_known_when_the_open_one_is_written() {
+        // #1 rests at 1.0; #2 had 0.3 and expired with its own volume or lowered, or did not.
+        for (expired, forced) in [(None, false), (Some(true), false), (Some(false), true)] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[1.0, 0.3]);
+            if let Some(own) = expired {
+                looked(&mut ledger, &[own], true, None, true);
+            }
+            assert_eq!(ledger.must_write("player"), forced, "{expired:?}");
+            let volume = after_the_tap(&mut ledger, &[(true, true)], 1.0);
+            assert_eq!(volume, 1.0, "never the sibling's: {expired:?}");
+            assert!(ledger.is_empty(), "{expired:?}");
+        }
+        // It expires only as the tap gives the volumes back, just before the open one is written.
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[1.0, 0.3]);
+        let volume = after_the_tap(&mut ledger, &[(false, false), (true, true)], 1.0);
+        assert_eq!((volume, ledger.is_empty()), (1.0, true));
+    }
+
     /// The volumes a tap takes sessions of "player" with, found at `volumes`.
     fn claimed(ledger: &mut Ledger, volumes: &[f32]) -> Vec<f32> {
         let found = volumes
