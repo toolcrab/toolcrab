@@ -646,3 +646,73 @@ fn words_merged_with_no_review_open_say_saved_and_nothing_goes_out() {
         handle.shutdown();
     }
 }
+
+/// Piece 1 done and recovered in an earlier run, started again with `settings`; the id.
+fn recovered(
+    name: &str,
+    settings: &DictationSettings,
+    panel: bool,
+) -> (Rig, DictationHandle, String) {
+    let (rig, handle, id) = reviewed(name, with(AfterStop::Review, &[]));
+    handle.shutdown();
+    let mut d = rig.store().load(&id).unwrap().unwrap();
+    d.recovered = true;
+    rig.store().save(&d).unwrap();
+    *lock(&rig.outlet.no_panel) = !panel;
+    let handle = rig.start_with(settings.clone());
+    (rig, handle, id)
+}
+
+#[test]
+fn words_added_to_a_dictation_recovered_long_ago_say_saved_unless_interrupted_again() {
+    let settings = DictationSettings {
+        model: TURBO.into(),
+        ..with(AfterStop::Review, &[])
+    };
+    for interrupted in [false, true] {
+        let name = format!("recovered-continued-{interrupted}");
+        let (rig, mut handle, id) = recovered(&name, &settings, true);
+        handle.review_continue(&id, None, None).unwrap();
+        rig.record(&id, &one(2), 2 * ONE);
+        handle.stop().unwrap();
+        if interrupted {
+            handle.shutdown();
+            let mut d = rig.store().load(&id).unwrap().unwrap();
+            (d.state, d.waiting) = (State::Transcribing, None);
+            rig.store().save(&d).unwrap();
+            handle = rig.start_with(settings.clone());
+        } else {
+            rig.clock.advance(1_000);
+            handle.start_recording().unwrap();
+        }
+        install(&rig.models(), settings.model());
+        handle.apply_settings(settings.clone()).unwrap();
+        let d = wait_state(&handle, &id, State::Done);
+        assert_eq!((d.text.as_str(), d.recovered), ("w1. w2.", interrupted));
+        let want: &[&str] = if interrupted { &[] } else { &[SAVED] };
+        assert_eq!(rig.glances.notices(), want, "{name}");
+        assert_eq!(rig.outlet.calls(), [], "{name}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn without_the_panel_words_added_to_a_recovered_dictation_go_out_as_their_stop_says() {
+    let settings = with(AfterStop::PasteAndSend, &[]);
+    for agent in [false, true] {
+        let name = format!("recovered-no-panel-{agent}");
+        let (rig, handle, id) = recovered(&name, &settings, false);
+        handle.review_continue(&id, None, None).unwrap();
+        rig.record(&id, &one(2), 2 * ONE);
+        handle.stop_to(Ending::AsSet, agent).unwrap();
+        wait_state(&handle, &id, State::Done);
+        for ms in [PASTE_DELAY_MS, crate::review::SEND_DELAY_MS] {
+            rig.clock.advance(ms);
+            handle.apply_settings(settings.clone()).unwrap();
+        }
+        let mut want = vec![Out::CopyKeeping("w1. w2.".into()), Out::Paste];
+        want.extend((!agent).then_some(Out::Enter));
+        assert_eq!(rig.outlet.calls(), want, "{name}: an agent never sends");
+        handle.shutdown();
+    }
+}
