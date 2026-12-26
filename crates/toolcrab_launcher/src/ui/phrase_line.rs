@@ -3,7 +3,10 @@
 //! is, with its button at the right end.
 
 use gpui::prelude::*;
-use gpui::{ClickEvent, Context, FontWeight, Role, SharedString, Window, div, px};
+use gpui::{
+    ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role,
+    SharedString, Window, div, px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
@@ -11,8 +14,8 @@ use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 use toolcrab_ui::phrase::{Line, Mic, SetupButton};
 use toolcrab_ui::{Lucide, labelled_icon_button, tokens};
 
-use super::logic::{self, PhraseSize};
-use super::{CHIP_OUTLINE, CHIP_PADDING, LauncherSection, MIC_SIZE};
+use super::logic::{self, PhraseSize, Pressed};
+use super::{CHIP_OUTLINE, CHIP_PADDING, LauncherSection, MIC_SIZE, is_press_key};
 
 /// The mark in the corner of the microphone that says something is to be downloaded.
 const MARK_SIZE: f32 = 13.0;
@@ -37,16 +40,12 @@ impl LauncherSection {
         };
         self.phrase.follow(redraw, cx);
         let is_by_user = std::mem::take(&mut self.phrase_asked);
-        let size = self
-            .phrase_line(cx)
-            .map_or_else(PhraseSize::default, |line| {
-                let button = line.button.map(|button| button_width(button, window, cx));
-                let room = button.map_or(0.0, |width| width + tokens::GAP);
-                let width = self.width.get() - room;
-                let text_size = px(tokens::TEXT_BODY);
-                let lines = toolcrab_ui::wrapped_lines(&line.text, text_size, width, window);
-                PhraseSize::new(lines, line.button.is_some())
-            });
+        let line = self.phrase_line(cx);
+        self.follow_phrase_button(line.as_ref().and_then(|line| line.button), cx);
+        let size = line.map_or_else(PhraseSize::default, |line| {
+            let label = line.button.map(SetupButton::label);
+            size_of(&line, label.as_deref(), self.width.get(), window, cx)
+        });
         if size != self.phrase_size {
             self.phrase_size = size;
             if !is_by_user && !self.tiles.is_empty() {
@@ -55,6 +54,53 @@ impl LauncherSection {
             // For the island, which read this section's height before.
             window.request_animation_frame();
         }
+    }
+
+    fn follow_phrase_button(&mut self, button: Option<SetupButton>, cx: &gpui::App) {
+        let before = self.phrase_button.map(|(button, _)| button);
+        if button != before {
+            let since = before.map(|_| cx.background_executor().now());
+            self.phrase_button = button.map(|button| (button, since));
+        }
+    }
+
+    /// Around a button drawn as `on`: notes the presses that begin on it, for `is_released_on`. One
+    /// just after the line's button took the place of another was meant for that one, and a repeat
+    /// of a held key begins none.
+    fn noting_press(around: Div, on: Pressed, cx: &Context<Self>) -> Div {
+        around
+            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left {
+                    this.press(on, cx);
+                }
+            }))
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if is_press_key(&event.keystroke) && this.key_pressed(event.is_held, cx) {
+                    this.press(on, cx);
+                }
+            }))
+    }
+
+    fn press(&mut self, on: Pressed, cx: &gpui::App) {
+        let since = match on {
+            Pressed::Mic(_) => None,
+            Pressed::Setup(_) => self.phrase_button.and_then(|(_, since)| since),
+        };
+        let now = cx.background_executor().now();
+        let is_late = since.is_some_and(|at| logic::in_guard(at, now));
+        self.pressed = (!is_late).then_some(on);
+    }
+
+    /// Whether the press that ends now on `on` began on it too, and it still means the same: it may
+    /// have changed since it was drawn.
+    fn is_released_on(&mut self, on: Pressed, cx: &gpui::App) -> bool {
+        let is_same = match on {
+            Pressed::Mic(mic) => self.phrase.mic(cx) == mic,
+            Pressed::Setup(button) => {
+                self.phrase_line(cx).and_then(|line| line.button) == Some(button)
+            }
+        };
+        self.pressed.take() == Some(on) && is_same
     }
 
     /// When the line's button went while it had the keyboard, the field gets it: else no key would
@@ -83,7 +129,11 @@ impl LauncherSection {
             // Not `loading`: such a button takes no click.
             .when(mic == Mic::SettingUp, |button| button.icon(Spinner::new()))
             .when(mic == Mic::Listening, |button| button.danger())
-            .on_click(cx.listener(|this, _, window, cx| this.click_mic(window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.is_released_on(Pressed::Mic(mic), cx) {
+                    this.click_mic(window, cx);
+                }
+            }));
         let mark = (mic == Mic::NeedsSetup).then(|| {
             let theme = cx.theme();
             div()
@@ -101,6 +151,7 @@ impl LauncherSection {
                 .child(Icon::from(Lucide::ArrowDown).size(px(MARK_SIZE - 3.0)))
         });
         let button = Self::keeping_keyboard(button, cx);
+        let button = Self::noting_press(button, Pressed::Mic(mic), cx);
         Some(button.relative().children(mark))
     }
 
@@ -156,11 +207,13 @@ impl LauncherSection {
         )
     }
 
-    fn setup_button(&self, button: SetupButton, window: &Window, cx: &Context<Self>) -> Button {
-        let width = button_width(button, window, cx);
+    fn setup_button(&self, button: SetupButton, window: &Window, cx: &Context<Self>) -> Div {
+        let width = label_width(&button.label(), window, cx);
         let on_click = cx.listener(move |this, event: &ClickEvent, _, cx| {
-            this.phrase_asked = true;
-            button.click(event, cx);
+            if this.is_released_on(Pressed::Setup(button), cx) {
+                this.phrase_asked = true;
+                button.click(event, cx);
+            }
         });
         let drawn = Button::new("launcher-phrase-button")
             .debug_selector(|| "launcher-phrase-button".into())
@@ -172,18 +225,36 @@ impl LauncherSection {
             .tab_stop(true)
             .track_focus(&self.phrase_focus)
             .on_click(on_click);
-        match button {
+        let drawn = match button {
             SetupButton::Download | SetupButton::Retry => drawn.primary(),
             SetupButton::Cancel => drawn.outline(),
-        }
+        };
+        let around = div().flex_none().child(drawn);
+        Self::noting_press(around, Pressed::Setup(button), cx)
     }
 }
 
-/// The width of `button` with its whole label, as `Root` draws it.
-fn button_width(button: SetupButton, window: &Window, cx: &gpui::App) -> f32 {
+/// The size of `line` in `width` points, with its button if that shows `label`. A text that counts
+/// has the room of its widest from the start.
+pub(super) fn size_of(
+    line: &Line,
+    label: Option<&str>,
+    width: f32,
+    window: &Window,
+    cx: &gpui::App,
+) -> PhraseSize {
+    let button = label.map_or(0.0, |label| label_width(label, window, cx) + tokens::GAP);
+    let text = line.widest.as_ref().unwrap_or(&line.text);
+    let text_size = px(tokens::TEXT_BODY);
+    let lines = toolcrab_ui::wrapped_lines(text, text_size, width - button, window);
+    PhraseSize::new(lines, label.is_some())
+}
+
+/// The width of the line's button with its whole `label`, as `Root` draws it.
+fn label_width(label: &str, window: &Window, cx: &gpui::App) -> f32 {
     let theme = cx.theme();
     let mut font = gpui::font(theme.font_family.clone());
     font.weight = FontWeight::NORMAL;
-    let label = toolcrab_ui::line_width(&button.label(), font, theme.font_size, window);
+    let label = toolcrab_ui::line_width(label, font, theme.font_size, window);
     label + 2.0 * (CHIP_PADDING + CHIP_OUTLINE)
 }

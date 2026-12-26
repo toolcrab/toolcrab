@@ -1,7 +1,7 @@
 //! The microphone while the speech model is not there: its button, the line under the field and
 //! the button in that line.
 
-use toolcrab_ui::phrase::{DownloadFailure, FailureCause, READY_FOR};
+use toolcrab_ui::phrase::{DownloadFailure, FailureCause, Line, READY_FOR, SetupButton};
 
 use super::*;
 
@@ -53,6 +53,36 @@ impl Rig {
             .window
             .read(|cx| self.view.read(cx).phrase_focus.clone());
         self.window.update(|window, _| focus.is_focused(window))
+    }
+
+    /// A press of the left mouse button at `at` that is not released.
+    fn mouse_down(&mut self, at: Point<Pixels>) {
+        self.window.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+
+    fn mouse_up(&mut self, at: Point<Pixels>) {
+        self.window.simulate_event(MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        self.work();
+    }
+
+    /// Whether any tile ignores a press now.
+    fn holds_tiles(&mut self) -> bool {
+        self.window.read(|cx| {
+            let view = self.view.read(cx);
+            let now = cx.background_executor().now();
+            assert!(!view.tiles.is_empty());
+            (view.tiles.iter()).any(|tile| view.guard.holds(&tile.key, now))
+        })
     }
 
     fn tab_to_button(&mut self) {
@@ -191,6 +221,7 @@ fn a_cancel_and_a_failure_offer_the_download_again(cx: &mut TestAppContext) {
         (rig.mic(), rig.phrase_line()),
         (Mic::NeedsSetup, Some(MISSING.into()))
     );
+    rig.advance(OPEN_GUARD);
     rig.press_button();
     rig.offers(&fake, downloading(40));
     rig.offers(&fake, failed(FailureCause::Network));
@@ -199,6 +230,7 @@ fn a_cancel_and_a_failure_offer_the_download_again(cx: &mut TestAppContext) {
         (rig.mic(), rig.phrase_line()),
         (Mic::NeedsSetup, Some(offline.into()))
     );
+    rig.advance(OPEN_GUARD);
     rig.press_button();
     assert_eq!(fake.calls(), ["cancel set up", "set up", "set up"]);
     rig.offers(&fake, downloading(41));
@@ -288,6 +320,7 @@ fn the_button_is_a_tab_stop_that_keys_press_and_keeps_the_keyboard(cx: &mut Test
         assert_eq!(fake.calls(), [call], "{key}");
         rig.offers(&fake, offer);
         assert!(rig.button_focused(), "the next button has it");
+        rig.advance(OPEN_GUARD);
     }
     assert!(rig.launched().is_empty(), "Enter opened no tile");
 }
@@ -401,4 +434,226 @@ fn a_line_that_moves_the_tiles_by_itself_holds_them(cx: &mut TestAppContext) {
     rig.advance(OPEN_GUARD);
     rig.keys("enter");
     assert_eq!(rig.launched().len(), 2);
+}
+
+#[gpui::test]
+fn in_every_language_and_width_the_progress_keeps_one_size_and_no_line_is_cut(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::ready("launcher-ui-model-locales", Presentation::Window, cx);
+    let locales = i18n::available();
+    assert_eq!(locales.len(), 12);
+    let widths = || {
+        [308.0, 900.0]
+            .into_iter()
+            .chain((200..480).map(|n| n as f32))
+    };
+    for code in locales {
+        let text = |percent: u8| {
+            let percent = i18n::text_in(code, "format.percent", &[("value", &percent)]);
+            i18n::text_in(code, "ui.phrase.downloading", &[("percent", &percent)])
+        };
+        let label = i18n::text_in(code, "settings.model.cancel", &[]);
+        let mut would_move = false;
+        for width in widths() {
+            let mut sizes = |widest: Option<String>| {
+                [0, 9, 10, 41, 99, 100].map(|percent| {
+                    let line = Line {
+                        text: text(percent),
+                        widest: widest.clone(),
+                        detail: None,
+                        is_failure: false,
+                        button: Some(SetupButton::Cancel),
+                    };
+                    rig.window.update(|window, cx| {
+                        super::super::phrase_line::size_of(&line, Some(&label), width, window, cx)
+                    })
+                })
+            };
+            let steady = sizes(Some(text(100)));
+            let own = sizes(None);
+            assert_eq!(steady, [steady[0]; 6], "{code} {width}");
+            for size in own {
+                assert!(size.lines <= steady[0].lines, "{code} {width}: cut");
+            }
+            would_move |= own != steady;
+        }
+        assert!(would_move, "{code}: a width where the digits matter");
+    }
+}
+
+#[gpui::test]
+fn a_download_from_0_to_100_moves_and_holds_no_tile(cx: &mut TestAppContext) {
+    let (mut rig, fake) = with_phrases("launcher-ui-model-steady", cx);
+    let mut lines = Vec::new();
+    // Between these widths the English text goes from two lines to one.
+    for width in [308.0, 900.0]
+        .into_iter()
+        .chain((320..400).step_by(4).map(|n| n as f32))
+    {
+        rig.fit(width);
+        rig.offers(&fake, failed(FailureCause::Network));
+        rig.click_mic();
+        rig.advance(OPEN_GUARD);
+        let before = rig.section_height();
+        rig.offers(&fake, downloading(0));
+        let height = rig.section_height();
+        assert_eq!(rig.holds_tiles(), height != before, "{width}: it appeared");
+        rig.advance(OPEN_GUARD);
+        let place = (rig.chip(Filter::All), height);
+        for percent in 0..=100 {
+            rig.offers(&fake, downloading(percent));
+            assert_eq!(rig.phrase_line(), progress(percent));
+            assert!(!rig.holds_tiles(), "{width}: {percent}");
+            let now = (rig.chip(Filter::All), rig.section_height());
+            assert_eq!(now, place, "{width}: {percent}");
+        }
+        lines.push(rig.window.read(|cx| rig.view.read(cx).phrase_size.lines));
+        rig.offers(&fake, Offer::Ready);
+        assert!(rig.holds_tiles(), "{width}: the button went");
+        rig.advance(READY_FOR);
+        rig.work();
+        assert!(rig.holds_tiles(), "{width}: the line went");
+        rig.advance(OPEN_GUARD);
+    }
+    assert!(lines.contains(&1) && lines.contains(&2), "{lines:?}");
+}
+
+#[gpui::test]
+fn a_quick_second_press_on_download_does_not_cancel_it(cx: &mut TestAppContext) {
+    let (mut rig, fake) = with_phrases("launcher-ui-model-twice", cx);
+    let instant = Duration::from_millis(1);
+    for key in ["enter", "space"] {
+        rig.offers(&fake, missing());
+        rig.click_mic();
+        rig.tab_to_button();
+        rig.advance(OPEN_GUARD);
+        rig.keys(key);
+        rig.offers(&fake, downloading(0));
+        rig.keys(key);
+        assert_eq!(fake.calls(), ["set up"], "{key}");
+        rig.advance(OPEN_GUARD - instant);
+        rig.offers(&fake, downloading(1));
+        // Pressed in time, though released after it.
+        rig.window.simulate_keystrokes(key);
+        rig.advance(instant);
+        rig.release(key);
+        assert_eq!(fake.calls(), NO_CALLS, "{key}: just before the end");
+        rig.keys(key);
+        assert_eq!(
+            fake.calls(),
+            ["cancel set up"],
+            "{key}: a percent is no change"
+        );
+        rig.offers(&fake, Offer::Ready);
+        rig.advance(READY_FOR);
+        rig.work();
+    }
+    rig.offers(&fake, missing());
+    rig.click_mic();
+    rig.press_button();
+    rig.offers(&fake, downloading(0));
+    // Two slow clicks, which the system does not count as a double one.
+    rig.press_button();
+    assert_eq!(fake.calls(), ["set up"], "the mouse");
+    rig.advance(OPEN_GUARD);
+    rig.press_button();
+    assert_eq!(fake.calls(), ["cancel set up"], "the mouse, later");
+}
+
+#[gpui::test]
+fn a_press_on_a_button_that_became_another_before_the_release_does_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (mut rig, fake) = with_phrases("launcher-ui-model-held", cx);
+    for (then, call) in [
+        (failed(FailureCause::Network), None),
+        (missing(), None),
+        (downloading(41), Some("cancel set up")),
+    ] {
+        rig.offers(&fake, downloading(40));
+        rig.click_mic();
+        rig.advance(OPEN_GUARD);
+        let center = rig.button().expect("drawn").center();
+        rig.mouse_down(center);
+        rig.offers(&fake, then.clone());
+        rig.advance(OPEN_GUARD);
+        rig.mouse_up(center);
+        assert_eq!(fake.calls(), Vec::from_iter(call), "{then:?}: the mouse");
+        rig.offers(&fake, downloading(40));
+        rig.advance(OPEN_GUARD);
+        rig.tab_to_button();
+        for is_held in [false, true] {
+            rig.enter_down(is_held);
+            rig.offers(&fake, then.clone());
+            rig.advance(OPEN_GUARD);
+        }
+        rig.enter_down(true);
+        rig.release("enter");
+        assert_eq!(fake.calls(), Vec::from_iter(call), "{then:?}: a held Enter");
+        rig.keys("enter");
+        assert_eq!(fake.calls().len(), 1, "{then:?}: a new press");
+        assert!(rig.launched().is_empty());
+        rig.reopen();
+    }
+}
+
+#[gpui::test]
+fn a_change_that_is_not_drawn_yet_makes_no_release_act(cx: &mut TestAppContext) {
+    let (mut rig, fake) = with_phrases("launcher-ui-model-undrawn", cx);
+    rig.offers(&fake, downloading(99));
+    rig.click_mic();
+    rig.advance(OPEN_GUARD);
+    let button = rig.button().expect("drawn").center();
+    let mic = rig
+        .window
+        .debug_bounds("launcher-mic")
+        .expect("drawn")
+        .center();
+    for (at, now) in [(button, failed(FailureCause::Network)), (mic, Offer::Ready)] {
+        rig.mouse_down(at);
+        fake.offer.replace(now);
+        rig.mouse_up(at);
+        assert_eq!(fake.calls(), NO_CALLS);
+        rig.offers(&fake, downloading(99));
+        rig.advance(OPEN_GUARD);
+    }
+}
+
+#[gpui::test]
+fn a_press_on_a_microphone_that_changed_before_the_release_does_nothing(cx: &mut TestAppContext) {
+    let (mut rig, fake) = with_phrases("launcher-ui-mic-held", cx);
+    let at = rig
+        .window
+        .debug_bounds("launcher-mic")
+        .expect("drawn")
+        .center();
+    for before in [downloading(99), missing()] {
+        rig.offers(&fake, before.clone());
+        rig.mouse_down(at);
+        rig.offers(&fake, Offer::Ready);
+        rig.mouse_up(at);
+        assert_eq!((rig.mic(), fake.calls()), (Mic::Idle, vec![]), "{before:?}");
+    }
+    rig.offers(&fake, downloading(99));
+    rig.keys("tab");
+    assert!(!rig.field_focused());
+    rig.enter_down(false);
+    rig.offers(&fake, Offer::Ready);
+    rig.enter_down(true);
+    rig.release("enter");
+    assert_eq!(
+        (rig.mic(), fake.calls()),
+        (Mic::Idle, vec![]),
+        "a held Enter"
+    );
+    rig.keys("enter");
+    assert_eq!(fake.calls(), ["start 1"], "it kept the keyboard");
+    rig.mouse_down(at);
+    rig.hears(&fake, not_heard("nothing"));
+    rig.mouse_up(at);
+    assert_eq!(rig.mic(), Mic::Idle, "a click to stop starts no other");
+    assert_eq!(fake.calls(), ["cancel 1"]);
+    rig.click_mic();
+    assert_eq!(fake.calls(), ["start 2"]);
 }

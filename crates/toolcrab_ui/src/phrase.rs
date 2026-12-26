@@ -3,8 +3,9 @@
 //! While the speech model is not there, `Phrase` also says what the view's `Line` tells of its
 //! download, in the words every such view shares.
 
+use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{App, ClickEvent, Global, Subscription, Task};
 pub use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
@@ -51,26 +52,26 @@ impl Setup {
     }
 
     fn line(self) -> Line {
+        let progress = |done: u8| t!("ui.phrase.downloading", percent = percent(f64::from(done)));
         let (text, button) = match &self {
             Self::Missing { bytes: size } => (
                 t!("ui.phrase.missing", size = bytes(*size)),
                 SetupButton::Download,
             ),
-            Self::Downloading { percent: done } => (
-                t!("ui.phrase.downloading", percent = percent(f64::from(*done))),
-                SetupButton::Cancel,
-            ),
+            Self::Downloading { percent: done } => (progress(*done), SetupButton::Cancel),
             Self::Failed(why) => (
                 t!("settings.model.failed", reason = failure_reason(why)),
                 SetupButton::Retry,
             ),
         };
+        let widest = matches!(self, Self::Downloading { .. }).then(|| progress(100));
         let detail = match self {
             Self::Failed(why) => Some(why.detail).filter(|detail| !detail.trim().is_empty()),
             _ => None,
         };
         Line {
             text,
+            widest,
             detail,
             is_failure: button == SetupButton::Retry,
             button: Some(button),
@@ -82,6 +83,9 @@ impl Setup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
+    /// The widest that a `text` which counts gets. Measure this one, so that the line's size does
+    /// not change with each step.
+    pub widest: Option<String>,
     /// A failure's error as written (English, technical), for the text's tooltip.
     pub detail: Option<String>,
     pub is_failure: bool,
@@ -208,8 +212,25 @@ enum Shown {
     Nothing,
     /// What the offer says, since a click asked for it.
     Setup,
-    /// That the model is ready, until this time; the task redraws the view then.
-    Ready(Instant, Task<()>),
+    /// That the model is ready, until the task sets that it ended.
+    Ready {
+        ended: Rc<Cell<bool>>,
+        _end: Task<()>,
+    },
+}
+
+impl Shown {
+    /// That the model is ready, until `time` is over; `redraw` is called then.
+    fn ready(time: Task<()>, redraw: impl FnOnce(&mut App) + 'static, cx: &App) -> Self {
+        let ended = Rc::new(Cell::new(false));
+        let is_over = ended.clone();
+        let _end = cx.spawn(async move |cx| {
+            time.await;
+            is_over.set(true);
+            cx.update(redraw);
+        });
+        Self::Ready { ended, _end }
+    }
 }
 
 impl Phrase {
@@ -269,8 +290,9 @@ impl Phrase {
     pub fn line(&self, cx: &App) -> Option<Line> {
         match (&self.shown, source(cx)?.offer(cx)) {
             (Shown::Setup, Offer::NeedsSetup(setup)) => Some(setup.line()),
-            (Shown::Ready(until, _), Offer::Ready) if is_before(*until, cx) => Some(Line {
+            (Shown::Ready { ended, .. }, Offer::Ready) if !ended.get() => Some(Line {
                 text: t!("ui.phrase.ready"),
+                widest: None,
                 detail: None,
                 is_failure: false,
                 button: None,
@@ -286,17 +308,9 @@ impl Phrase {
         self.shown = match (std::mem::take(&mut self.shown), offer) {
             (Shown::Setup, Offer::NeedsSetup(_)) => Shown::Setup,
             (Shown::Setup, Offer::Ready) => {
-                let timer = cx.background_executor().timer(READY_FOR);
-                let until = cx.background_executor().now() + READY_FOR;
-                let end = cx.spawn(async move |cx| {
-                    timer.await;
-                    cx.update(redraw);
-                });
-                Shown::Ready(until, end)
+                Shown::ready(cx.background_executor().timer(READY_FOR), redraw, cx)
             }
-            (Shown::Ready(until, end), Offer::Ready) if is_before(until, cx) => {
-                Shown::Ready(until, end)
-            }
+            (ready @ Shown::Ready { .. }, Offer::Ready) => ready,
             _ => Shown::Nothing,
         };
     }
@@ -324,14 +338,8 @@ impl Phrase {
     }
 }
 
-fn is_before(time: Instant, cx: &App) -> bool {
-    cx.background_executor().now() < time
-}
-
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use gpui::{MouseUpEvent, TestAppContext};
 
     use super::*;
@@ -366,8 +374,10 @@ mod tests {
     }
 
     fn line(text: &str, button: Option<SetupButton>) -> Option<Line> {
+        let counts = button == Some(SetupButton::Cancel);
         Some(Line {
             text: text.into(),
+            widest: counts.then(|| "Downloading the speech model… 100%".into()),
             detail: None,
             is_failure: false,
             button,
@@ -423,6 +433,7 @@ mod tests {
             let missing = "To speak, download the speech model (574 MB).";
             let failure = Line {
                 text: "Download failed: the disk is full".into(),
+                widest: None,
                 detail: Some("os error 28".into()),
                 is_failure: true,
                 button: Some(SetupButton::Retry),
@@ -552,6 +563,35 @@ mod tests {
             follow(&mut asked, cx);
             assert_eq!(asked.line(cx), None);
             assert_eq!(fake.calls(), [] as [&str; 0], "it never listens by itself");
+        });
+    }
+
+    #[gpui::test]
+    fn the_ready_line_goes_with_its_timer_also_when_that_ends_early(cx: &mut TestAppContext) {
+        let redrawn = Rc::new(Cell::new(false));
+        let early = Duration::from_millis(1);
+        let mut phrase = Phrase::default();
+        let start = cx.update(|cx| {
+            FakePhrases::install(cx);
+            let timer = cx.background_executor().timer(READY_FOR - early);
+            let is_redrawn = redrawn.clone();
+            phrase.shown = Shown::ready(timer, move |_| is_redrawn.set(true), cx);
+            cx.background_executor().now()
+        });
+        cx.executor().advance_clock(READY_FOR - 2 * early);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            phrase.follow(|_| (), cx);
+            assert!(phrase.line(cx).is_some() && !redrawn.get());
+        });
+        cx.executor().advance_clock(early);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let now = cx.background_executor().now();
+            assert!(now < start + READY_FOR, "by the clock it is not over");
+            assert_eq!((phrase.line(cx), redrawn.get()), (None, true));
+            phrase.follow(|_| (), cx);
+            assert_eq!(phrase.line(cx), None);
         });
     }
 

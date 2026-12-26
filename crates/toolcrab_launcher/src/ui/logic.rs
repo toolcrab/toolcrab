@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
-use toolcrab_ui::phrase::{Line, Mic};
+use toolcrab_ui::phrase::{Line, Mic, SetupButton};
 use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
@@ -317,7 +317,8 @@ impl Guard {
     }
 }
 
-fn in_guard(at: Instant, now: Instant) -> bool {
+/// Whether `now` is within [`OPEN_GUARD`] of `at`.
+pub fn in_guard(at: Instant, now: Instant) -> bool {
     now.duration_since(at) < OPEN_GUARD
 }
 
@@ -1368,6 +1369,14 @@ pub fn mic_button(mic: Mic) -> Option<(Lucide, String)> {
     })
 }
 
+/// The microphone or the button of the line under the field, as it was drawn. A press on it acts
+/// only when it is released on the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    Mic(Mic),
+    Setup(SetupButton),
+}
+
 /// The line under the search field about a phrase: what the microphone does, else the `reason` why
 /// the last phrase gave no text.
 pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<Line> {
@@ -1379,6 +1388,7 @@ pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<Line> {
     };
     Some(Line {
         text,
+        widest: None,
         detail: None,
         is_failure,
         button: None,

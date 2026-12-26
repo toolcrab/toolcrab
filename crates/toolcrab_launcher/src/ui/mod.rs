@@ -32,9 +32,9 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
-    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
-    Window, WindowTextSystem, actions, canvas, div, img, px,
+    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription,
+    WeakEntity, Window, WindowTextSystem, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -42,7 +42,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::{AppId, utc_offset};
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
-use toolcrab_ui::phrase::{self, Mic, Phrase};
+use toolcrab_ui::phrase::{self, Mic, Phrase, SetupButton};
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, Section, host, i18n, key, labelled_icon_button, t, tokens,
@@ -55,8 +55,8 @@ use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
 use files::FileUse;
 use logic::{
-    Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, PhraseSize, Row,
-    StateLine, Step, Tile, TileKind,
+    Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, PhraseSize, Pressed,
+    Row, StateLine, Step, Tile, TileKind,
 };
 use times::{Period, Times};
 
@@ -611,8 +611,8 @@ pub struct LauncherSection {
     /// The last drag this section started. It upgrades as long as that lasts, also while the
     /// system owns it.
     drag: WeakEntity<files::DraggedName>,
-    /// The last key-down of Enter, until its release.
-    enter_down_at: Option<Instant>,
+    /// The last key-down of Enter, or of Space on what `pressed` tells of, until its release.
+    key_down_at: Option<Instant>,
     phrase: Phrase,
     /// Why the last phrase gave no text, until the next typing, click on the microphone or
     /// opening.
@@ -623,6 +623,10 @@ pub struct LauncherSection {
     phrase_asked: bool,
     /// Of the button in that line.
     phrase_focus: FocusHandle,
+    /// That button as drawn last, and since when if it took the place of another.
+    phrase_button: Option<(SetupButton, Option<Instant>)>,
+    /// What the press that is not released yet began on.
+    pressed: Option<Pressed>,
     /// Ends the listening and the drag and lets go of the picture once the section is no longer
     /// drawn (`shown` goes).
     _hidden: Option<Subscription>,
@@ -749,12 +753,14 @@ impl LauncherSection {
             guard: Guard::default(),
             can_drag_out: toolcrab_platform::capabilities().drag_out.usable(),
             drag: WeakEntity::new_invalid(),
-            enter_down_at: None,
+            key_down_at: None,
             phrase: Phrase::default(),
             phrase_reason: None,
             phrase_size: PhraseSize::default(),
             phrase_asked: false,
             phrase_focus: cx.focus_handle(),
+            phrase_button: None,
+            pressed: None,
             _hidden: None,
             _subscriptions: subscriptions,
         };
@@ -1117,10 +1123,11 @@ impl LauncherSection {
         uis.run(action, self.presentation, done, cx);
     }
 
-    /// Notes a key-down of Enter; true when it begins a press, false when it repeats a held key.
-    fn enter_pressed(&mut self, is_held: bool, cx: &App) -> bool {
+    /// Notes a key-down for `key_down_at`; true when it begins a press, false when it repeats a
+    /// held key.
+    fn key_pressed(&mut self, is_held: bool, cx: &App) -> bool {
         let now = cx.background_executor().now();
-        let last = self.enter_down_at.replace(now);
+        let last = self.key_down_at.replace(now);
         !is_repeat(is_held, last, now)
     }
 
@@ -1406,6 +1413,11 @@ impl LauncherSection {
     }
 }
 
+/// Whether `keystroke` is of a key that presses a button.
+fn is_press_key(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "enter" | "space")
+}
+
 /// Whether a key-down at `now` repeats a held key whose last key-down, not released since, was at
 /// `last`. gpui's X11 client never sets `is_held`, so the time decides too.
 fn is_repeat(is_held: bool, last: Option<Instant>, now: Instant) -> bool {
@@ -1662,15 +1674,15 @@ impl Render for LauncherSection {
                 }
                 // Unhandled, macOS may hand a held Enter to the field as text.
                 cx.stop_propagation();
-                if this.enter_pressed(event.is_held, cx)
+                if this.key_pressed(event.is_held, cx)
                     && let Some(tile) = this.tiles.get(this.selected).cloned()
                 {
                     this.open(tile, file_use, window, cx)
                 }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                if event.keystroke.key == "enter" {
-                    this.enter_down_at = None;
+                if is_press_key(&event.keystroke) {
+                    this.key_down_at = None;
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
@@ -1710,7 +1722,7 @@ mod tests {
     use std::path::Path;
 
     use gpui::{
-        Bounds, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent, Pixels, Point,
+        Bounds, Global, InputEvent as _, MouseDownEvent, MouseUpEvent, Pixels, Point,
         TestAppContext, VisualTestContext, point, size,
     };
     use gpui_component::Root;
