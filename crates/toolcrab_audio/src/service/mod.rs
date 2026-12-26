@@ -12,6 +12,7 @@ mod debounce;
 mod duck;
 mod meters;
 mod players;
+pub mod points;
 pub mod spectrum;
 mod store;
 mod system;
@@ -33,6 +34,7 @@ pub use meters::{
     waiting_targets, wanted_meters,
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
+pub use points::{EqPoint, EqPoints};
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
@@ -125,8 +127,11 @@ pub struct AudioApp {
     /// plays (no app equalizer here, or a denied app).
     pub equalizer_own: Option<EqChoice>,
     /// The curve that plays now in whole dB per band (`BAND_HZ` order): the preset's gains
-    /// rounded, or the custom curve; the master's while the app follows.
+    /// rounded, or the custom curve; the master's while the app follows. All 0 while points play.
     pub equalizer_bands: [i8; BANDS],
+    /// The points that play now (`EqChoice::Points`), the master's while the app follows; none
+    /// while a preset or the custom curve plays.
+    pub equalizer_points: EqPoints,
     pub controllable: bool,
     /// Why the app is never controlled (`None`: it is controllable).
     pub denial: Option<Denial>,
@@ -208,6 +213,7 @@ fn volume_reset(setting: Setting) -> Setting {
     Setting {
         equalizer: setting.equalizer,
         equalizer_custom: setting.equalizer_custom,
+        equalizer_points: setting.equalizer_points,
         ..Setting::default()
     }
 }
@@ -610,6 +616,7 @@ impl Shared {
                     equalizer: setting.equalizer.unwrap_or_default(),
                     equalizer_own: own.equalizer,
                     equalizer_bands: setting.equalizer_bands(),
+                    equalizer_points: setting.playing_points(),
                     controllable: denied.is_none(),
                     denial,
                     reason: denied
@@ -1575,7 +1582,7 @@ impl Shared {
             meter.set_relative(setting.plays_default() && !routed);
             meter.set_gain(ducked_gain(&setting, factor));
             meter.set_balance(setting.balance_factor());
-            meter.set_equalizer(setting.equalizer_gains().into());
+            meter.set_equalizer(setting.equalizer_curve());
         }
         meter.is_some()
     }
@@ -2667,7 +2674,7 @@ impl Controller {
         let equalizer = {
             let settings = lock(&self.shared.settings);
             let setting = settings.get(&app).copied().unwrap_or_default();
-            self.shared.as_played(setting).equalizer_gains().into()
+            self.shared.as_played(setting).equalizer_curve()
         };
         let started = if duck_only {
             self.source

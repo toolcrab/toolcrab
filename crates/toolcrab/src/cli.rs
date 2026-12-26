@@ -1197,6 +1197,32 @@ mod tests {
                 json!({ "bands": "1,2,3" })
             ))
         );
+        assert_eq!(
+            parsed(&[
+                "audio",
+                "equalizer",
+                "Music",
+                "--points",
+                "100:3:1.0,2500:-4:2.0"
+            ]),
+            Ok((
+                "audio.equalizer".to_string(),
+                json!({ "app": "Music", "points": "100:3:1.0,2500:-4:2.0" })
+            )),
+            "the app checks the points"
+        );
+        assert_eq!(
+            parsed(&[
+                "audio",
+                "master-equalizer",
+                "points",
+                "--points=60:5:0.7:low_shelf"
+            ]),
+            Ok((
+                "audio.master_equalizer".to_string(),
+                json!({ "preset": "points", "points": "60:5:0.7:low_shelf" })
+            ))
+        );
     }
 
     #[test]

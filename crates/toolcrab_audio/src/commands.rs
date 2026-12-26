@@ -4,10 +4,12 @@
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec, Effect, LogArgs};
-use toolcrab_platform::equalizer::BANDS;
+use toolcrab_platform::equalizer::{BANDS, EqBand, MAX_HZ, MIN_HZ};
 
+use crate::service::points::{band_of_json, band_of_text, kind_ids};
 use crate::service::{
-    Apply, AudioApp, Change, EqChoice, EqSetting, Level, MAX_BALANCE, MAX_VOLUME, Setting, Shared,
+    Apply, AudioApp, Change, EqChoice, EqPoint, EqPoints, EqSetting, Level, MAX_BALANCE,
+    MAX_VOLUME, Setting, Shared,
 };
 
 pub const LIST: &str = "audio.list";
@@ -88,17 +90,19 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec {
             name: EQUALIZER.into(),
-            description: "Set an app's own equalizer preset or curve (macOS only). It replaces the \
+            description: "Set an app's own equalizer preset, curve or points. It replaces the \
                           master equalizer for that app; `default` has the app follow the master \
                           again (as every app does at first), `flat` turns it off for that app, \
-                          `custom` plays the app's own curve, set with `bands`."
+                          `custom` plays the app's own curve, set with `bands`, and `points` its own \
+                          points, set with `points`."
                 .into(),
             params: json!({
                 "type": "object",
                 "properties": {
                     "app": app,
-                    "preset": { "type": "string", "enum": app_preset_ids(), "description": "A preset's id, `custom` for the app's own curve (as last set when `bands` is left out), or `default` to follow the master equalizer." },
+                    "preset": { "type": "string", "enum": app_preset_ids(), "description": "A preset's id, `custom` for the app's own curve and `points` for its own points (as last set when `bands` or `points` is left out), or `default` to follow the master equalizer." },
                     "bands": bands_param("The app's own curve"),
+                    "points": points_param("The app's own points"),
                 },
                 "required": ["app"],
                 "x-positional": ["app", "preset"],
@@ -110,16 +114,17 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         .needs(Some(toolcrab_platform::Capability::AppEqualizer)),
         CommandSpec {
             name: MASTER_EQUALIZER.into(),
-            description: "Set the master equalizer, which every app without its own plays (macOS only). \
+            description: "Set the master equalizer, which every app without its own plays. \
                           An app's own choice (audio.equalizer) replaces it. `flat` turns it off; \
-                          `custom` plays the master's own curve, set with `bands`. audio.status \
-                          shows it."
+                          `custom` plays the master's own curve, set with `bands`, and `points` its own \
+                          points, set with `points`. audio.status shows it."
                 .into(),
             params: json!({
                 "type": "object",
                 "properties": {
-                    "preset": { "type": "string", "enum": EqChoice::ids(), "description": "A preset's id, or `custom` for the master's own curve (as last set when `bands` is left out)." },
+                    "preset": { "type": "string", "enum": EqChoice::ids(), "description": "A preset's id, `custom` for the master's own curve or `points` for its own points (as last set when `bands` or `points` is left out)." },
                     "bands": bands_param("The master's own curve"),
+                    "points": points_param("The master's own points"),
                 },
                 "x-positional": ["preset"],
             }),
@@ -202,8 +207,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             description: "Show the output mute, microphone mute, output balance and master equalizer. `output_muted` = the output device is muted, `input_muted` = \
                           the microphone is muted (null when the device has no mute control), \
                           `output_balance` = the output device's balance, -100 to 100, as last read (null \
-                          when it has none), `master_equalizer` and `master_equalizer_bands` = the master \
-                          equalizer and the curve it plays (null where the per-app equalizer is not available)."
+                          when it has none), `master_equalizer`, `master_equalizer_bands` and \
+                          `master_equalizer_points` = the master equalizer, the curve and the points it plays \
+                          (null where the per-app equalizer is not available)."
                 .into(),
             params: json!({ "type": "object", "properties": {} }),
             effect: Effect::ReadOnly,
@@ -507,6 +513,35 @@ fn bands_param(whose: &str) -> Value {
     })
 }
 
+/// The `points` parameter of the equalizer commands; `whose` names the points.
+fn points_param(whose: &str) -> Value {
+    json!({
+        "anyOf": [
+            {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "hz": { "type": "number", "minimum": MIN_HZ, "maximum": MAX_HZ },
+                        "db": { "type": "number", "minimum": -MAX_DB, "maximum": MAX_DB },
+                        "q": { "type": "number" },
+                        "kind": { "type": "string", "enum": kind_ids() },
+                    },
+                    "required": ["hz", "db"],
+                    "additionalProperties": false,
+                },
+                "maxItems": BANDS,
+            },
+            { "type": "string" },
+        ],
+        "description": format!("{whose}: up to 10, each with `hz` (20 to 20000, whole Hz), `db` (-12 to 12, \
+                                steps of 0.5), `q` (the width, higher is narrower: 0.3 to 6, a shelf at most \
+                                0.71; 1 when left out, 0.71 for a shelf) and `kind` (`peak` when left out). An \
+                                array, or text such as 100:3,2500:-4:2,60:5:0.7:low_shelf (hz:db[:q[:kind]]). \
+                                An empty list removes them all. Only with `preset` `points`, or alone."),
+    })
+}
+
 /// Refused unless `band` is below `BANDS`.
 pub(crate) fn check_band(band: usize) -> Result<(), String> {
     if band < BANDS {
@@ -526,6 +561,9 @@ pub(crate) fn curve_of(bands: &[i64]) -> Result<[i64; BANDS], String> {
     })
 }
 
+/// The keys of one point in `points`.
+const POINT_KEYS: [&str; 4] = ["hz", "db", "q", "kind"];
+
 /// What an equalizer command asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum EqCommand {
@@ -533,6 +571,7 @@ pub(crate) enum EqCommand {
     Follow,
     Choice(EqChoice),
     Curve([i64; BANDS]),
+    Points(EqPoints),
 }
 
 impl EqCommand {
@@ -541,6 +580,7 @@ impl EqCommand {
             Self::Follow => setting.following(),
             Self::Choice(choice) => setting.with_equalizer(choice),
             Self::Curve(curve) => setting.with_equalizer_curve(curve),
+            Self::Points(points) => setting.with_equalizer_points(points),
         }
     }
 
@@ -553,12 +593,14 @@ impl EqCommand {
             }
             Self::Choice(choice) => master.with_choice(choice),
             Self::Curve(curve) => master.with_curve(curve),
+            Self::Points(points) => master.with_points(points),
         }
     }
 }
 
 /// What `audio.equalizer` (`follow` allowed) or `audio.master_equalizer` with `args` asks
-/// for: `preset`, `bands` or both (`bands` only with `custom`); each band must be -12 to 12.
+/// for: `preset`, `bands` (alone or with `custom`) or `points` (alone or with `points`); a value
+/// outside its range is refused.
 pub(crate) fn equalizer_change(
     shared: &Shared,
     args: &Value,
@@ -566,26 +608,34 @@ pub(crate) fn equalizer_change(
 ) -> Result<EqCommand, String> {
     require_equalizer(shared)?;
     let preset = args["preset"].as_str();
-    let bands = match args.get("bands") {
-        None | Some(Value::Null) => None,
-        Some(bands) => Some(band_values(bands)?),
+    let given = |key: &str| args.get(key).filter(|value| !value.is_null());
+    let bands = given("bands").map(band_values).transpose()?;
+    let points = given("points").map(point_values).transpose()?;
+    let (values, alone, wrong) = match (bands, points) {
+        (Some(_), Some(_)) => return Err("give `bands` or `points`, not both".to_string()),
+        (Some(curve), None) => (
+            EqCommand::Curve(curve),
+            EqChoice::Custom,
+            "`bands` goes only with `preset` `custom` (or alone)",
+        ),
+        (None, Some(points)) => (
+            EqCommand::Points(points),
+            EqChoice::Points,
+            "`points` goes only with `preset` `points` (or alone)",
+        ),
+        (None, None) => {
+            return match preset {
+                None => Err("give `preset`, `bands` or `points`".to_string()),
+                Some(FOLLOW_ID) if follow => Ok(EqCommand::Follow),
+                Some(id) => equalizer_choice(shared, id).map(EqCommand::Choice),
+            };
+        }
     };
-    if preset.is_none() && bands.is_none() {
-        return Err("give `preset`, `bands` or both".to_string());
-    }
-    if follow && preset == Some(FOLLOW_ID) {
-        if bands.is_some() {
-            return Err("`bands` goes only with `preset` `custom` (or alone)".to_string());
-        }
-        return Ok(EqCommand::Follow);
-    }
-    let choice = equalizer_choice(shared, preset.unwrap_or(EqChoice::Custom.id()))?;
-    match bands {
-        Some(_) if choice != EqChoice::Custom => {
-            Err("`bands` goes only with `preset` `custom` (or alone)".to_string())
-        }
-        Some(curve) => Ok(EqCommand::Curve(curve)),
-        None => Ok(EqCommand::Choice(choice)),
+    match preset {
+        None => Ok(values),
+        Some(FOLLOW_ID) if follow => Err(wrong.to_string()),
+        Some(id) if equalizer_choice(shared, id)? == alone => Ok(values),
+        Some(_) => Err(wrong.to_string()),
     }
 }
 
@@ -608,11 +658,54 @@ fn band_values(bands: &Value) -> Result<[i64; BANDS], String> {
     curve_of(&values).map_err(|_| wrong())
 }
 
+/// `points` of `audio.equalizer`: an array of `{hz, db, q, kind}` or `hz:db[:q[:kind]]` joined
+/// with commas, at most `BANDS` of them (none removes the points), each value in its range.
+fn point_values(points: &Value) -> Result<EqPoints, String> {
+    let bands: Vec<Result<EqBand, String>> = match points {
+        Value::Array(items) => items.iter().map(strict_band_of_json).collect(),
+        Value::String(text) if text.trim().is_empty() => Vec::new(),
+        Value::String(text) => text.split(',').map(band_of_text).collect(),
+        _ => {
+            return Err("`points` must be a list, or `hz:db[:q[:kind]]` joined with commas".into());
+        }
+    };
+    let points = bands
+        .into_iter()
+        .enumerate()
+        .map(|(index, band)| {
+            band.and_then(EqPoint::checked)
+                .map_err(|error| format!("point {}: {error}", index + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    EqPoints::of(&points).ok_or_else(|| {
+        format!(
+            "`points` takes at most {BANDS} points, got {}",
+            points.len()
+        )
+    })
+}
+
+/// `band_of_json`, refusing a key it would ignore.
+fn strict_band_of_json(value: &Value) -> Result<EqBand, String> {
+    let keys = value.as_object().into_iter().flat_map(|point| point.keys());
+    match keys
+        .into_iter()
+        .find(|key| !POINT_KEYS.contains(&key.as_str()))
+    {
+        Some(key) => Err(format!(
+            "unknown key `{key}`; use {}",
+            POINT_KEYS.join(", ")
+        )),
+        None => band_of_json(value),
+    }
+}
+
 /// The master equalizer in command results (`None`: no app equalizer here).
 fn master_json(master: Option<EqSetting>) -> Value {
     json!({
         "master_equalizer": master.map(|master| master.choice.id()),
         "master_equalizer_bands": master.map(|master| master.bands()),
+        "master_equalizer_points": master.map(|master| master.playing_points().to_json()),
     })
 }
 
@@ -630,6 +723,7 @@ pub(crate) fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLeve
         "balance": app.balance,
         "equalizer": app.equalizer_own.map_or(FOLLOW_ID, EqChoice::id),
         "equalizer_bands": app.equalizer_bands,
+        "equalizer_points": app.equalizer_points.to_json(),
         "controllable": app.controllable,
         "reason": app.reason,
     });

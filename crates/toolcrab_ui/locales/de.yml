@@ -1313,6 +1313,7 @@ audio:
     treble_boost: "Mehr Höhen"
     vocal: "Gesang"
     custom: "Eigene"
+    points: "Punkte"
     default: "Standard"
     default_tooltip: "Dem Equalizer für alle Apps folgen"
     reset: "Zurücksetzen"

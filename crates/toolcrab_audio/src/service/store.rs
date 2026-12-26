@@ -1,7 +1,7 @@
-//! Remembered app volumes, balances and equalizers (a preset or a custom curve):
+//! Remembered app volumes, balances and equalizers (a preset, a custom curve or points):
 //! `<dir>/volumes.json`, keyed by the text form of each app's `AppId` (the bundle id on macOS),
 //! and the master equalizer at the top. Apps at 100 %, not muted, at the centre, following the
-//! master equalizer and without a custom curve are not stored.
+//! master equalizer and without a custom curve or points are not stored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,6 +12,7 @@ use toolcrab_core::VersionedFile;
 
 use toolcrab_platform::equalizer::BANDS;
 
+use super::points::EqPoints;
 use super::volume::{
     EqChoice, EqSetting, Route, Setting, choice_id, is_flat, is_zero_curve, lenient_choice,
     lenient_curve,
@@ -31,8 +32,8 @@ struct VolumesFile {
     /// The output device chosen per app (absent in older files).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     outputs: BTreeMap<String, Route>,
-    /// The master equalizer's preset id or `"custom"`; absent (older files, flat) and an
-    /// unknown id are the flat preset.
+    /// The master equalizer's preset id, `"custom"` or `"points"`; absent (older files,
+    /// flat) and an unknown id are the flat preset.
     #[serde(
         default,
         skip_serializing_if = "is_flat",
@@ -47,6 +48,9 @@ struct VolumesFile {
         deserialize_with = "lenient_curve"
     )]
     master_equalizer_custom: [i8; BANDS],
+    /// The master's points, kept while anything else plays; absent: none.
+    #[serde(default, skip_serializing_if = "EqPoints::is_empty")]
+    master_equalizer_points: EqPoints,
 }
 
 /// What `volumes.json` holds.
@@ -109,6 +113,7 @@ impl VolumeStore {
             outputs: outputs.clone(),
             master_equalizer: master.choice,
             master_equalizer_custom: master.custom,
+            master_equalizer_points: master.points,
         };
         FILE.save(&self.path(), &file)
     }
@@ -131,6 +136,7 @@ fn saved_of(file: VolumesFile) -> Saved {
         master_equalizer: EqSetting {
             choice: file.master_equalizer,
             custom: file.master_equalizer_custom,
+            points: file.master_equalizer_points,
         },
     }
 }
@@ -513,6 +519,94 @@ mod tests {
         );
         assert_eq!(loaded["old"].equalizer, None, "follows");
         assert_eq!(loaded["old"].equalizer_custom, [0; 10]);
+    }
+
+    #[test]
+    fn points_round_trip_for_apps_and_the_master_and_none_writes_no_key() {
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-points");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let ten: Vec<(f32, f32)> = (1..=10).map(|n| (n as f32 * 100.0, 1.5)).collect();
+        for values in [&[][..], &[(2500.0, -4.5)], &ten] {
+            let points = points(values);
+            let app = Setting::default()
+                .with_equalizer_curve([1; BANDS])
+                .with_equalizer_points(points);
+            let kept = app.with_equalizer(EqPreset::Rock);
+            let master = EqSetting::default().with_points(points);
+            let apps = [("a".to_string(), app), ("kept".to_string(), kept)].into();
+            store.save_all(&apps, &BTreeMap::new(), master).unwrap();
+            let saved = store.load_all().unwrap();
+            assert_eq!((saved.apps, saved.master_equalizer), (apps, master));
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+            assert_eq!(json["apps"]["a"]["equalizer"], "points");
+            assert_eq!(json["master_equalizer"], "points");
+            for list in [
+                &json["apps"]["a"]["equalizer_points"],
+                &json["apps"]["kept"]["equalizer_points"],
+                &json["master_equalizer_points"],
+            ] {
+                let written = list.as_array().map(Vec::len);
+                assert_eq!(written, Some(values.len()).filter(|&len| len > 0));
+            }
+        }
+    }
+
+    #[test]
+    fn stored_points_are_read_leniently() {
+        use crate::service::EqChoice;
+        use crate::service::points::tests::points;
+        let dir = TempDir::new("vol-eq-points-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let good = r#"{"hz":100,"db":3,"q":1,"kind":"peak"}"#;
+        let eleven = [good; 11].join(",");
+        let hundred = (100.0, 3.0);
+        let mut second = points(&[hundred, hundred]);
+        second.0[0] = None;
+        let cases = [
+            ("[]".to_string(), points(&[])),
+            (format!("[{eleven}]"), points(&[hundred; 10])),
+            (
+                format!(r#"[{{"hz":90,"db":1,"q":1,"kind":"notch"}},{good}]"#),
+                second,
+            ),
+            (format!("[null,{good}]"), second),
+            (format!(r#"[{{"hz":"90","db":1}},{good}]"#), second),
+            (format!("[7,{good}]"), second),
+            (
+                r#"[{"hz":19,"db":12.5},{"hz":20001,"db":-13,"q":1,"new":true}]"#.to_string(),
+                points(&[(20.0, 12.0), (20_000.0, -12.0)]),
+            ),
+            ("null".to_string(), points(&[])),
+            (r#""100:3""#.to_string(), points(&[])),
+            (r#"{"0":1}"#.to_string(), points(&[])),
+        ];
+        for (list, read) in cases {
+            fs::write(
+                store.path(),
+                format!(
+                    r#"{{"version":1,"apps":{{"a":{{"volume":50,"muted":false,"equalizer":"points","equalizer_points":{list}}}}},"master_equalizer":"points","master_equalizer_points":{list}}}"#
+                ),
+            )
+            .unwrap();
+            let saved = store.load_all().unwrap();
+            assert_eq!(saved.apps["a"].equalizer_points, read, "{list}");
+            assert_eq!(saved.apps["a"].equalizer, Some(EqChoice::Points));
+            assert_eq!(
+                saved.master_equalizer,
+                EqSetting::default().with_points(read),
+                "{list}"
+            );
+        }
+        fs::write(
+            store.path(),
+            r#"{"version":1,"apps":{"a":{"volume":50,"muted":false,"equalizer":"rock"}},"master_equalizer":"pop"}"#,
+        )
+        .unwrap();
+        let old = store.load_all().unwrap();
+        assert!(old.apps["a"].equalizer_points.is_empty(), "an older file");
+        assert!(old.master_equalizer.points.is_empty());
     }
 
     #[test]

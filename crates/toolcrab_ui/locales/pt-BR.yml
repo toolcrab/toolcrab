@@ -1349,6 +1349,7 @@ audio:
     treble_boost: "Mais agudos"
     vocal: "Voz"
     custom: "Personalizado"
+    points: "Pontos"
     default: "Padrão"
     default_tooltip: "Seguir o equalizador para todos os apps"
     reset: "Redefinir"

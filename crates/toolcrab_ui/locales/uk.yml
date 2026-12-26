@@ -1385,6 +1385,7 @@ audio:
     treble_boost: "Більше високих"
     vocal: "Вокал"
     custom: "Власний"
+    points: "Точки"
     default: "Спільний"
     default_tooltip: "Слідувати еквалайзеру для всіх застосунків"
     reset: "Скинути"

@@ -1277,6 +1277,7 @@ audio:
     treble_boost: "高音強調"
     vocal: "ボーカル"
     custom: "カスタム"
+    points: "ポイント"
     default: "デフォルト"
     default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"

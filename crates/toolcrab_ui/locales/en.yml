@@ -1334,6 +1334,7 @@ audio:
     treble_boost: "Treble boost"
     vocal: "Vocal"
     custom: "Custom"
+    points: "Points"
     default: "Default"
     default_tooltip: "Follow the equalizer for all apps"
     reset: "Reset"

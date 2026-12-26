@@ -214,6 +214,12 @@ strip_scroll_to_panel = true   # strips: selecting a strip scrolls to its panel 
                                # The equalizers are not in this file: they are kept in
                                # audio/volumes.json and set with audio.equalizer and
                                # audio.master_equalizer (macOS only)
+                               # Per app: equalizer (a preset id, "custom" or "points";
+                               # absent: follows the master), equalizer_custom (10 whole dB
+                               # values) and equalizer_points (at most 10 of { hz, db, q,
+                               # kind }). At the top the same for the master:
+                               # master_equalizer, master_equalizer_custom and
+                               # master_equalizer_points
 
 [processes]
 agent_stop = false             # let MCP agents stop processes (processes.stop)

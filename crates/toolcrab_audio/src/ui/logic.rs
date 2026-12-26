@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 
-use crate::service::{EqChoice, EqSetting};
+use crate::service::{EqChoice, EqPoints, EqSetting};
 use toolcrab_platform::{BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, Presentation, i18n, t, tokens};
@@ -860,6 +860,8 @@ pub struct EqShown {
     pub own: Option<EqChoice>,
     /// The curve that plays, dB per band.
     pub bands: [i8; BANDS],
+    /// The points that play; none under a preset or the custom curve.
+    pub points: EqPoints,
     /// The row offers "Default": an app's does, the master's not.
     pub follow_offered: bool,
 }
@@ -870,6 +872,7 @@ impl EqShown {
         Self {
             own: app.equalizer_own,
             bands: app.equalizer_bands,
+            points: app.equalizer_points,
             follow_offered: true,
         }
     }
@@ -879,6 +882,7 @@ impl EqShown {
         Self {
             own: Some(master.choice),
             bands: master.bands(),
+            points: master.playing_points(),
             follow_offered: false,
         }
     }
@@ -916,7 +920,7 @@ impl EqShown {
 
     /// True when the curve that plays is not flat.
     pub fn on(&self) -> bool {
-        self.bands.iter().any(|&db| db != 0)
+        self.bands.iter().any(|&db| db != 0) || !self.points.curve().is_flat()
     }
 
     /// True when "Reset" has work: the target plays its own custom curve and a band is off
@@ -961,6 +965,7 @@ pub fn preset_label(choice: EqChoice) -> String {
         EqChoice::Preset(EqPreset::TrebleBoost) => t!("audio.equalizer.treble_boost"),
         EqChoice::Preset(EqPreset::Vocal) => t!("audio.equalizer.vocal"),
         EqChoice::Custom => t!("audio.equalizer.custom"),
+        EqChoice::Points => t!("audio.equalizer.points"),
     }
 }
 
@@ -1735,6 +1740,7 @@ mod tests {
             equalizer: EqChoice::default(),
             equalizer_own: None,
             equalizer_bands: [0; toolcrab_platform::equalizer::BANDS],
+            equalizer_points: EqPoints::default(),
             controllable: true,
             denial: None,
             reason: None,
@@ -2677,6 +2683,7 @@ mod tests {
         app.equalizer = setting.equalizer.unwrap_or_default();
         app.equalizer_own = setting.equalizer;
         app.equalizer_bands = setting.equalizer_bands();
+        app.equalizer_points = setting.playing_points();
         app
     }
 
@@ -2946,6 +2953,20 @@ mod tests {
             "a kept curve under Flat plays flat"
         );
         assert_eq!(master_equalizer_button(false, custom, false), None);
+        let points = |db| flat.with_points(crate::service::points::tests::points(&[(100.0, db)]));
+        assert_eq!(
+            master_equalizer_button(true, points(0.5), false),
+            Some(true)
+        );
+        assert_eq!(
+            master_equalizer_button(true, points(0.0), false),
+            Some(false)
+        );
+        assert_eq!(
+            master_equalizer_button(true, points(0.5).with_choice(EqPreset::Flat), false),
+            Some(false),
+            "kept points do not count"
+        );
     }
 
     /// The least mixer width for `cells` equalizer cells on one line.

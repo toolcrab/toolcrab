@@ -1349,6 +1349,7 @@ audio:
     treble_boost: "Plus d’aigus"
     vocal: "Voix"
     custom: "Personnalisé"
+    points: "Points"
     default: "Par défaut"
     default_tooltip: "Suivre l'égaliseur pour toutes les apps"
     reset: "Réinitialiser"

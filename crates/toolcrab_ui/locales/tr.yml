@@ -1313,6 +1313,7 @@ audio:
     treble_boost: "Tiz artırma"
     vocal: "Vokal"
     custom: "Özel"
+    points: "Noktalar"
     default: "Varsayılan"
     default_tooltip: "Tüm uygulamalar için ekolayzeri izle"
     reset: "Sıfırla"
