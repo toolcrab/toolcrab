@@ -212,16 +212,7 @@ impl Render for LauncherWindow {
             .relative()
             .size_full()
             .p(px(tokens::PANEL_PADDING))
-            .bg(
-                toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Filled, cx)
-                    .paint(cx.theme().background),
-            )
-            .children(toolcrab_ui::glass::material(
-                toolcrab_ui::glass::Place::Filled,
-                None,
-                px(0.0),
-                cx,
-            ))
+            .map(|panel| panel_window::surface(panel, cx))
             .text_color(cx.theme().foreground)
             .children(
                 self.section
