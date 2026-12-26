@@ -152,7 +152,7 @@ settings:
         description: "O que há atrás do conteúdo das janelas do Toolcrab. Sólido: uma cor simples. Transparente: você vê o que está atrás da janela. Desfoque: o mesmo, mas desfocado. Vidro: vidro fosco, no macOS 26 e posteriores (antes, desfoque)."
       window_opacity:
         label: "Opacidade do fundo"
-        description: "O quanto o fundo das janelas é denso, de 50 a 100 por cento, em passos de 5. Quanto menor, mais se vê através dele e mais difícil fica ler o texto. Um fundo sólido a ignora."
+        description: "O quanto o fundo das janelas é denso, de 60 a 100 por cento, em passos de 5. Quanto menor, mais se vê através dele e mais difícil fica ler o texto. Um fundo sólido a ignora."
       hotkey:
         label: "Atalho"
       launch_at_login:

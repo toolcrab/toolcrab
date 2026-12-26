@@ -2853,6 +2853,8 @@ mod tests {
 
         assert!(contrast(on_black, 0.7) < 4.5, "too weak without help");
         assert!(contrast(at(0.7), 0.7) >= 4.5);
+        let lowest = f32::from(glass::MIN_OPACITY) / 100.0;
+        assert!(contrast(at(lowest), lowest) >= 4.5, "the lowest opacity");
         assert!(at(0.7).l < 1.0, "still quieter than the text beside it");
         assert!(contrast(gpui::white(), 0.4) < 4.5, "nothing is enough");
         assert_near(at(0.4).l, 1.0, "the strongest there is");

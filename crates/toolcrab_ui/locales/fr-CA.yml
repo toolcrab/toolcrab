@@ -152,7 +152,7 @@ settings:
         description: "Ce qu’il y a derrière le contenu des fenêtres de Toolcrab. Uni: une simple couleur. Transparent: on voit ce qui est derrière la fenêtre. Flou: la même chose, mais floutée. Verre: verre dépoli, à partir de macOS 26 (flou avant)."
       window_opacity:
         label: "Opacité du fond"
-        description: "La densité du fond des fenêtres, de 50 à 100 pour cent, par pas de 5. Plus elle est basse, plus on voit au travers et plus le texte est difficile à lire. Un fond uni l’ignore."
+        description: "La densité du fond des fenêtres, de 60 à 100 pour cent, par pas de 5. Plus elle est basse, plus on voit au travers et plus le texte est difficile à lire. Un fond uni l’ignore."
       hotkey:
         label: "Raccourci clavier"
       launch_at_login:

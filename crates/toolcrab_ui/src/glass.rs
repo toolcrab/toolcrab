@@ -20,7 +20,7 @@ pub const DEFAULT_BACKDROP: Backdrop = Backdrop::Glass;
 pub const DEFAULT_OPACITY: u8 = 70;
 
 /// The opacity is one of `MIN_OPACITY`, `MIN_OPACITY + OPACITY_STEP`, … `MAX_OPACITY` percent.
-pub const MIN_OPACITY: u8 = 50;
+pub const MIN_OPACITY: u8 = 60;
 pub const MAX_OPACITY: u8 = 100;
 pub const OPACITY_STEP: u8 = 5;
 
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn solid_is_an_opaque_colour_at_any_opacity() {
-        for opacity in [50, 80, 100] {
+        for opacity in [60, 80, 100] {
             for (place, window) in
                 PLACES
                     .into_iter()
@@ -458,7 +458,7 @@ mod tests {
             (Backdrop::Transparent, Transparent),
         ] {
             for place in PLACES {
-                for (opacity, alpha) in [(50, 0.5), (80, 0.8), (100, 1.0)] {
+                for (opacity, alpha) in [(60, 0.6), (80, 0.8), (100, 1.0)] {
                     let look = decide(kind, opacity, place);
                     assert_eq!((look.window, look.translucent), (window, true));
                     assert_eq!(look.alpha, alpha, "{kind:?} {opacity}");
@@ -471,16 +471,17 @@ mod tests {
     #[test]
     fn an_opacity_is_held_to_the_range_and_to_its_steps() {
         for (percent, held) in [
-            (i64::MIN, 50),
-            (-1, 50),
-            (0, 50),
-            (45, 50),
-            (49, 50),
-            (50, 50),
-            (52, 50),
-            (53, 55),
-            (57, 55),
+            (i64::MIN, 60),
+            (-1, 60),
+            (0, 60),
+            (50, 60),
+            (55, 60),
+            (59, 60),
             (60, 60),
+            (62, 60),
+            (63, 65),
+            (67, 65),
+            (80, 80),
             (97, 95),
             (98, 100),
             (100, 100),
@@ -676,6 +677,26 @@ mod tests {
     }
 
     #[test]
+    fn body_text_reads_on_every_surface_at_the_lowest_opacity() {
+        use gpui_component::ThemeColor;
+        let (light, dark) = (ThemeColor::light(), ThemeColor::dark());
+        let lowest = decide(Backdrop::Transparent, MIN_OPACITY, Place::Main).alpha;
+        for (name, text, surface) in [
+            ("light page", light.foreground, light.background),
+            ("light sidebar", light.sidebar_foreground, light.sidebar),
+            ("light panel", light.popover_foreground, light.popover),
+            ("dark page", dark.foreground, dark.background),
+            ("dark sidebar", dark.sidebar_foreground, dark.sidebar),
+            ("dark panel", dark.popover_foreground, dark.popover),
+            ("island ears", gpui::white(), gpui::black()),
+        ] {
+            let ratio = worst(text, surface, lowest);
+            println!("{name}: {ratio:.2}");
+            assert!(ratio >= MUTED_CONTRAST, "{name}: {ratio}");
+        }
+    }
+
+    #[test]
     fn a_grey_wallpaper_between_the_ends_counts_as_the_worst() {
         let grey = gpui::hsla(0.0, 0.0, 0.5, 1.0);
         for wall in [0.0, 1.0] {
@@ -725,7 +746,7 @@ mod tests {
         let (light, dark) = (ThemeColor::light(), ThemeColor::dark());
         for theme in [&light, &dark] {
             for (kind, opacity) in [
-                (Backdrop::Solid, 50),
+                (Backdrop::Solid, 60),
                 (Backdrop::Solid, 100),
                 (Backdrop::Blur, 100),
                 (Backdrop::Transparent, 100),
@@ -756,14 +777,15 @@ mod tests {
         let muted = readable_muted(grey(0.6), body, &[page], look(60));
         assert!(muted.l > 0.1, "no further than needed");
         assert!(muted.l < body.l && worst(muted, page, 0.6) >= 4.5);
-        // At 50 % not even white reads on a dark page.
-        let muted = readable_muted(grey(0.6), grey(0.9), &[grey(0.1)], look(50));
+        // At 60 % not even white reads on a dark grey page.
+        assert!(worst(gpui::white(), grey(0.2), 0.6) < 4.5);
+        let muted = readable_muted(grey(0.6), grey(0.9), &[grey(0.2)], look(60));
         assert_eq!(muted, gpui::white());
     }
 
     #[test]
     fn a_shape_stays_as_dense_while_another_fades_in_over_it() {
-        for opacity in [50, 80, 90, 100] {
+        for opacity in [60, 80, 90, 100] {
             let look = decide(Backdrop::Blur, opacity, Place::Shaped);
             for whole in [0.5, 1.0] {
                 for over in [0.0, 0.01, 0.5, 0.99, 1.0] {
@@ -796,7 +818,7 @@ mod tests {
         let page = gpui::hsla(0.6, 0.5, 0.4, 1.0);
         for kind in [Backdrop::Glass, Backdrop::Blur, Backdrop::Transparent] {
             for place in PLACES {
-                for (opacity, alpha) in [(50, 0.5), (70, 0.7), (100, 1.0)] {
+                for (opacity, alpha) in [(60, 0.6), (70, 0.7), (100, 1.0)] {
                     let look = decide(kind, opacity, place);
                     assert_eq!(look.paint(page), page.opacity(alpha), "{kind:?} {place:?}");
                 }

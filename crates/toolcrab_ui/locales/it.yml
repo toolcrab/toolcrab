@@ -152,7 +152,7 @@ settings:
         description: "Cosa c'è dietro il contenuto delle finestre di Toolcrab. Pieno: un colore semplice. Trasparente: si vede ciò che sta dietro la finestra. Sfocatura: lo stesso, ma sfocato. Vetro: vetro satinato, da macOS 26 in poi (prima, sfocatura)."
       window_opacity:
         label: "Opacità dello sfondo"
-        description: "Quanto è denso lo sfondo delle finestre, dal 50 al 100 per cento, a passi di 5. Più è bassa, più si vede attraverso e più il testo è difficile da leggere. Uno sfondo pieno la ignora."
+        description: "Quanto è denso lo sfondo delle finestre, dal 60 al 100 per cento, a passi di 5. Più è bassa, più si vede attraverso e più il testo è difficile da leggere. Uno sfondo pieno la ignora."
       hotkey:
         label: "Abbreviazione"
       launch_at_login:

@@ -44,7 +44,7 @@ pub fn settings() -> [SettingSpec; 2] {
                 max: MAX_OPACITY.into(),
             },
             json!(DEFAULT_OPACITY),
-            "How dense the window background is, from 50 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it.",
+            "How dense the window background is, from 60 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it.",
         )
         .page("General"),
     ]
@@ -209,11 +209,11 @@ pub(crate) mod tests {
             assert_eq!(read(&text), (kind, DEFAULT_OPACITY));
         }
         for (value, opacity) in [
-            ("45", 50),
-            ("49", 50),
-            ("50", 50),
-            ("57", 55),
+            ("50", 60),
+            ("55", 60),
+            ("59", 60),
             ("60", 60),
+            ("67", 65),
             ("100", 100),
             ("101", 100),
             ("\"60\"", DEFAULT_OPACITY),
@@ -225,8 +225,8 @@ pub(crate) mod tests {
             assert_eq!(read(&text), (Backdrop::Solid, opacity), "{value}");
         }
         for word in ["\"acrylic\"", "\"\"", "3"] {
-            let text = format!("[general]\nwindow_background = {word}\nwindow_opacity = 50");
-            assert_eq!(read(&text), (DEFAULT_BACKDROP, 50), "{word}");
+            let text = format!("[general]\nwindow_background = {word}\nwindow_opacity = 60");
+            assert_eq!(read(&text), (DEFAULT_BACKDROP, 60), "{word}");
         }
     }
 
@@ -288,11 +288,11 @@ pub(crate) mod tests {
         cx.update(|cx| {
             start(cx);
             for (given, held) in [
-                (json!(57), 55),
-                (json!(58), 60),
-                (json!("62"), 60),
-                (json!(50), 50),
-                (json!(51), 50),
+                (json!(67), 65),
+                (json!(68), 70),
+                (json!("72"), 70),
+                (json!(60), 60),
+                (json!(61), 60),
                 (json!(99), 100),
                 (json!(100), 100),
             ] {
@@ -303,7 +303,7 @@ pub(crate) mod tests {
                 let alpha = f32::from(held as u8) / 100.0;
                 assert_eq!(glass::look(Place::Main, cx).alpha, alpha, "{given}");
             }
-            for refused in [45, 49, 101] {
+            for refused in [50, 59, 101] {
                 assert!(set(OPACITY_KEY, json!(refused), cx).is_err(), "{refused}");
                 assert_eq!(chosen(settings::get(cx)).1, 100);
             }
@@ -494,12 +494,10 @@ pub(crate) mod tests {
             system_changed(MAC, cx);
             assert_eq!(shown(cx), (true, 0.6));
             assert_eq!(muted(cx), strong);
-            store(OPACITY_KEY, 45.into(), cx);
-            assert_eq!(
-                shown(cx),
-                (true, 0.5),
-                "a file from before 50 was the lowest"
-            );
+            store(OPACITY_KEY, 80.into(), cx);
+            assert_eq!(shown(cx), (true, 0.8));
+            store(OPACITY_KEY, 50.into(), cx);
+            assert_eq!(shown(cx), (true, 0.6), "a file from when 50 was the lowest");
             store(KIND_KEY, "solid".into(), cx);
             assert_eq!(shown(cx), (false, 1.0));
         });

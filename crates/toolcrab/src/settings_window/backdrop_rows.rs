@@ -314,11 +314,11 @@ mod tests {
             (70, "down", 65),
             (70, "right", 75),
             (70, "up", 75),
-            (55, "left", 50),
-            (50, "left", 50),
+            (65, "left", 60),
+            (60, "left", 60),
             (95, "right", 100),
             (100, "up", 100),
-            (70, "home", 50),
+            (70, "home", 60),
             (70, "end", 100),
         ] {
             assert_eq!(moved(opacity, key), Some(to), "{opacity} {key}");
@@ -387,8 +387,8 @@ mod tests {
     fn the_thumb_goes_to_an_opacity_changed_elsewhere(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         cx.update(|window, cx| {
-            let slider = cx.new(|_| SliderState::new().min(50.0).max(100.0).default_value(70.0));
-            for opacity in [55, 55, 100] {
+            let slider = cx.new(|_| SliderState::new().min(60.0).max(100.0).default_value(70.0));
+            for opacity in [65, 65, 100] {
                 show_opacity(opacity, &slider, window, cx);
                 assert_eq!(slider.read(cx).value().end(), f32::from(opacity));
             }
@@ -437,25 +437,25 @@ mod tests {
     fn the_mouse_and_the_keys_change_the_opacity_and_the_window_at_once(cx: &mut TestAppContext) {
         let cx = open(MAC, cx);
         press(0.0, cx);
-        assert_eq!(stored(cx).1, 50);
+        assert_eq!(stored(cx).1, 60);
         press(0.5, cx);
-        assert_eq!(stored(cx).1, 75);
+        assert_eq!(stored(cx).1, 80);
         cx.simulate_keystrokes("right right");
-        assert_eq!(stored(cx).1, 85);
+        assert_eq!(stored(cx).1, 90);
         cx.simulate_keystrokes("shift-right");
-        assert_eq!(stored(cx).1, 85, "another shortcut");
+        assert_eq!(stored(cx).1, 90, "another shortcut");
         cx.simulate_keystrokes("end");
         assert_eq!(stored(cx).1, 100);
         cx.simulate_keystrokes("home");
-        assert_eq!(stored(cx).1, 50);
+        assert_eq!(stored(cx).1, 60);
         let look = cx.update(|_, cx| toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Main, cx));
-        assert_eq!((look.translucent, look.alpha), (true, 0.5));
+        assert_eq!((look.translucent, look.alpha), (true, 0.6));
     }
 
     #[gpui::test]
     fn a_click_on_the_thumb_or_on_the_track_gives_the_slider_the_keys(cx: &mut TestAppContext) {
         let cx = open(MAC, cx);
-        for (share, clicked, after) in [(0.0, 50, 55), (0.8, 90, 85), (0.5, 75, 80)] {
+        for (share, clicked, after) in [(0.0, 60, 65), (0.75, 90, 85), (0.5, 80, 85)] {
             for place in ["the track", "the thumb"] {
                 cx.update(|window, cx| window.blur(cx));
                 press(share, cx);
@@ -493,7 +493,7 @@ mod tests {
         for (key, value, number) in [
             ("", "70%", 70.0),
             ("right", "75%", 75.0),
-            ("home", "50%", 50.0),
+            ("home", "60%", 60.0),
         ] {
             if !key.is_empty() {
                 cx.simulate_keystrokes(key);
@@ -503,7 +503,7 @@ mod tests {
             assert_eq!(node.label(), Some("Background opacity"));
             assert_eq!(node.value(), Some(value), "after {key:?}");
             assert_eq!(node.numeric_value(), Some(number));
-            assert_eq!(node.min_numeric_value(), Some(50.0));
+            assert_eq!(node.min_numeric_value(), Some(60.0));
             assert_eq!(node.max_numeric_value(), Some(100.0));
             assert_eq!(node.numeric_value_step(), Some(5.0));
             assert_eq!(node.description(), None);

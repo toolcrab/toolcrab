@@ -154,7 +154,7 @@ settings:
         description: "What is behind the content of Toolcrab's windows. Solid: a plain colour. Transparent: you see what is behind the window. Blur: the same, but blurred. Glass: frosted glass, on macOS 26 and later (blur before that)."
       window_opacity:
         label: "Background opacity"
-        description: "How dense the window background is, from 50 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it."
+        description: "How dense the window background is, from 60 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it."
       hotkey:
         label: "Hotkey"
       launch_at_login:

@@ -146,7 +146,7 @@ settings:
         description: "Was hinter dem Inhalt der Toolcrab-Fenster liegt. Deckend: eine einfache Farbe. Transparent: Du siehst, was hinter dem Fenster ist. Unschärfe: dasselbe, aber unscharf. Glas: Milchglas, ab macOS 26 (davor Unschärfe)."
       window_opacity:
         label: "Deckkraft des Hintergrunds"
-        description: "Wie dicht der Fensterhintergrund ist, von 50 bis 100 Prozent in Schritten von 5. Je niedriger, desto mehr scheint durch und desto schwerer ist Text zu lesen. Bei deckendem Hintergrund ohne Wirkung."
+        description: "Wie dicht der Fensterhintergrund ist, von 60 bis 100 Prozent in Schritten von 5. Je niedriger, desto mehr scheint durch und desto schwerer ist Text zu lesen. Bei deckendem Hintergrund ohne Wirkung."
       hotkey:
         label: "Tastaturkurzbefehl"
       launch_at_login:
