@@ -8149,4 +8149,99 @@ pub(crate) mod tests {
             assert_eq!(started_relative == [BROWSER.to_vec()], relative, "{what}");
         }
     }
+
+    #[test]
+    fn a_starved_duck_tap_that_cannot_be_rebuilt_is_retried_without_an_error() {
+        let (setup, ducking) = ducked_at_once("au-duck-starved");
+        ducking.set(Some(0.2));
+        wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
+        let starts = || setup.source.started_at(BROWSER).len();
+        assert_eq!(starts(), 1);
+
+        setup.source.fail_taps(Some(TapError::NoOutputDevice));
+        starve(&setup.source.tap_meter(BROWSER));
+        wait_until("a rebuild tried", || starts() == 2);
+        planned(&setup);
+        assert_eq!(gain_on(&setup, BROWSER), None, "the starved tap is gone");
+        assert_eq!(
+            app_named(&setup, "com.example.Browser").tap_error,
+            None,
+            "the user changed nothing"
+        );
+
+        setup.source.fail_taps(None);
+        wait_until("lowered again", || gain_on(&setup, BROWSER) == Some(0.04));
+        assert_eq!(setup.source.relative_on(BROWSER), Some(true));
+    }
+
+    #[test]
+    fn a_starved_tap_that_ducks_an_equalized_app_shows_its_error() {
+        let (setup, ducking) = ducked_at_once("au-duck-eq-starved");
+        setup
+            .handle
+            .set_equalizer("com.example.Browser", EqPreset::Rock.into())
+            .unwrap();
+        ducking.set(Some(0.2));
+        wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
+        assert_eq!(
+            setup.source.relative_on(BROWSER),
+            Some(true),
+            "as a tap that only ducks"
+        );
+        let starts = setup.source.started_at(BROWSER).len();
+
+        setup.source.fail_taps(Some(TapError::NoOutputDevice));
+        starve(&setup.source.tap_meter(BROWSER));
+        wait_until("a rebuild tried", || {
+            setup.source.started_at(BROWSER).len() > starts
+        });
+        planned(&setup);
+        assert_eq!(
+            app_named(&setup, "com.example.Browser").tap_error,
+            Some(TapError::NoOutputDevice),
+            "the user's curve is lost"
+        );
+    }
+
+    #[test]
+    fn a_routed_app_starts_absolute_and_an_unrouted_one_relative_with_a_curve_or_without() {
+        let (mut setup, ducking) =
+            ducking_setup("au-route-relative", Duration::ZERO, Duration::ZERO);
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        started(&mut setup);
+        let key = "com.example.Browser";
+        // Moves the browser and gives how its new tap started.
+        let relative_after = |uid: Option<&str>| {
+            setup.source.0.lock().unwrap().started_relative.clear();
+            setup.handle.set_app_output(key, uid).unwrap();
+            let output = uid.unwrap_or("speakers").to_string();
+            wait_until("a tap there", || {
+                setup.source.tap_outputs() == [(BROWSER.to_vec(), output.clone())]
+            });
+            planned(&setup);
+            let relative = setup.source.0.lock().unwrap().started_relative.clone();
+            relative == [BROWSER.to_vec()]
+        };
+
+        setup
+            .handle
+            .set_equalizer(key, EqPreset::Rock.into())
+            .unwrap();
+        planned(&setup);
+        assert!(!relative_after(Some("desk")), "routed, a curve");
+        assert!(relative_after(None), "not routed, a curve");
+
+        setup
+            .handle
+            .set_equalizer(key, EqPreset::Flat.into())
+            .unwrap();
+        planned(&setup);
+        assert!(!relative_after(Some("desk")), "routed, flat");
+        // Without a curve only the ducking keeps a tap on an app that is not routed.
+        ducking.set(Some(0.2));
+        wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
+        assert!(relative_after(None), "not routed, flat");
+        assert!(!relative_after(Some("desk")), "routed, flat and ducked");
+    }
 }
