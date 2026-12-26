@@ -7237,6 +7237,95 @@ pub(crate) mod tests {
         check(false, false, "off again");
     }
 
+    /// Holds the controller in a balance set to `balance` until the permit is sent.
+    fn hold_controller(setup: &Setup, balance: i32) -> std::sync::mpsc::Sender<()> {
+        let (entered, permit) = gate_balance_sets(setup);
+        setup.handle.set_output_balance(balance).unwrap();
+        let wait = Duration::from_secs(10);
+        entered.recv_timeout(wait).expect("the set started");
+        setup.source.0.lock().unwrap().balance_gate = None;
+        permit
+    }
+
+    #[test]
+    fn a_change_answers_with_what_the_new_plan_shows() {
+        type Before = fn(&AudioHandle) -> Result<(), String>;
+        let own_pop: Before = |handle| handle.set_equalizer(MUSIC, EqPreset::Pop.into());
+        let quieter: Before = |handle| handle.set_volume(MUSIC, 99);
+        let to_the_right: Before = |handle| handle.set_balance(MUSIC, 40);
+        let muted: Before = |handle| handle.set_muted(MUSIC, true);
+        let following: Before = |handle| handle.follow_master_equalizer(MUSIC);
+        let mut setup = saved_setup("au-answer-settled", ROCK_MASTER, native_boost());
+        setup.source.0.lock().unwrap().balance = Some(0.5);
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        plays_to(&setup, &[(200, "hdmi")], Some("speakers"));
+        for (turn, (before, tapped, command, args, left_out)) in [
+            (
+                own_pop,
+                true,
+                EQUALIZER,
+                json!({ "preset": "default" }),
+                true,
+            ),
+            (quieter, true, SET, json!({ "volume": 100 }), true),
+            (to_the_right, true, BALANCE, json!({ "balance": 0 }), true),
+            (muted, true, MUTE, json!({ "muted": false }), true),
+            (
+                following,
+                false,
+                EQUALIZER,
+                json!({ "preset": "flat" }),
+                false,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            before(&setup.handle).unwrap();
+            drained(&setup);
+            let what = format!("{command} {args}");
+            assert_eq!(gain_on(&setup, &[200]).is_some(), tapped, "{what}");
+            assert_eq!(music(&setup).master_left_out, !tapped, "{what}");
+
+            let permit = hold_controller(&setup, 10 + turn as i32);
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                permit.send(()).unwrap();
+            });
+            let mut args = args;
+            args["app"] = json!("Music");
+            let answer = run(&mut setup.registry, command, args).unwrap();
+            release.join().unwrap();
+            assert_eq!(answer["master_left_out"], left_out, "{what}");
+            assert_eq!(answer["equalizer_bands"], json!(vec![0; BANDS]), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_busy_controller_holds_an_answer_for_a_while_and_a_ui_change_not_at_all() {
+        let mut setup = with_balance("au-answer-bounded", Some(0.5));
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        drained(&setup);
+        let permit = hold_controller(&setup, 30);
+        let asked = Instant::now();
+        setup.handle.set_volume(MUSIC, 60).unwrap();
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "the UI never waits"
+        );
+        let args = json!({ "app": "Music", "volume": 70 });
+        let answer = run(&mut setup.registry, SET, args).unwrap();
+        assert_eq!(
+            answer["volume"], 70,
+            "it holds, so the late plan is no error"
+        );
+        assert!(asked.elapsed() < Duration::from_secs(8));
+        permit.send(()).unwrap();
+        drained(&setup);
+        assert_eq!(music(&setup).volume, 70);
+    }
+
     #[test]
     fn the_list_gives_the_masters_curve_only_for_an_app_it_reaches() {
         let points = r#"{"version":1,"apps":{},"master_equalizer":"points","master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]}"#;

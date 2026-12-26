@@ -74,7 +74,7 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 /// How long output stays "audible" after the last loud buffer.
 pub const AUDIBLE_HOLD: Duration = Duration::from_millis(1500);
 
-/// How long a command waits for a new tap to start before it answers.
+/// How long a command waits for a new tap to start, or for the plan to settle, before it answers.
 const TAP_START_WAIT: Duration = Duration::from_secs(3);
 
 /// How often an open mixer has the players read again, so a pause in the app's own window
@@ -103,7 +103,8 @@ const STARVED_REBUILD_EVERY: Duration = Duration::from_secs(60);
 pub enum Apply {
     /// Return at once; the volumes file is written a moment later. For the UI.
     Async,
-    /// Save now and wait (up to 3 s) for a new tap, so its failure is the answer. For the CLI.
+    /// Save now and wait (up to 3 s) for the taps to follow, so the answer shows what plays and
+    /// a new tap's failure is the answer. For the CLI.
     Wait,
 }
 
@@ -435,7 +436,6 @@ enum Message {
     /// Lower other apps to this fraction of their own volume (`None`: bring them back).
     Duck(Option<f32>),
     /// Answers once everything queued before it is handled; changes nothing.
-    #[cfg(test)]
     Handled(mpsc::Sender<()>),
     Stop,
 }
@@ -1572,9 +1572,10 @@ impl Shared {
 
     /// Changes the volume setting of `app` (bundle id or name). A new gain reaches an existing
     /// tap at once. With `Apply::Wait`, a tap that must be started is waited for (up to 3 s),
-    /// so its failure (such as a missing permission) is the error; with `Apply::Async` the
-    /// call returns at once and a failure shows up in `apps()` later. Either way a failed tap
-    /// puts the app's previous setting back.
+    /// so its failure (such as a missing permission) is the error; without one the answer waits
+    /// as long at most for the new plan, so it shows what plays. With `Apply::Async` the call
+    /// returns at once and a failure shows up in `apps()` later. Either way a failed tap puts
+    /// the app's previous setting back.
     pub fn update(
         &self,
         app: &str,
@@ -1608,9 +1609,14 @@ impl Shared {
         };
         lock(&self.errors).remove(&key);
         self.persist(apply);
-        let outcome = self.reconcile(vec![key.clone()], needs_new_tap && apply == Apply::Wait);
+        let starts_tap = needs_new_tap && apply == Apply::Wait;
+        let outcome = self.reconcile(vec![key.clone()], starts_tap);
         self.notify();
         outcome?;
+        if apply == Apply::Wait && !starts_tap {
+            // The change holds already; a controller too busy to answer in time fails nothing.
+            self.settled(TAP_START_WAIT);
+        }
         let current = self
             .apps()
             .into_iter()
@@ -1817,12 +1823,20 @@ impl Shared {
     /// own (`planned` would hide a missing one).
     #[cfg(test)]
     pub(crate) fn handled(&self) {
+        assert!(
+            self.settled(Duration::from_secs(10)),
+            "the controller answers"
+        );
+    }
+
+    /// Waits until the controller has handled all it was asked before, `limit` at most; false
+    /// when it has not, or does not run.
+    fn settled(&self, limit: Duration) -> bool {
+        let Some(control) = lock(&self.control).clone() else {
+            return false;
+        };
         let (reply, answer) = mpsc::channel();
-        let control = lock(&self.control).clone().expect("the controller runs");
-        control.send(Message::Handled(reply)).unwrap();
-        answer
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the controller answers");
+        control.send(Message::Handled(reply)).is_ok() && answer.recv_timeout(limit).is_ok()
     }
 
     /// Re-plans the taps and returns once the controller has done it and all it was asked before.
@@ -2428,7 +2442,6 @@ impl Controller {
                     }
                     self.shared.notify();
                 }
-                #[cfg(test)]
                 Message::Handled(reply) => {
                     let _ = reply.send(());
                 }
