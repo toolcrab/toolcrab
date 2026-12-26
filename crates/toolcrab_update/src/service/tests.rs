@@ -390,6 +390,8 @@ struct Rig {
     world: Arc<World>,
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
+    /// The next download progress of at least this many bytes sets `cancel`, once.
+    cancel_at_progress: Arc<Mutex<Option<u64>>>,
     changes: Arc<AtomicUsize>,
     /// Every published state, in order.
     history: Arc<Mutex<Vec<State>>>,
@@ -420,6 +422,9 @@ impl Rig {
         });
         let changes = Arc::new(AtomicUsize::new(0));
         let (counter, seen) = (changes.clone(), history.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_at_progress = Arc::new(Mutex::new(None));
+        let (flag, wanted) = (cancel.clone(), cancel_at_progress.clone());
         let published: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
         let reader = published.clone();
         let shared = Arc::new(Shared {
@@ -435,7 +440,13 @@ impl Rig {
             on_change: Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
                 if let Some(shared) = reader.get().and_then(std::sync::Weak::upgrade) {
-                    lock(&seen).push(lock(&shared.status).state.clone());
+                    let state = lock(&shared.status).state.clone();
+                    if let State::Downloading { done, .. } = state
+                        && lock(&wanted).take_if(|at| done >= *at).is_some()
+                    {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    lock(&seen).push(state);
                 }
             }),
             cancels: Mutex::new(0),
@@ -446,7 +457,8 @@ impl Rig {
             net: Arc::new(Net::default()),
             world,
             shared,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel,
+            cancel_at_progress,
             changes,
             history,
             facts,
@@ -1186,6 +1198,186 @@ fn cancel_mid_download_offers_again_and_the_next_install_starts_clean() {
     );
     let url = rig.asset_url("v1.1.0");
     assert_eq!(rig.net.gets(), vec![(url.clone(), None), (url, None)]);
+}
+
+/// A rig of each kind that downloads one file, and the folder and name of its finished file.
+fn file_rigs() -> [(Rig, PathBuf, String); 2] {
+    let windows = Rig::new(windows());
+    let updates = windows.world.updates.clone();
+    let appimage = Rig::appimage(b"old appimage");
+    let apps = appimage.appimage_path().parent().unwrap().to_path_buf();
+    [
+        (
+            windows,
+            updates,
+            "Toolcrab-1.1.0-windows-x64-setup.exe".into(),
+        ),
+        (appimage, apps, prepared("v1.1.0")),
+    ]
+}
+
+/// The download was cancelled: v1.1.0 is offered as before, was never ready, and nothing of it
+/// is left in `dir`. The next install starts from the first byte.
+#[track_caller]
+fn assert_cancelled_then_installs(rig: &Rig, core: &mut Core, dir: &Path, name: &str) {
+    assert_eq!(rig.state(), available("1.1.0"), "{name}");
+    assert_eq!(rig.status().error, None, "{name}");
+    assert!(!lock(&rig.history).contains(&ready("1.1.0")), "{name}");
+    assert_eq!(
+        notice(rig),
+        Some(Notice::Available(v("1.1.0"))),
+        "{name}: no other notice"
+    );
+    let left = entries(dir);
+    assert!(
+        left.is_empty() || left == ["Toolcrab.AppImage"],
+        "{left:?} is left"
+    );
+
+    core.request(Request::Cancel);
+    let before = rig.net.gets().len();
+    core.request(Request::Install);
+    assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+    assert_eq!(notice(rig), Some(Notice::Ready(v("1.1.0"))), "{name}");
+    assert_eq!(
+        rig.net.gets()[before..],
+        [(rig.asset_url("v1.1.0"), None)],
+        "{name}: a fresh download"
+    );
+    assert!(dir.join(name).exists(), "{name}");
+}
+
+#[test]
+fn a_cancel_at_the_last_progress_of_a_fresh_download_is_a_cancel() {
+    for (rig, dir, name) in file_rigs() {
+        let file = data(100_000, 6);
+        rig.serve("v1.1.0", &file, None);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        *lock(&rig.cancel_at_progress) = Some(file.len() as u64);
+        core.request(Request::Install);
+        assert!(rig.cancel.load(Ordering::SeqCst), "{name}");
+        assert_cancelled_then_installs(&rig, &mut core, &dir, &name);
+    }
+}
+
+#[test]
+fn a_cancel_while_a_finished_file_is_checked_removes_it() {
+    let step = toolcrab_fetch::PROGRESS_STEP;
+    let file = data(2 * step as usize + 10, 7);
+    let len = file.len() as u64;
+    for cancel_at in [step, len] {
+        for (rig, dir, name) in file_rigs() {
+            rig.serve("v1.1.0", &file, None);
+            let mut core = rig.core();
+            core.request(Request::CheckNow);
+            fs::create_dir_all(&dir).unwrap();
+            // An AppImage waiting from before is never taken over, only a whole `.part` is.
+            let finished = match core.install {
+                Install::AppImage(_) => part_name(&name),
+                _ => name.clone(),
+            };
+            fs::write(dir.join(finished), &file).unwrap();
+            *lock(&rig.cancel_at_progress) = Some(cancel_at);
+            core.request(Request::Install);
+            assert!(rig.cancel.load(Ordering::SeqCst), "{name} {cancel_at}");
+            assert!(rig.net.gets().is_empty(), "{name}: only checked");
+            assert_cancelled_then_installs(&rig, &mut core, &dir, &name);
+        }
+    }
+}
+
+#[test]
+fn a_finished_file_that_is_checked_without_a_cancel_is_ready() {
+    for (rig, dir, name) in file_rigs() {
+        let file = data(100_000, 8);
+        rig.serve("v1.1.0", &file, None);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        fs::create_dir_all(&dir).unwrap();
+        let (finished, gets) = match core.install {
+            Install::AppImage(_) => (
+                part_name(&name),
+                vec![(rig.asset_url("v1.1.0"), Some(file.len() as u64))],
+            ),
+            _ => (name.clone(), vec![]),
+        };
+        fs::write(dir.join(finished), &file).unwrap();
+        core.request(Request::Install);
+        assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+        assert_eq!(rig.net.gets(), gets, "{name}: nothing is downloaded again");
+        assert_eq!(fs::read(dir.join(&name)).unwrap(), file, "{name}");
+    }
+}
+
+/// Runs the steps of `Core::download` on `rig`, with a cancel between the last byte (for a Mac:
+/// the check of the unpacked app) and the last look for a cancel when `cancelled`.
+fn downloaded_then(rig: &Rig, cancelled: bool) -> Core {
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    let version = v("1.1.0");
+    core.machine = State::Downloading {
+        version: version.clone(),
+        done: 0,
+        total: 0,
+    };
+    let http = Stoppable::new(core.http.clone(), rig.cancel.clone());
+    let prepared = core.prepare(&version, &http);
+    let path = prepared.as_ref().unwrap().as_ref().unwrap().path.clone();
+    assert!(path.exists(), "the file is finished: {path:?}");
+    rig.cancel.store(cancelled, Ordering::SeqCst);
+    let event = core.settle(prepared, &http);
+    core.feed(event);
+    core
+}
+
+#[test]
+fn a_cancel_after_the_last_byte_is_a_cancel() {
+    for (rig, dir, name) in file_rigs() {
+        rig.serve("v1.1.0", &data(100_000, 9), None);
+        let mut core = downloaded_then(&rig, true);
+        assert_cancelled_then_installs(&rig, &mut core, &dir, &name);
+    }
+
+    let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    rig.serve("v1.1.0", b"zip bytes", None);
+    let _core = downloaded_then(&rig, true);
+    assert_mac_cancelled(&rig, "checked");
+}
+
+#[test]
+fn without_a_cancel_after_the_last_byte_the_file_is_ready() {
+    for (rig, dir, name) in file_rigs() {
+        rig.serve("v1.1.0", &data(100_000, 9), None);
+        let _core = downloaded_then(&rig, false);
+        assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+        assert!(dir.join(&name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_cancel_once_the_file_is_ready_is_too_late() {
+    for (rig, dir, name) in file_rigs() {
+        rig.serve("v1.1.0", &data(100_000, 10), None);
+        let mut core = downloaded_then(&rig, false);
+        rig.cancel.store(true, Ordering::SeqCst);
+        core.request(Request::Cancel);
+        assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+        assert!(dir.join(&name).exists(), "{name}");
+        assert!(!rig.cancel.load(Ordering::SeqCst), "{name}: flag reset");
+    }
+}
+
+#[test]
+fn a_download_ended_by_a_cancel_that_was_taken_back_is_no_failure() {
+    let rig = Rig::new(windows());
+    let mut core = rig.core();
+    let http = Stoppable::new(core.http.clone(), rig.cancel.clone());
+    assert_eq!(core.settle(Ok(None), &http), Event::Cancel);
+    assert_eq!(core.error, None);
+    let failed = core.settle(Err(Some(Failure::Disk)), &http);
+    assert_eq!(failed, Event::DownloadFailed);
+    assert_eq!(core.error, Some(Failure::Disk));
 }
 
 #[test]

@@ -283,8 +283,9 @@ struct Core {
     retry_at: Option<u64>,
     /// The AppImage as it was at the start.
     appimage_id: Option<FileId>,
-    /// The `.part` of the running download.
-    part: Option<PathBuf>,
+    /// What a cancel of the running download removes: its `.part`, the finished file and, on
+    /// macOS, the folder it is unpacked into. Any of them may be missing.
+    leftovers: Vec<PathBuf>,
     /// The checked download: the installer, or the new AppImage waiting beside the old one.
     ready: Option<Prepared>,
     error: Option<Failure>,
@@ -330,7 +331,7 @@ impl Core {
             started,
             retry_at: None,
             appimage_id,
-            part: None,
+            leftovers: Vec::new(),
             ready: None,
             error: None,
             notices: 0,
@@ -531,8 +532,8 @@ impl Core {
                 Some(event)
             }
             Effect::Cancel => {
-                if let Some(part) = self.part.take() {
-                    let _ = fs::remove_file(part);
+                for path in self.leftovers.drain(..) {
+                    let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
                 }
                 None
             }
@@ -638,13 +639,50 @@ impl Core {
         Event::Checked { offer, automatic }
     }
 
-    /// Downloads and checks the file of `version`; for an AppImage also puts it in place.
     fn download(&mut self, version: &Version) -> Event {
         self.error = None;
         self.ready = None;
-        let Some(release) = self.chosen.clone().filter(|r| r.version == *version) else {
-            return Event::DownloadFailed;
-        };
+        self.leftovers.clear();
+        let http = Stoppable::new(self.http.clone(), self.cancel.clone());
+        let prepared = self.prepare(version, &http);
+        self.settle(prepared, &http)
+    }
+
+    /// Ends the download that `prepare` ran with `http`. The last look for a cancel, for every
+    /// kind of install: one that comes later finds the update `Ready`.
+    fn settle(
+        &mut self,
+        prepared: Result<Option<Prepared>, Option<Failure>>,
+        http: &Stoppable,
+    ) -> Event {
+        if http.stopped() {
+            return Event::Cancel;
+        }
+        match prepared {
+            Ok(Some(prepared)) => {
+                self.ready = Some(prepared);
+                Event::Downloaded
+            }
+            Ok(None) => Event::Cancel,
+            Err(failure) => {
+                self.error = failure;
+                Event::DownloadFailed
+            }
+        }
+    }
+
+    /// Downloads and checks the file of `version`; for an app bundle also unpacks it. `None`
+    /// when a cancel ended it, `Err(None)` when there is nothing to download.
+    fn prepare(
+        &mut self,
+        version: &Version,
+        http: &Stoppable,
+    ) -> Result<Option<Prepared>, Option<Failure>> {
+        let release = self
+            .chosen
+            .clone()
+            .filter(|r| r.version == *version)
+            .ok_or(None)?;
         let plan = self.plan(&release);
         let (file, sums, dir, name) = match &plan {
             Plan::RunInstaller {
@@ -670,19 +708,11 @@ impl Core {
             }
             Plan::OpenPage { reason, .. } => {
                 self.page_only = Some(*reason);
-                return Event::DownloadFailed;
+                return Err(None);
             }
         };
-        self.part = Some(dir.join(part_name(&name)));
-        let http = Stoppable::new(self.http.clone(), self.cancel.clone());
-        let sha256 = match sha256_of(&http, &sums.url, &file.name) {
-            Ok(sha256) => sha256,
-            Err(_) if http.stopped() => return Event::Cancel,
-            Err(failure) => {
-                self.error = Some(failure);
-                return Event::DownloadFailed;
-            }
-        };
+        self.leftovers = vec![dir.join(part_name(&name)), dir.join(&name)];
+        let sha256 = sha256_of(http, &sums.url, &file.name)?;
         let shared = &self.shared;
         let result = toolcrab_fetch::download(
             &toolcrab_fetch::File {
@@ -692,55 +722,43 @@ impl Core {
                 url: &file.url,
             },
             &dir,
-            &http,
+            http,
             &self.cancel,
             &|done, total| shared.progress(version, done, total),
         );
         let mut path = match result {
             Ok(path) => path,
-            Err(DownloadError::Cancelled) => return Event::Cancel,
-            Err(_) if http.stopped() => return Event::Cancel,
-            Err(error) => {
-                self.error = Some(match error {
-                    DownloadError::Network(_) => Failure::Offline,
-                    DownloadError::Http(status) => Failure::Server(status),
-                    DownloadError::Disk(_) => Failure::Disk,
-                    DownloadError::Corrupt | DownloadError::Cancelled => Failure::Damaged,
-                });
-                return Event::DownloadFailed;
-            }
+            Err(DownloadError::Cancelled) => return Ok(None),
+            Err(DownloadError::Network(_)) => return Err(Some(Failure::Offline)),
+            Err(DownloadError::Http(status)) => return Err(Some(Failure::Server(status))),
+            Err(DownloadError::Disk(_)) => return Err(Some(Failure::Disk)),
+            Err(DownloadError::Corrupt) => return Err(Some(Failure::Damaged)),
         };
-        self.part = None;
         if let Plan::ReplaceFile { target, .. } = &plan
             && let Err(failure) = copy_mode(target, &path)
         {
             let _ = fs::remove_file(&path);
-            self.error = Some(failure);
-            return Event::DownloadFailed;
+            return Err(Some(failure));
         }
         if let Plan::ReplaceBundle { target, file, .. } = &plan {
-            let staged = self.stage(&path, target, &file.name, version, &http);
+            self.leftovers.extend(staging_dir(target, &file.name));
+            let staged = self.stage(&path, target, &file.name, version, http);
             let _ = fs::remove_file(&path);
-            match staged {
-                Ok(Some(app)) => path = app,
-                Ok(None) => return Event::Cancel,
-                Err(failure) => {
-                    self.error = Some(failure);
-                    return Event::DownloadFailed;
-                }
+            match staged? {
+                Some(app) => path = app,
+                None => return Ok(None),
             }
         }
-        self.ready = Some(Prepared {
+        Ok(Some(Prepared {
             path,
             bytes: file.size,
             sha256,
-        });
-        Event::Downloaded
+        }))
     }
 
     /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
     /// the new bundle (`bundle::check`); the path of the new bundle, `None` when `http` was
-    /// stopped before the check ended. Without a new bundle the folder is removed.
+    /// stopped before the check. A failure removes the folder; after a stop the cancel does.
     fn stage(
         &self,
         zip: &Path,
@@ -757,17 +775,13 @@ impl Core {
         fs::create_dir(&dir).map_err(|_| Failure::Disk)?;
         let tools = self.system.tools();
         let checked = bundle::unpack(tools, zip, &dir).and_then(|app| {
-            // A stop stays, so the app left unchecked here is dropped below.
-            if !http.stopped() {
-                bundle::check(tools, &app, version)?;
+            if http.stopped() {
+                return Ok(None);
             }
-            Ok(app)
+            bundle::check(tools, &app, version)?;
+            Ok(Some(app))
         });
-        if http.stopped() {
-            let _ = fs::remove_dir_all(&dir);
-            return Ok(None);
-        }
-        checked.map(Some).map_err(|refusal| {
+        checked.map_err(|refusal| {
             log::warn!("update: the new app of {version} is refused: {refusal:?}");
             let _ = fs::remove_dir_all(&dir);
             match refusal {
