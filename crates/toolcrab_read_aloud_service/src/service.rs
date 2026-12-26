@@ -81,16 +81,15 @@ impl ReadAloudService {
         Ok(model)
     }
 
-    /// Stops the model (`Model::stop`) and tells its starter (`Hooks::stopped`); whether it was
-    /// started. `start` starts it anew.
-    pub fn stop(&self) -> bool {
+    /// Stops the model (`Model::stop`) and tells its starter (`Hooks::stopped`); nothing while
+    /// stopped. `start` starts it anew.
+    pub fn stop(&self) {
         let _life = lock(&self.0.life);
         let running = lock(&self.0.running).take();
-        if let Some(running) = &running {
+        if let Some(running) = running {
             running.model.stop();
             (running.stopped)();
         }
-        running.is_some()
     }
 
     /// The running model; `None` while stopped. Ask for it at each use: a kept one is dead after
@@ -162,7 +161,7 @@ mod tests {
         let read = || user.read_text("Hello there.".into(), Vec::new());
         assert_eq!(read(), None, "not started");
         assert!(user.model().is_none());
-        assert!(!user.stop(), "nothing to stop");
+        user.stop();
         assert_eq!(made.load(Ordering::SeqCst), 0);
 
         let asked = Arc::default();
@@ -177,10 +176,10 @@ mod tests {
             matches!(model.outcome(id), Some(Outcome::Finished { .. }))
         });
 
-        assert!(user.stop());
+        user.stop();
         assert!(service.model().is_none(), "stopped for every holder");
         assert_eq!(read(), None);
-        assert!(!service.stop(), "once");
+        service.stop();
         start().unwrap();
         assert_eq!(made.load(Ordering::SeqCst), 2, "a new model at a new start");
         assert!(user.model().is_some());
@@ -250,7 +249,8 @@ mod tests {
             let as_set = noting(&Arc::default());
             let as_set: AsSet = Arc::new(move |source| {
                 if meets {
-                    assert!(holder.stop());
+                    assert!(holder.model().is_some(), "it runs until now");
+                    holder.stop();
                 }
                 as_set(source)
             });

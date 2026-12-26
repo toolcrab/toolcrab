@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::thread;
 
+use toolcrab_core::calendar::{civil_from_days, date_text, days_from_civil, local_day};
 use toolcrab_core::testing::TempDir;
-use toolcrab_ui::calendar::{civil_from_days, date_text, days_from_civil, local_day};
 
 use super::card::has_card;
 use super::scenarios::local;

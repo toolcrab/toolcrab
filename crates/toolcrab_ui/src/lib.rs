@@ -3,8 +3,8 @@
 //! description of a popover section, reorder by drag (`sortable`), the user's plain copy of a
 //! text (`copy`), pasting what a choice copied (`paste`), a feature's floating panel window
 //! (`panel`), who asked for what a window shows (`opener`), the state row of a downloaded model
-//! (`model_block`), days for lists grouped by day (`calendar`), and the UI texts in the user's
-//! language (`i18n`, with the `t!` and `tn!` macros).
+//! (`model_block`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
+//! macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -67,7 +67,6 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, h_flex, v_flex};
 /// The full Lucide icon set (gpui-component's `IconName` has only a few of them).
 pub use gpui_kit_assets::IconName as Lucide;
-pub use toolcrab_core::calendar;
 
 /// Sizes in points. Controls that come from gpui-component keep its own scale; these tokens
 /// are where that scale has no value or the layout must know a height in advance.

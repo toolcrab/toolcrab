@@ -17,7 +17,7 @@ use gpui::{
     WindowOptions, point, px, size,
 };
 use gpui_component::Root;
-pub use toolcrab_core::PanelPlace;
+use toolcrab_core::PanelPlace;
 use toolcrab_platform::{AppId, Caret, CaretSide, Display, Held, ScreenRect};
 
 /// Space between the panel and the bottom of the visible screen (above the Dock or taskbar).

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use toolcrab_core::calendar;
 use toolcrab_ui::feature::Action;
 use toolcrab_ui::phrase::{Line, Mic, SetupButton};
-use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 
 use super::card;
 use super::searched;
@@ -4045,7 +4046,7 @@ mod tests {
             "report",
             &files.iter().map(|file| file.0).collect::<Vec<_>>(),
         );
-        let now = 86_400 * toolcrab_ui::calendar::days_from_civil(2026, 12, 24);
+        let now = 86_400 * toolcrab_core::calendar::days_from_civil(2026, 12, 24);
         answer.times = Times::at(now as u64, |_| 0);
         let results = Arc::make_mut(&mut answer.results);
         results.spans = answer.times.spans().clone();

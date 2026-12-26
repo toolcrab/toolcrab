@@ -93,7 +93,7 @@ pub fn model_view(
 
 /// The part of `total` that `done` is, `0.0..=1.0`: past the total it is all, of a total of 0
 /// nothing.
-pub fn share(done: u64, total: u64) -> f64 {
+pub(crate) fn share(done: u64, total: u64) -> f64 {
     match total {
         0 => 0.0,
         _ => done.min(total) as f64 / total as f64,

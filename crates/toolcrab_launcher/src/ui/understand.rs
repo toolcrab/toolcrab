@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use toolcrab_ui::calendar::{civil_from_days, days_from_civil};
+use toolcrab_core::calendar::{civil_from_days, days_from_civil};
 
 use super::times::{Named, Period, Times};
 use crate::service::files::kind::FileKind;
@@ -690,7 +690,7 @@ fn parse(text: &str) -> Result<Vec<(&str, Meaning, &str)>, usize> {
 mod tests {
     use std::collections::HashSet;
 
-    use toolcrab_ui::calendar::days_from_civil;
+    use toolcrab_core::calendar::days_from_civil;
 
     use super::*;
     use crate::service::files::find::Between;

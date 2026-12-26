@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::time::UNIX_EPOCH;
 
-use toolcrab_ui::calendar::days_from_civil;
+use toolcrab_core::calendar::days_from_civil;
 
 use super::files::{FileRig, KIND_CHIP, TIME_CHIP};
 use super::*;

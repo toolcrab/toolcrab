@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_core::calendar::{self, Day};
 use toolcrab_platform::Permission;
 use toolcrab_ui::action_row::Line;
-use toolcrab_ui::calendar::{self, Day};
 use toolcrab_ui::phrase::{Hearing, Offer, Setup};
 use toolcrab_ui::{key, t, tokens};
 

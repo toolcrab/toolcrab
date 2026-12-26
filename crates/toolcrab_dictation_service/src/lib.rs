@@ -52,8 +52,7 @@ pub use rewrite::{ModelRewriter, NoRewriter, RewriteError, Rewriter, RewriterSta
 pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
 pub use service::{DictationService, MakeDeps};
 pub use settings::{
-    AUTO, DEFAULT_LANGUAGES, DEFAULT_PAUSE_REMINDER_MINUTES, DEFAULT_SAVED_NOTE_SECONDS,
-    DictationSettings, ID, MAX_PAUSE_REMINDER_MINUTES, MAX_SAVED_NOTE_SECONDS,
+    AUTO, DictationSettings, ID, MAX_PAUSE_REMINDER_MINUTES, MAX_SAVED_NOTE_SECONDS,
     PAUSE_REMINDER_CHOICES, SAVED_NOTE_CHOICES,
 };
 pub use store::{SavedReplacements, Store};

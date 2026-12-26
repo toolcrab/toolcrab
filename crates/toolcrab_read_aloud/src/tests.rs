@@ -15,7 +15,7 @@ use super::*;
 use crate::service::testing::{
     FakeFetch, FakeSounds, FakeSources, SET, deps, folder, install, until,
 };
-use crate::service::{DeleteFailure, Deps, SAMPLES};
+use crate::service::{DeleteFailure, Deps};
 
 const GIB: u64 = 1 << 30;
 
@@ -255,17 +255,10 @@ fn a_voice_word_that_is_no_voice_of_its_language_reads_as_auto() {
 }
 
 #[test]
-fn each_language_has_its_voice_setting_and_sample_in_its_order() {
+fn each_language_has_its_voice_setting_in_its_order() {
     for (i, (code, _)) in LANGUAGES.into_iter().enumerate() {
         assert_eq!(VOICE_SETTINGS[i].key, format!("voice_{code}"));
-        assert_eq!(sample(code), SAMPLES[i]);
-        let text = SAMPLES[i];
-        assert!((20..=80).contains(&text.chars().count()), "{code}: short");
-        assert!(text.ends_with('.'), "{code}");
     }
-    let cyrillic = |text: &str| text.chars().any(|c| ('а'..='я').contains(&c));
-    assert!(cyrillic(sample("ru")) && cyrillic(sample("uk")));
-    assert!(sample("uk").contains('і') && !sample("ru").contains('і'));
 }
 
 #[test]
@@ -1528,17 +1521,6 @@ fn every_read_error_is_translated_in_every_language() {
 }
 
 #[test]
-fn every_language_with_a_voice_round_trips_through_its_code() {
-    for (code, language) in LANGUAGES {
-        assert_eq!(language_of(code), language, "{code}");
-        assert_eq!(code_of(language), Some(code), "{code}");
-    }
-    for language in [Language::Other, Language::Ja, Language::Tr] {
-        assert_eq!(code_of(language), None, "{language:?}: no voice");
-    }
-}
-
-#[test]
 fn a_reading_number_is_never_given_again_by_a_model_started_anew() {
     let sources = Arc::new(FakeSources::default());
     sources.copy("Words.");
@@ -1702,7 +1684,7 @@ fn another_holders_stop_leaves_no_status_and_the_module_can_start_again() {
         lock(&into).push(of.upgrade().unwrap().status().is_some());
     }));
 
-    assert!(holder.stop());
+    holder.stop();
     assert!(shared.status().is_none(), "the page shows it not running");
     assert_eq!(*lock(&seen), [false], "the UI hears of it, with the truth");
     for name in [STATUS, READ_CLIPBOARD, STOP] {

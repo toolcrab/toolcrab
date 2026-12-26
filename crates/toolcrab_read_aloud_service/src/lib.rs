@@ -30,7 +30,7 @@ mod system;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-pub use languages::{LANGUAGES, SAMPLES, code_of, language_of, sample};
+pub use languages::{LANGUAGES, code_of, language_of, sample};
 #[cfg(any(test, feature = "test-support"))]
 pub use read::prepared;
 pub use read::{

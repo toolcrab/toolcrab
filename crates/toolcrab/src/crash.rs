@@ -394,7 +394,7 @@ pub fn utc_iso(time: u64) -> String {
 /// `("2026-11-29", "10:00:00")` of `time` in Unix seconds.
 fn utc_parts(time: u64) -> (String, String) {
     let seconds = i64::try_from(time).unwrap_or(i64::MAX);
-    let (year, month, day) = toolcrab_ui::calendar::civil_from_days(seconds.div_euclid(86_400));
+    let (year, month, day) = toolcrab_core::calendar::civil_from_days(seconds.div_euclid(86_400));
     let of_day = seconds.rem_euclid(86_400);
     (
         format!("{year:04}-{month:02}-{day:02}"),

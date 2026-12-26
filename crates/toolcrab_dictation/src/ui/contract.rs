@@ -15,6 +15,7 @@ use gpui::{
 use gpui_component::button::Button;
 use gpui_component::{Sizable, h_flex, v_flex};
 use serde_json::json;
+use toolcrab_core::PanelPlace;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
@@ -25,7 +26,6 @@ use toolcrab_ui::feature::{
     Done, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec,
 };
 use toolcrab_ui::i18n::speech_language_name;
-use toolcrab_ui::panel::PanelPlace;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text, duck_rows};
 use toolcrab_ui::{
     Lucide, Presentation, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t,

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use toolcrab_ui::calendar::{clock_time, local_day};
+use toolcrab_core::calendar::{clock_time, local_day};
 use toolcrab_ui::{key, t, tn, tokens};
 
 use super::claude::{Limit, Live, Session};

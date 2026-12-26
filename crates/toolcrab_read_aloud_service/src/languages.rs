@@ -16,7 +16,7 @@ pub const LANGUAGES: [(&str, Language); 8] = [
 ];
 
 /// The sentence `read_aloud.play_sample` reads in each language, in the order of `LANGUAGES`.
-pub const SAMPLES: [&str; LANGUAGES.len()] = [
+const SAMPLES: [&str; LANGUAGES.len()] = [
     "Hello! This is how I sound when I read a text aloud for you.",
     "Hallo! So klinge ich, wenn ich dir einen Text vorlese.",
     "¡Hola! Así sueno cuando te leo un texto en voz alta.",
@@ -52,4 +52,33 @@ pub fn code_of(language: Language) -> Option<&'static str> {
         .iter()
         .find(|(_, known)| *known == language)
         .map(|(code, _)| *code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_language_has_its_sample_in_its_order() {
+        for (i, (code, _)) in LANGUAGES.into_iter().enumerate() {
+            assert_eq!(sample(code), SAMPLES[i]);
+            let text = SAMPLES[i];
+            assert!((20..=80).contains(&text.chars().count()), "{code}: short");
+            assert!(text.ends_with('.'), "{code}");
+        }
+        let cyrillic = |text: &str| text.chars().any(|c| ('а'..='я').contains(&c));
+        assert!(cyrillic(sample("ru")) && cyrillic(sample("uk")));
+        assert!(sample("uk").contains('і') && !sample("ru").contains('і'));
+    }
+
+    #[test]
+    fn every_language_with_a_voice_round_trips_through_its_code() {
+        for (code, language) in LANGUAGES {
+            assert_eq!(language_of(code), language, "{code}");
+            assert_eq!(code_of(language), Some(code), "{code}");
+        }
+        for language in [Language::Other, Language::Ja, Language::Tr] {
+            assert_eq!(code_of(language), None, "{language:?}: no voice");
+        }
+    }
 }

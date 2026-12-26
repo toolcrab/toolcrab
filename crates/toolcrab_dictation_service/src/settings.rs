@@ -15,7 +15,7 @@ use super::review::{AfterStop, ReviewHotkey};
 pub const ID: &str = "dictation";
 
 /// The languages offered before the user picks any.
-pub const DEFAULT_LANGUAGES: [&str; 1] = ["en"];
+const DEFAULT_LANGUAGES: [&str; 1] = ["en"];
 /// The `fallback_language` word for "let the model choose".
 pub const AUTO: &str = "auto";
 
@@ -292,12 +292,386 @@ impl DictationSettings {
 
 /// `saved_note_seconds`: its default, its largest value and the choices the Settings page offers
 /// (0 is off).
-pub const DEFAULT_SAVED_NOTE_SECONDS: i64 = 4;
+const DEFAULT_SAVED_NOTE_SECONDS: i64 = 4;
 pub const MAX_SAVED_NOTE_SECONDS: i64 = 15;
 pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
 
 /// `pause_reminder_minutes`: its default, its largest value and the choices the Settings page
 /// offers (0 is off).
-pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
+const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
 pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
 pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codes(settings: &DictationSettings) -> Vec<String> {
+        settings
+            .languages()
+            .into_iter()
+            .map(|code| code.0)
+            .collect()
+    }
+
+    #[test]
+    fn defaults_are_the_documented_ones() {
+        let defaults = DictationSettings::default();
+        assert_eq!(codes(&defaults), ["en"]);
+        assert_eq!(defaults.fallback(), None);
+        assert_eq!(defaults.model().id, TURBO_Q5);
+        assert_eq!(defaults.audio_days(), AudioDays::Seven);
+        assert_eq!(defaults.prompt_days(), AudioDays::Seven);
+        assert!(defaults.copy && defaults.auto_paste);
+        assert_eq!(defaults.hotkey, "");
+        assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
+        assert!(
+            defaults.live_draft
+                && defaults.language_hint
+                && defaults.voice_commands
+                && defaults.builtin_replacements
+        );
+    }
+
+    #[test]
+    fn the_saved_note_lasts_the_set_seconds_and_a_value_out_of_range_is_the_default() {
+        let ms = |seconds: i64| {
+            DictationSettings {
+                saved_note_seconds: seconds,
+                ..DictationSettings::default()
+            }
+            .saved_note_ms()
+        };
+        assert_eq!(DictationSettings::default().saved_note_ms(), 4_000);
+        assert_eq!(ms(0), 0, "off");
+        assert_eq!(ms(1), 1_000);
+        assert_eq!(ms(15), 15_000);
+        for broken in [-1, 16, i64::MIN, i64::MAX] {
+            assert_eq!(ms(broken), 4_000, "{broken}");
+        }
+        for choice in SAVED_NOTE_CHOICES {
+            assert_eq!(ms(choice), choice as u64 * 1000);
+        }
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "saved_note_seconds", 99);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(
+            section.saved_note_ms(),
+            4_000,
+            "a stored value out of range"
+        );
+        settings.set_key(ID, "saved_note_seconds", "six");
+        let (section, errors) = settings.section_by_key::<DictationSettings>(ID);
+        assert_eq!(errors.len(), 1, "a broken value is reported");
+        assert_eq!(section.saved_note_ms(), 4_000, "and is the default");
+    }
+
+    #[test]
+    fn the_pause_reminder_comes_every_set_minutes_and_a_value_out_of_range_is_the_default() {
+        let ms = |minutes: i64| {
+            DictationSettings {
+                pause_reminder_minutes: minutes,
+                ..DictationSettings::default()
+            }
+            .pause_reminder_ms()
+        };
+        assert_eq!(DictationSettings::default().pause_reminder_ms(), 300_000);
+        assert_eq!(ms(0), 0, "off");
+        assert_eq!(ms(1), 60_000);
+        assert_eq!(ms(15), 900_000);
+        for broken in [-1, 16, i64::MIN, i64::MAX] {
+            assert_eq!(ms(broken), 300_000, "{broken}");
+        }
+        assert_eq!(ms(3), 180_000, "between the offered choices");
+        for choice in PAUSE_REMINDER_CHOICES {
+            assert_eq!(ms(choice), choice as u64 * 60_000);
+        }
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "pause_reminder_minutes", 10);
+        settings.set_key(ID, "pause_sound", true);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(section.pause_reminder_ms(), 600_000, "read from the file");
+        assert!(section.pause_sound);
+        assert!(!DictationSettings::default().pause_sound, "off by default");
+    }
+
+    #[test]
+    fn other_apps_are_lowered_to_the_set_percent() {
+        assert_eq!(DictationSettings::default().duck_level(), Some(0.2));
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "duck_percent", 50);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(section.duck_level(), Some(0.5), "read from the file");
+        settings.set_key(ID, "duck_others", false);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(section.duck_level(), None);
+    }
+
+    #[test]
+    fn a_send_preview_that_is_not_a_bool_reads_as_on_and_keeps_the_other_keys() {
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "after_stop", "paste_and_send");
+        let mut read = |set: &dyn Fn(&mut toolcrab_core::Settings), expected: bool| {
+            set(&mut settings);
+            let section = settings.section::<DictationSettings>(ID).unwrap();
+            assert_eq!(section.send_preview, expected);
+            assert_eq!(section.after_stop, "paste_and_send");
+        };
+        read(&|s| s.set_key(ID, "send_preview", "yes"), true);
+        read(&|s| s.set_key(ID, "send_preview", 1), true);
+        read(
+            &|s| s.set_key(ID, "send_preview", Vec::<String>::new()),
+            true,
+        );
+        read(&|s| s.set_key(ID, "send_preview", true), true);
+        read(&|s| s.set_key(ID, "send_preview", false), false);
+    }
+
+    #[test]
+    fn the_section_reads_defaults_and_explicit_values() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read = |settings: &toolcrab_core::Settings| settings.section::<DictationSettings>(ID);
+        assert_eq!(read(&settings).unwrap(), DictationSettings::default());
+        settings.set_key(ID, "languages", vec!["en", "mk"]);
+        settings.set_key(ID, "fallback_language", "he");
+        settings.set_key(ID, "model", "small-q5_1");
+        settings.set_key(ID, "audio_days", "forever");
+        settings.set_key(ID, "prompt_days", "1");
+        settings.set_key(ID, "copy", false);
+        settings.set_key(ID, "future", 1);
+        let section = read(&settings).unwrap();
+        assert_eq!(
+            codes(&section),
+            ["en", "mk"],
+            "a weaker-tier code is offered"
+        );
+        assert_eq!(section.fallback(), None, "he is not among the languages");
+        settings.set_key(ID, "fallback_language", "mk");
+        assert_eq!(
+            read(&settings).unwrap().fallback(),
+            Some(LangCode("mk".into()))
+        );
+        assert_eq!(section.model().id, "small-q5_1");
+        assert_eq!(section.audio_days(), AudioDays::Forever);
+        assert_eq!(
+            section.prompt_days(),
+            AudioDays::One,
+            "apart from audio_days"
+        );
+        assert!(!section.copy && section.auto_paste);
+        assert!(section.auto_actions.is_empty() && !section.send_preview);
+        settings.set_key(ID, "auto_actions", vec!["summarize", "clean_up"]);
+        settings.set_key(ID, "send_preview", true);
+        let chained = read(&settings).unwrap();
+        assert_eq!(chained.auto_actions, ["summarize", "clean_up"], "in order");
+        assert!(chained.send_preview);
+        assert_eq!(section.panel_place(), PanelPlace::BottomCentre, "not set");
+        settings.set_key(ID, "panel_place", "caret");
+        assert_eq!(read(&settings).unwrap().panel_place(), PanelPlace::Caret);
+        settings.set_key(ID, "panel_place", "beside");
+        assert_eq!(
+            read(&settings).unwrap().panel_place(),
+            PanelPlace::BottomCentre,
+            "an unknown word"
+        );
+        settings.set_key(ID, "live_draft", false);
+        assert!(!read(&settings).unwrap().live_draft);
+        settings.set_key(ID, "language_hint", false);
+        assert!(!read(&settings).unwrap().language_hint);
+        settings.set_key(ID, "voice_commands", false);
+        assert!(!read(&settings).unwrap().voice_commands);
+        settings.set_key(ID, "builtin_replacements", false);
+        assert!(!read(&settings).unwrap().builtin_replacements);
+        settings.set_key(ID, "audio_days", 7);
+        assert_eq!(
+            read(&settings).unwrap().audio_days(),
+            AudioDays::Forever,
+            "a number is not a word"
+        );
+    }
+
+    /// `[dictation]` as the app reads it from a config file holding `toml`.
+    fn read_file(toml: &str) -> DictationSettings {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = toolcrab_core::testing::TempDir::new(&format!(
+            "dictation-config-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        let raw = toolcrab_core::Settings::load(&path).unwrap();
+        let (settings, problems) = raw.section_by_key::<DictationSettings>(ID);
+        assert!(problems.is_empty(), "{problems:?}");
+        settings
+    }
+
+    #[test]
+    fn periods_from_the_file_a_missing_key_is_seven_days_and_a_wrong_one_keeps_for_ever() {
+        let both = |settings: DictationSettings| (settings.audio_days(), settings.prompt_days());
+        let seven = (AudioDays::Seven, AudioDays::Seven);
+        assert_eq!(both(read_file("")), seven, "no section");
+        assert_eq!(both(read_file("[dictation]\ncopy = false\n")), seven);
+        assert_eq!(
+            both(read_file(
+                "[dictation]\naudio_days = \"30\"\nprompt_days = \"1\"\n"
+            )),
+            (AudioDays::Thirty, AudioDays::One)
+        );
+        for value in [
+            "\"14\"",
+            "\"Forever\"",
+            "\" 7\"",
+            "\"\"",
+            "7",
+            "1.5",
+            "true",
+            "[\"7\"]",
+            "{ d = 7 }",
+        ] {
+            let settings = read_file(&format!(
+                "[dictation]\ncopy = false\naudio_days = {value}\nprompt_days = {value}\n"
+            ));
+            assert!(!settings.copy, "{value}: the other keys still read");
+            assert_eq!(
+                both(settings),
+                (AudioDays::Forever, AudioDays::Forever),
+                "{value}"
+            );
+        }
+        let one_wrong = read_file("[dictation]\naudio_days = 7\nprompt_days = \"30\"\n");
+        assert_eq!(
+            both(one_wrong),
+            (AudioDays::Forever, AudioDays::Thirty),
+            "each key alone"
+        );
+    }
+
+    #[test]
+    fn after_a_config_that_failed_to_load_only_a_chosen_period_deletes() {
+        let fallback = toolcrab_core::Settings::default();
+        let both = |settings: DictationSettings, loaded, raw: &toolcrab_core::Settings| {
+            let settings = settings.keep_unless_chosen(loaded, raw);
+            (settings.audio_days(), settings.prompt_days())
+        };
+        let forever = (AudioDays::Forever, AudioDays::Forever);
+        assert_eq!(
+            both(DictationSettings::default(), false, &fallback),
+            forever,
+            "the defaults after a failed load"
+        );
+        assert_eq!(
+            both(DictationSettings::default(), true, &fallback),
+            (AudioDays::Seven, AudioDays::Seven),
+            "a file without the keys"
+        );
+        let mut audio = fallback.clone();
+        audio.set_key(ID, "audio_days", "1");
+        let chosen = read_file("[dictation]\naudio_days = \"1\"\n");
+        assert_eq!(
+            both(chosen.clone(), false, &audio),
+            (AudioDays::One, AudioDays::Forever),
+            "only the key set since"
+        );
+        let mut prompt = fallback.clone();
+        prompt.set_key(ID, "prompt_days", "30");
+        assert_eq!(
+            both(
+                read_file("[dictation]\nprompt_days = \"30\"\n"),
+                false,
+                &prompt
+            ),
+            (AudioDays::Forever, AudioDays::Thirty)
+        );
+        let mut other = fallback.clone();
+        other.set_key(ID, "copy", false);
+        assert_eq!(
+            both(DictationSettings::default(), false, &other),
+            forever,
+            "another [dictation] key set since"
+        );
+        assert_eq!(
+            both(chosen, true, &fallback),
+            (AudioDays::One, AudioDays::Seven),
+            "a config that loaded is read as it is"
+        );
+    }
+
+    #[test]
+    fn languages_keep_offered_codes_once_in_order_else_the_defaults() {
+        let with = |list: &[&str]| DictationSettings {
+            languages: list.iter().map(|code| code.to_string()).collect(),
+            ..DictationSettings::default()
+        };
+        assert_eq!(codes(&with(&["en", "xx", "EN", "en", "de"])), ["en", "de"]);
+        assert_eq!(codes(&with(&["de"])), ["de"]);
+        assert_eq!(codes(&with(&[])), ["en"]);
+        assert_eq!(codes(&with(&["cy", "auto", ""])), ["en"]);
+        assert_eq!(
+            codes(&with(&["uk", "ru", "en"])),
+            ["uk", "ru", "en"],
+            "a choice is kept"
+        );
+    }
+
+    #[test]
+    fn unknown_words_fall_back_to_the_defaults_and_unknown_periods_keep_for_ever() {
+        let settings = DictationSettings {
+            fallback_language: "cy".into(),
+            model: "large-v2".into(),
+            audio_days: "14".into(),
+            prompt_days: "".into(),
+            panel_place: "top".into(),
+            after_stop: "later".into(),
+            review_hotkey: "send".into(),
+            ..DictationSettings::default()
+        };
+        assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
+        assert_eq!(settings.after_stop(), AfterStop::Paste);
+        assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
+        assert_eq!(settings.fallback(), None, "cy is not offered");
+        assert_eq!(settings.model().id, TURBO_Q5);
+        assert_eq!(settings.audio_days(), AudioDays::Forever, "deletes nothing");
+        assert_eq!(
+            settings.prompt_days(),
+            AudioDays::Forever,
+            "deletes nothing"
+        );
+        let auto = DictationSettings {
+            fallback_language: AUTO.into(),
+            ..DictationSettings::default()
+        };
+        assert_eq!(auto.fallback(), None);
+    }
+
+    #[test]
+    fn the_translation_target_is_the_set_language_else_the_first_chosen_other_than_the_text_else_english()
+     {
+        let with = |to: &str, chosen: &[&str]| DictationSettings {
+            translate_to: to.into(),
+            languages: chosen.iter().map(|code| code.to_string()).collect(),
+            ..DictationSettings::default()
+        };
+        let cases = [
+            (with("de", &["en", "ru"]), Some("ru"), Some("de")),
+            (with("ru", &["en"]), Some("ru"), Some("ru")),
+            (with(AUTO, &["en", "ru"]), Some("ru"), Some("en")),
+            (with(AUTO, &["en", "ru"]), Some("en"), Some("ru")),
+            (with(AUTO, &["en"]), Some("ru"), Some("en")),
+            (with(AUTO, &["en"]), Some("en"), None),
+            (with(AUTO, &["ru", "uk"]), Some("en"), Some("ru")),
+            (with(AUTO, &["uk", "ru"]), None, Some("uk")),
+            (with(AUTO, &[]), None, Some("en")),
+            (with("klingon", &["en", "ru"]), Some("ru"), Some("en")),
+            (with("", &["en"]), Some("en"), None),
+        ];
+        for (settings, source, want) in cases {
+            assert_eq!(
+                settings.translate_target(source).as_deref(),
+                want,
+                "{} {:?} from {source:?}",
+                settings.translate_to,
+                settings.languages
+            );
+        }
+    }
+}
