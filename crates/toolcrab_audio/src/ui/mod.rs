@@ -1279,7 +1279,7 @@ impl MixerSection {
             )
             // Last, so the chips and the sliders stay in place when it comes and goes.
             .children(match model.problem(target) {
-                Some(text) => Some(render_problem(text, width, cx)),
+                Some(text) => Some(render_problem(text, width, cx).into_any_element()),
                 None => model
                     .processing_line(target)
                     .map(|line| self.render_processing_line(line, cx).into_any_element()),
@@ -2042,7 +2042,7 @@ fn problem_height(text: &str, width: f32, cx: &App) -> f32 {
 
 /// The line that says why a part of an app's setting is not heard, whole, at the end of its
 /// equalizer row `width` points wide.
-fn render_problem(text: String, width: f32, cx: &App) -> gpui::AnyElement {
+fn render_problem(text: String, width: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
     use toolcrab_ui::attention::{self, Tone};
     let theme = cx.theme();
     let height = problem_height(&text, width, cx);
@@ -2073,11 +2073,12 @@ fn render_problem(text: String, width: f32, cx: &App) -> gpui::AnyElement {
                 .min_w_0()
                 .child(text),
         )
-        .into_any_element()
 }
 
 /// A volume slider; `name` tells a screen reader what it is and whose.
 fn volume_slider(state: &Entity<SliderState>, name: String) -> Slider {
+    #[cfg(test)]
+    tests::VOLUME_NAMES.with_borrow_mut(|names| names.push(name.clone()));
     Slider::new(state).accessibility_label(name)
 }
 
@@ -3213,6 +3214,138 @@ mod tests {
                 assert!(line.right() <= px(width), "{at}: inside the section");
             }
         }
+    }
+
+    thread_local! {
+        /// The names `volume_slider` was called with.
+        pub(super) static VOLUME_NAMES: std::cell::RefCell<Vec<String>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+
+    #[gpui::test]
+    fn every_volume_slider_drawn_has_its_owners_name(cx: &mut gpui::TestAppContext) {
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (setup, model) = running_model("au-ui-names", file, true, true, cx);
+        crate::tests::plug_in_mic(&setup);
+        for (layout, width) in [
+            (MixerLayout::Rows, 332.0),
+            (MixerLayout::Rows, 800.0),
+            (MixerLayout::Strips, 800.0),
+        ] {
+            let mut owners = model.update(cx, |model, cx| {
+                model.layout = layout;
+                model.refresh(cx);
+                let apps = model.apps.iter().filter(|app| is_listed(app));
+                apps.map(|app| format!("Volume of {}", app.name))
+                    .collect::<BTreeSet<_>>()
+            });
+            assert!(owners.len() > 1 && owners.contains("Volume of Music"));
+            owners.extend(["Master volume".into(), "Microphone volume".into()]);
+            VOLUME_NAMES.take();
+            drawn_at(&model, Presentation::Window, width, &[], cx);
+            let named = BTreeSet::from_iter(VOLUME_NAMES.take());
+            assert_eq!(named, owners, "{layout:?} {width}");
+        }
+    }
+
+    /// What a screen reader gets of `element` itself.
+    fn node_of(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
+        use gpui::Element as _;
+        let mut node = gpui::accesskit::Node::new(element.a11y_role().expect("a role"));
+        element.write_a11y_info(&mut node);
+        node
+    }
+
+    #[gpui::test]
+    fn the_equalizer_block_is_a_group_named_after_its_owner(cx: &mut gpui::TestAppContext) {
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-eq-names", file, true, true, cx);
+        let shown = model.clone();
+        let (section, cx) = cx.add_window_view(|window, cx| {
+            MixerSection::new(shown, 800.0, Presentation::Window, window, cx)
+        });
+        let mut name = |target: EqTarget| {
+            section.update(cx, |section, cx| {
+                let block = section.render_equalizer(&target, 800.0, cx)?;
+                let node = node_of(&block);
+                assert_eq!(node.role(), Role::Group);
+                node.label().map(str::to_string)
+            })
+        };
+        let of = |key: &str| EqTarget::App(key.into());
+        assert_eq!(name(of(MUSIC)).as_deref(), Some("Equalizer of Music"));
+        assert_eq!(
+            name(EqTarget::of_strip(MUSIC)).as_deref(),
+            Some("Equalizer of Music"),
+            "the strips' panel"
+        );
+        for master in [EqTarget::Master, EqTarget::of_strip(logic::SPEAKERS_STRIP)] {
+            assert_eq!(name(master).as_deref(), Some("Master equalizer"));
+        }
+        assert_eq!(name(of("com.example.gone")), None, "no such row");
+        model.update(cx, |model, _| {
+            let mut apps = model.apps.iter_mut();
+            let app = apps.find(|app| app.name == "Music").unwrap();
+            app.name = "Tom & \"Jerry\"".into();
+        });
+        let mut name = |target: EqTarget| {
+            section.update(cx, |section, cx| {
+                let block = section.render_equalizer(&target, 800.0, cx)?;
+                node_of(&block).label().map(str::to_string)
+            })
+        };
+        assert_eq!(
+            name(of(MUSIC)).as_deref(),
+            Some("Equalizer of Tom & \"Jerry\"")
+        );
+    }
+
+    #[gpui::test]
+    fn the_problem_line_is_a_status_named_by_its_text(cx: &mut gpui::TestAppContext) {
+        use crate::service::{Lost, ReplayProblem};
+        use toolcrab_platform::{BoostProblem, TapError};
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-problem-names", file, true, true, cx);
+        let app = model.read_with(cx, |model, _| {
+            let mut apps = model.apps.iter();
+            apps.find(|app| app.name == "Music").unwrap().clone()
+        });
+        let (step, status) = ("create the tap", -50);
+        let taps = [
+            TapError::ProcessesGone,
+            TapError::NoOutputDevice,
+            TapError::NoMicrophoneAccess,
+            TapError::MicrophoneAccessPending,
+            TapError::Refused { step, status },
+            TapError::Failed { step, status },
+        ];
+        let failed = taps.map(|error| (Some(error), None));
+        let unheard = [Lost::Boost, Lost::Equalizer].into_iter().flat_map(|lost| {
+            [
+                BoostProblem::Helper,
+                BoostProblem::SeveralDevices,
+                BoostProblem::StartedToolcrab,
+                BoostProblem::CaptureFailed,
+            ]
+            .map(|why| (None, Some(ReplayProblem { lost, why })))
+        });
+        let mut names = BTreeSet::new();
+        for (tap_error, boost_problem) in failed.into_iter().chain(unheard) {
+            let app = AudioApp {
+                tap_error,
+                boost_problem,
+                ..app.clone()
+            };
+            let reason = logic::reason_label(&app).expect("a reason");
+            let text = logic::problem_label(&app).expect("a visible line");
+            assert_eq!(text, reason);
+            let node = cx.update(|cx| node_of(&render_problem(text, 332.0, cx)));
+            assert_eq!(node.role(), Role::Status);
+            assert_eq!(node.label(), Some(reason.as_str()));
+            names.insert(reason);
+        }
+        assert_eq!(names.len(), 13, "both microphone errors read the same");
     }
 
     /// Draws one problem line.

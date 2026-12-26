@@ -3689,6 +3689,74 @@ mod tests {
     }
 
     #[test]
+    fn a_name_for_a_screen_reader_holds_the_apps_whole_name() {
+        let long = "A Very Long Application Name ".repeat(8) + "End";
+        for name in [
+            "Music",
+            long.as_str(),
+            "Tom & \"Jerry\"",
+            "L’app <b>'x'</b>",
+            "100 %{os} %{app}",
+            "音楽",
+        ] {
+            let app = app(name, Some("com.example.app"));
+            assert_eq!(app_volume_name(&app), format!("Volume of {name}"));
+            assert_eq!(app_equalizer_name(&app), format!("Equalizer of {name}"));
+        }
+    }
+
+    #[test]
+    fn an_app_without_a_name_is_named_by_its_id_or_its_process() {
+        for blank in ["", " ", "\t\n"] {
+            let known = app(blank, Some("com.example.app"));
+            assert_eq!(app_volume_name(&known), "Volume of com.example.app");
+            assert_eq!(app_equalizer_name(&known), "Equalizer of com.example.app");
+            let unknown = app(blank, None);
+            assert_eq!(app_volume_name(&unknown), "Volume of Process 100");
+            assert_eq!(app_equalizer_name(&unknown), "Equalizer of Process 100");
+        }
+        let short = app("X", None);
+        assert_eq!(app_volume_name(&short), "Volume of X");
+    }
+
+    #[test]
+    fn the_masters_names_say_which_one() {
+        assert_eq!(device_volume_name(AudioSide::Output), "Master volume");
+        assert_eq!(device_volume_name(AudioSide::Input), "Microphone volume");
+        assert_eq!(master_equalizer_name(), "Master equalizer");
+    }
+
+    #[test]
+    fn the_names_tell_owners_and_controls_apart_in_every_language() {
+        let app = "Tom & \"Jerry\"";
+        for locale in i18n::available() {
+            let of_app = ["audio.row.volume_of", "audio.row.equalizer_of"]
+                .map(|key| i18n::text_in(locale, key, &[("app", &app)]));
+            for name in &of_app {
+                assert_eq!(name.matches(app).count(), 1, "{locale}: {name}");
+                assert!(
+                    name.len() > app.len() && !name.contains("%{"),
+                    "{locale}: {name}"
+                );
+            }
+            let of_master = [
+                "audio.master.volume",
+                "audio.master.microphone_volume",
+                "audio.master.equalizer_name",
+            ]
+            .map(|key| i18n::text_in(locale, key, &[]));
+            let names: BTreeSet<_> = of_app.iter().chain(&of_master).collect();
+            assert_eq!(names.len(), 5, "{locale}: {names:?}");
+            let setting = i18n::text_in(
+                locale,
+                "settings.specs.audio.master_equalizer_on.label",
+                &[],
+            );
+            assert_eq!(of_master[2], setting, "{locale}: one word for the master");
+        }
+    }
+
+    #[test]
     fn the_ui_reason_is_a_sentence_and_the_command_reason_stays_english() {
         let denied = |bundle: Option<&str>| {
             let denial =

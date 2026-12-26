@@ -1617,6 +1617,18 @@ pub(crate) mod tests {
         wait_until("rows", || setup.handle.apps().len() == 4);
     }
 
+    /// A microphone at 50 % is plugged in and becomes the default input.
+    pub(crate) fn plug_in_mic(setup: &Setup) {
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.inputs = vec![device("mic", "Built-in Mic")];
+            state.default_input = Some("mic".into());
+            state.input_volume = Some(0.5);
+        }
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("input", || setup.handle.inputs().1.is_some());
+    }
+
     /// Music (200) and Zoom (520) play too; the browser (101, 102) plays; the daemon does not.
     fn loud_scene() -> Vec<AudioProcess> {
         vec![
