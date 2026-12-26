@@ -883,20 +883,22 @@ impl Session {
     }
 
     /// Writes `write`, or gives `original` back when it is `None`, as `session_write` says for a
-    /// tap (`relative` or not) that goes on; `idle`: no session of its app plays.
+    /// tap (`relative` or not) that goes on; `idle`: no session of its app plays. `must_write`:
+    /// also where the session has them already.
     fn write(
         &self,
         original: &Original,
         write: Option<Written>,
         relative: bool,
         idle: bool,
+        must_write: bool,
     ) -> bool {
         let volumes = write.as_ref().map_or(original, |write| &write.volumes);
         let channels = &volumes.channels;
         let done = self.set(
             volumes.volume,
             (!channels.is_empty()).then_some(channels.as_slice()),
-            false,
+            must_write,
         );
         self.written.replace(
             done.then(|| sessions::kept_write(original, write, relative, idle))
@@ -1885,7 +1887,7 @@ impl State {
                 // A volume from elsewhere hushes from here on, until it is observed.
                 session.boosted.store(true, Ordering::SeqCst);
                 if let Some(write) = write {
-                    session.write(&claim.original, Some(write), relative, false);
+                    session.write(&claim.original, Some(write), relative, false, false);
                 } else {
                     session.observe();
                 }
@@ -1956,17 +1958,25 @@ impl State {
             writes.push((active, keeps, write));
         }
         self.unnote(&changing);
+        let mut rewritten = Vec::new();
         for ((session, claim), (active, keeps, write)) in self.held(id).zip(writes) {
             if keeps {
                 session.observe();
                 continue;
             }
             let target = write.as_ref().map(|write| write.volumes.volume);
-            let written = session.write(&claim.original, write, relative, idle);
+            let must_write = self.ledger.must_write(&claim.identifier);
+            let written = session.write(&claim.original, write, relative, idle, must_write);
+            if must_write {
+                rewritten.push((claim.identifier.clone(), written, !session.expired()));
+            }
             if boosted && let Some(target) = target {
                 let share = playing.share(claim.original.volume);
                 lowering.wrote(active, written, share, target, || session.observe());
             }
+        }
+        for (identifier, wrote, open) in rewritten {
+            self.ledger.rewritten(&identifier, wrote, open);
         }
         let before = self.volume_before(id);
         if let Some(hold) = self.holds.get_mut(&id) {

@@ -1306,11 +1306,11 @@ impl Ledger {
     /// volumes it was `found` at). One listed before has the listed volumes, as Windows may have
     /// started it lowered; the others have their own, also two of one identifier (two instances
     /// of an app), which is then listed with the `quietest`. `None`: not known, and not listed.
+    /// Taking a session writes nothing, so what is owed (`must_write`) stays owed.
     pub fn claim(&mut self, found: Vec<(String, Option<Original>)>) -> Vec<Option<Original>> {
         let mut taken: BTreeMap<String, Vec<Original>> = BTreeMap::new();
         let mut originals = Vec::new();
         for (id, found) in found {
-            self.owed.remove(&id);
             let original = self.get(&id).cloned().or(found);
             if let Some(original) = &original {
                 taken.entry(id).or_default().push(original.clone());
@@ -1407,6 +1407,15 @@ impl Ledger {
     /// they are equal: Windows was last given those of a session that ended lowered.
     pub fn must_write(&self, id: &str) -> bool {
         self.owed.contains(id)
+    }
+
+    /// A tap wrote the volumes of a session of `id` as `must_write` says: Windows took them
+    /// (`wrote`) and the session was still `open`. Whatever they are, that session accounts for
+    /// what Windows has from now on, so nothing is owed for an earlier one.
+    pub fn rewritten(&mut self, id: &str, wrote: bool, open: bool) {
+        if wrote && open {
+            self.owed.remove(id);
+        }
     }
 
     /// Takes what came of giving a session of `id` its volumes back as its tap ends, written as
@@ -4072,7 +4081,59 @@ mod tests {
         assert!(ledger.get("player").is_some());
         // The app runs again and its session ends with the volume back.
         note(&mut ledger, "player", original(QUIET, &[]));
+        ledger.rewritten("player", true, true);
         assert!(ledger.forget_ended(&ended(true), |_| false));
+    }
+
+    #[test]
+    fn a_tap_that_takes_a_session_leaves_the_debt_until_a_volume_is_written() {
+        // #1 rests at 0.3, #2 closes while lowered, and a rebuilt tap takes #3 at 0.3.
+        let taken = || {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3, 0.3]);
+            ledger.forget_ended(&[("player".into(), false)], |_| true);
+            assert_eq!(claimed(&mut ledger, &[0.3]), [0.3]);
+            ledger
+        };
+        let mut ledger = taken();
+        assert!(ledger.must_write("player"));
+        assert_eq!(after_the_tap(&mut ledger, &[(true, true)], 0.3), 0.3);
+        assert!(ledger.is_empty(), "the end of the tap wrote it");
+        // It closes by itself; only a write that reached Windows before lets the entry go.
+        for (wrote, open) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut ledger = taken();
+            ledger.rewritten("music", true, true);
+            ledger.rewritten("player", wrote, open);
+            let paid = wrote && open;
+            assert_eq!(ledger.must_write("player"), !paid);
+            assert_eq!(
+                ledger.forget_ended(&[("player".into(), true)], |_| false),
+                paid,
+                "wrote: {wrote}, open: {open}"
+            );
+            assert_eq!(listed(&ledger), (!paid).then_some(0.3));
+        }
+        // Without a debt a tap that takes a session makes none.
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[0.3]);
+        claimed(&mut ledger, &[0.3]);
+        assert!(!ledger.must_write("player"));
+        assert!(ledger.forget_ended(&[("player".into(), true)], |_| false));
+    }
+
+    #[test]
+    fn a_lowered_session_that_paid_a_debt_is_noted_alone_and_owes_again_when_it_closes() {
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[0.3]);
+        ledger.forget_ended(&[("player".into(), false)], |_| false);
+        claimed(&mut ledger, &[QUIET]);
+        let quiet = original(QUIET, &[]);
+        assert!(!ledger.note("player", [Some(&quiet)]), "not written yet");
+        ledger.rewritten("player", true, true);
+        assert!(ledger.note("player", [Some(&quiet)]));
+        assert!(!ledger.forget_ended(&[("player".into(), false)], |_| false));
+        assert!(ledger.must_write("player"));
+        assert_eq!(listed(&ledger), Some(0.3));
     }
 
     /// What comes of giving a session of "player" its own volume back: Windows takes it (`own`)
