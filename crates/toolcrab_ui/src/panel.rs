@@ -589,7 +589,7 @@ fn open_window(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: crate::glass::look(crate::glass::Place::Shaped).window,
+        window_background: crate::glass::look(crate::glass::Place::Shaped, cx).window,
         ..Default::default()
     };
     let shell = cx.new(|_| Shell {
@@ -597,7 +597,7 @@ fn open_window(
         capture: crate::capture::Flag::default(),
     });
     let window = cx.open_window(options, |window, cx| {
-        crate::glass::mask::start(crate::glass::Place::Shaped, window, cx);
+        crate::glass::follow(crate::glass::Place::Shaped, window, cx);
         // The root paints the theme background over the whole window; the corners stay clear.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);

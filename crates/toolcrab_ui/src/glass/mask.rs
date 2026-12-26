@@ -1,43 +1,32 @@
-//! SPIKE: keeps the system's material under the shapes our windows draw (macOS only): cuts the
-//! blur to them with `TOOLCRAB_GLASS_MASK=1` in `blur` mode, and lays panes of glass in `glass`
-//! mode, where the island has the cut blur.
+//! Keeps the system's material under the shapes our windows draw (macOS only): cuts the blur to
+//! them in the clear windows, and lays panes of glass, except for the island, which has the cut
+//! blur instead.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use gpui::prelude::*;
 use gpui::{App, Bounds, Global, Pixels, Size, Window, WindowId, canvas};
-use toolcrab_platform::{BlurMask, BlurOutline, BlurStep, GlassLook, GlassPane};
+use gpui_component::ActiveTheme;
+use toolcrab_platform::{BlurMask, BlurOutline, BlurStep, GlassPane};
 
-use super::{Mode, Place};
-
-const MASK_ENV: &str = "TOOLCRAB_GLASS_MASK";
+use super::{Backdrop, Place};
 
 /// How far a curve's control points go toward the corner it rounds: a circle's quarter, and a
 /// quadratic curve whose control point is that corner.
 const CIRCLE: f64 = 0.552_284_75;
 const QUADRATIC: f64 = 2.0 / 3.0;
 
-fn cuts(switch: bool, mode: Mode, place: Place, macos: bool) -> bool {
+fn cuts(kind: Backdrop, place: Place, macos: bool) -> bool {
     macos
-        && match (mode, place) {
-            (Mode::Blur, Place::Shaped | Place::Island) => switch,
-            (Mode::Glass, Place::Island) => true,
-            _ => false,
-        }
+        && matches!(
+            (kind, place),
+            (Backdrop::Blur, Place::Shaped | Place::Island) | (Backdrop::Glass, Place::Island)
+        )
 }
 
-/// Whether a window in `place` cuts its blur, as the environment said when it was first asked.
-pub fn on(place: Place) -> bool {
-    static SWITCH: OnceLock<bool> = OnceLock::new();
-    let switch =
-        *SWITCH.get_or_init(|| super::switched_on(std::env::var(MASK_ENV).ok().as_deref()));
-    cuts(
-        switch,
-        super::choice().mode,
-        place,
-        cfg!(target_os = "macos"),
-    )
+/// Whether a window in `place` cuts its blur now.
+pub fn on(place: Place, cx: &App) -> bool {
+    cuts(super::now(cx).kind, place, cfg!(target_os = "macos"))
 }
 
 /// A rounded rectangle drawn in a window.
@@ -118,12 +107,13 @@ fn mask_of(surfaces: &[Surface], window: Size<Pixels>) -> BlurMask {
     }
 }
 
-/// Per window: the surfaces of the frame being drawn, and the mask or the glass it has.
+/// Per window: the surfaces of the frame being drawn, and the mask or the glass (its panes and
+/// whether it is dark) it has.
 #[derive(Default)]
 struct Masks {
     drawn: HashMap<WindowId, Vec<Surface>>,
     set: HashMap<WindowId, BlurMask>,
-    glass: HashMap<WindowId, (Vec<GlassPane>, GlassLook)>,
+    glass: HashMap<WindowId, (Vec<GlassPane>, bool)>,
 }
 
 impl Global for Masks {}
@@ -145,25 +135,42 @@ fn set(mask: BlurMask, window: &Window, cx: &mut App) {
     shown.insert(id, mask);
 }
 
-fn set_glass(panes: Vec<GlassPane>, look: GlassLook, window: &Window, cx: &mut App) {
+fn set_glass(panes: Vec<GlassPane>, dark: bool, window: &Window, cx: &mut App) {
     let shown = &mut cx.default_global::<Masks>().glass;
     let id = window.window_handle().window_id();
     if shown
         .get(&id)
-        .is_some_and(|had| *had == (panes.clone(), look))
+        .is_some_and(|had| *had == (panes.clone(), dark))
     {
         return;
     }
-    if let Err(error) = toolcrab_platform::set_glass(window, &panes, &look) {
+    if let Err(error) = toolcrab_platform::set_glass(window, &panes, dark) {
         log::warn!("cannot lay the glass: {error:#}");
     }
-    shown.insert(id, (panes, look));
+    shown.insert(id, (panes, dark));
 }
 
-/// Takes the blur away until the first surface of the window in `place` is drawn. Call while the
-/// window is built.
-pub fn start(place: Place, window: &Window, cx: &mut App) {
-    if on(place) {
+/// Takes the panes of glass away from under a window that has some.
+pub(super) fn clear_glass(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if cx.default_global::<Masks>().glass.contains_key(&id) {
+        set_glass(Vec::new(), false, window, cx);
+        cx.default_global::<Masks>().glass.remove(&id);
+    }
+}
+
+/// Forgets every window that is not among `open`.
+pub(super) fn keep(open: &[WindowId], cx: &mut App) {
+    let masks = cx.default_global::<Masks>();
+    masks.drawn.retain(|id, _| open.contains(id));
+    masks.set.retain(|id, _| open.contains(id));
+    masks.glass.retain(|id, _| open.contains(id));
+}
+
+/// Takes the blur away until the next surface of the window in `place` is drawn. Call when the
+/// window gets its blur.
+pub(super) fn start(place: Place, window: &Window, cx: &mut App) {
+    if on(place, cx) {
         set(BlurMask::Hidden, window, cx);
     }
 }
@@ -172,7 +179,7 @@ pub fn start(place: Place, window: &Window, cx: &mut App) {
 #[derive(Debug, Clone, Copy)]
 enum Under {
     Blur,
-    Glass(GlassLook),
+    Glass { dark: bool },
 }
 
 fn note(surface: Surface, under: Under, window: &Window, cx: &mut App) {
@@ -187,25 +194,27 @@ fn note(surface: Surface, under: Under, window: &Window, cx: &mut App) {
         let drawn = drawn.unwrap_or_default();
         match under {
             Under::Blur => set(mask_of(&drawn, window.viewport_size()), window, cx),
-            Under::Glass(look) => {
-                set_glass(drawn.iter().map(Surface::pane).collect(), look, window, cx);
+            Under::Glass { dark } => {
+                set_glass(drawn.iter().map(Surface::pane).collect(), dark, window, cx);
             }
         }
     });
 }
 
 /// An unseen child of a surface with corners of `radius` and a border of `border` that keeps the
-/// cut blur, or the glass as `glass` says, under it; `None` while neither follows surfaces.
+/// cut blur, or the glass, under it; `None` while neither follows surfaces.
 pub(super) fn follower(
     place: Place,
     radius: Pixels,
     border: Pixels,
-    glass: GlassLook,
-) -> Option<impl IntoElement> {
-    let under = if on(place) {
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let under = if on(place, cx) {
         Under::Blur
-    } else if super::choice().mode == Mode::Glass {
-        Under::Glass(glass)
+    } else if super::now(cx).kind == Backdrop::Glass {
+        // The glass follows the app's theme, not the system's appearance.
+        let dark = cx.theme().is_dark();
+        Under::Glass { dark }
     } else {
         return None;
     };
@@ -237,21 +246,17 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_cuts_the_blur_of_shapes_and_glass_always_cuts_the_islands() {
-        const PLACES: [Place; 4] = [Place::Main, Place::Filled, Place::Shaped, Place::Island];
-        for place in PLACES {
+    fn a_blur_is_cut_to_shapes_and_glass_leaves_only_the_islands() {
+        for place in [Place::Main, Place::Filled, Place::Shaped, Place::Island] {
             let shape = matches!(place, Place::Shaped | Place::Island);
-            assert_eq!(cuts(true, Mode::Blur, place, true), shape, "{place:?}");
-            assert!(!cuts(false, Mode::Blur, place, true), "{place:?}");
-            for switch in [true, false] {
-                let island = place == Place::Island;
-                assert_eq!(cuts(switch, Mode::Glass, place, true), island, "{place:?}");
-                for mode in [Mode::Solid, Mode::Alpha, Mode::Mica] {
-                    assert!(!cuts(switch, mode, place, true), "{mode:?}");
-                }
-                for mode in [Mode::Blur, Mode::Glass] {
-                    assert!(!cuts(switch, mode, place, false), "another system");
-                }
+            assert_eq!(cuts(Backdrop::Blur, place, true), shape, "{place:?}");
+            let island = place == Place::Island;
+            assert_eq!(cuts(Backdrop::Glass, place, true), island, "{place:?}");
+            for kind in [Backdrop::Solid, Backdrop::Transparent] {
+                assert!(!cuts(kind, place, true), "{kind:?}");
+            }
+            for kind in Backdrop::ALL {
+                assert!(!cuts(kind, place, false), "another system");
             }
         }
     }
@@ -361,10 +366,6 @@ mod tests {
     #[gpui::test]
     fn each_surface_gets_a_pane_of_glass_with_its_border(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();
-        let look = GlassLook {
-            clear: false,
-            dark: true,
-        };
         let mut seen = Vec::new();
         for menu in [true, false] {
             cx.draw(
@@ -379,7 +380,7 @@ mod tests {
                             .w(px(60.0))
                             .h(px(40.0))
                             .border_1()
-                            .child(noted(px(8.0), px(1.0), Under::Glass(look)))
+                            .child(noted(px(8.0), px(1.0), Under::Glass { dark: true }))
                     };
                     gpui::div()
                         .size_full()
@@ -399,11 +400,34 @@ mod tests {
             height: 40.0,
             radius: 8.0,
         };
-        assert_eq!(seen[0], (vec![pane(10.0), pane(150.0)], look));
+        assert_eq!(seen[0], (vec![pane(10.0), pane(150.0)], true));
         assert_eq!(
             seen[1],
-            (vec![pane(10.0)], look),
+            (vec![pane(10.0)], true),
             "the closed menu's is gone"
         );
+    }
+
+    #[gpui::test]
+    fn a_window_loses_its_glass_and_every_note_of_a_closed_one_goes(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let id = window.window_handle().window_id();
+            clear_glass(window, cx);
+            let panes = vec![surface(0.0, 0.0, 10.0, 10.0, 2.0).pane()];
+            set_glass(panes, true, window, cx);
+            set(BlurMask::Hidden, window, cx);
+            keep(&[id], cx);
+            assert!(cx.global::<Masks>().glass.contains_key(&id));
+            assert!(cx.global::<Masks>().set.contains_key(&id));
+            clear_glass(window, cx);
+            assert!(!cx.global::<Masks>().glass.contains_key(&id));
+
+            set_glass(Vec::new(), true, window, cx);
+            cx.global_mut::<Masks>().drawn.insert(id, Vec::new());
+            keep(&[], cx);
+            let masks = cx.global::<Masks>();
+            assert!(masks.glass.is_empty() && masks.set.is_empty() && masks.drawn.is_empty());
+        });
     }
 }

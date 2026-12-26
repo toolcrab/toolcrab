@@ -2118,6 +2118,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "general.tab_order",
             "general.theme_dark",
             "general.theme_light",
+            "general.window_background",
+            "general.window_opacity",
             "homebrew.attention",
             "homebrew.check_every_hours",
             "popover.quick",

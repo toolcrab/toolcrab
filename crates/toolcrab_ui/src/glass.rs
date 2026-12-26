@@ -1,65 +1,136 @@
-//! SPIKE: how translucent Toolcrab's windows are, picked at start by `TOOLCRAB_GLASS`
-//! (`solid`, `glass`, `blur`, `alpha`, `mica`) and `TOOLCRAB_GLASS_OPACITY` (40–100, in percent
-//! of our background colour over what is behind the window). `TOOLCRAB_GLASS_EDGE=1` adds light
-//! on a pane's edges. For `glass`: `TOOLCRAB_GLASS_STYLE` (`regular`, `clear`). We always paint
-//! our colour over the system's material ourselves: macOS drops a glass tint while the window is
-//! not active.
+//! What Toolcrab's windows have behind their content: solid colour, our colour over what is
+//! behind the window, over the system's blur of it, or over the system's glass. The user picks
+//! the kind and the opacity (`set`); what the system offers and asks for (`System`) decides what
+//! is shown. We always paint our colour over the system's material ourselves: macOS drops a glass
+//! tint while the window is not active.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Background, Hsla, Pixels, Rgba, WindowBackgroundAppearance, px};
-use gpui_component::{ActiveTheme, Theme};
-use toolcrab_platform::GlassLook;
+use gpui::{
+    AnyElement, AnyWindowHandle, App, Global, Hsla, Pixels, Rgba, Window,
+    WindowBackgroundAppearance, WindowId, px,
+};
+use gpui_component::{ActiveTheme, Root, Theme};
 
 pub mod mask;
 
-const MODE_ENV: &str = "TOOLCRAB_GLASS";
-const OPACITY_ENV: &str = "TOOLCRAB_GLASS_OPACITY";
-const MUTED_ENV: &str = "TOOLCRAB_GLASS_MUTED";
-const EDGE_ENV: &str = "TOOLCRAB_GLASS_EDGE";
-const STYLE_ENV: &str = "TOOLCRAB_GLASS_STYLE";
-const MIN_OPACITY: u8 = 40;
-const MAX_OPACITY: u8 = 100;
-const DEFAULT_OPACITY: u8 = 80;
-/// The white a pane has at its top edge with `TOOLCRAB_GLASS_EDGE=1`; none at the bottom.
-const SHEEN: f32 = 0.04;
+/// What the user has before choosing: the kind of background, and its opacity in percent.
+pub const DEFAULT_BACKDROP: Backdrop = Backdrop::Glass;
+pub const DEFAULT_OPACITY: u8 = 70;
+
+/// The opacity is one of `MIN_OPACITY`, `MIN_OPACITY + OPACITY_STEP`, … `MAX_OPACITY` percent.
+pub const MIN_OPACITY: u8 = 40;
+pub const MAX_OPACITY: u8 = 100;
+pub const OPACITY_STEP: u8 = 5;
+
 /// The corners macOS 27 gives a window without a title bar; it has no public call for them.
 const WINDOW_RADIUS: f32 = 16.0;
 
+/// The kind of a window's background, from the plainest to the one that asks most of the system.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Mode {
+pub enum Backdrop {
     #[default]
     Solid,
-    /// The system's glass material (macOS 26 and later); `Blur` where there is none.
-    Glass,
-    /// The system's blur under our colour.
+    /// Our colour alone over what is behind the window, without a blur.
+    Transparent,
+    /// Our colour over the system's blur.
     Blur,
-    /// Our colour alone, without a blur.
-    Alpha,
-    /// Mica under the main window on Windows; solid everywhere else.
-    Mica,
+    /// Our colour over the system's glass material (macOS 26 and later).
+    Glass,
 }
 
-impl Mode {
-    fn parse(word: Option<&str>) -> Self {
-        match word.map(str::trim) {
-            Some("glass") => Self::Glass,
-            Some("blur") => Self::Blur,
-            Some("alpha") => Self::Alpha,
-            Some("mica") => Self::Mica,
-            _ => Self::Solid,
+impl Backdrop {
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Transparent, Self::Blur, Self::Glass];
+
+    /// Its word in the config file.
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Transparent => "transparent",
+            Self::Blur => "blur",
+            Self::Glass => "glass",
         }
     }
 
-    /// The mode a system with or without a glass material can show.
-    fn supported(self, glass: bool) -> Self {
-        if self == Self::Glass && !glass {
-            Self::Blur
-        } else {
-            self
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_config() == word)
+    }
+
+    /// The kind to show where the system cannot show this one.
+    fn plainer(self) -> Self {
+        match self {
+            Self::Glass => Self::Blur,
+            Self::Blur => Self::Transparent,
+            Self::Transparent | Self::Solid => Self::Solid,
         }
     }
+}
+
+/// A setting of the system that asks for solid windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Solidifier {
+    ReduceTransparency,
+    IncreaseContrast,
+}
+
+/// What the system can show behind a window and what the user asked it for. The default offers
+/// only solid windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct System {
+    /// Windows can be translucent, with and without a blur.
+    pub translucent: bool,
+    /// It has a glass material; counts only with `translucent`.
+    pub glass: bool,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+}
+
+impl Global for System {}
+
+impl System {
+    /// The system as the app last read it; the default before that.
+    pub fn now(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    pub fn offers(self, kind: Backdrop) -> bool {
+        match kind {
+            Backdrop::Solid => true,
+            Backdrop::Transparent | Backdrop::Blur => self.translucent,
+            Backdrop::Glass => self.translucent && self.glass,
+        }
+    }
+
+    /// The setting that makes every window solid now. macOS turns Reduce Transparency on with
+    /// Increase Contrast, so the latter is named first: it is the one to turn off.
+    pub fn solidifier(self) -> Option<Solidifier> {
+        if self.increase_contrast {
+            Some(Solidifier::IncreaseContrast)
+        } else {
+            self.reduce_transparency
+                .then_some(Solidifier::ReduceTransparency)
+        }
+    }
+}
+
+/// The one decision: the kind `system` shows when the user chose `chosen`.
+pub fn shown(chosen: Backdrop, system: System) -> Backdrop {
+    if system.solidifier().is_some() {
+        return Backdrop::Solid;
+    }
+    let mut kind = chosen;
+    while !system.offers(kind) {
+        kind = kind.plainer();
+    }
+    kind
+}
+
+/// `percent` held to the opacities there are: the nearest step in the range.
+pub fn held_opacity(percent: i64) -> u8 {
+    let held = percent.clamp(i64::from(MIN_OPACITY), i64::from(MAX_OPACITY)) as u8;
+    let step = OPACITY_STEP;
+    MIN_OPACITY + (held - MIN_OPACITY + step / 2) / step * step
 }
 
 /// The window a surface is in.
@@ -82,32 +153,16 @@ pub struct Look {
     pub alpha: f32,
     /// Something behind the window may show through, so nothing opaque may lie under the surface.
     pub glass: bool,
-    /// The share of white over the surface at its top edge, fading to none at the bottom.
-    pub sheen: f32,
 }
 
 impl Look {
-    /// `colour` as this look's surface paints it, without the sheen.
-    pub fn tint(&self, colour: Hsla) -> Hsla {
+    /// `colour` as this look's surface paints it.
+    pub fn paint(&self, colour: Hsla) -> Hsla {
         if self.glass {
             colour.opacity(self.alpha)
         } else {
             colour
         }
-    }
-
-    /// `colour` as this look's surface paints it. The sheen is part of the background, so it
-    /// never lies over text.
-    pub fn paint(&self, colour: Hsla) -> Background {
-        let tint = self.tint(colour);
-        if self.sheen <= 0.0 {
-            return tint.into();
-        }
-        gpui::linear_gradient(
-            180.0,
-            gpui::linear_color_stop(lit(tint, self.sheen * colour.a), 0.0),
-            gpui::linear_color_stop(tint, 1.0),
-        )
     }
 
     /// The opacity for a coat of a colour under one coat of it at opacity `over`, so that both
@@ -122,158 +177,153 @@ impl Look {
     }
 }
 
-/// The one decision: `opacity` percent is held to 40–100; `windows` is whether the app runs there.
-pub fn decide(mode: Mode, opacity: u8, place: Place, windows: bool) -> Look {
-    let glass = match mode {
-        Mode::Solid => None,
+/// How a surface in `place` is drawn on a background of `kind`; solid ignores `opacity`.
+fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
+    let window = match kind {
+        Backdrop::Solid => {
+            return Look {
+                window: match place {
+                    Place::Main | Place::Filled => WindowBackgroundAppearance::Opaque,
+                    Place::Shaped | Place::Island => WindowBackgroundAppearance::Transparent,
+                },
+                alpha: 1.0,
+                glass: false,
+            };
+        }
         // The island's outline moves and is no rectangle: a blur with a mask follows it.
-        Mode::Glass if place != Place::Island => Some(WindowBackgroundAppearance::Transparent),
-        Mode::Glass => Some(WindowBackgroundAppearance::Blurred),
-        Mode::Blur => Some(WindowBackgroundAppearance::Blurred),
-        Mode::Alpha => Some(WindowBackgroundAppearance::Transparent),
-        Mode::Mica => {
-            (windows && place == Place::Main).then_some(WindowBackgroundAppearance::MicaBackdrop)
-        }
+        Backdrop::Glass if place != Place::Island => WindowBackgroundAppearance::Transparent,
+        Backdrop::Glass | Backdrop::Blur => WindowBackgroundAppearance::Blurred,
+        Backdrop::Transparent => WindowBackgroundAppearance::Transparent,
     };
-    match glass {
-        Some(window) => Look {
-            window,
-            alpha: f32::from(opacity.clamp(MIN_OPACITY, MAX_OPACITY)) / 100.0,
-            glass: true,
-            sheen: 0.0,
-        },
-        None => Look {
-            window: match place {
-                Place::Main | Place::Filled => WindowBackgroundAppearance::Opaque,
-                Place::Shaped | Place::Island => WindowBackgroundAppearance::Transparent,
-            },
-            alpha: 1.0,
-            glass: false,
-            sheen: 0.0,
-        },
-    }
-}
-
-fn parse_opacity(word: Option<&str>) -> u8 {
-    word.and_then(|word| word.trim().parse().ok())
-        .unwrap_or(DEFAULT_OPACITY)
-}
-
-fn switched_on(word: Option<&str>) -> bool {
-    word.is_some_and(|word| word.trim() == "1")
-}
-
-/// What the environment picked.
-#[derive(Debug, Clone, Copy)]
-struct Choice {
-    mode: Mode,
-    opacity: u8,
-    /// The system's clear glass instead of its regular one.
-    clear: bool,
-    edge: bool,
-}
-
-/// The choice as the environment had it when it was first asked.
-fn choice() -> Choice {
-    static CHOICE: OnceLock<Choice> = OnceLock::new();
-    *CHOICE.get_or_init(|| {
-        let read = |name| std::env::var(name).ok();
-        let is = |name, value: &str| read(name).is_some_and(|word| word.trim() == value);
-        let asked = Mode::parse(read(MODE_ENV).as_deref());
-        let mode = asked.supported(toolcrab_platform::glass_available());
-        if mode != asked {
-            log::warn!("this system has no glass material: a blur is used instead");
-        }
-        Choice {
-            mode,
-            opacity: parse_opacity(read(OPACITY_ENV).as_deref()),
-            clear: is(STYLE_ENV, "clear"),
-            edge: switched_on(read(EDGE_ENV).as_deref()),
-        }
-    })
-}
-
-/// `look` with the choices that only a translucent one has.
-fn finished(look: Look, edge: bool) -> Look {
     Look {
-        sheen: if look.glass && edge { SHEEN } else { 0.0 },
-        ..look
+        window,
+        alpha: f32::from(opacity) / 100.0,
+        glass: true,
     }
 }
 
-/// The look of a surface in `place`, as the environment picked it when it was first asked.
-pub fn look(place: Place) -> Look {
-    let choice = choice();
-    let look = decide(
-        choice.mode,
-        choice.opacity,
+/// The background every window has now; solid until the first `set`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shown {
+    kind: Backdrop,
+    opacity: u8,
+}
+
+impl Global for Shown {}
+
+fn now(cx: &App) -> Shown {
+    cx.try_global::<Shown>().copied().unwrap_or_default()
+}
+
+/// An open window and the background it was given last.
+struct Followed {
+    handle: AnyWindowHandle,
+    place: Place,
+    window: WindowBackgroundAppearance,
+}
+
+#[derive(Default)]
+struct Windows(HashMap<WindowId, Followed>);
+
+impl Global for Windows {}
+
+/// Shows the user's choice, as far as the system lets it (`shown`), in every open window that
+/// `follow`s and in those opened later. Call `apply_theme` after it.
+pub fn set(chosen: Backdrop, opacity: u8, cx: &mut App) {
+    let next = Shown {
+        kind: shown(chosen, System::now(cx)),
+        opacity,
+    };
+    if now(cx) == next {
+        return;
+    }
+    cx.set_global(next);
+    // Deferred: the change may come from one of these windows, which cannot be reached then.
+    cx.defer(|cx| {
+        let windows: Vec<_> = cx
+            .default_global::<Windows>()
+            .0
+            .iter()
+            .map(|(id, followed)| (*id, followed.handle))
+            .collect();
+        for (id, handle) in windows {
+            if handle
+                .update(cx, |_, window, cx| refit(window, cx))
+                .is_err()
+            {
+                cx.default_global::<Windows>().0.remove(&id);
+            }
+        }
+        cx.refresh_windows();
+    });
+}
+
+/// Keeps the background of a window in `place` in step with `set`. Call while the window is
+/// built, with `look(place, cx).window` as its background.
+pub fn follow(place: Place, window: &Window, cx: &mut App) {
+    let open: Vec<WindowId> = cx.windows().iter().map(|open| open.window_id()).collect();
+    let followed = Followed {
+        handle: window.window_handle(),
         place,
-        cfg!(target_os = "windows"),
-    );
-    finished(look, choice.edge)
+        window: look(place, cx).window,
+    };
+    let windows = &mut cx.default_global::<Windows>().0;
+    windows.retain(|id, _| open.contains(id));
+    windows.insert(followed.handle.window_id(), followed);
+    mask::keep(&open, cx);
+    mask::start(place, window, cx);
 }
 
-/// `colour` with a coat of white at `share` over it.
-fn lit(colour: Hsla, share: f32) -> Hsla {
-    let alpha = share + colour.a * (1.0 - share);
-    if alpha <= 0.0 {
-        return gpui::white().opacity(0.0);
+/// Gives a followed window the background there is now.
+fn refit(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(place) = cx.default_global::<Windows>().0.get(&id).map(|w| w.place) else {
+        return;
+    };
+    let wanted = look(place, cx).window;
+    if let Some(followed) = cx.default_global::<Windows>().0.get_mut(&id)
+        && followed.window != wanted
+    {
+        followed.window = wanted;
+        window.set_background_appearance(wanted);
+        mask::start(place, window, cx);
     }
-    let mut lit = mix(colour.into(), gpui::white().into(), share / alpha);
-    lit.a = alpha;
-    lit.into()
+    if now(cx).kind != Backdrop::Glass {
+        mask::clear_glass(window, cx);
+    }
 }
 
-/// The lines of light and shade inside a pane's edges.
-fn edge_colours(dark: bool) -> (Hsla, Hsla) {
-    let light = if dark { 0.22 } else { 0.7 };
-    (gpui::white().opacity(light), gpui::black().opacity(0.14))
+/// `root` without a background of its own where windows can be translucent: its view paints the
+/// whole window then, opaque in a solid look.
+pub fn clear_root(root: Root, cx: &App) -> Root {
+    if System::now(cx).translucent {
+        root.bg(gpui::transparent_black())
+    } else {
+        root
+    }
 }
 
-/// The unseen and the thin layers of a translucent surface: what keeps the system's blur or
-/// glass under it, and the lines on its edges with `TOOLCRAB_GLASS_EDGE=1`. Add them to the
-/// element painted with `look(place).paint(..)`, before its content. `radius` is the surface's
-/// (`None`: the window's own corners), `border` the width of its border. Nothing in a solid look.
-pub fn layers(place: Place, radius: Option<Pixels>, border: Pixels, cx: &App) -> Vec<AnyElement> {
-    let look = look(place);
-    let theme = cx.theme();
+/// The look of a surface in `place` now.
+pub fn look(place: Place, cx: &App) -> Look {
+    let Shown { kind, opacity } = now(cx);
+    decide(kind, opacity, place)
+}
+
+/// The unseen child of a translucent surface that keeps the system's blur or glass under it. Add
+/// it to the element painted with `look(place, cx).paint(..)`. `radius` is the surface's
+/// (`None`: the window's own corners), `border` the width of its border.
+pub fn material(
+    place: Place,
+    radius: Option<Pixels>,
+    border: Pixels,
+    cx: &App,
+) -> Option<AnyElement> {
     let radius = radius.unwrap_or(match place {
         Place::Filled if toolcrab_platform::SYSTEM_FRAMES_PANELS => px(WINDOW_RADIUS),
         // Square under the title bar; the window itself cuts its lower corners.
         _ => px(0.0),
     });
-    let glass = GlassLook {
-        clear: choice().clear,
-        dark: theme.is_dark(),
-    };
-    let follower = mask::follower(place, radius, border, glass);
-    follower
-        .map(IntoElement::into_any_element)
-        .into_iter()
-        .chain(edge(look, radius - border, theme.is_dark()))
-        .collect()
-}
-
-/// Light inside the top and left edge of a pane, shade inside the bottom one.
-fn edge(look: Look, radius: Pixels, dark: bool) -> Vec<AnyElement> {
-    if look.sheen <= 0.0 {
-        return Vec::new();
-    }
-    let (light, shade) = edge_colours(dark);
-    let line = || {
-        gpui::div()
-            .absolute()
-            .inset_0()
-            .rounded(radius.max(px(0.0)))
-    };
-    vec![
-        line()
-            .border_t_1()
-            .border_l_1()
-            .border_color(light)
-            .into_any_element(),
-        line().border_b_1().border_color(shade).into_any_element(),
-    ]
+    mask::follower(place, radius, border, cx).map(IntoElement::into_any_element)
 }
 
 /// The contrast muted text keeps on glass (WCAG 2 AA).
@@ -303,14 +353,11 @@ fn mix(a: Rgba, b: Rgba, share: f32) -> Rgba {
 }
 
 /// The WCAG 2 contrast of `text` on `surface` at `alpha` over the wallpaper that is worst for it,
-/// from black to white, anywhere from no sheen to `sheen`; the colours count as opaque, mixed in
-/// sRGB as the window server does.
-fn worst(text: Hsla, surface: Hsla, alpha: f32, sheen: f32) -> f32 {
+/// from black to white; the colours count as opaque, mixed in sRGB as the window server does.
+fn worst(text: Hsla, surface: Hsla, alpha: f32) -> f32 {
     let text = luminance(text.into());
-    let [dark, light] = [(gpui::black(), 0.0), (gpui::white(), sheen)].map(|(wall, sheen)| {
-        let under = mix(wall.into(), surface.into(), alpha);
-        luminance(mix(under, gpui::white().into(), sheen))
-    });
+    let [dark, light] = [gpui::black(), gpui::white()]
+        .map(|wall| luminance(mix(wall.into(), surface.into(), alpha)));
     if (dark..=light).contains(&text) {
         return 1.0;
     }
@@ -329,7 +376,7 @@ pub fn readable_muted(muted: Hsla, body: Hsla, surfaces: &[Hsla], look: Look) ->
     let reads = |text: Hsla| {
         surfaces
             .iter()
-            .all(|surface| worst(text, *surface, look.alpha, look.sheen) >= MUTED_CONTRAST)
+            .all(|surface| worst(text, *surface, look.alpha) >= MUTED_CONTRAST)
     };
     if reads(muted) {
         return muted;
@@ -353,12 +400,10 @@ pub fn readable_muted(muted: Hsla, body: Hsla, surfaces: &[Hsla], look: Look) ->
         .unwrap_or(end)
 }
 
-/// Strengthens the theme's muted text for the glass, with `TOOLCRAB_GLASS_MUTED=1`. Call after
-/// every theme change, which puts the theme's own colour back.
+/// Strengthens the theme's muted text while windows are translucent. Call after every theme
+/// change, which puts the theme's own colour back.
 pub fn apply_theme(cx: &mut App) {
-    if switched_on(std::env::var(MUTED_ENV).ok().as_deref()) {
-        strengthen(look(Place::Main), cx);
-    }
+    strengthen(look(Place::Main, cx), cx);
 }
 
 fn strengthen(look: Look, cx: &mut App) {
@@ -377,76 +422,215 @@ fn strengthen(look: Look, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use WindowBackgroundAppearance::{Blurred, MicaBackdrop, Opaque, Transparent};
+    use WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
 
     const PLACES: [Place; 4] = [Place::Main, Place::Filled, Place::Shaped, Place::Island];
 
     #[test]
-    fn solid_is_todays_look_at_any_opacity() {
-        for opacity in [0, 40, 80, 100, 255] {
+    fn solid_is_an_opaque_colour_at_any_opacity() {
+        for opacity in [40, 80, 100] {
             for (place, window) in
                 PLACES
                     .into_iter()
                     .zip([Opaque, Opaque, Transparent, Transparent])
             {
-                let look = decide(Mode::Solid, opacity, place, false);
+                let look = decide(Backdrop::Solid, opacity, place);
                 assert_eq!((look.window, look.alpha, look.glass), (window, 1.0, false));
                 let colour = gpui::hsla(0.3, 0.4, 0.5, 0.9);
-                assert_eq!(look.tint(colour), colour, "the very same colour");
+                assert_eq!(look.paint(colour), colour, "the very same colour");
             }
         }
     }
 
     #[test]
-    fn blur_and_alpha_hold_the_opacity_to_its_range_in_every_place() {
-        for (mode, window) in [(Mode::Blur, Blurred), (Mode::Alpha, Transparent)] {
+    fn our_colour_has_the_chosen_opacity_in_every_place() {
+        for (kind, window) in [
+            (Backdrop::Blur, Blurred),
+            (Backdrop::Transparent, Transparent),
+        ] {
             for place in PLACES {
-                for (opacity, alpha) in [
-                    (0, 0.4),
-                    (39, 0.4),
-                    (40, 0.4),
-                    (41, 0.41),
-                    (80, 0.8),
-                    (99, 0.99),
-                    (100, 1.0),
-                    (255, 1.0),
-                ] {
-                    let look = decide(mode, opacity, place, false);
+                for (opacity, alpha) in [(40, 0.4), (80, 0.8), (100, 1.0)] {
+                    let look = decide(kind, opacity, place);
                     assert_eq!((look.window, look.glass), (window, true));
-                    assert_eq!(look.alpha, alpha, "{mode:?} {opacity}");
-                    assert_eq!(look.tint(gpui::white()).a, alpha);
+                    assert_eq!(look.alpha, alpha, "{kind:?} {opacity}");
+                    assert_eq!(look.paint(gpui::white()).a, alpha);
                 }
             }
         }
     }
 
     #[test]
-    fn mica_is_only_the_main_window_on_windows() {
-        for windows in [true, false] {
-            for place in PLACES {
-                let look = decide(Mode::Mica, 40, place, windows);
-                if windows && place == Place::Main {
-                    assert_eq!((look.window, look.alpha), (MicaBackdrop, 0.4));
-                } else {
-                    assert_eq!(look, decide(Mode::Solid, 40, place, windows));
+    fn an_opacity_is_held_to_the_range_and_to_its_steps() {
+        for (percent, held) in [
+            (i64::MIN, 40),
+            (-1, 40),
+            (0, 40),
+            (39, 40),
+            (40, 40),
+            (42, 40),
+            (43, 45),
+            (47, 45),
+            (48, 50),
+            (60, 60),
+            (97, 95),
+            (98, 100),
+            (100, 100),
+            (101, 100),
+            (296, 100),
+            (i64::MAX, 100),
+        ] {
+            assert_eq!(held_opacity(percent), held, "{percent}");
+        }
+        assert_eq!(held_opacity(DEFAULT_OPACITY.into()), DEFAULT_OPACITY);
+    }
+
+    #[test]
+    fn each_kind_has_its_own_word_and_no_other_word_is_one() {
+        let words = Backdrop::ALL.map(Backdrop::as_config);
+        assert_eq!(words, ["solid", "transparent", "blur", "glass"]);
+        for kind in Backdrop::ALL {
+            assert_eq!(Backdrop::parse(kind.as_config()), Some(kind));
+        }
+        for word in ["", "Blur", " blur", "alpha", "mica", "glas"] {
+            assert_eq!(Backdrop::parse(word), None, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn the_shown_kind_is_the_nearest_the_system_offers_and_solid_when_it_asks_for_that() {
+        use Backdrop::{Blur, Glass, Solid, Transparent};
+        for (translucent, glass, expected) in [
+            (true, true, [Solid, Transparent, Blur, Glass]),
+            (true, false, [Solid, Transparent, Blur, Blur]),
+            (false, true, [Solid; 4]),
+            (false, false, [Solid; 4]),
+        ] {
+            for (chosen, expected) in Backdrop::ALL.into_iter().zip(expected) {
+                for (reduce_transparency, increase_contrast, solidifier) in [
+                    (false, false, None),
+                    (true, false, Some(Solidifier::ReduceTransparency)),
+                    (false, true, Some(Solidifier::IncreaseContrast)),
+                    (true, true, Some(Solidifier::IncreaseContrast)),
+                ] {
+                    let system = System {
+                        translucent,
+                        glass,
+                        reduce_transparency,
+                        increase_contrast,
+                    };
+                    assert_eq!(system.solidifier(), solidifier, "{system:?}");
+                    let expected = if solidifier.is_some() {
+                        Solid
+                    } else {
+                        expected
+                    };
+                    assert_eq!(shown(chosen, system), expected, "{chosen:?} {system:?}");
                 }
             }
         }
     }
 
-    #[test]
-    fn unknown_words_are_solid_and_the_default_opacity() {
-        assert_eq!(Mode::parse(Some(" blur ")), Mode::Blur);
-        assert_eq!(Mode::parse(Some("glass")), Mode::Glass);
-        assert_eq!(Mode::parse(Some("alpha")), Mode::Alpha);
-        assert_eq!(Mode::parse(Some("mica")), Mode::Mica);
-        for word in [None, Some(""), Some("solid"), Some("BLUR"), Some("glas")] {
-            assert_eq!(Mode::parse(word), Mode::Solid, "{word:?}");
+    const MAC: System = System {
+        translucent: true,
+        glass: true,
+        reduce_transparency: false,
+        increase_contrast: false,
+    };
+
+    fn background(window: &Window, cx: &App) -> WindowBackgroundAppearance {
+        cx.global::<Windows>().0[&window.window_handle().window_id()].window
+    }
+
+    #[gpui::test]
+    fn a_change_reaches_every_open_window_also_from_inside_one(cx: &mut gpui::TestAppContext) {
+        let windows: Vec<AnyWindowHandle> = PLACES
+            .into_iter()
+            .map(|place| {
+                let window = cx.add_window(|window, cx| {
+                    follow(place, window, cx);
+                    gpui::Empty
+                });
+                window.into()
+            })
+            .collect();
+        let seen = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            windows
+                .iter()
+                .map(|open| {
+                    open.update(cx, |_, window, cx| background(window, cx))
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let solid = [Opaque, Opaque, Transparent, Transparent];
+        assert_eq!(seen(cx), solid);
+        cx.update(|cx| {
+            cx.set_global(MAC);
+            set(Backdrop::Blur, 60, cx);
+            assert_eq!(look(Place::Main, cx).alpha, 0.6, "at once");
+        });
+        assert_eq!(seen(cx), [Blurred; 4]);
+        let inside = windows[0].update(cx, |_, _, cx| set(Backdrop::Glass, 60, cx));
+        inside.unwrap();
+        assert_eq!(seen(cx), [Transparent, Transparent, Transparent, Blurred]);
+        cx.update(|cx| {
+            cx.set_global(System {
+                reduce_transparency: true,
+                ..MAC
+            });
+            set(Backdrop::Glass, 60, cx);
+        });
+        assert_eq!(seen(cx), solid);
+    }
+
+    #[gpui::test]
+    fn a_new_opacity_draws_the_windows_again_and_the_same_choice_does_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Counted(std::rc::Rc<std::cell::Cell<usize>>);
+        impl Render for Counted {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                gpui::div()
+            }
         }
-        assert_eq!(parse_opacity(Some(" 65 ")), 65);
-        for word in [None, Some(""), Some("-1"), Some("80%"), Some("256")] {
-            assert_eq!(parse_opacity(word), DEFAULT_OPACITY, "{word:?}");
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = drawn.clone();
+        cx.add_window(|window, cx| {
+            follow(Place::Main, window, cx);
+            Counted(count)
+        });
+        cx.update(|cx| cx.set_global(MAC));
+        for (opacity, redrawn) in [(60, true), (60, false), (65, true)] {
+            cx.run_until_parked();
+            let before = drawn.get();
+            cx.update(|cx| set(Backdrop::Blur, opacity, cx));
+            cx.run_until_parked();
+            assert_eq!(drawn.get() > before, redrawn, "{opacity}");
         }
+    }
+
+    #[gpui::test]
+    fn a_closed_window_is_forgotten_when_the_next_one_opens(cx: &mut gpui::TestAppContext) {
+        let open = |cx: &mut gpui::TestAppContext| -> AnyWindowHandle {
+            let window = cx.add_window(|window, cx| {
+                follow(Place::Shaped, window, cx);
+                gpui::Empty
+            });
+            window.into()
+        };
+        let (first, kept) = (open(cx), open(cx));
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let last = open(cx);
+        cx.update(|cx| {
+            let known = &cx.global::<Windows>().0;
+            assert_eq!(known.len(), 2);
+            assert!(known.contains_key(&kept.window_id()) && known.contains_key(&last.window_id()));
+        });
     }
 
     /// The contrast of `text` on `surface` at `alpha` over a wallpaper of the grey `wall`.
@@ -463,16 +647,16 @@ mod tests {
         assert!((contrast_over(white, black, 1.0, 0.5) - 21.0).abs() < 0.01);
         assert!((contrast_over(white, white, 1.0, 0.5) - 1.0).abs() < 0.001);
         assert!(
-            (worst(white, black, 0.0, 0.0) - 1.0).abs() < 0.001,
+            (worst(white, black, 0.0) - 1.0).abs() < 0.001,
             "all wallpaper"
         );
         assert!(
-            (worst(white, black, 1.0, 0.0) - 21.0).abs() < 0.01,
+            (worst(white, black, 1.0) - 21.0).abs() < 0.01,
             "all surface"
         );
     }
 
-    /// Prints the table of the spike's report: `cargo test -p toolcrab_ui contrast_table --
+    /// Prints the contrast at each opacity: `cargo test -p toolcrab_ui contrast_table --
     /// --nocapture`.
     #[test]
     fn contrast_table() {
@@ -497,38 +681,22 @@ mod tests {
                     })
                     .collect();
                 let least = |ratio: f32| {
-                    [0.0, SHEEN].map(|sheen| {
-                        (0..=100)
-                            .rev()
-                            .take_while(|p| worst(text, surface, *p as f32 / 100.0, sheen) >= ratio)
-                            .last()
-                    })
+                    (0..=100)
+                        .rev()
+                        .take_while(|p| worst(text, surface, *p as f32 / 100.0) >= ratio)
+                        .last()
                 };
                 println!(
-                    "{name} {what} (black/white wall) {} | without and with sheen 7:1 from {:?}, 4.5:1 from {:?}",
+                    "{name} {what} (black/white wall) {} | 7:1 from {:?}, 4.5:1 from {:?}",
                     cells.join("  "),
                     least(7.0),
                     least(4.5)
                 );
             }
         }
-        let (light, dark) = (ThemeColor::light(), ThemeColor::dark());
         let default = f32::from(DEFAULT_OPACITY) / 100.0;
-        for (name, theme) in [("light", light), ("dark", dark)] {
-            for percent in [60, 80, 90] {
-                let alpha = percent as f32 / 100.0;
-                let on =
-                    |text| [0.0, SHEEN].map(|sheen| worst(text, theme.background, alpha, sheen));
-                let ([body, lit], [muted, lit_muted]) =
-                    (on(theme.foreground), on(theme.muted_foreground));
-                println!(
-                    "{name} {percent}% worst without / with sheen: body {body:.2} / {lit:.2}, \
-                     muted {muted:.2} / {lit_muted:.2}"
-                );
-            }
-            for sheen in [0.0, SHEEN] {
-                assert!(worst(theme.foreground, theme.background, default, sheen) >= 7.0);
-            }
+        for theme in [ThemeColor::light(), ThemeColor::dark()] {
+            assert!(worst(theme.foreground, theme.background, default) >= 7.0);
         }
     }
 
@@ -538,7 +706,7 @@ mod tests {
         for wall in [0.0, 1.0] {
             assert!(contrast_over(grey, gpui::white(), 0.0, wall) > 3.0);
         }
-        assert_eq!(worst(grey, gpui::white(), 0.0, 0.0), 1.0);
+        assert_eq!(worst(grey, gpui::white(), 0.0), 1.0);
     }
 
     fn strengthened(theme: &gpui_component::ThemeColor, look: Look) -> Hsla {
@@ -554,9 +722,9 @@ mod tests {
     fn muted_text_reads_over_every_wallpaper_and_is_no_stronger_than_needed() {
         use gpui_component::ThemeColor;
         for (name, theme) in [("light", ThemeColor::light()), ("dark", ThemeColor::dark())] {
-            for mode in [Mode::Blur, Mode::Alpha] {
+            for kind in [Backdrop::Blur, Backdrop::Transparent] {
                 for opacity in [90, 80, 60] {
-                    let look = decide(mode, opacity, Place::Main, false);
+                    let look = decide(kind, opacity, Place::Main);
                     let muted = strengthened(&theme, look);
                     let mut least = f32::MAX;
                     for surface in [theme.background, theme.sidebar, theme.popover] {
@@ -581,24 +749,23 @@ mod tests {
         use gpui_component::ThemeColor;
         let (light, dark) = (ThemeColor::light(), ThemeColor::dark());
         for theme in [&light, &dark] {
-            for (mode, opacity) in [
-                (Mode::Solid, 40),
-                (Mode::Solid, 100),
-                (Mode::Mica, 40),
-                (Mode::Blur, 100),
-                (Mode::Alpha, 100),
+            for (kind, opacity) in [
+                (Backdrop::Solid, 40),
+                (Backdrop::Solid, 100),
+                (Backdrop::Blur, 100),
+                (Backdrop::Transparent, 100),
             ] {
-                let look = decide(mode, opacity, Place::Main, false);
+                let look = decide(kind, opacity, Place::Main);
                 assert_eq!(strengthened(theme, look), theme.muted_foreground);
             }
         }
         let (page, weak) = (gpui::white(), gpui::hsla(0.0, 0.0, 0.8, 1.0));
-        for (mode, opacity) in [(Mode::Solid, 90), (Mode::Blur, 100)] {
-            let look = decide(mode, opacity, Place::Main, false);
+        for (kind, opacity) in [(Backdrop::Solid, 90), (Backdrop::Blur, 100)] {
+            let look = decide(kind, opacity, Place::Main);
             let kept = readable_muted(weak, gpui::black(), &[page], look);
             assert_eq!(kept, weak, "a theme's own weak colour is its own business");
         }
-        let at = |opacity| decide(Mode::Blur, opacity, Place::Main, false);
+        let at = |opacity| decide(Backdrop::Blur, opacity, Place::Main);
         assert_eq!(strengthened(&dark, at(90)), dark.muted_foreground);
         assert_ne!(strengthened(&dark, at(80)), dark.muted_foreground);
         assert_ne!(strengthened(&light, at(99)), light.muted_foreground);
@@ -607,13 +774,13 @@ mod tests {
     #[test]
     fn muted_text_goes_past_a_weak_body_text_and_ends_at_the_strongest_colour() {
         let grey = |l| gpui::hsla(0.0, 0.0, l, 1.0);
-        let look = |opacity| decide(Mode::Blur, opacity, Place::Main, false);
+        let look = |opacity| decide(Backdrop::Blur, opacity, Place::Main);
         // The body text itself does not read at 60 %.
         let (page, body) = (grey(1.0), grey(0.45));
-        assert!(worst(body, page, 0.6, 0.0) < 4.5);
+        assert!(worst(body, page, 0.6) < 4.5);
         let muted = readable_muted(grey(0.6), body, &[page], look(60));
         assert!(muted.l > 0.1, "no further than needed");
-        assert!(muted.l < body.l && worst(muted, page, 0.6, 0.0) >= 4.5);
+        assert!(muted.l < body.l && worst(muted, page, 0.6) >= 4.5);
         // At 40 % not even white reads on a dark page.
         let muted = readable_muted(grey(0.6), grey(0.9), &[grey(0.1)], look(40));
         assert_eq!(muted, gpui::white());
@@ -622,7 +789,7 @@ mod tests {
     #[test]
     fn a_shape_stays_as_dense_while_another_fades_in_over_it() {
         for opacity in [40, 80, 90, 100] {
-            let look = decide(Mode::Blur, opacity, Place::Shaped, false);
+            let look = decide(Backdrop::Blur, opacity, Place::Shaped);
             for whole in [0.5, 1.0] {
                 for over in [0.0, 0.01, 0.5, 0.99, 1.0] {
                     let coat = |part: f32| 1.0 - look.alpha * part;
@@ -639,14 +806,9 @@ mod tests {
     }
 
     #[test]
-    fn glass_falls_back_to_a_blur_and_only_the_island_keeps_one() {
-        assert_eq!(Mode::Glass.supported(true), Mode::Glass);
-        assert_eq!(Mode::Glass.supported(false), Mode::Blur);
-        for mode in [Mode::Solid, Mode::Blur, Mode::Alpha, Mode::Mica] {
-            assert_eq!(mode.supported(false), mode);
-        }
+    fn glass_lies_under_a_clear_window_and_the_island_has_a_blur() {
         for place in PLACES {
-            let look = decide(Mode::Glass, 70, place, false);
+            let look = decide(Backdrop::Glass, 70, place);
             let island = place == Place::Island;
             let window = if island { Blurred } else { Transparent };
             assert_eq!((look.window, look.glass), (window, true));
@@ -657,66 +819,12 @@ mod tests {
     #[test]
     fn our_own_colour_lies_over_every_translucent_material_in_every_place() {
         let page = gpui::hsla(0.6, 0.5, 0.4, 1.0);
-        for mode in [Mode::Glass, Mode::Blur, Mode::Alpha] {
+        for kind in [Backdrop::Glass, Backdrop::Blur, Backdrop::Transparent] {
             for place in PLACES {
-                for (opacity, alpha) in [(39, 0.4), (40, 0.4), (70, 0.7), (100, 1.0)] {
-                    for edge in [false, true] {
-                        let look = finished(decide(mode, opacity, place, false), edge);
-                        assert_eq!(look.tint(page), page.opacity(alpha), "{mode:?} {place:?}");
-                    }
+                for (opacity, alpha) in [(40, 0.4), (70, 0.7), (100, 1.0)] {
+                    let look = decide(kind, opacity, place);
+                    assert_eq!(look.paint(page), page.opacity(alpha), "{kind:?} {place:?}");
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn only_a_translucent_look_with_the_switch_has_edges() {
-        for (mode, edge_on, lines) in [
-            (Mode::Solid, true, 0),
-            (Mode::Mica, true, 0),
-            (Mode::Blur, false, 0),
-            (Mode::Blur, true, 2),
-            (Mode::Alpha, true, 2),
-            (Mode::Glass, true, 2),
-        ] {
-            let look = finished(decide(mode, 80, Place::Filled, false), edge_on);
-            assert_eq!(edge(look, px(12.0), true).len(), lines, "{mode:?}");
-            let colour = gpui::hsla(0.1, 0.2, 0.3, 1.0);
-            let plain = Background::from(look.tint(colour));
-            assert_eq!(look.paint(colour) == plain, lines == 0, "{mode:?}");
-        }
-    }
-
-    #[test]
-    fn a_lit_colour_covers_as_white_over_it_does() {
-        let colour = gpui::hsla(0.6, 0.5, 0.3, 1.0);
-        for alpha in [0.0, 0.4, 0.8, 1.0] {
-            for wall in [gpui::black(), gpui::white()] {
-                let over = |top: Hsla, under: Rgba| mix(under, top.into(), top.a);
-                let two = over(
-                    gpui::white().opacity(SHEEN),
-                    over(colour.opacity(alpha), wall.into()),
-                );
-                let one = over(lit(colour.opacity(alpha), SHEEN), wall.into());
-                for (a, b) in [(one.r, two.r), (one.g, two.g), (one.b, two.b)] {
-                    assert!((a - b).abs() < 1e-3, "{alpha}: {one:?} {two:?}");
-                }
-            }
-        }
-        assert_eq!(lit(colour.opacity(0.0), 0.0).a, 0.0);
-    }
-
-    #[test]
-    fn muted_text_reads_under_the_sheen_too() {
-        use gpui_component::ThemeColor;
-        let dark = ThemeColor::dark();
-        let plain = decide(Mode::Blur, 80, Place::Main, false);
-        let bright = finished(plain, true);
-        let (before, after) = (strengthened(&dark, plain), strengthened(&dark, bright));
-        assert!(worst(before, dark.background, 0.8, SHEEN) < 4.5);
-        for surface in [dark.background, dark.sidebar, dark.popover] {
-            for sheen in [0.0, SHEEN / 2.0, SHEEN] {
-                assert!(worst(after, surface, 0.8, sheen) >= 4.5);
             }
         }
     }
@@ -731,13 +839,13 @@ mod tests {
             for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Light] {
                 Theme::change(mode, None, cx);
                 let own = cx.theme().colors;
-                strengthen(decide(Mode::Solid, 60, Place::Main, false), cx);
+                strengthen(decide(Backdrop::Solid, 60, Place::Main), cx);
                 assert_eq!(cx.theme().muted_foreground, own.muted_foreground);
-                let glass = decide(Mode::Blur, 60, Place::Main, false);
+                let glass = decide(Backdrop::Blur, 60, Place::Main);
                 strengthen(glass, cx);
                 let muted = cx.theme().muted_foreground;
                 assert_ne!(muted, own.muted_foreground);
-                assert!(worst(muted, own.sidebar, 0.6, 0.0) >= 4.5);
+                assert!(worst(muted, own.sidebar, 0.6) >= 4.5);
                 assert_eq!(cx.theme().foreground, own.foreground, "body text stays");
             }
         });

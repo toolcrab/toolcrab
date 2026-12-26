@@ -327,9 +327,9 @@ pub fn popup_surface<E: Styled + ParentElement>(element: E, radius: Pixels, cx: 
         .rounded(radius)
         .border_1()
         .border_color(theme.border)
-        .bg(glass::look(glass::Place::Shaped).paint(theme.popover))
+        .bg(glass::look(glass::Place::Shaped, cx).paint(theme.popover))
         .text_color(theme.popover_foreground)
-        .children(glass::layers(
+        .children(glass::material(
             glass::Place::Shaped,
             Some(radius),
             px(1.0),

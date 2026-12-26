@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use toolcrab_core::{Loaded, Settings, Step};
 use toolcrab_ui::host::read_section;
 
-use crate::{config_migrations, language, theme};
+use crate::{backdrop, config_migrations, language, theme};
 
 /// Current settings plus where they are saved. `None` path: not before `finish_start`, or the
 /// config location is unknown, or saving is held (`held`); changes apply but are not saved.
@@ -287,6 +287,7 @@ pub fn init(cx: &mut App) {
         plan.dirty = true;
     }
     language::init(&settings);
+    backdrop::init(cx);
     store(cx, settings, path, plan, loaded);
     theme::watch(cx);
 }
@@ -379,6 +380,11 @@ pub fn forget_migrated_copy(cx: &mut App) {
 /// Where the config file is (it may not exist yet); `None` when the location is unknown.
 pub fn config_path(cx: &App) -> Option<PathBuf> {
     cx.global::<AppSettings>().location.clone()
+}
+
+/// Whether the settings are stored, so `get` may be called.
+pub fn ready(cx: &App) -> bool {
+    cx.has_global::<AppSettings>()
 }
 
 /// The current settings.

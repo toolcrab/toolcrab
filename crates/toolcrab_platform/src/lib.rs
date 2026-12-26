@@ -1676,6 +1676,41 @@ pub fn reduce_motion() -> bool {
     false
 }
 
+/// What the user asked the system to change about how windows look (macOS: Accessibility →
+/// Display).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisplayNeeds {
+    /// Only opaque windows.
+    pub reduce_transparency: bool,
+    /// macOS turns `reduce_transparency` on with it.
+    pub increase_contrast: bool,
+}
+
+/// The needs as the system says now; none where this is not read (off macOS).
+pub fn display_needs() -> DisplayNeeds {
+    #[cfg(target_os = "macos")]
+    return macos::display_needs();
+
+    #[cfg(not(target_os = "macos"))]
+    DisplayNeeds::default()
+}
+
+/// An active watch of `display_needs`; dropping it stops it.
+pub trait DisplayNeedsWatch {}
+
+/// Calls `on_change` on the main thread when the system's display settings for accessibility
+/// may have changed; `Unsupported` off macOS. Main thread only.
+pub fn watch_display_needs(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn DisplayNeedsWatch>> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_display_needs(on_change);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_change;
+        Err(Unsupported("watching the display settings").into())
+    }
+}
+
 /// A pointer event anywhere on screen, in top-left screen coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
@@ -2457,15 +2492,6 @@ pub struct GlassPane {
     pub radius: f64,
 }
 
-/// How the system draws its glass.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GlassLook {
-    /// The more see-through of the system's two styles.
-    pub clear: bool,
-    /// The glass for a dark theme, whatever the system's own appearance is.
-    pub dark: bool,
-}
-
 /// Whether this system has a glass material for `set_glass` (macOS 26 and later).
 pub fn glass_available() -> bool {
     #[cfg(target_os = "macos")]
@@ -2475,20 +2501,20 @@ pub fn glass_available() -> bool {
     false
 }
 
-/// Puts `panes` of the system's glass under the window's content and removes those of an
-/// earlier call. The window needs a transparent background. Main thread only; `Unsupported`
+/// Puts `panes` of the system's glass, for a dark theme or a light one, under the window's
+/// content and removes those of an earlier call. The window needs a transparent background. Main thread only; `Unsupported`
 /// where `glass_available` is false.
 pub fn set_glass(
     window: &dyn raw_window_handle::HasWindowHandle,
     panes: &[GlassPane],
-    look: &GlassLook,
+    dark: bool,
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::set_glass(window, panes, look);
+    return macos::set_glass(window, panes, dark);
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, panes, look);
+        let _ = (window, panes, dark);
         Err(Unsupported("the system's glass").into())
     }
 }

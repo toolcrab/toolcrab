@@ -263,7 +263,6 @@ fn show(request: Request, cx: &mut App) {
             cx,
         ))
     });
-    let look = glass::look(Place::Main);
     let options = WindowOptions {
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
@@ -277,7 +276,7 @@ fn show(request: Request, cx: &mut App) {
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
         app_id: Some(crate::APP_ID.into()),
-        window_background: look.window,
+        window_background: glass::look(Place::Main, cx).window,
         ..Default::default()
     };
     let mut created = None;
@@ -286,12 +285,8 @@ fn show(request: Request, cx: &mut App) {
         created = Some(view.downgrade());
         cx.new(|cx| {
             toolcrab_ui::paste::report_focus(window, cx);
-            let root = Root::new(view, window, cx);
-            if look.glass {
-                root.bg(gpui::transparent_black())
-            } else {
-                root
-            }
+            glass::follow(Place::Main, window, cx);
+            glass::clear_root(Root::new(view, window, cx), cx)
         })
     });
     match (opened, created) {
@@ -588,7 +583,7 @@ impl MainWindow {
         let sidebar = Sidebar::new("main-window-tools")
             .collapsible(false)
             .w(px(tokens::WINDOW_SIDEBAR))
-            .refine_style(&header_room())
+            .refine_style(&header_room(cx))
             .header(
                 div()
                     .text_xs()
@@ -719,7 +714,7 @@ impl MainWindow {
         let id = format!("settings-{}", self.generation);
         // Room at the bottom of the settings sidebar for the back row laid over it (the
         // sidebar drops any padding it is given).
-        let mut sidebar_style = header_room();
+        let mut sidebar_style = header_room(cx);
         sidebar_style.border_widths.bottom = Some(px(tokens::WINDOW_PINNED_ROW).into());
         let sidebar_width = px(tokens::WINDOW_SIDEBAR);
         let back = pinned_row(
@@ -751,7 +746,7 @@ impl MainWindow {
                     .h(px(tokens::WINDOW_PINNED_ROW))
                     .px_3()
                     .pb_3()
-                    .when(!glass::look(Place::Main).glass, |this| {
+                    .when(!glass::look(Place::Main, cx).glass, |this| {
                         this.bg(cx.theme().sidebar)
                     })
                     .child(back),
@@ -783,10 +778,10 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
 
 /// Room at the top of a sidebar for `app_header` laid over it (a sidebar drops any padding it
 /// is given).
-fn header_room() -> StyleRefinement {
+fn header_room(cx: &App) -> StyleRefinement {
     let mut style = StyleRefinement::default();
     style.border_widths.top = Some(px(tokens::WINDOW_SIDEBAR_HEADER).into());
-    if glass::look(Place::Main).glass {
+    if glass::look(Place::Main, cx).glass {
         // `glass_panes` paints the sidebar and its divider; a second coat would hide the glass.
         style.background = Some(gpui::transparent_black().into());
         style.border_color = Some(gpui::transparent_black());
@@ -810,7 +805,7 @@ fn glass_panes(look: glass::Look, cx: &App) -> gpui::Div {
                 .border_color(theme.sidebar_border),
         )
         .child(div().flex_1().h_full().bg(look.paint(theme.background)))
-        .children(glass::layers(Place::Main, None, px(0.0), cx))
+        .children(glass::material(Place::Main, None, px(0.0), cx))
 }
 
 /// The app icon and name at the top of the sidebar, like the account at the top of System
@@ -829,7 +824,7 @@ fn app_header(cx: &App) -> AnyElement {
         .pt_3()
         .px_3()
         .gap_2()
-        .when(!glass::look(Place::Main).glass, |this| {
+        .when(!glass::look(Place::Main, cx).glass, |this| {
             this.bg(cx.theme().sidebar)
         })
         .child(
@@ -900,7 +895,7 @@ impl Render for MainWindow {
         let visible = clipboard_visible(self.nav.mode, self.nav.tool);
         self.capture
             .apply(crate::capture::mode(cx), visible, window);
-        let look = glass::look(Place::Main);
+        let look = glass::look(Place::Main, cx);
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

@@ -13,7 +13,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::HasWindowHandle;
 
 use super::overlay::gpui_view;
-use crate::{GlassLook, GlassPane, Unsupported};
+use crate::{GlassPane, Unsupported};
 
 /// Asked at run time: naming the class on an older macOS would panic.
 pub(crate) fn glass_available() -> bool {
@@ -23,16 +23,16 @@ pub(crate) fn glass_available() -> bool {
 pub(crate) fn set_glass(
     window: &dyn HasWindowHandle,
     panes: &[GlassPane],
-    look: &GlassLook,
+    dark: bool,
 ) -> Result<()> {
     if !glass_available() {
         return Err(Unsupported("the system's glass").into());
     }
-    lay(&*gpui_view(window)?, panes, look)
+    lay(&*gpui_view(window)?, panes, dark)
 }
 
 /// Lays the panes below `view`, beside it in its parent. The parent's other views stay.
-fn lay(view: &NSView, panes: &[GlassPane], look: &GlassLook) -> Result<()> {
+fn lay(view: &NSView, panes: &[GlassPane], dark: bool) -> Result<()> {
     let mtm = MainThreadMarker::new().context("windows are changed on the main thread")?;
     // SAFETY: a plain getter on a live view, on the main thread.
     let parent = unsafe { view.superview() }.context("the view has no parent")?;
@@ -56,14 +56,11 @@ fn lay(view: &NSView, panes: &[GlassPane], look: &GlassLook) -> Result<()> {
             NSAutoresizingMaskOptions::ViewNotSizable
         });
         glass.setCornerRadius(pane.radius);
-        glass.setStyle(if look.clear {
-            NSGlassEffectViewStyle::Clear
-        } else {
-            NSGlassEffectViewStyle::Regular
-        });
+        // The clear style changes much in a window that is not active.
+        glass.setStyle(NSGlassEffectViewStyle::Regular);
         // SAFETY: AppKit's constant strings, there since macOS 10.14.
         let name = unsafe {
-            if look.dark {
+            if dark {
                 NSAppearanceNameDarkAqua
             } else {
                 NSAppearanceNameAqua

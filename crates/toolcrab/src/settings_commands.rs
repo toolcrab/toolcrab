@@ -55,6 +55,7 @@ pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     specs.push(crate::tabs::setting());
     specs.push(crate::language::setting());
     specs.extend(crate::theme::name_settings());
+    specs.extend(crate::backdrop::settings());
     specs.push(crate::tray::setting());
     specs.push(crate::login_item::setting());
     specs.extend(crate::update::settings());
@@ -1077,6 +1078,7 @@ pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("general", "launch_at_login") => crate::login_item::apply,
         (crate::update::SECTION, _) => crate::update::apply,
         ("general", "theme_light" | "theme_dark") => crate::theme::apply,
+        ("general", "window_background" | "window_opacity") => crate::theme::reshow,
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
@@ -1197,12 +1199,14 @@ pub(crate) mod tests {
     }
 
     /// Keys the code reads by hand from `Settings::other`, not through a settings struct.
-    const HAND_READ: [&str; 15] = [
+    const HAND_READ: [&str; 17] = [
         "general.hide_from_capture",
         "general.tab_order",
         "general.language",
         "general.theme_light",
         "general.theme_dark",
+        "general.window_background",
+        "general.window_opacity",
         "general.hotkey",
         "general.launch_at_login",
         "popover.quick",
@@ -1226,11 +1230,13 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 17] = [
+    const NO_SETTINGS_CONTROL: [&str; 19] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
         "general.tab_order",
+        "general.window_background",
+        "general.window_opacity",
         "popover.section",
         "island.widgets",
         "island.wide_widgets",
@@ -1320,6 +1326,8 @@ pub(crate) mod tests {
             key_name(crate::language::SECTION, crate::language::KEY),
             key_name(crate::theme::SECTION, crate::theme::LIGHT_KEY),
             key_name(crate::theme::SECTION, crate::theme::DARK_KEY),
+            key_name(crate::backdrop::SECTION, crate::backdrop::KIND_KEY),
+            key_name(crate::backdrop::SECTION, crate::backdrop::OPACITY_KEY),
             key_name(crate::tray::SECTION, crate::tray::KEY),
             key_name(crate::login_item::SECTION, crate::login_item::KEY),
         ];
@@ -1768,6 +1776,8 @@ pub(crate) mod tests {
                             serde_json::from_value(json!({ "button_size": word })).unwrap();
                         Some(settings.button_size.as_config().into())
                     }
+                    "general.window_background" => toolcrab_ui::glass::Backdrop::parse(word)
+                        .map(|kind| kind.as_config().into()),
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");

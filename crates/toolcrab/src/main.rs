@@ -13,6 +13,7 @@ mod agent_log;
 mod agents;
 mod app_log;
 mod attention;
+mod backdrop;
 mod capture;
 mod claude_bridge;
 mod cli;

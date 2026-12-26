@@ -160,7 +160,7 @@ impl Island {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: glass::look(glass::Place::Island).window,
+            window_background: glass::look(glass::Place::Island, cx).window,
             // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
             // make the motion stutter.
             inactive_frame_interval: None,
@@ -180,7 +180,7 @@ impl Island {
                 )
             });
             created = Some(view.downgrade());
-            glass::mask::start(glass::Place::Island, window, cx);
+            glass::follow(glass::Place::Island, window, cx);
             // gpui-component's root fills the window with the theme background (with rounded
             // corners); the island's window must stay transparent outside the shape.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
@@ -1922,8 +1922,8 @@ impl Render for IslandView {
                 cx.theme().border.opacity(opacity),
             )
         });
-        let look = glass::look(glass::Place::Island);
-        if glass::mask::on(glass::Place::Island) {
+        let look = glass::look(glass::Place::Island, cx);
+        if glass::mask::on(glass::Place::Island, cx) {
             glass::mask::show(blur_mask(&frame, width), window, cx);
         }
         let feeds_pointer = !self.global_pointer;

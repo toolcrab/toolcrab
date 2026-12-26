@@ -591,9 +591,11 @@ impl Render for Popover {
             .size_full()
             .p(px(tokens::PANEL_PADDING))
             .gap(px(tokens::GAP))
-            .bg(toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Filled)
-                .paint(cx.theme().background))
-            .children(toolcrab_ui::glass::layers(
+            .bg(
+                toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Filled, cx)
+                    .paint(cx.theme().background),
+            )
+            .children(toolcrab_ui::glass::material(
                 toolcrab_ui::glass::Place::Filled,
                 None,
                 px(0.0),
