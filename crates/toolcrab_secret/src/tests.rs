@@ -1918,3 +1918,46 @@ fn quoted_words_that_may_be_a_passphrase_are_a_password() {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
 }
+
+#[test]
+fn a_comment_after_the_separator_is_no_value() {
+    for text in [
+        "password= #local",
+        "password = #local",
+        "password: #todo",
+        "password:\t#todo:",
+        "password= //later",
+        "password = //later",
+        "password= #",
+        "password: //",
+        "'password' => #local",
+        "token= // later",
+        "password= # local",
+        "password = # hunter2",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // Without a space before it, `#` belongs to the value.
+        "password=#hunter2",
+        "password=#local",
+        "password:#local",
+        "password=//local",
+        // A value stands before the comment.
+        "password= hunter2 # local",
+        "password= hunter2 #local",
+        // Quoted.
+        "password: \"#local\"",
+        "password = '//local'",
+        // No plain word: rather a password than a comment.
+        "password= #hunter2",
+        "password: #Xk9#mP2q",
+        "password: #loc@l",
+        "password: //server/share",
+        "password= /local",
+        // `;` starts no comment here.
+        "password= ;none",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}

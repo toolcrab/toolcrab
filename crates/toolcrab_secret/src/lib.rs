@@ -322,6 +322,9 @@ fn is_no_password(name: &str, rest: &str, is_argument: bool) -> bool {
     if let Some((value, _)) = quoted_value(text) {
         return !is_argument && is_sentence(value);
     }
+    if rest.starts_with(char::is_whitespace) && is_comment(text) {
+        return true;
+    }
     let is_constant = CONSTANTS.iter().any(|constant| {
         text.split_at_checked(constant.len())
             .is_some_and(|(word, after)| word.eq_ignore_ascii_case(constant) && is_value_end(after))
@@ -329,12 +332,31 @@ fn is_no_password(name: &str, rest: &str, is_argument: bool) -> bool {
     is_constant || (!is_argument && is_code(name, text))
 }
 
+/// `#` or `//` with nothing, a space or a word of letters behind it. `#hunter2` may be a password.
+fn is_comment(text: &str) -> bool {
+    text.strip_prefix('#')
+        .or_else(|| text.strip_prefix("//"))
+        .is_some_and(|comment| {
+            let word = comment
+                .split(char::is_whitespace)
+                .next()
+                .unwrap_or_default();
+            word.trim_end_matches(is_sentence_mark)
+                .chars()
+                .all(char::is_alphabetic)
+        })
+}
+
+fn is_sentence_mark(c: char) -> bool {
+    ".!?…:".contains(c)
+}
+
 /// Three or more words of letters only that end in a mark, or start with a capital and go on in
 /// small letters. `correct horse battery staple` and `Correct Horse Battery Staple` are likely
 /// passphrases.
 fn is_sentence(text: &str) -> bool {
     let text = text.trim();
-    let body = text.trim_end_matches(|c: char| ".!?…:".contains(c));
+    let body = text.trim_end_matches(is_sentence_mark);
     let words = || body.split_whitespace();
     let has_capital_start = body.starts_with(char::is_uppercase)
         && words()
