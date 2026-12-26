@@ -248,7 +248,7 @@ pub fn default_change_line(
 }
 
 /// `setting` at 100 %, unmuted and centred, with its equalizer kept.
-fn volume_reset(setting: Setting) -> Setting {
+pub(crate) fn volume_reset(setting: Setting) -> Setting {
     Setting {
         equalizer: setting.equalizer,
         equalizer_custom: setting.equalizer_custom,

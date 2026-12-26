@@ -22,7 +22,7 @@ pub use commands::{
 use commands::{check_band, curve_of, require_equalizer, require_master, volume_change};
 use service::{
     Apply, AudioApp, AudioService, Change, EqChoice, EqPoints, EqSetting, Level, OwnerLookup,
-    Setting, Shared, VolumeStore,
+    Shared, VolumeStore, volume_reset,
 };
 
 /// How the mixer orders its rows (`[audio] sort`).
@@ -608,12 +608,7 @@ impl AudioHandle {
             .update(
                 bundle_id,
                 |setting| {
-                    *setting = Setting {
-                        equalizer: setting.equalizer,
-                        equalizer_custom: setting.equalizer_custom,
-                        equalizer_points: setting.equalizer_points,
-                        ..Setting::default().with_balance(setting.balance.into())
-                    }
+                    *setting = volume_reset(*setting).with_balance(setting.balance.into());
                 },
                 Apply::Async,
             )
@@ -1517,6 +1512,7 @@ pub(crate) mod tests {
         }
     }
 
+    use crate::service::Setting;
     use crate::service::points::tests::points;
     use crate::service::test_support::{owners, process};
 
@@ -5303,6 +5299,36 @@ pub(crate) mod tests {
                 assert!(kept().is_empty(), "{name} {none}: named");
             }
             set(json!({ "preset": "flat" }));
+        }
+    }
+
+    #[test]
+    fn a_volume_reset_keeps_the_curve_and_the_points_under_a_preset_both_ways() {
+        let mut setup = setup("au-volume-reset-keeps");
+        started(&mut setup);
+        let handle = setup.handle.clone();
+        let curve = [3, 0, 0, -2, 0, 0, 0, 0, 0, 6];
+        let own = points(&[(100.0, 3.0), (200.0, -3.0)]);
+        handle.set_equalizer_bands(MUSIC, &curve).unwrap();
+        handle.set_equalizer_points(MUSIC, own).unwrap();
+        handle.set_equalizer(MUSIC, EqPreset::Rock.into()).unwrap();
+        for (all, balance) in [(false, 40), (true, 0)] {
+            handle.set_balance(MUSIC, 40).unwrap();
+            handle.set_volume(MUSIC, 50).unwrap();
+            handle.set_muted(MUSIC, true).unwrap();
+            if all {
+                handle.reset_volumes();
+            } else {
+                handle.reset_volume(MUSIC).unwrap();
+            }
+            let expected = Setting {
+                balance,
+                equalizer: Some(EqPreset::Rock.into()),
+                equalizer_custom: curve.map(|db| db as i8),
+                equalizer_points: own,
+                ..Setting::default()
+            };
+            assert_eq!(kept_setting(&handle, MUSIC), expected, "all: {all}");
         }
     }
 
