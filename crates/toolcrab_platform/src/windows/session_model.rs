@@ -9,7 +9,8 @@
 //! Above 100 %, and from `REPLAY_FLOOR` up with an equalizer, it plays through a "boost": its
 //! session is made almost silent (`QUIET`), its sound is captured with a process loopback (which
 //! follows the session volume), brought back to its own level, filtered (`ReplayFilter`) and
-//! played again × gain.
+//! played again × gain, and × the volume the user gave it in the Windows mixer when it has none
+//! in Toolcrab (`heard_gain`).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -81,11 +82,89 @@ pub fn held_volume(gain: f32, boosted: bool, active: bool) -> Option<f32> {
     }
 }
 
-/// The master volume a session gets before its boost starts, as the capture can take a while and
-/// the app must not wait louder than `gain`. `None` keeps what it has: above 1 the app plays on
-/// as it is, and a `relative` tap's volumes are not the bare gain.
-pub fn start_volume(gain: f32, relative: bool) -> Option<f32> {
-    (gain <= 1.0 && !relative).then(|| session_volume(gain, false))
+/// The gain an app is heard at through a tap of `gain`: a `relative` tap scales `own`, the
+/// volume the app had in the system mixer (`loudest_own`); any other replaces it.
+pub fn heard_gain(gain: f32, relative: bool, own: f32) -> f32 {
+    if relative {
+        crate::relative_level(own, gain)
+    } else {
+        gain
+    }
+}
+
+/// The volume of an app whose sessions had `volumes` before the tap: the loudest. One copy
+/// carries all its sessions, so a quieter one is captured quieter by its share
+/// (`session_write`).
+pub fn loudest_own(volumes: impl IntoIterator<Item = f32>) -> f32 {
+    volumes.into_iter().fold(0.0, f32::max)
+}
+
+/// How a tap plays the sessions of its app.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Playing {
+    pub gain: f32,
+    pub balance: f32,
+    /// See `TapMeter::relative`.
+    pub relative: bool,
+    /// Whether a boost plays the app.
+    pub boosted: bool,
+    /// The app's own volume (`loudest_own`).
+    pub own: f32,
+}
+
+impl Playing {
+    /// The share of the app's own volume that a session which had `volume` keeps while lowered:
+    /// 1 for the loudest, and for all where the tap replaces their volumes.
+    pub fn share(&self, volume: f32) -> f32 {
+        if self.relative && self.own > 0.0 {
+            volume / self.own
+        } else {
+            1.0
+        }
+    }
+}
+
+/// What a session that had `original` gets now; `active`: it plays. `None` gives `original`
+/// back (`held_volume`). While boosted the copy carries the balance, so the channels keep theirs.
+pub fn session_write(original: &Original, playing: &Playing, active: bool) -> Option<Written> {
+    let &Playing {
+        gain,
+        balance,
+        relative,
+        boosted,
+        ..
+    } = playing;
+    if !boosted {
+        let (volume, channels) = if relative {
+            relative_volumes(original, gain, balance)
+        } else {
+            (
+                session_volume(gain, false),
+                channel_volumes(original.channels.len(), balance),
+            )
+        };
+        return Some(Written {
+            gain,
+            balance,
+            lowered: false,
+            volumes: Original { volume, channels },
+        });
+    }
+    let heard = heard_gain(gain, relative, original.volume);
+    let share = if active {
+        playing.share(original.volume)
+    } else {
+        1.0
+    };
+    Some(Written {
+        gain,
+        balance: 0.0,
+        lowered: active,
+        volumes: Original {
+            volume: held_volume(heard, true, active)? * share,
+            channels: original.channels.clone(),
+        },
+    })
 }
 
 /// Whether a boost still has to lower its sessions (`lowered`; `None`: no boost) while one of
@@ -200,18 +279,22 @@ pub fn relative_volumes(original: &Original, gain: f32, balance: f32) -> (f32, V
     (master, channels)
 }
 
-/// What a relative tap last wrote on a session: `volumes`, from `gain` and `balance`.
+/// What a tap last wrote on a session: `volumes`, from `gain` and `balance`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Written {
     pub gain: f32,
     pub balance: f32,
+    /// The master is almost silent for a boost (`QUIET`), not a volume of `gain`.
+    pub lowered: bool,
     pub volumes: Original,
 }
 
 /// What a session lowered by a relative tap has as its own once it reads `observed` after the
 /// tap wrote `written` from `original`: each volume `rebased_before` (a change from outside is
 /// the user's), the master's factor being the gain and each channel's the balance's, as in
-/// `relative_volumes`. Channels whose count changed keep what they had.
+/// `relative_volumes`. Channels whose count changed keep what they had. A lowered session shows
+/// about 0 % in the Windows mixer, so a master changed there is the volume the user wants as it
+/// is, 0 included, never divided by the lowering.
 pub fn rebased_original(original: &Original, written: &Written, observed: &Original) -> Original {
     let rebased = |before: f32, written: f32, observed: f32, factor: f32| {
         crate::rebased_before(
@@ -238,15 +321,19 @@ pub fn rebased_original(original: &Original, written: &Written, observed: &Origi
     } else {
         original.channels.clone()
     };
-    Original {
-        volume: rebased(
+    let volume = if !written.lowered {
+        rebased(
             original.volume,
             written.volumes.volume,
             observed.volume,
             written.gain,
-        ),
-        channels,
-    }
+        )
+    } else if (observed.volume - written.volumes.volume).abs() <= QUIET / 2.0 {
+        original.volume
+    } else {
+        observed.volume
+    };
+    Original { volume, channels }
 }
 
 /// The factor a captured block is played back with: `gain` over the session volume it was
@@ -990,14 +1077,189 @@ mod tests {
         }
     }
 
+    /// What a tap of `gain` with `curve` does to an app at `own` in the Windows mixer;
+    /// `relative`: the app has no volume in Toolcrab.
+    fn playing(gain: f32, relative: bool, own: f32, curve: &EqCurve) -> Playing {
+        Playing {
+            gain,
+            balance: 0.0,
+            relative,
+            boosted: boosted(heard_gain(gain, relative, own), curve, true),
+            own,
+        }
+    }
+
+    /// How loud a session with `write` is heard: itself, or through the copy once lowered.
+    fn loudness(write: &Written, playing: &Playing) -> f32 {
+        if write.lowered {
+            let heard = heard_gain(playing.gain, playing.relative, playing.own);
+            write.volumes.volume * replay_factor(heard, QUIET, 0.0)
+        } else {
+            write.volumes.volume
+        }
+    }
+
+    const MIXER: [f32; 6] = [0.0, 0.01, 0.09, 0.1, 0.3, 1.0];
+
     #[test]
-    fn a_boost_starts_from_the_gain_up_to_one_and_leaves_louder_and_relative_taps() {
-        assert_eq!(start_volume(0.25, false), Some(0.25));
-        assert_eq!(start_volume(1.0, false), Some(1.0));
-        assert_eq!(start_volume(1.01, false), None, "plays on as it is");
-        assert_eq!(start_volume(0.25, true), None, "relative");
-        assert_eq!(start_volume(1.01, true), None);
-        assert_eq!(start_volume(f32::NAN, false), None);
+    fn an_equalizer_keeps_the_windows_mixers_volume_of_an_app_without_its_own() {
+        let off = EqCurve::flat();
+        for own in MIXER {
+            for curve in [off, rock(), EqPreset::Jazz.gains().into(), off] {
+                let had = original(own, &[1.0, 0.8]);
+                let now = playing(1.0, true, own, &curve);
+                let replays = own >= 0.01 && !curve.is_flat();
+                assert_eq!(now.boosted, replays, "{own}");
+                let active = session_write(&had, &now, true).unwrap();
+                assert_eq!(active.lowered, replays);
+                let heard = loudness(&active, &now);
+                assert!((heard - own).abs() <= own * 1e-5, "{own}: heard at {heard}");
+                let idle = session_write(&had, &now, false).unwrap();
+                assert_eq!(idle.volumes, had, "idle: just as the user left it");
+                assert!(!idle.lowered);
+            }
+        }
+    }
+
+    #[test]
+    fn an_equalizer_keeps_the_volume_an_app_has_in_toolcrab() {
+        for own in MIXER {
+            for gain in [0.0, 0.0001, 0.0099, 0.01, 0.25, 0.9801] {
+                for curve in [EqCurve::flat(), rock()] {
+                    let had = original(own, &[1.0, 1.0]);
+                    let now = playing(gain, false, own, &curve);
+                    assert_eq!(now.boosted, gain >= 0.01 && !curve.is_flat(), "{gain}");
+                    let active = session_write(&had, &now, true).unwrap();
+                    let heard = loudness(&active, &now);
+                    assert!((heard - gain).abs() <= gain * 1e-5, "{own} {gain}: {heard}");
+                    let idle = session_write(&had, &now, false).unwrap();
+                    assert_eq!(idle.volumes.volume, gain, "{own}");
+                }
+            }
+            let had = original(own, &[1.0]);
+            let above = playing(1.5, false, own, &rock());
+            let write = session_write(&had, &above, true).unwrap();
+            assert_eq!(write.volumes.volume, QUIET);
+            assert_eq!(
+                session_write(&had, &above, false),
+                None,
+                "gets its own back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ducked_equalizer_lowers_the_windows_mixers_volume() {
+        for (own, boosts) in [(0.2, false), (0.3, true), (1.0, true)] {
+            let now = playing(0.04, true, own, &rock());
+            assert_eq!(now.boosted, boosts, "{own}");
+            for active in [true, false] {
+                let write = session_write(&original(own, &[]), &now, active).unwrap();
+                let heard = loudness(&write, &now);
+                assert!((heard - own * 0.04).abs() < 1e-6, "{own} {active}: {heard}");
+            }
+        }
+    }
+
+    #[test]
+    fn sessions_of_one_app_keep_their_volumes_in_the_one_copy() {
+        let owns = [0.3, 0.0, 0.6, 0.01];
+        let now = playing(1.0, true, loudest_own(owns), &rock());
+        assert_eq!(now.own, 0.6);
+        for own in owns {
+            let write = session_write(&original(own, &[]), &now, true).unwrap();
+            let heard = loudness(&write, &now);
+            assert!((heard - own).abs() <= own * 1e-5, "{own}: heard at {heard}");
+            assert!(write.volumes.volume <= own * 0.1, "itself 20 dB below");
+            let idle = session_write(&original(own, &[]), &now, false).unwrap();
+            assert_eq!(idle.volumes.volume, own, "idle: its own, not a share of it");
+        }
+        let replaced = playing(0.5, false, 0.6, &rock());
+        for own in owns {
+            let write = session_write(&original(own, &[]), &replaced, true).unwrap();
+            assert_eq!(write.volumes.volume, QUIET, "all at Toolcrab's volume");
+        }
+        assert_eq!(loudest_own([]), 0.0);
+        assert_eq!(playing(1.0, true, 0.0, &rock()).share(0.0), 1.0);
+    }
+
+    #[test]
+    fn a_boosts_sessions_keep_their_channels_and_the_copy_carries_the_balance() {
+        let had = original(0.3, &[1.0, 0.8]);
+        for relative in [true, false] {
+            let mut now = playing(1.0, relative, 0.3, &rock());
+            now.balance = 1.0;
+            for active in [true, false] {
+                let write = session_write(&had, &now, active).unwrap();
+                assert_eq!(write.volumes.channels, had.channels);
+                assert_eq!(rebased_original(&had, &write, &write.volumes), had);
+            }
+            now.boosted = false;
+            let write = session_write(&had, &now, true).unwrap();
+            assert_eq!(
+                write.volumes.channels,
+                [0.0, if relative { 0.8 } else { 1.0 }]
+            );
+        }
+    }
+
+    #[test]
+    fn the_windows_mixer_moved_under_an_equalizer_is_the_new_volume_and_never_louder() {
+        let had = original(0.3, &[1.0]);
+        for gain in [1.0, 0.04] {
+            let now = playing(gain, true, 0.3, &rock());
+            let write = session_write(&had, &now, true).unwrap();
+            assert!(write.lowered);
+            let read = |volume| rebased_original(&had, &write, &original(volume, &[1.0])).volume;
+            assert_eq!(read(QUIET), 0.3, "untouched");
+            assert_eq!(read(QUIET * 1.01), 0.3, "rounded by Windows");
+            for slider in [0.0, 0.01, 0.02, 0.3, 0.5, 1.0] {
+                let own = read(slider);
+                assert_eq!(own, slider, "never divided by the lowering");
+                let next = playing(gain, true, own, &rock());
+                let write = session_write(&original(own, &[1.0]), &next, true).unwrap();
+                assert!(loudness(&write, &next) <= slider * 1.00001, "{slider}");
+            }
+        }
+        let ducked = playing(0.5, true, 0.3, &rock());
+        let idle = session_write(&had, &ducked, false).unwrap();
+        let turned = rebased_original(&had, &idle, &original(0.1, &[1.0])).volume;
+        assert!((turned - 0.2).abs() < 1e-6, "idle: at the gain, {turned}");
+    }
+
+    #[test]
+    fn the_ledger_gives_the_windows_mixers_volume_back_after_an_equalizer() {
+        for own in MIXER {
+            let had = original(own, &[1.0, 0.8]);
+            let mut ledger = Ledger::default();
+            ledger.note("browser", had.clone());
+            let now = playing(1.0, true, own, &rock());
+            let write = session_write(&had, &now, true).unwrap();
+            let kept = rebased_original(&had, &write, &write.volumes);
+            assert!(
+                !ledger.replace("browser", kept),
+                "{own}: the lowering is not kept"
+            );
+            assert!(
+                !ledger.note("browser", write.volumes.clone()),
+                "nor by a new tap"
+            );
+            let next_run = Ledger::decode(&ledger.encode());
+            assert_eq!(next_run.get("browser"), Some(&had));
+        }
+    }
+
+    #[test]
+    fn the_gain_heard_scales_the_apps_own_volume_only_in_a_relative_tap() {
+        assert_eq!(heard_gain(1.0, true, 0.3), 0.3);
+        assert_eq!(heard_gain(0.5, true, 0.3), 0.15);
+        assert_eq!(heard_gain(1.0, false, 0.3), 1.0);
+        assert_eq!(heard_gain(1.5, false, 0.0), 1.5);
+        assert_eq!(
+            heard_gain(1.0, true, 0.0),
+            0.0,
+            "0 % in the mixer is silence"
+        );
     }
 
     #[test]
@@ -1217,6 +1479,7 @@ mod tests {
         let at = |gain: f32, balance: f32| Written {
             gain,
             balance,
+            lowered: false,
             volumes: {
                 let (volume, channels) = relative_volumes(&had, gain, balance);
                 Original { volume, channels }

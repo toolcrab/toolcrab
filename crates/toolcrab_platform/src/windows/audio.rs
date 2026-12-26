@@ -62,7 +62,9 @@ use super::audio_model::{
     SessionRecord,
 };
 use super::imaging::Com;
-use super::session_model::{self as sessions, AppDevice, HeldLevel, Ledger, Original, Written};
+use super::session_model::{
+    self as sessions, AppDevice, HeldLevel, Ledger, Original, Playing, Written,
+};
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
     TapError, TapMeter, VolumeTap, peak_of,
@@ -855,6 +857,17 @@ impl Session {
         self.set(original.volume, channels)
     }
 
+    /// Writes `write`; a `relative` tap's is kept, to tell a later change from outside.
+    fn write(&self, write: Written, relative: bool) -> bool {
+        let channels = &write.volumes.channels;
+        let done = self.set(
+            write.volumes.volume,
+            (!channels.is_empty()).then_some(channels.as_slice()),
+        );
+        self.written.replace((relative && done).then_some(write));
+        done
+    }
+
     fn peak(&self) -> Option<f32> {
         // SAFETY: a live meter.
         self.meter
@@ -920,6 +933,8 @@ struct Hold {
     meter: Arc<TapMeter>,
     /// A volume tap (else it only measures).
     volume: bool,
+    /// The volume its sessions had before it (`session_model::loudest_own`), as last applied.
+    own: f32,
     /// The gain, balance, boost and relative mode last applied (`None`: apply on the next
     /// tick).
     applied: Option<(f32, f32, bool, bool)>,
@@ -943,7 +958,8 @@ struct Hold {
 impl Hold {
     /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
-        self.volume && sessions::boosted(self.meter.gain(), &self.meter.equalizer().1, can_boost)
+        let gain = sessions::heard_gain(self.meter.gain(), self.meter.relative(), self.own);
+        self.volume && sessions::boosted(gain, &self.meter.equalizer().1, can_boost)
     }
 
     /// Notes at `now` that its boost could not start or stopped (`error`; `None`: its capture
@@ -1643,6 +1659,25 @@ impl State {
             .boost
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
+        // As far as known without a plan; a dead boost is always due.
+        let want = hold.wants_boost(self.can_boost);
+        let state = (
+            gain,
+            balance,
+            want && (hold.boost.is_some() || !retry_wait),
+            relative,
+        );
+        let leading = sessions::leading(
+            hold.boost.as_ref().map(|boost| boost.lowered),
+            self.held(id).map(|(session, _)| session.playing()),
+        );
+        if hold.applied == Some(state) && !force && !dead && !leading {
+            return;
+        }
+        let mut own = self.take_own(id, relative);
+        let Some(hold) = self.holds.get(&id) else {
+            return;
+        };
         let want = hold.wants_boost(self.can_boost);
         // The sessions or the processes changed since the boost started: it may no longer
         // capture what it should, or play where it should.
@@ -1664,15 +1699,6 @@ impl State {
             log::warn!("an app's capture ended; it plays without its boost or equalizer for now");
         }
         let starting = want && !boosted && !retry_wait && !dead && !refused;
-        let state = (gain, balance, want && (boosted || starting), relative);
-        let changed = hold.applied != Some(state);
-        let leading = sessions::leading(
-            hold.boost.as_ref().map(|boost| boost.lowered),
-            self.held(id).map(|(session, _)| session.playing()),
-        );
-        if !changed && !force && !dead && !leading {
-            return;
-        }
         if (!want || matches!(replan, Some(Ok(false))))
             && let Some(hold) = self.holds.get_mut(&id)
         {
@@ -1700,11 +1726,21 @@ impl State {
         }
         if starting {
             self.publish_pids();
-            for (session, _) in self.held(id) {
+            // The capture can take a while: until then no session waits louder than its gain.
+            let waiting = Playing {
+                gain,
+                balance,
+                relative,
+                boosted: true,
+                own,
+            };
+            for (session, claim) in self.held(id) {
                 // A volume from elsewhere hushes from here on, until it is observed.
                 session.boosted.store(true, Ordering::SeqCst);
-                if let Some(volume) = sessions::start_volume(gain, relative) {
-                    session.set(volume, None);
+                if let Some(mut write) = sessions::session_write(&claim.original, &waiting, false) {
+                    // The app is still heard itself, so its channels keep the balance.
+                    write.volumes.channels.clear();
+                    session.write(write, relative);
                 } else {
                     session.observe();
                 }
@@ -1730,6 +1766,10 @@ impl State {
                 }
             }
         }
+        if starting {
+            // The user may have moved the Windows mixer while the capture started.
+            own = self.take_own(id, relative);
+        }
         let ready = self
             .holds
             .get(&id)
@@ -1745,10 +1785,14 @@ impl State {
                         audio_boost::hushing(),
                     )
             });
-        if relative && !boosted {
-            self.rebase(id);
-        }
-        let mut quiet = None;
+        let playing = Playing {
+            gain,
+            balance,
+            relative,
+            boosted,
+            own,
+        };
+        let mut quiet: Option<(f32, f32)> = None;
         let mut lowering = Vec::new();
         for (session, claim) in self.held(id) {
             session.boosted.store(boosted, Ordering::SeqCst);
@@ -1757,7 +1801,7 @@ impl State {
                 session.observe();
                 continue;
             }
-            let Some(volume) = sessions::held_volume(gain, boosted, active) else {
+            let Some(write) = sessions::session_write(&claim.original, &playing, active) else {
                 // Only a write before the session expired is kept for the app's next run.
                 // SAFETY: a live session control.
                 let kept = session.restore(&claim.original)
@@ -1766,34 +1810,19 @@ impl State {
                 session.lowered.set(!kept);
                 continue;
             };
-            let count = claim.original.channels.len();
-            // While boosted the copy carries the balance, so the channels keep theirs.
-            let levels = if boosted {
-                claim.original.channels.clone()
-            } else {
-                sessions::channel_volumes(count, balance)
-            };
-            let (volume, levels) = if relative && !boosted {
-                sessions::relative_volumes(&claim.original, gain, balance)
-            } else {
-                (volume, levels)
-            };
-            let written = session.set(volume, (count > 0).then_some(levels.as_slice()));
-            session
-                .written
-                .replace((relative && !boosted && written).then(|| Written {
-                    gain,
-                    balance,
-                    volumes: Original {
-                        volume,
-                        channels: levels.clone(),
-                    },
-                }));
+            let written = session.write(write, relative);
             session.lowered.set(boosted);
             if boosted {
                 lowering.push((active, written));
-                if active && written && quiet.is_none() {
-                    quiet = session.observe();
+                // The loudest one tells the most exactly what a share of 1 is captured at.
+                let share = playing.share(claim.original.volume);
+                if active
+                    && written
+                    && share > 0.0
+                    && quiet.is_none_or(|(most, _)| share > most)
+                    && let Some(volume) = session.observe()
+                {
+                    quiet = Some((share, volume / share));
                 }
             }
         }
@@ -1803,7 +1832,7 @@ impl State {
             if let Some(boost) = hold.boost.as_ref().filter(|boost| !boost.lowered) {
                 boost.level.hold(before);
             }
-            if let (Some(boost), Some(quiet)) = (&mut hold.boost, quiet)
+            if let (Some(boost), Some((_, quiet))) = (&mut hold.boost, quiet)
                 && !boost.lowered
                 && sessions::all_lowered(lowering)
             {
@@ -1816,6 +1845,22 @@ impl State {
                 boost.lowered = true;
             }
         }
+    }
+
+    /// The volume hold `id`'s app has of its own (`session_model::loudest_own`), after a change
+    /// from outside under a `relative` tap was kept (`rebase`); its boost plays with it.
+    fn take_own(&mut self, id: u64, relative: bool) -> f32 {
+        if relative {
+            self.rebase(id);
+        }
+        let own = sessions::loudest_own(self.held(id).map(|(_, claim)| claim.original.volume));
+        if let Some(hold) = self.holds.get_mut(&id) {
+            hold.own = own;
+            if let Some(boost) = &hold.boost {
+                boost.level.set_own(own);
+            }
+        }
+        own
     }
 
     /// Keeps a volume changed from outside on a session hold `id` lowered relatively as the
@@ -1876,6 +1921,7 @@ impl State {
     fn start_boost(&mut self, id: u64, now: Instant) -> Result<Boost, TapError> {
         let plan = self.boost_plan(id, now)?;
         let hold = self.holds.get_mut(&id).ok_or(TapError::ProcessesGone)?;
+        let own = hold.own;
         let links = match hold.sampling.take() {
             Some(sampling)
                 if sampling.roots == plan.roots && sampling.links.iter().all(Link::alive) =>
@@ -1888,7 +1934,7 @@ impl State {
                 .map(|&root| Link::start(root, hold.meter.clone()))
                 .collect::<Result<Vec<Link>, TapError>>()?,
         };
-        let level = Level::new(self.volume_before(id));
+        let level = Level::new(self.volume_before(id), own);
         for link in &links {
             link.play(&plan.endpoint, level.clone())?;
         }
@@ -2051,6 +2097,7 @@ impl State {
                 pids,
                 meter: meter.clone(),
                 volume,
+                own: 1.0,
                 applied: None,
                 boost: None,
                 boost_retry_at: None,

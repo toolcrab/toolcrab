@@ -960,6 +960,8 @@ pub(crate) mod tests {
         default_calls: Vec<String>,
         /// Every `start_tap` call, in order, when it came and the equalizer it was given.
         started: Vec<Vec<u32>>,
+        /// The pids of the taps that were relative from the start.
+        started_relative: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
         started_equalizers: Vec<toolcrab_platform::equalizer::EqCurve>,
         fail_with: Option<TapError>,
@@ -1330,6 +1332,7 @@ pub(crate) mod tests {
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let tap = self.start_tap(pids, gain, equalizer, output)?;
             tap.meter().set_relative(true);
+            self.0.lock().unwrap().started_relative.push(raw(pids));
             Ok(tap)
         }
 
@@ -5981,6 +5984,78 @@ pub(crate) mod tests {
 
     fn rounded(preset: EqPreset) -> [i8; BANDS] {
         EqSetting::default().with_choice(preset).bands()
+    }
+
+    #[test]
+    fn an_equalizer_keeps_the_system_mixers_volume_until_the_app_has_its_own() {
+        let mut setup = setup("au-eq-relative");
+        started(&mut setup);
+        set_volume(&mut setup, "Music", 50);
+        setup.handle.set_master_equalizer_on(true);
+        setup
+            .handle
+            .set_master_equalizer(EqPreset::Rock.into())
+            .unwrap();
+        wait_until("every controlled process tapped", || {
+            setup.source.taps().len() == 3
+        });
+        assert_eq!(setup.source.relative_on(BROWSER), Some(true));
+        assert_eq!(gain_on(&setup, BROWSER), Some(1.0));
+        assert_eq!(
+            setup.source.relative_on(&[200]),
+            Some(false),
+            "50 % is Toolcrab's volume"
+        );
+        let mut relative = setup.source.0.lock().unwrap().started_relative.clone();
+        relative.sort();
+        assert_eq!(
+            relative,
+            [BROWSER.to_vec(), vec![600]],
+            "from the start, so no moment at 100 %"
+        );
+
+        for (volume, keeps) in [(99, false), (100, true)] {
+            set_volume(&mut setup, "Browser", volume);
+            assert_eq!(
+                setup.source.relative_on(BROWSER),
+                Some(keeps),
+                "at {volume} %"
+            );
+        }
+        setup
+            .handle
+            .set_equalizer("com.example.Browser", EqPreset::Jazz.into())
+            .unwrap();
+        assert_eq!(
+            setup.source.relative_on(BROWSER),
+            Some(true),
+            "its own curve"
+        );
+        setup.handle.set_muted("com.example.Browser", true).unwrap();
+        assert_eq!(setup.source.relative_on(BROWSER), Some(false), "muted");
+    }
+
+    #[test]
+    fn a_starved_equalizer_tap_that_cannot_be_rebuilt_shows_its_error() {
+        let mut setup = setup("au-eq-starved");
+        started(&mut setup);
+        setup
+            .handle
+            .set_equalizer("com.apple.Music", EqPreset::Rock.into())
+            .unwrap();
+        wait_until("a tap", || setup.source.taps().len() == 1);
+        assert_eq!(setup.source.relative_on(&[200]), Some(true));
+        let meter = setup.source.tap_meter(&[200]);
+        setup.source.0.lock().unwrap().fail_with = Some(TapError::NoOutputDevice);
+        starve(&meter);
+        wait_until("the error", || {
+            app_named(&setup, "com.apple.Music").tap_error.is_some()
+        });
+        assert_eq!(
+            setup.source.started_at(&[200]).len(),
+            2,
+            "at the first failure, not after a quiet retry"
+        );
     }
 
     #[test]

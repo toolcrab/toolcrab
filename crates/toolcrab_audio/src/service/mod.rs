@@ -1633,12 +1633,12 @@ impl Shared {
     }
 
     /// Sets the gain, balance and equalizer of `app`'s tap, if it has one, from its current setting
-    /// lowered by the ducking now; true when it has one. At the default setting an unrouted
-    /// tap is there only to lower the app, so it is relative (`TapMeter::relative`): the app
-    /// keeps its own volume in the system mixer, lowered. Every gain write goes through here
-    /// with the settings lock held (lock order: settings, then meters, then previous; the ramp
-    /// last), so the last write always matches the last setting and a tap created meanwhile
-    /// never keeps an older gain.
+    /// lowered by the ducking now; true when it has one. Without a volume or balance of the
+    /// app's own an unrouted tap only lowers the app or plays an equalizer, so it is relative
+    /// (`TapMeter::relative`): the app keeps its own volume in the system mixer. Every gain
+    /// write goes through here with the settings lock held (lock order: settings, then meters,
+    /// then previous; the ramp last), so the last write always matches the last setting and a
+    /// tap created meanwhile never keeps an older gain.
     fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
@@ -1649,7 +1649,7 @@ impl Shared {
                 1.0
             };
             let routed = lock(&self.routed_taps).contains(app);
-            meter.set_relative(setting.plays_default() && !routed);
+            meter.set_relative(setting.keeps_own_volume() && !routed);
             meter.set_gain(ducked_gain(&setting, factor));
             meter.set_balance(setting.balance_factor());
             meter.set_equalizer(setting.equalizer_curve());
@@ -2566,7 +2566,8 @@ impl Controller {
             }
             log::info!("tap: {app}: input starved, rebuilding the tap");
             self.starved_rebuilt.insert(app.clone(), now);
-            self.rebuild(app, target, meter.gain(), meter.relative());
+            let duck_only = meter.relative() && meter.equalizer().1.is_flat();
+            self.rebuild(app, target, meter.gain(), duck_only);
         }
     }
 
@@ -2745,9 +2746,9 @@ impl Controller {
         self.reconcile();
     }
 
-    /// Starts the tap of `app`; true when it runs. A `duck_only` tap is relative from the start
-    /// (see `Shared::sync_gain`); one that fails is retried with a backoff but shows no error:
-    /// the user changed nothing.
+    /// Starts the tap of `app`; true when it runs. One that keeps the app's own volume is
+    /// relative from the start (see `Shared::sync_gain`). A `duck_only` tap that fails is retried
+    /// with a backoff but shows no error: the user changed nothing.
     fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
         let routed = target.routed;
         // A duck tap made after the ramp began starts at the app's own volume and fades down
@@ -2761,12 +2762,13 @@ impl Controller {
         } else {
             gain
         };
-        let equalizer = {
+        let setting = {
             let settings = lock(&self.shared.settings);
             let setting = settings.get(&app).copied().unwrap_or_default();
-            self.shared.as_played(setting).equalizer_curve()
+            self.shared.as_played(setting)
         };
-        let started = if duck_only {
+        let equalizer = setting.equalizer_curve();
+        let started = if duck_only || (setting.keeps_own_volume() && !routed) {
             self.source
                 .start_relative_tap(&target.pids, gain, equalizer, &target.output)
         } else {

@@ -573,6 +573,12 @@ impl Setting {
     /// not count.
     /// Asked of a `resolved` setting, so a following app hears the master.
     pub fn plays_default(&self) -> bool {
+        self.keeps_own_volume() && self.equalizer_curve().is_flat()
+    }
+
+    /// True when the app keeps the volume it has in the system mixer (100 %, not muted, at the
+    /// centre), whatever its equalizer.
+    pub fn keeps_own_volume(&self) -> bool {
         Setting {
             equalizer: None,
             equalizer_custom: [0; BANDS],
@@ -580,7 +586,6 @@ impl Setting {
             ..*self
         }
         .is_default()
-            && self.equalizer_curve().is_flat()
     }
 
     /// The balance as the tap takes it, -1 (full left) to 1 (full right).
@@ -2288,9 +2293,21 @@ mod tests {
                 own_flat.plays_default(),
                 "{name}: an own flat replaces the master"
             );
+            assert!(follows.keeps_own_volume(), "{name}: a curve is no volume");
+            assert!(own_flat.keeps_own_volume(), "{name}");
             let own_pop = Setting::new(70, false)
                 .with_equalizer(EqPreset::Pop)
                 .resolved(master);
+            assert!(!own_pop.keeps_own_volume(), "{name}: 70 %");
+            for (volume, muted, keeps) in [
+                (99, false, false),
+                (100, false, true),
+                (101, false, false),
+                (100, true, false),
+            ] {
+                let set = Setting::new(volume, muted).resolved(master);
+                assert_eq!(set.keeps_own_volume(), keeps, "{name}: {volume} {muted}");
+            }
             assert_eq!(own_pop.equalizer_bands(), rounded(EqPreset::Pop), "{name}");
             assert_eq!(own_pop.volume, 70, "{name}: the rest stays");
             let own_custom = Setting::default()

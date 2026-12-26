@@ -97,6 +97,8 @@ pub(super) fn ticks(time: Duration) -> u64 {
 pub(super) struct Level {
     before: AtomicU32,
     quiet: AtomicU32,
+    /// The app's own volume, which a relative tap's gain scales (`session_model::heard_gain`).
+    own: AtomicU32,
     from: AtomicU64,
     gone: AtomicU64,
     /// When the first block not hushed was handed to the playback (`clock`); 0 before.
@@ -104,11 +106,13 @@ pub(super) struct Level {
 }
 
 impl Level {
-    /// Plays blocks taken before the lowering on top of the app, which plays at up to `before`.
-    pub(super) fn new(before: f32) -> Arc<Self> {
+    /// Plays blocks taken before the lowering on top of the app, which plays at up to `before`
+    /// and had the volume `own` before the tap.
+    pub(super) fn new(before: f32, own: f32) -> Arc<Self> {
         Arc::new(Self {
             before: AtomicU32::new(before.to_bits()),
             quiet: AtomicU32::new(0.0f32.to_bits()),
+            own: AtomicU32::new(own.to_bits()),
             from: AtomicU64::new(u64::MAX),
             gone: AtomicU64::new(u64::MAX),
             first: AtomicU64::new(0),
@@ -118,6 +122,15 @@ impl Level {
     /// Blocks taken before the lowering were taken at up to `before`, from now on.
     pub(super) fn hold(&self, before: f32) {
         self.before.store(before.to_bits(), Ordering::SeqCst);
+    }
+
+    /// The app's own volume is `own` from now on.
+    pub(super) fn set_own(&self, own: f32) {
+        self.own.store(own.to_bits(), Ordering::SeqCst);
+    }
+
+    fn own(&self) -> f32 {
+        f32::from_bits(self.own.load(Ordering::SeqCst))
     }
 
     /// When the copy handed its first block not hushed to the playback (`clock`).
@@ -643,7 +656,8 @@ fn play(
     let gain = if fits {
         // The block is heard after the frames already queued.
         let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
-        replay.factor(meter.gain(), captured, mixed, peak) * session
+        let gain = model::heard_gain(meter.gain(), meter.relative(), render.level.own());
+        replay.factor(gain, captured, mixed, peak) * session
     } else {
         0.0
     };
@@ -676,6 +690,7 @@ fn play(
         }
     }
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
+    let peak_in = model::heard_gain(peak_in, meter.relative(), render.level.own());
     meter.record(peak_in, peak_out, now);
     meter.keep_samples(sound, CHANNELS, gain, now);
     Ok(())
