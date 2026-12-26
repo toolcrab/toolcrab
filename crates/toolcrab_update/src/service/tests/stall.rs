@@ -1,8 +1,5 @@
 //! Downloads whose network hangs until the test frees it.
 
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
-
 use super::*;
 
 /// The request that hangs.
@@ -18,24 +15,11 @@ pub enum Hang {
     Body(usize),
 }
 
-/// A hang, deaf to a cancel.
 pub struct Stall {
     pub at: Hang,
-    /// Told when the hang starts; gone once the request has ended.
-    reached: Sender<()>,
-    /// A message lets the request go on, a closed channel breaks it.
-    free: Receiver<()>,
+    pub gate: Gate,
 }
 
-impl Stall {
-    pub fn hang(&self) -> Result<(), String> {
-        let _ = self.reached.send(());
-        self.free.recv().map_err(|_| "timed out".to_string())
-    }
-}
-
-/// Longer than any step that does not hang; a hang lasts until the test ends it.
-const SOON: Duration = Duration::from_secs(5);
 const LEN: usize = 100_000;
 const HANGS: [Hang; 4] = [Hang::Sums, Hang::Connect, Hang::Body(0), Hang::Body(30_000)];
 
@@ -54,8 +38,6 @@ impl Hung {
         let rig = Rig::new(windows());
         let file = data(LEN, 5);
         rig.serve("v1.1.0", &file, None);
-        let (reached_tx, reached) = mpsc::channel();
-        let (free, free_rx) = mpsc::channel();
         let mut core = rig.core_with(Box::new(RealishSystem(FakeSystem(rig.world.clone()))));
         if part > 0 {
             fs::create_dir_all(&rig.world.updates).unwrap();
@@ -63,22 +45,13 @@ impl Hung {
         }
         core.request(Request::CheckNow);
         assert_eq!(rig.state(), available("1.1.0"));
-        *lock(&rig.net.stall) = Some(Stall {
-            at,
-            reached: reached_tx,
-            free: free_rx,
-        });
-        let (sender, messages) = mpsc::channel();
-        let worker = Worker {
-            sender,
-            cancel: rig.cancel.clone(),
-            shared: rig.shared.clone(),
-        };
-        let thread = thread::spawn(move || run(core, &messages));
-        worker.request(match at {
+        let (gate, reached, free) = Gate::new();
+        *lock(&rig.net.stall) = Some(Stall { at, gate });
+        let first = match at {
             Hang::List => Request::CheckNow,
             _ => Request::Install,
-        });
+        };
+        let (worker, thread) = rig.run(core, first);
         reached.recv_timeout(SOON).expect("the request hangs");
         match at {
             Hang::List => assert_eq!(rig.state(), State::Checking { asked: true }),
@@ -99,25 +72,19 @@ impl Hung {
 
     #[track_caller]
     fn until(&self, state: &State) {
-        let deadline = Instant::now() + SOON;
-        while self.rig.state() != *state {
-            assert!(
-                Instant::now() < deadline,
-                "{:?} instead of {state:?}",
-                self.rig.state()
-            );
-            thread::sleep(Duration::from_millis(2));
-        }
+        wait_until(
+            || format!("{:?} instead of {state:?}", self.rig.state()),
+            || self.rig.state() == *state,
+        );
     }
 
     /// The state shows before the part is removed.
     #[track_caller]
     fn until_part_gone(&self) {
-        let deadline = Instant::now() + SOON;
-        while part_file(&self.rig).exists() {
-            assert!(Instant::now() < deadline, "the part is still there");
-            thread::sleep(Duration::from_millis(2));
-        }
+        wait_until(
+            || "the part is still there".into(),
+            || !part_file(&self.rig).exists(),
+        );
     }
 
     /// Returns once every request asked so far is handled and v1.1.0 is only offered.
@@ -125,11 +92,10 @@ impl Hung {
     fn until_offered_again(&self) {
         let checks = self.rig.net.list_requests();
         self.ask(Request::CheckNow);
-        let deadline = Instant::now() + SOON;
-        while self.rig.net.list_requests() == checks {
-            assert!(Instant::now() < deadline, "{:?}", self.rig.state());
-            thread::sleep(Duration::from_millis(2));
-        }
+        wait_until(
+            || format!("no new check in {:?}", self.rig.state()),
+            || self.rig.net.list_requests() != checks,
+        );
         self.until(&available("1.1.0"));
     }
 
@@ -147,6 +113,14 @@ impl Hung {
         assert_eq!(
             self.reached.recv_timeout(SOON),
             Err(RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[track_caller]
+    fn until_thread_ended(&self) {
+        wait_until(
+            || format!("the thread still runs in {:?}", self.rig.state()),
+            || self.thread.is_finished(),
         );
     }
 
@@ -283,11 +257,7 @@ fn the_thread_ends_soon_after_the_worker_is_gone_while_the_network_hangs() {
     for at in HANGS {
         let mut hung = Hung::new(at, 0);
         hung.worker = None;
-        let deadline = Instant::now() + SOON;
-        while !hung.thread.is_finished() {
-            assert!(Instant::now() < deadline, "{at:?}");
-            thread::sleep(Duration::from_millis(2));
-        }
+        hung.until_thread_ended();
         assert!(!hung.ever(&failed()), "{at:?}");
     }
 }
@@ -352,11 +322,7 @@ fn a_cancel_and_an_install_still_queued_start_nothing_once_the_worker_is_gone() 
     hung.ask(Request::Install);
     hung.worker = None;
     hung.go_on();
-    let deadline = Instant::now() + SOON;
-    while !hung.thread.is_finished() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(2));
-    }
+    hung.until_thread_ended();
     assert!(!hung.ever(&ready("1.1.0")));
     assert!(!hung.ever(&failed()));
 }

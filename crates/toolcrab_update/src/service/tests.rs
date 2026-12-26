@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::TryRecvError;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use toolcrab_fetch::{Response, TextResponse};
@@ -92,6 +94,41 @@ fn status(status: u16, reset: Option<u64>) -> Answer {
     }
 }
 
+/// Longer than any step that is not held.
+const SOON: Duration = Duration::from_secs(5);
+
+/// Waits until `done`, at most `SOON`; `what` tells what is wrong when it does not come.
+#[track_caller]
+fn wait_until(what: impl Fn() -> String, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + SOON;
+    while !done() {
+        assert!(Instant::now() < deadline, "{}", what());
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Holds a step of the service, deaf to a cancel, until the test lets it go.
+struct Gate {
+    /// Told when the step is held; gone once the step has ended.
+    reached: Sender<()>,
+    /// A message lets the step go on, a closed channel breaks it.
+    free: Receiver<()>,
+}
+
+impl Gate {
+    /// The gate and the test's ends of `reached` and `free`.
+    fn new() -> (Self, Receiver<()>, Sender<()>) {
+        let (reached, held) = mpsc::channel();
+        let (release, free) = mpsc::channel();
+        (Self { reached, free }, held, release)
+    }
+
+    fn hold(&self) -> Result<(), String> {
+        let _ = self.reached.send(());
+        self.free.recv().map_err(|_| "timed out".to_string())
+    }
+}
+
 /// The fake network: scripted answers and every request made.
 #[derive(Default)]
 struct Net {
@@ -142,7 +179,7 @@ impl Http for FakeHttp {
     fn get(&self, url: &str, from: Option<u64>) -> Result<Response, String> {
         lock(&self.0.gets).push((url.to_string(), from));
         if let Some(stall) = self.0.stall(|at| at == Hang::Connect) {
-            stall.hang()?;
+            stall.gate.hold()?;
         }
         let Some(file) = lock(&self.0.files).get(url).cloned() else {
             return Ok(Response {
@@ -179,7 +216,7 @@ impl Http for FakeHttp {
         lock(&self.0.texts).push((url.to_string(), etag.map(String::from)));
         let answer = if url == LIST_URL {
             if let Some(stall) = self.0.stall(|at| at == Hang::List) {
-                stall.hang()?;
+                stall.gate.hold()?;
             }
             let mut list = lock(&self.0.list);
             if list.len() > 1 {
@@ -189,7 +226,7 @@ impl Http for FakeHttp {
             }
         } else {
             if let Some(stall) = self.0.stall(|at| at == Hang::Sums) {
-                stall.hang()?;
+                stall.gate.hold()?;
             }
             lock(&self.0.sums).clone()
         };
@@ -238,7 +275,7 @@ impl Read for Body {
             if self.pos < at {
                 end = end.min(at);
             } else {
-                stall.hang().map_err(io::Error::other)?;
+                stall.gate.hold().map_err(io::Error::other)?;
                 self.stall = None;
             }
         }
@@ -539,6 +576,18 @@ impl Rig {
         );
         core.start();
         core
+    }
+
+    /// Runs `core` on a thread of its own, with `first` asked before its loop starts.
+    fn run(&self, core: Core, first: Request) -> (Worker, JoinHandle<()>) {
+        let (sender, messages) = mpsc::channel();
+        let worker = Worker {
+            sender,
+            cancel: self.cancel.clone(),
+            shared: self.shared.clone(),
+        };
+        worker.request(first);
+        (worker, thread::spawn(move || run(core, &messages)))
     }
 
     fn status(&self) -> Status {
@@ -2245,8 +2294,14 @@ fn mac_stage() -> String {
 
 /// A Mac rig whose tools answer as `tools`, with v1.1.0 offered and its download asked for.
 fn mac_downloaded(tools: FakeTools) -> (Rig, Core) {
+    mac_downloaded_with(tools, |_| {})
+}
+
+/// `mac_downloaded`, with `prepare` run on the rig before the service starts.
+fn mac_downloaded_with(tools: FakeTools, prepare: impl FnOnce(&Rig)) -> (Rig, Core) {
     let rig = Rig::mac_app(tools);
     rig.serve("v1.1.0", b"zip bytes", None);
+    prepare(&rig);
     let mut core = rig.core();
     core.request(Request::CheckNow);
     assert_eq!(rig.status().page_only, None);
@@ -2523,16 +2578,13 @@ fn a_leftover_from_an_interrupted_mac_update_is_removed_at_the_start() {
 /// The download of v1.1.0 for a Mac whose tools answer as `tools`, cancelled while `program`
 /// runs.
 fn mac_cancelled_during(program: &'static str, tools: FakeTools) -> (Rig, Core) {
-    let rig = Rig::mac_app(tools);
-    rig.serve("v1.1.0", b"zip bytes", None);
-    let cancel = rig.cancel.clone();
-    *lock(&rig.world.tools.during) = Some((
-        program,
-        Box::new(move || cancel.store(true, Ordering::SeqCst)),
-    ));
-    let mut core = rig.core();
-    core.request(Request::CheckNow);
-    core.request(Request::Install);
+    let (rig, core) = mac_downloaded_with(tools, |rig| {
+        let cancel = rig.cancel.clone();
+        *lock(&rig.world.tools.during) = Some((
+            program,
+            Box::new(move || cancel.store(true, Ordering::SeqCst)),
+        ));
+    });
     assert!(rig.cancel.load(Ordering::SeqCst), "{program} did run");
     (rig, core)
 }
@@ -2637,7 +2689,6 @@ fn a_cancel_after_the_mac_app_is_checked_is_too_late() {
 #[test]
 fn the_last_request_made_while_the_mac_app_is_unpacked_wins() {
     use Request::{Cancel, Install};
-    const SOON: std::time::Duration = std::time::Duration::from_secs(5);
     for (requests, installs) in [
         (&[Cancel][..], false),
         (&[Cancel, Install], true),
@@ -2645,26 +2696,17 @@ fn the_last_request_made_while_the_mac_app_is_unpacked_wins() {
     ] {
         let rig = Rig::mac_app(FakeTools::release("1.1.0"));
         rig.serve("v1.1.0", b"zip bytes", None);
-        let (reached_tx, reached) = mpsc::channel();
-        let (free, free_rx) = mpsc::channel::<()>();
+        let (gate, reached, free) = Gate::new();
         *lock(&rig.world.tools.during) = Some((
             bundle::DITTO,
             Box::new(move || {
-                let _ = reached_tx.send(());
-                let _ = free_rx.recv();
+                let _ = gate.hold();
             }),
         ));
         let mut core = rig.core();
         core.request(Request::CheckNow);
-        let (sender, messages) = mpsc::channel();
-        let worker = Worker {
-            sender,
-            cancel: rig.cancel.clone(),
-            shared: rig.shared.clone(),
-        };
-        worker.request(Install);
         // Ends by itself once no message is left.
-        let thread = thread::spawn(move || run(core, &messages));
+        let (worker, thread) = rig.run(core, Install);
         reached.recv_timeout(SOON).expect("ditto runs");
         for &request in requests {
             worker.request(request);

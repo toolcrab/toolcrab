@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn identifier_operators_follow_the_order() {
+    fn numeric_identifiers_sort_before_words_and_by_value() {
         let word = |text: &str| Identifier::Alphanumeric(text.to_owned());
         let ordered = [
             Identifier::Numeric(0),
