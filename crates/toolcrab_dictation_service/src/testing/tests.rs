@@ -463,6 +463,117 @@ fn a_failed_dictation_retried_without_the_model_keeps_its_place_before_newer_one
 }
 
 #[test]
+fn a_dictation_queued_as_the_model_goes_missing_is_decoded_once_when_the_model_comes() {
+    let rig = rig("queued-model-gone");
+    rig.install();
+    let handle = rig.start();
+    let running = rig.hold_decode(&handle, 4);
+    let queued = rig.dictate(&handle, &one(8));
+    handle.apply_settings(turbo()).unwrap();
+    rig.release_decode();
+    wait_state(&handle, &running, State::Done);
+    let d = find(&handle, &queued);
+    assert_eq!(
+        (d.state, d.waiting),
+        (State::Pending, Some(Waiting::NoModel))
+    );
+    assert_eq!(handle.probe_start(None), Err(Error::NoModel));
+
+    rig.turbo_arrives(&handle);
+    wait_state(&handle, &queued, State::Done);
+    rig.clock.advance(1_000);
+    let last = rig.dictate(&handle, &one(12));
+    wait_state(&handle, &last, State::Done);
+    assert_eq!(rig.decoded(), [4, 8, 12], "each once");
+    handle.shutdown();
+}
+
+#[test]
+fn an_older_dictation_retried_after_the_model_went_missing_goes_before_one_queued_earlier() {
+    let rig = rig("retry-model-gone");
+    rig.install();
+    let old = rig.saved_failed(&one(5));
+    let handle = rig.start();
+    let running = rig.hold_decode(&handle, 4);
+    let queued = rig.dictate(&handle, &one(8));
+    handle.apply_settings(turbo()).unwrap();
+    rig.release_decode();
+    wait_state(&handle, &running, State::Done);
+    handle.retry(old, false).unwrap();
+    assert_eq!(find(&handle, old).waiting, Some(Waiting::NoModel));
+    assert_eq!(rig.decoded(), [4]);
+
+    rig.turbo_arrives(&handle);
+    wait_state(&handle, old, State::Done);
+    wait_state(&handle, &queued, State::Done);
+    assert_eq!(rig.decoded(), [4, 5, 8], "the oldest first, each once");
+    handle.shutdown();
+}
+
+#[test]
+fn a_model_changed_away_and_back_during_a_decode_queues_the_waiting_ones_oldest_first() {
+    let rig = rig("model-there-and-back");
+    rig.install();
+    let old = rig.saved_failed(&one(5));
+    let handle = rig.start();
+    let running = rig.hold_decode(&handle, 4);
+    let queued = rig.dictate(&handle, &one(8));
+    let waiting = || find(&handle, &queued).waiting;
+    handle.apply_settings(turbo()).unwrap();
+    assert_eq!(waiting(), Some(Waiting::NoModel));
+    handle.retry(old, false).unwrap();
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(waiting(), None);
+    assert_eq!(find(&handle, &running).state, State::Transcribing);
+    rig.release_decode();
+    wait_state(&handle, old, State::Done);
+    wait_state(&handle, &queued, State::Done);
+    rig.clock.advance(1_000);
+    let last = rig.dictate(&handle, &one(12));
+    wait_state(&handle, &last, State::Done);
+    assert_eq!(rig.decoded(), [4, 5, 8, 12], "each once");
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_stopped_in_a_live_job_keeps_its_place_when_the_model_goes_missing() {
+    let rig = rig("live-stop-model-gone");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.hold) = Some(1);
+    let id = handle.start_recording().unwrap();
+    let mut samples = five()[..8 * S].to_vec();
+    samples.extend(audio(&[(1_500, None)]));
+    rig.record(&id, &samples, samples.len());
+    wait_for("the live decode", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    handle.stop().unwrap();
+    handle.apply_settings(turbo()).unwrap();
+    assert_eq!(handle.probe_start(None), Err(Error::Busy), "the job runs");
+    rig.release_decode();
+    wait_for("the end of the live job", || {
+        handle.probe_start(None) == Err(Error::NoModel)
+    });
+    let d = find(&handle, &id);
+    assert_eq!((d.state, texts(&d)), (State::Transcribing, vec!["w1."]));
+    rig.clock.advance(1_000);
+    let new = rig.dictate(&handle, &one(8));
+    // A look at the still missing model takes only the waiting one out of the queue.
+    handle.apply_settings(turbo()).unwrap();
+
+    rig.turbo_arrives(&handle);
+    assert_eq!(
+        texts(&wait_state(&handle, &id, State::Done)),
+        ["w1.", "w2."]
+    );
+    wait_state(&handle, &new, State::Done);
+    assert_eq!(rig.decoded(), [1, 2, 8], "nothing lost, nothing twice");
+    handle.shutdown();
+}
+
+#[test]
 fn a_download_asked_for_files_already_on_the_disk_queues_the_dictations_and_fetches_nothing() {
     let rig = rig("download-found");
     let handle = rig.start();
@@ -600,6 +711,47 @@ fn a_model_chosen_during_a_download_shows_its_own_state_not_the_download() {
 }
 
 const TURBO: &str = "turbo";
+
+/// The settings with a model that `Rig::install` does not install.
+fn turbo() -> DictationSettings {
+    DictationSettings {
+        model: TURBO.into(),
+        ..settings()
+    }
+}
+
+impl Rig {
+    /// Dictates piece `id` and returns once its decode is held, until `release_decode`.
+    fn hold_decode(&self, handle: &DictationHandle, id: u32) -> String {
+        *lock(&self.engines.hold) = Some(id);
+        let dictation = self.dictate(handle, &one(id));
+        wait_for("the held decode", || {
+            self.engines.held.load(Ordering::SeqCst) == 1
+        });
+        self.clock.advance(1_000);
+        dictation
+    }
+
+    fn release_decode(&self) {
+        *lock(&self.engines.hold) = None;
+    }
+
+    /// Puts the files of `turbo` on the disk and has the service look.
+    fn turbo_arrives(&self, handle: &DictationHandle) {
+        install(&self.models(), turbo().model());
+        handle.apply_settings(turbo()).unwrap();
+        assert_eq!(handle.snapshot().model, ModelState::Ready);
+    }
+
+    /// A failed dictation of `samples`, older than any the service records; its id.
+    fn saved_failed(&self, samples: &[f32]) -> &'static str {
+        let id = "20261120T000000-0001";
+        let mut d = saved(&self.store(), id, State::Transcribing, Some(samples));
+        d.fail("boom".into()).unwrap();
+        self.store().save(&d).unwrap();
+        id
+    }
+}
 
 #[test]
 fn a_paste_that_did_not_happen_says_why_beside_copied() {

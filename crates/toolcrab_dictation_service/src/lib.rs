@@ -1766,7 +1766,8 @@ struct Controller {
     slow_drafts: Vec<&'static str>,
     /// `Snapshot::language_hint`.
     language_hint: Option<LangCode>,
-    /// Ids waiting for their final job, in order.
+    /// Ids waiting for their final job, in order. While the model is not there no Pending one is
+    /// in it, only one whose transcription began while it recorded.
     queue: VecDeque<String>,
     current: Option<Current>,
     resume: Option<Resume>,
@@ -2821,11 +2822,15 @@ impl Controller {
     fn probe_open(&mut self) -> Result<Recorder, Error> {
         // The job of a cancelled probe may still run; it blocks nothing.
         let decoding = self.current.as_ref().is_some_and(|c| c.id != PROBE);
-        if self.recording.is_some() || decoding || !self.queue.is_empty() {
+        if self.recording.is_some() || decoding {
             return Err(Error::Busy);
         }
+        // Before the queue: without the model nothing in it runs.
         if self.model != ModelState::Ready {
             return Err(Error::NoModel);
+        }
+        if !self.queue.is_empty() {
+            return Err(Error::Busy);
         }
         // The microphone would hear a voice; voices that start later are not refused.
         self.arbiter.hush();
@@ -3632,8 +3637,8 @@ impl Controller {
         self.rewait();
     }
 
-    /// Sets what each Pending dictation waits for; with the model there, queues them oldest
-    /// first and starts the next job.
+    /// Sets what each Pending dictation waits for; with the model there, queues those not yet
+    /// queued oldest first and starts the next job, without it takes them out of the queue.
     fn rewait(&mut self) {
         let waiting = self.waiting();
         let pending: Vec<String> = self
@@ -3647,7 +3652,9 @@ impl Controller {
             if self.list[i].waiting != waiting {
                 let _ = self.step(&id, |d| d.wait(waiting));
             }
-            if waiting.is_none() && !self.queue.contains(&id) {
+            if waiting.is_some() {
+                self.queue.retain(|queued| *queued != id);
+            } else if !self.queue.contains(&id) {
                 self.queue.push_back(id);
             }
         }
