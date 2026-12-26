@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parent
-PHRASES = SITE.parent / "crates" / "toolcrab_dictation" / "src" / "service" / "phrases.tsv"
+PHRASES = SITE.parent / "crates" / "toolcrab_dictation_service" / "src" / "phrases.tsv"
 sys.path.insert(0, str(SITE))
 import build  # noqa: E402
 

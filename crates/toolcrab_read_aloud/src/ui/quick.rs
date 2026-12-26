@@ -752,10 +752,8 @@ mod tests {
     fn the_selection_is_refused_when_the_focus_never_leaves(cx: &mut gpui::TestAppContext) {
         start(cx);
         let model = std::sync::Arc::new(crate::tests::ReadsSeven::default());
-        let shared = crate::Shared {
-            model: std::sync::Mutex::new(Some(model.clone())),
-            ..Default::default()
-        };
+        let shared = crate::Shared::over(model.clone());
+        shared.run();
         cx.update(|cx| cx.set_global(SharedGlobal(std::sync::Arc::new(shared))));
         cx.update(|cx| run(READ_SELECTION, always_active, cx));
         cx.executor()
@@ -779,10 +777,8 @@ mod tests {
     /// A `Shared` over a `ReadsSeven`, set as the global; the model keeps the refusals.
     fn shared(cx: &mut gpui::TestAppContext) -> std::sync::Arc<crate::tests::ReadsSeven> {
         let model = std::sync::Arc::new(crate::tests::ReadsSeven::default());
-        let shared = crate::Shared {
-            model: std::sync::Mutex::new(Some(model.clone())),
-            ..Default::default()
-        };
+        let shared = crate::Shared::over(model.clone());
+        shared.run();
         cx.update(|cx| cx.set_global(SharedGlobal(std::sync::Arc::new(shared))));
         model
     }

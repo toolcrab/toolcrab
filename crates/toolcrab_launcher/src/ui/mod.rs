@@ -3,8 +3,9 @@
 //! its own (`Layout`). A click on an app's tile opens it through
 //! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
 //! are optional extras. The microphone button in the field fills it with one spoken phrase
-//! (`Phrase`), which opens nothing by itself. Only the rows in view are built, and only their
-//! icons are loaded.
+//! (`Phrase`), which opens nothing by itself; without the speech model the line under the field
+//! offers its download (`phrase_line`). Only the rows in view are built, and only their icons are
+//! loaded.
 
 mod card;
 pub mod contract;
@@ -12,6 +13,7 @@ mod files;
 mod folders;
 mod kept;
 pub mod logic;
+mod phrase_line;
 mod picture;
 mod refused;
 mod searched;
@@ -30,9 +32,9 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
-    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers,
-    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
-    Window, WindowTextSystem, actions, canvas, div, img, px,
+    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription,
+    WeakEntity, Window, WindowTextSystem, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -40,7 +42,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::{AppId, utc_offset};
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
-use toolcrab_ui::phrase::{self, Mic, Phrase};
+use toolcrab_ui::phrase::{self, Mic, Phrase, SetupButton};
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, Section, host, i18n, key, labelled_icon_button, t, tokens,
@@ -53,8 +55,8 @@ use crate::service::launcher::{Launcher, Snapshot};
 use crate::service::usage::Usage;
 use files::FileUse;
 use logic::{
-    Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, Row, StateLine, Step,
-    Tile, TileKind,
+    Asked, FileAnswer, FileHeading, FileState, Filter, Group, Guard, Layout, PhraseSize, Pressed,
+    Row, StateLine, Step, Tile, TileKind,
 };
 use times::{Period, Times};
 
@@ -418,7 +420,14 @@ impl LauncherModel {
         let chip_rows = logic::chip_rows(&chip_widths(&text_system, cx), tokens::GAP, width);
         let refused =
             self.refused_content(self.file_state(cx), asked.filter, width, &text_system, cx);
-        logic::section_height(&rows, layout, chip_rows, false, false, 0) + refused::room(refused)
+        logic::section_height(
+            &rows,
+            layout,
+            chip_rows,
+            false,
+            false,
+            PhraseSize::default(),
+        ) + refused::room(refused)
     }
 
     /// Opens the app `key`, named `title`, and keeps its failure, if any, for the attention
@@ -602,14 +611,22 @@ pub struct LauncherSection {
     /// The last drag this section started. It upgrades as long as that lasts, also while the
     /// system owns it.
     drag: WeakEntity<files::DraggedName>,
-    /// The last key-down of Enter, until its release.
-    enter_down_at: Option<Instant>,
+    /// The last key-down of Enter, or of Space on what `pressed` tells of, until its release.
+    key_down_at: Option<Instant>,
     phrase: Phrase,
     /// Why the last phrase gave no text, until the next typing, click on the microphone or
     /// opening.
     phrase_reason: Option<String>,
-    /// The lines the phrase's text took when last drawn; 0 without one.
-    phrase_lines: usize,
+    /// The room the line under the field took when last drawn.
+    phrase_size: PhraseSize,
+    /// Whether the user did something since then that may show, change or end that line.
+    phrase_asked: bool,
+    /// Of the button in that line.
+    phrase_focus: FocusHandle,
+    /// That button as drawn last, and since when if it took the place of another.
+    phrase_button: Option<(SetupButton, Option<Instant>)>,
+    /// What the press that is not released yet began on.
+    pressed: Option<Pressed>,
     /// Ends the listening and the drag and lets go of the picture once the section is no longer
     /// drawn (`shown` goes).
     _hidden: Option<Subscription>,
@@ -736,10 +753,14 @@ impl LauncherSection {
             guard: Guard::default(),
             can_drag_out: toolcrab_platform::capabilities().drag_out.usable(),
             drag: WeakEntity::new_invalid(),
-            enter_down_at: None,
+            key_down_at: None,
             phrase: Phrase::default(),
             phrase_reason: None,
-            phrase_lines: 0,
+            phrase_size: PhraseSize::default(),
+            phrase_asked: false,
+            phrase_focus: cx.focus_handle(),
+            phrase_button: None,
+            pressed: None,
             _hidden: None,
             _subscriptions: subscriptions,
         };
@@ -755,32 +776,21 @@ impl LauncherSection {
             self.chip_rows,
             self.has_understood(),
             self.has_strip(),
-            self.phrase_lines,
+            self.phrase_size,
         ) + refused::room(self.refused_content)
     }
 
-    fn phrase_line(&self, cx: &App) -> Option<String> {
-        logic::phrase_line(self.phrase.mic(cx), self.phrase_reason.as_deref())
-    }
-
-    /// Counts the lines of the phrase's text at the section's width.
-    fn measure_phrase(&mut self, window: &mut Window, cx: &App) {
-        let lines = self.phrase_line(cx).map_or(0, |text| {
-            let size = px(tokens::TEXT_BODY);
-            let lines = toolcrab_ui::wrapped_lines(&text, size, self.width.get(), window);
-            lines.clamp(1, logic::PHRASE_LINES)
-        });
-        if lines != self.phrase_lines {
-            self.phrase_lines = lines;
-            // For the island, which read this section's height before.
-            window.request_animation_frame();
-        }
-    }
-
-    /// Drops the phrase, also one that is heard now, and the reason of the last failure.
+    /// Drops the phrase, also one that is heard now, and the line under the field unless it tells
+    /// of a download that runs.
     fn end_phrase(&mut self, cx: &mut App) {
         self.phrase.cancel(cx);
+        self.end_phrase_line(cx);
+    }
+
+    fn end_phrase_line(&mut self, cx: &App) {
         self.phrase_reason = None;
+        self.phrase.go_on(cx);
+        self.phrase_asked = true;
     }
 
     /// Searches for the phrase this section's microphone heard, or keeps why nothing came. Drops
@@ -824,6 +834,7 @@ impl LauncherSection {
 
     fn click_mic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_field(window, cx);
+        self.phrase_asked = true;
         self.phrase_reason = self.phrase.click(cx).err();
         cx.notify();
     }
@@ -1011,7 +1022,7 @@ impl LauncherSection {
         self.query = query;
         self.read_field(cx);
         self.picture.has_moved = false;
-        self.phrase_reason = None;
+        self.end_phrase_line(cx);
         self.strip_to_start();
         self.sort(cx);
         cx.notify();
@@ -1112,10 +1123,11 @@ impl LauncherSection {
         uis.run(action, self.presentation, done, cx);
     }
 
-    /// Notes a key-down of Enter; true when it begins a press, false when it repeats a held key.
-    fn enter_pressed(&mut self, is_held: bool, cx: &App) -> bool {
+    /// Notes a key-down for `key_down_at`; true when it begins a press, false when it repeats a
+    /// held key.
+    fn key_pressed(&mut self, is_held: bool, cx: &App) -> bool {
         let now = cx.background_executor().now();
-        let last = self.enter_down_at.replace(now);
+        let last = self.key_down_at.replace(now);
         !is_repeat(is_held, last, now)
     }
 
@@ -1276,51 +1288,6 @@ impl LauncherSection {
         }
     }
 
-    /// The microphone button at the right end of the search field.
-    fn render_mic(&self, mic: Mic, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (icon, label) = logic::mic_button(mic)?;
-        let button = labelled_icon_button("launcher-mic", icon, label.clone())
-            .debug_selector(|| "launcher-mic".into())
-            .small()
-            .size(px(MIC_SIZE))
-            .tooltip(toolcrab_ui::tooltip::text(label))
-            .tab_stop(true)
-            .loading(mic == Mic::Decoding)
-            .when(mic == Mic::Listening, |button| button.danger())
-            .on_click(cx.listener(|this, _, window, cx| this.click_mic(window, cx)));
-        Some(Self::keeping_keyboard(button, cx))
-    }
-
-    /// What the microphone does or why the last phrase gave no text, cut to `PHRASE_LINES`
-    /// lines; the tooltip has all of it.
-    fn render_phrase_line(&self, mic: Mic, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let text = SharedString::from(self.phrase_line(cx)?);
-        let theme = cx.theme();
-        let color = match mic {
-            Mic::Listening | Mic::Decoding => theme.foreground,
-            _ => theme.danger,
-        };
-        Some(
-            div()
-                .debug_selector(|| "launcher-phrase-line".into())
-                .id("launcher-phrase-line")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .flex_none()
-                .h(px(logic::phrase_height(self.phrase_lines)))
-                .line_height(px(logic::PHRASE_LINE_HEIGHT))
-                .text_size(px(tokens::TEXT_BODY))
-                .text_color(color)
-                .overflow_hidden()
-                .line_clamp(logic::PHRASE_LINES)
-                .text_ellipsis()
-                .child(text.clone())
-                .tooltip(move |window, cx| {
-                    Tooltip::new(toolcrab_ui::tooltip::text(&text)).build(window, cx)
-                }),
-        )
-    }
-
     /// The chips, each as wide as `widths` tells and never wider than the section; those that do
     /// not fit go on in another row. The chosen one is filled and bold. A width after those of
     /// `Filter::ALL` is that of the refresh button.
@@ -1444,6 +1411,11 @@ impl LauncherSection {
             })
             .into_any_element()
     }
+}
+
+/// Whether `keystroke` is of a key that presses a button.
+fn is_press_key(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "enter" | "space")
 }
 
 /// Whether a key-down at `now` repeats a held key whose last key-down, not released since, was at
@@ -1585,12 +1557,14 @@ impl Render for LauncherSection {
             (self.looked_at, self.is_looking_again) = (None, false);
             self.read_field(cx);
             self.end_phrase(cx);
+            self.phrase.put_away();
             self.end_picture(Some(window), cx);
             self.picture.has_moved = false;
             self.end_old_drags(window, cx);
             self.strip_to_start();
             self._hidden = Some(cx.observe_release(&shown, |this, _, cx| {
                 this.end_phrase(cx);
+                this.phrase.put_away();
                 this.leave_picture(cx);
                 this.leave_drag(cx);
             }));
@@ -1628,6 +1602,7 @@ impl Render for LauncherSection {
         self.follow_understood_focus(window, cx);
         self.follow_row_focus(window, cx);
         self.follow_refused_focus(window, cx);
+        self.follow_phrase_focus(window, cx);
         let understood = self.has_understood().then(|| self.render_understood(cx));
         let strip = self.has_strip().then(|| self.render_strip(cx));
         let columns = self.layout.columns(self.width.get());
@@ -1699,15 +1674,15 @@ impl Render for LauncherSection {
                 }
                 // Unhandled, macOS may hand a held Enter to the field as text.
                 cx.stop_propagation();
-                if this.enter_pressed(event.is_held, cx)
+                if this.key_pressed(event.is_held, cx)
                     && let Some(tile) = this.tiles.get(this.selected).cloned()
                 {
                     this.open(tile, file_use, window, cx)
                 }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                if event.keystroke.key == "enter" {
-                    this.enter_down_at = None;
+                if is_press_key(&event.keystroke) {
+                    this.key_down_at = None;
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
@@ -1731,7 +1706,7 @@ impl Render for LauncherSection {
                         .when_some(self.render_mic(mic, cx), Input::suffix),
                 ),
             )
-            .children(self.render_phrase_line(mic, cx))
+            .children(self.render_phrase_line(window, cx))
             .child(self.render_chips(&chip_widths, cx))
             .children(understood)
             .children(strip)
@@ -1747,7 +1722,7 @@ mod tests {
     use std::path::Path;
 
     use gpui::{
-        Bounds, Global, InputEvent as _, Keystroke, MouseDownEvent, MouseUpEvent, Pixels, Point,
+        Bounds, Global, InputEvent as _, MouseDownEvent, MouseUpEvent, Pixels, Point,
         TestAppContext, VisualTestContext, point, size,
     };
     use gpui_component::Root;
@@ -1755,7 +1730,7 @@ mod tests {
     use toolcrab_core::{Command, Settings};
     use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
     use toolcrab_ui::host::Host;
-    use toolcrab_ui::phrase::{Hearing, Offer};
+    use toolcrab_ui::phrase::{Hearing, Offer, Setup};
     use toolcrab_ui::testing::{FakePhrases, TestSettings, quiet_host};
 
     use crate::service::files::service::{Files, RealDisk};
@@ -1766,6 +1741,7 @@ mod tests {
     mod card;
     mod files;
     mod kept;
+    mod phrase_line;
     mod refused;
     mod scenarios;
     mod searched;
@@ -3510,10 +3486,15 @@ mod tests {
         /// The line under the field, which is drawn when there is one.
         fn phrase_line(&mut self) -> Option<String> {
             let line = self.window.read(|cx| self.view.read(cx).phrase_line(cx));
+            let line = line.map(|line| line.text);
             let drawn = self.window.debug_bounds("launcher-phrase-line").is_some();
             assert_eq!(drawn, line.is_some());
             line
         }
+    }
+
+    fn missing() -> Offer {
+        Offer::NeedsSetup(Setup::Missing { bytes: 574 << 20 })
     }
 
     fn heard(text: &str) -> Hearing {
@@ -3539,15 +3520,13 @@ mod tests {
         rig.click(f32::from(place.left()) - 14.0, logic::SEARCH_HEIGHT / 2.0);
         assert_eq!(rig.state().0, "", "Clear is before it");
         assert_eq!(fake.calls(), [] as [&str; 0]);
-        fake.offer.set(Offer::Absent);
+        fake.offer.replace(Offer::Absent);
         rig.tell(&fake);
         assert_eq!(rig.window.debug_bounds("launcher-mic"), None);
-        fake.offer.set(Offer::NeedsSetup);
+        fake.offer.replace(missing());
         rig.tell(&fake);
         assert_eq!(rig.window.debug_bounds("launcher-mic"), Some(place));
-        rig.click_mic();
-        assert_eq!(fake.calls(), ["set up"]);
-        assert_eq!(rig.phrase_line(), None);
+        assert_eq!(fake.calls(), [] as [&str; 0]);
     }
 
     #[gpui::test]
@@ -3849,7 +3828,7 @@ mod tests {
             rig.click_mic();
             rig.hears(&fake, not_heard(why));
             let line = rig.window.debug_bounds("launcher-phrase-line").unwrap();
-            let text = logic::phrase_height(lines);
+            let text = logic::phrase_height(PhraseSize::new(lines, false));
             assert_eq!(line.size.height, px(text), "{why}");
             let more = text + tokens::GAP;
             let after = (rig.chip(Filter::All).top(), height(&mut rig));
@@ -3857,7 +3836,10 @@ mod tests {
         }
         rig.window.simulate_input("z");
         assert_eq!(rig.chip(Filter::All).top(), before.0);
-        assert_eq!(rig.window.read(|cx| rig.view.read(cx).phrase_lines), 0);
+        assert_eq!(
+            rig.window.read(|cx| rig.view.read(cx).phrase_size),
+            PhraseSize::default()
+        );
     }
 
     #[test]

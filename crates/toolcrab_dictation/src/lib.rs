@@ -2,332 +2,41 @@
 //! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
 //! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
 //! `<app data>/models/`, which is kept out of backups; the text models in its `text/` belong to
-//! the text model service (`toolcrab_text_service`, run by the Text module). `service` holds the logic and must not
-//! import gpui; `ui` holds what the app shows: the section (popover, island, main window), the
-//! quick-strip button, the recording panel, the hotkey, the tray mark and the settings page.
+//! the text model service (`toolcrab_text_service`, run by the Text module). The logic
+//! is in `toolcrab_dictation_service` (`service` here), without gpui: the app builds it once, the
+//! module starts and stops it. `ui` holds what the app shows: the section (popover, island, main
+//! window), the quick-strip button, the recording panel, the hotkey, the tray mark and the
+//! settings page.
 
 mod calls;
 pub mod commands;
-pub mod service;
 pub mod ui;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT};
-use toolcrab_core::notice::Notifier;
+use toolcrab_core::PanelPlace;
+use toolcrab_core::duck::MAX_DUCK_PERCENT;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_fetch::UreqHttp;
-use toolcrab_platform::{Capability, Permission};
-use toolcrab_speech::LangCode;
-use toolcrab_speech::arbiter::Arbiter;
-use toolcrab_speech::languages::{self, LANGUAGES};
-use toolcrab_speech::models::{self, Facts, MODELS, Model, SMALL_Q5, Suggestion, TURBO_Q5};
+use toolcrab_platform::Permission;
+use toolcrab_speech::languages::LANGUAGES;
+use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion};
 use toolcrab_speech::recorder::BANDS;
-use toolcrab_ui::panel::PanelPlace;
+
+use toolcrab_dictation_service as service;
+pub use toolcrab_dictation_service::{
+    AUTO, DictationSettings, ID, MAX_PAUSE_REMINDER_MINUTES, MAX_SAVED_NOTE_SECONDS,
+    PAUSE_REMINDER_CHOICES, SAVED_NOTE_CHOICES,
+};
 
 use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
-use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
-    SystemOutlet, TextService, WhisperEngines,
-};
-
-pub const ID: &str = "dictation";
-
-/// The languages offered before the user picks any.
-pub const DEFAULT_LANGUAGES: [&str; 1] = ["en"];
-/// The `fallback_language` word for "let the model choose".
-pub const AUTO: &str = "auto";
-
-/// The `[dictation]` section of the config. The fields hold what the file says; the methods
-/// give the values that apply.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(default)]
-pub struct DictationSettings {
-    /// Language codes of `toolcrab_speech::languages::LANGUAGES`.
-    pub languages: Vec<String>,
-    /// `AUTO` or one language code. A code that is not among the applied `languages` counts as
-    /// `AUTO`.
-    pub fallback_language: String,
-    /// An id of `toolcrab_speech::models::MODELS`.
-    pub model: String,
-    /// An `AudioDays` word. A value that is not a string reads as an unknown word.
-    #[serde(deserialize_with = "word_or_unknown")]
-    pub audio_days: String,
-    /// An `AudioDays` word: how long a dictation with the built-in prompt tag is kept. A value
-    /// that is not a string reads as an unknown word.
-    #[serde(deserialize_with = "word_or_unknown")]
-    pub prompt_days: String,
-    /// An `AfterStop` word: deliver a stopped dictation or keep it in review.
-    pub after_stop: String,
-    /// A `ReviewHotkey` word: what the hotkey does while a review's text is ready.
-    pub review_hotkey: String,
-    /// Put the text of a finished dictation on the clipboard (not in review).
-    pub copy: bool,
-    /// Also paste it (see `service::deliver`).
-    pub auto_paste: bool,
-    /// Starts and stops a dictation from any app; empty for none.
-    pub hotkey: String,
-    /// A `PanelPlace` word: where the recording panel opens.
-    pub panel_place: String,
-    /// The panel shows a draft of the words while they are spoken; off: no draft decodes.
-    pub live_draft: bool,
-    /// Suggest adding a language heard in a dictation outside `languages`
-    /// (`service::Snapshot::language_hint`); off: never detected for it, never suggested.
-    pub language_hint: bool,
-    /// A final chunk that is a phrase of `service::voice` alone is done instead of written;
-    /// off: it is ordinary text, in drafts too.
-    pub voice_commands: bool,
-    /// The built-in replacements apply (`service::builtin`) beside the user's own.
-    pub builtin_replacements: bool,
-    /// Text action ids (`service::actions`) run in this order on each dictation once it is
-    /// transcribed, before it is delivered; unknown ids are skipped. Empty: none.
-    pub auto_actions: Vec<String>,
-    /// `AUTO` or one language code: the language the Translate action writes
-    /// (`translate_target`).
-    pub translate_to: String,
-    /// With `after_stop = paste_and_send` and automatic actions, the result is shown for
-    /// `service::review::SEND_PREVIEW_MS` before it is sent; off: sent at once. A value that is
-    /// not a bool reads as on.
-    #[serde(deserialize_with = "bool_or_on")]
-    pub send_preview: bool,
-    /// Seconds the panel says a recording stopped with Escape is kept (`saved_note_ms`); 0:
-    /// no note.
-    pub saved_note_seconds: i64,
-    /// Minutes between the notices that a paused recording is still paused
-    /// (`pause_reminder_ms`); 0: none.
-    pub pause_reminder_minutes: i64,
-    /// A system sound when speech is heard while the recording is paused.
-    pub pause_sound: bool,
-    /// Other apps play quieter while a dictation records (`duck_level`).
-    pub duck_others: bool,
-    /// Percent of each other app's own volume it plays at while ducked; 0: silent.
-    pub duck_percent: i64,
-}
-
-/// A string as it is, any other value as an empty word, which no `AudioDays` is.
-fn word_or_unknown<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    Ok(
-        match <Value as serde::Deserialize>::deserialize(deserializer)? {
-            Value::String(word) => word,
-            _ => String::new(),
-        },
-    )
-}
-
-/// An unknown `audio_days` and an unknown `prompt_days` are each logged once per run.
-static UNKNOWN_AUDIO_DAYS_LOGGED: AtomicBool = AtomicBool::new(false);
-static UNKNOWN_PROMPT_DAYS_LOGGED: AtomicBool = AtomicBool::new(false);
-
-/// The period of `word`; `Forever` for an unknown one, so a typo deletes nothing.
-fn days_or_forever(word: &str, key: &str, logged: &AtomicBool) -> AudioDays {
-    AudioDays::from_config(word).unwrap_or_else(|| {
-        if !logged.swap(true, Ordering::Relaxed) {
-            log::warn!("unknown `{key}` in the [dictation] section; nothing is deleted for it");
-        }
-        AudioDays::Forever
-    })
-}
-
-/// A bool as it is, any other value as `true`: the safe side of a switch that guards sending.
-fn bool_or_on<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Flag {
-        Bool(bool),
-        Other(serde::de::IgnoredAny),
-    }
-    Ok(
-        match <Flag as serde::Deserialize>::deserialize(deserializer)? {
-            Flag::Bool(on) => on,
-            Flag::Other(_) => true,
-        },
-    )
-}
-
-impl Default for DictationSettings {
-    fn default() -> Self {
-        Self {
-            languages: DEFAULT_LANGUAGES.map(String::from).to_vec(),
-            fallback_language: AUTO.into(),
-            model: TURBO_Q5.into(),
-            audio_days: AudioDays::default().as_config().into(),
-            prompt_days: AudioDays::default().as_config().into(),
-            after_stop: AfterStop::default().as_config().into(),
-            review_hotkey: ReviewHotkey::default().as_config().into(),
-            copy: true,
-            auto_paste: true,
-            hotkey: String::new(),
-            panel_place: PanelPlace::default().as_config().into(),
-            live_draft: true,
-            language_hint: true,
-            voice_commands: true,
-            builtin_replacements: true,
-            auto_actions: Vec::new(),
-            translate_to: AUTO.into(),
-            send_preview: false,
-            saved_note_seconds: DEFAULT_SAVED_NOTE_SECONDS,
-            pause_reminder_minutes: DEFAULT_PAUSE_REMINDER_MINUTES,
-            pause_sound: false,
-            duck_others: true,
-            duck_percent: DEFAULT_DUCK_PERCENT,
-        }
-    }
-}
-
-impl DictationSettings {
-    /// The offered languages of `languages`, each once, in the file's order; the default
-    /// languages when none is left.
-    pub fn languages(&self) -> Vec<LangCode> {
-        let mut kept: Vec<LangCode> = Vec::new();
-        for code in &self.languages {
-            let code = LangCode(code.clone());
-            if languages::tier(&code).is_some() && !kept.contains(&code) {
-                kept.push(code);
-            }
-        }
-        if kept.is_empty() {
-            DEFAULT_LANGUAGES
-                .iter()
-                .map(|code| LangCode((*code).into()))
-                .collect()
-        } else {
-            kept
-        }
-    }
-
-    /// The fallback language; `None` for `AUTO` and for a code outside `languages()`.
-    pub fn fallback(&self) -> Option<LangCode> {
-        let code = LangCode(self.fallback_language.clone());
-        self.languages().contains(&code).then_some(code)
-    }
-
-    /// The language the Translate action writes for a text in `source`: `translate_to` when it
-    /// is an offered language; otherwise the first of `languages()` other than `source`, else
-    /// English unless that is `source`; `None` when there is none.
-    pub fn translate_target(&self, source: Option<&str>) -> Option<String> {
-        if languages::tier(&LangCode(self.translate_to.clone())).is_some() {
-            return Some(self.translate_to.clone());
-        }
-        let own = self
-            .languages()
-            .into_iter()
-            .find(|code| Some(code.0.as_str()) != source);
-        own.map(|code| code.0)
-            .or_else(|| (source != Some("en")).then(|| "en".into()))
-    }
-
-    /// The catalog model of `model`; the default model for an unknown id.
-    pub fn model(&self) -> &'static Model {
-        let by_id = |id: &str| MODELS.iter().find(|model| model.id == id);
-        by_id(&self.model)
-            .or_else(|| by_id(TURBO_Q5))
-            .expect("the catalog has the default model")
-    }
-
-    /// How long audio is kept; `Forever` for an unknown word.
-    pub fn audio_days(&self) -> AudioDays {
-        days_or_forever(&self.audio_days, "audio_days", &UNKNOWN_AUDIO_DAYS_LOGGED)
-    }
-
-    /// How long a prompt (a dictation with `service::tags::PROMPT`) is kept; `Forever` for an
-    /// unknown word.
-    pub fn prompt_days(&self) -> AudioDays {
-        days_or_forever(
-            &self.prompt_days,
-            "prompt_days",
-            &UNKNOWN_PROMPT_DAYS_LOGGED,
-        )
-    }
-
-    /// After a config file that failed to load (`loaded` false), `audio_days` and `prompt_days`
-    /// are each "forever" unless `raw` holds one the user set since: a default they never
-    /// chose deletes nothing.
-    pub fn keep_unless_chosen(mut self, loaded: bool, raw: &toolcrab_core::Settings) -> Self {
-        if loaded {
-            return self;
-        }
-        let section = raw.other.get(ID);
-        let chosen = |key: &str| section.is_some_and(|section| section.get(key).is_some());
-        for (key, word) in [
-            ("audio_days", &mut self.audio_days),
-            ("prompt_days", &mut self.prompt_days),
-        ] {
-            if !chosen(key) {
-                *word = AudioDays::Forever.as_config().into();
-            }
-        }
-        self
-    }
-
-    /// Writes into `raw` the value `keep_unless_chosen(false, raw)` applies to each of its keys
-    /// that `raw` lacks, so a file saved from `raw` keeps applying it once it loads.
-    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
-        for key in ["audio_days", "prompt_days"] {
-            raw.set_key_if_missing(ID, key, AudioDays::Forever.as_config());
-        }
-    }
-
-    /// What a stopped dictation does; the default for an unknown word.
-    pub fn after_stop(&self) -> AfterStop {
-        AfterStop::from_config(&self.after_stop).unwrap_or_default()
-    }
-
-    /// What the hotkey does in review; the default for an unknown word.
-    pub fn review_hotkey(&self) -> ReviewHotkey {
-        ReviewHotkey::from_config(&self.review_hotkey).unwrap_or_default()
-    }
-
-    /// Where the recording panel opens; the default for an unknown word.
-    pub fn panel_place(&self) -> PanelPlace {
-        PanelPlace::from_config(&self.panel_place).unwrap_or_default()
-    }
-
-    /// How long the note after a quiet stop shows, in ms; 0: none. The default for a value
-    /// outside `0..=MAX_SAVED_NOTE_SECONDS`.
-    pub fn saved_note_ms(&self) -> u64 {
-        let seconds = u64::try_from(self.saved_note_seconds)
-            .ok()
-            .filter(|s| *s <= MAX_SAVED_NOTE_SECONDS as u64)
-            .unwrap_or(DEFAULT_SAVED_NOTE_SECONDS as u64);
-        seconds * 1000
-    }
-
-    /// How often a paused recording says it is still paused, in ms; 0: never. The default for
-    /// a value outside `0..=MAX_PAUSE_REMINDER_MINUTES`.
-    pub fn pause_reminder_ms(&self) -> u64 {
-        let minutes = u64::try_from(self.pause_reminder_minutes)
-            .ok()
-            .filter(|m| *m <= MAX_PAUSE_REMINDER_MINUTES as u64)
-            .unwrap_or(DEFAULT_PAUSE_REMINDER_MINUTES as u64);
-        minutes * 60 * 1000
-    }
-
-    /// The level other apps play at while a dictation records (`toolcrab_core::duck::duck_level`);
-    /// `None`: they are not lowered.
-    pub fn duck_level(&self) -> Option<f32> {
-        toolcrab_core::duck::duck_level(self.duck_others, self.duck_percent)
-    }
-}
-
-/// `saved_note_seconds`: its default, its largest value and the choices the Settings page offers
-/// (0 is off).
-pub const DEFAULT_SAVED_NOTE_SECONDS: i64 = 4;
-pub const MAX_SAVED_NOTE_SECONDS: i64 = 15;
-pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
-
-/// `pause_reminder_minutes`: its default, its largest value and the choices the Settings page
-/// offers (0 is off).
-pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
-pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
-pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
+use service::{DictationHandle, DictationService};
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -562,6 +271,13 @@ struct Running {
     calls: Calls,
 }
 
+impl Running {
+    /// `None` once the service was stopped: every holder of it can.
+    fn live(&self) -> Option<&Self> {
+        self.handle.runs().then_some(self)
+    }
+}
+
 /// What the feature and its UI share: the settings, the running service, the UI's hook.
 #[derive(Default)]
 pub struct Shared {
@@ -577,34 +293,38 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// `ask` of the running service; `None` while it does not run, also when another holder of
+    /// it stopped it.
+    fn with_running<R>(&self, ask: impl FnOnce(&Running) -> R) -> Option<R> {
+        lock(&self.running)
+            .as_ref()
+            .and_then(Running::live)
+            .map(ask)
+    }
+
     /// Tells a running service whether the review's window is on screen
     /// (`DictationHandle::review_on_screen`).
     pub fn review_on_screen(&self, on: bool) {
-        if let Some(running) = lock(&self.running).as_ref() {
-            running.handle.review_on_screen(on);
-        }
+        self.with_running(|running| running.handle.review_on_screen(on));
     }
 
     /// Takes `[dictation]`; a running service gets it on the call thread.
     pub fn set_settings(&self, settings: DictationSettings) {
         *lock(&self.settings) = settings.clone();
-        if let Some(running) = lock(&self.running).as_ref() {
-            let handle = running.handle.clone();
-            running.calls.run(move || {
-                if let Err(error) = handle.apply_settings(settings) {
-                    log::error!("the dictation settings: {error}");
-                }
-            });
-        }
+        self.run(move |handle| {
+            if let Err(error) = handle.apply_settings(settings) {
+                log::error!("the dictation settings: {error}");
+            }
+        });
     }
 
     /// Queues `work` on the call thread; false while the service does not run.
     fn run(&self, work: impl FnOnce(&DictationHandle) + Send + 'static) -> bool {
-        lock(&self.running).as_ref().is_some_and(|running| {
+        self.with_running(|running| {
             let handle = running.handle.clone();
             running.calls.run(move || work(&handle));
-            true
         })
+        .is_some()
     }
 
     /// Calls `on_change` after each change of the service, also its start and its stop.
@@ -614,88 +334,55 @@ impl Shared {
 
     /// Whether a dictation records now; never waits for the service.
     pub fn recording(&self) -> bool {
-        lock(&self.running)
-            .as_ref()
-            .is_some_and(|running| running.handle.elapsed().is_some())
+        self.elapsed().is_some()
     }
 
     /// The chosen model's state; `None` while the service does not run. Never waits for it.
     pub fn model(&self) -> Option<service::ModelState> {
-        lock(&self.running).as_ref().map(|running| {
-            running
-                .handle
-                .read_snapshot(|snapshot| snapshot.model.clone())
-        })
+        self.read_snapshot(|snapshot| snapshot.model.clone())
     }
 
     /// Whether a dictation records or one of this session awaits its text; `Idle` while the
     /// service does not run. Never waits for it.
     pub fn phase(&self) -> ui::panel::Phase {
-        lock(&self.running)
-            .as_ref()
-            .map_or(ui::panel::Phase::Idle, |running| {
-                running.handle.read_snapshot(ui::panel::phase)
-            })
+        self.read_snapshot(ui::panel::phase)
+            .unwrap_or(ui::panel::Phase::Idle)
     }
 
     /// The microphone's level per frequency band, lowest first, in dB relative to a full-scale
     /// sine (`f32::NEG_INFINITY` is silence); `None` while nothing records or the service does
     /// not run.
     pub fn bands(&self) -> Option<[f32; BANDS]> {
-        let running = lock(&self.running);
-        let handle = &running.as_ref()?.handle;
-        handle.elapsed().map(|_| handle.bands())
+        self.with_running(|Running { handle, .. }| handle.elapsed().map(|_| handle.bands()))?
     }
 
     /// `read` of the service's latest snapshot; `None` while it does not run. Never waits for
     /// it; `read` must stay short.
     pub fn read_snapshot<R>(&self, read: impl FnOnce(&service::Snapshot) -> R) -> Option<R> {
-        lock(&self.running)
-            .as_ref()
-            .map(|running| running.handle.read_snapshot(read))
+        self.with_running(|running| running.handle.read_snapshot(read))
     }
 
     /// How long the recording runs; `None` while nothing records or the service does not run.
     pub fn elapsed(&self) -> Option<Duration> {
-        lock(&self.running).as_ref()?.handle.elapsed()
+        self.with_running(|running| running.handle.elapsed())?
     }
 
     /// How long the recording has been paused; `None` while it writes, nothing records or the
     /// service does not run.
     pub fn paused_for(&self) -> Option<Duration> {
-        lock(&self.running).as_ref()?.handle.paused_for()
+        self.with_running(|running| running.handle.paused_for())?
     }
 
     /// Where the playback is (`service::Snapshot::playing` says what plays); `None` while
     /// nothing plays or the service does not run. Never waits for it.
     pub fn play_position(&self) -> Option<Duration> {
-        lock(&self.running).as_ref()?.handle.play_position()
+        self.with_running(|running| running.handle.play_position())?
     }
 
     fn changed(&self) {
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
             on_change();
-        }
-    }
-}
-
-/// The keep-awake of a recording: its own inhibition, apart from the user's keep-awake switch;
-/// nothing where this session cannot keep the machine awake.
-#[derive(Default)]
-struct SystemAwake(Mutex<Option<Box<dyn toolcrab_platform::AwakeGuard>>>);
-
-impl KeepAwake for SystemAwake {
-    fn hold(&self, on: bool) {
-        let mut guard = lock(&self.0);
-        if let Some(mut held) = guard.take() {
-            held.end();
-        }
-        if on && toolcrab_platform::capabilities().offers(Some(Capability::KeepAwake)) {
-            match toolcrab_platform::keep_awake() {
-                Ok(held) => *guard = Some(held),
-                Err(error) => log::warn!("a dictation cannot keep awake: {error:#}"),
-            }
         }
     }
 }
@@ -724,45 +411,6 @@ pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
     memory.map(|memory| model_for(&this_machine(memory)))
 }
 
-/// The real parts, the folders under the app's data folder, over `text`, the app's text model
-/// service.
-fn system_deps(
-    notifier: Notifier,
-    ducking: Ducking,
-    arbiter: Arbiter,
-    text: Option<TextService>,
-) -> Result<Deps> {
-    let text = text.ok_or_else(|| anyhow!("dictation was built without the text service"))?;
-    let data = toolcrab_platform::app_dirs()?.data;
-    let models = data.join("models");
-    toolcrab_platform::keep_out_of_backups(&models);
-    let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
-    let fetch: Arc<dyn service::Fetch> = Arc::new(HttpFetch(UreqHttp::new()));
-    Ok(Deps {
-        rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
-        text,
-        root: data.join(ID),
-        models,
-        microphone: Box::new(CpalMicrophone),
-        speaker: Box::new(CpalSpeaker),
-        engines: Box::new(WhisperEngines),
-        fetch,
-        outlet: Box::new(SystemOutlet::new()?),
-        clock,
-        random: Box::new(service::random_part),
-        glances: Box::new(notifier),
-        keep_awake: Box::new(SystemAwake::default()),
-        ducking,
-        call_mode: service::system_call_mode(),
-        sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
-        memory: toolcrab_platform::machine_facts().memory,
-        arbiter,
-    })
-}
-
-/// Builds the service's parts from what the app shares (`DictationFeature::deps`).
-type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<TextService>) -> Result<Deps>;
-
 /// The microphone permission a start needs, and the request of the system's prompt (never a
 /// pane).
 #[derive(Clone, Copy)]
@@ -787,67 +435,30 @@ impl MicGate {
 
 pub struct DictationFeature {
     shared: Arc<Shared>,
-    notifier: Notifier,
-    /// Where a recording lowers other apps.
-    ducking: Ducking,
-    /// Where a recording stops other voices and the replay takes its turn.
-    arbiter: Arbiter,
-    /// The app's text model service, which the Text module starts, stops and configures.
-    text: Option<TextService>,
+    /// The app's dictation, which this module starts and stops.
+    service: DictationService,
     gate: MicGate,
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
-    /// Builds the service's parts at each start.
-    deps: Box<MakeDeps>,
 }
 
-impl Default for DictationFeature {
-    fn default() -> Self {
+impl DictationFeature {
+    /// The module over `service`, the app's dictation, which it starts, stops and configures.
+    pub fn new(service: DictationService) -> Self {
         Self {
             shared: Arc::default(),
-            notifier: Notifier::default(),
-            ducking: Ducking::default(),
-            arbiter: Arbiter::default(),
-            text: None,
+            service,
             gate: MicGate {
                 permission: toolcrab_platform::microphone_gate,
                 request: toolcrab_platform::prompt_microphone,
             },
             explain: toolcrab_platform::microphone,
-            deps: Box::new(system_deps),
         }
     }
-}
 
-impl DictationFeature {
-    pub fn with_notifier(mut self, notifier: Notifier) -> Self {
-        self.notifier = notifier;
-        self
-    }
-
-    /// Shares `ducking` with the audio feature, which lowers other apps while it is held.
-    pub fn with_ducking(mut self, ducking: Ducking) -> Self {
-        self.ducking = ducking;
-        self
-    }
-
-    /// Shares `arbiter` with the other features that sound, so only one voice sounds at a time
-    /// and none while a dictation records.
-    pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
-        self.arbiter = arbiter;
-        self
-    }
-
-    /// Uses `text`, the app's text model service, which the Text module starts, stops and
-    /// configures.
-    pub fn with_text(mut self, text: TextService) -> Self {
-        self.text = Some(text);
-        self
-    }
-
-    /// The text model service given by `with_text`.
-    pub fn text(&self) -> Option<&TextService> {
-        self.text.as_ref()
+    /// The service given to `new`.
+    pub fn service(&self) -> &DictationService {
+        &self.service
     }
 
     pub fn shared(&self) -> Arc<Shared> {
@@ -873,18 +484,12 @@ impl Feature for DictationFeature {
     }
 
     fn start(&mut self) -> Result<()> {
-        let deps = (self.deps)(
-            self.notifier.clone(),
-            self.ducking.clone(),
-            self.arbiter.clone(),
-            self.text.clone(),
-        )?;
         let settings = lock(&self.shared.settings).clone();
-        let handle = DictationHandle::start(deps, settings)?;
+        let handle = self.service.start(settings)?;
         let calls = match Calls::start() {
             Ok(calls) => calls,
             Err(error) => {
-                handle.shutdown();
+                self.service.stop();
                 return Err(error);
             }
         };
@@ -901,8 +506,8 @@ impl Feature for DictationFeature {
 
     fn stop(&mut self) {
         let running = lock(&self.shared.running).take();
-        if let Some(Running { handle, calls }) = running {
-            handle.shutdown();
+        if let Some(Running { calls, .. }) = running {
+            self.service.stop();
             drop(calls);
             self.shared.changed();
         }
@@ -914,7 +519,7 @@ impl Feature for DictationFeature {
 
     fn handle(&mut self, command: Command) -> Result<Value> {
         let running = lock(&self.shared.running);
-        let Some(Running { handle, calls }) = running.as_ref() else {
+        let Some(Running { handle, calls }) = running.as_ref().and_then(Running::live) else {
             bail!("{}", commands::reason(&service::Error::Stopped));
         };
         let handle = handle.clone();
@@ -1370,29 +975,41 @@ impl Feature for DictationFeature {
     }
 }
 
+/// A module over a service that never starts.
+#[cfg(test)]
+impl Default for DictationFeature {
+    fn default() -> Self {
+        let text =
+            service::TextService::new(Box::new(|| Err(std::io::Error::other("never started"))));
+        Self::new(DictationService::new(
+            text,
+            Box::new(|_| Err(anyhow!("never started"))),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod feature_tests {
     use super::*;
-    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use toolcrab_core::{CommandError, ErrorCode, Registry};
 
-    use service::tests::{Rig, one, rig, saved, settings, wait_for};
+    use service::testing::{Rig, one, rig, saved, settings, wait_for};
 
-    fn feature(rig: &Rc<Rig>, permission: fn() -> Permission, request: fn() -> bool) -> Registry {
-        let rig = rig.clone();
+    /// The service over `rig`'s parts.
+    fn over(rig: &Arc<Rig>) -> DictationService {
+        let parts = rig.clone();
+        DictationService::new(rig.deps().text, Box::new(move |_| Ok(parts.deps())))
+    }
+
+    fn feature(rig: &Arc<Rig>, permission: fn() -> Permission, request: fn() -> bool) -> Registry {
         let feature = DictationFeature {
-            shared: Arc::default(),
-            notifier: Notifier::default(),
-            ducking: Ducking::default(),
-            arbiter: Arbiter::default(),
-            text: None,
             gate: MicGate {
                 permission,
                 request,
             },
             explain: permission,
-            deps: Box::new(move |_, _, _, _| Ok(rig.deps())),
+            ..DictationFeature::new(over(rig))
         };
         feature.shared.set_settings(settings());
         let mut registry = Registry::default();
@@ -1437,7 +1054,7 @@ mod feature_tests {
 
     #[test]
     fn a_dictation_through_the_commands_records_transcribes_and_reads_back() {
-        let rig = Rc::new(rig("feature-commands"));
+        let rig = Arc::new(rig("feature-commands"));
         rig.install();
         let mut registry = feature(&rig, granted, || false);
         let first = run(&mut registry, TOGGLE, json!({})).unwrap();
@@ -1519,9 +1136,9 @@ mod feature_tests {
     }
 
     #[test]
-    fn an_agents_stop_through_the_command_is_pinned_without_enter_and_the_users_is_not() {
+    fn a_stop_through_the_command_is_pinned_for_the_user_and_for_an_agent_without_enter() {
         for agent in [false, true] {
-            let rig = Rc::new(rig(&format!("feature-agent-stop-{agent}")));
+            let rig = Arc::new(rig(&format!("feature-agent-stop-{agent}")));
             let mut registry = feature(&rig, granted, || false);
             let started = call(&mut registry, TOGGLE, json!({})).unwrap();
             let id = started["started"].as_str().unwrap().to_string();
@@ -1537,14 +1154,14 @@ mod feature_tests {
                 action: None,
                 ending: service::Ending::Paste,
             };
-            assert_eq!(saved.stopped_by, agent.then_some(pinned), "agent {agent}");
+            assert_eq!(saved.stopped_by, Some(pinned), "agent {agent}");
             registry.sync(&|_| false);
         }
     }
 
     #[test]
     fn edit_and_play_through_the_commands() {
-        let rig = Rc::new(rig("feature-edit-play"));
+        let rig = Arc::new(rig("feature-edit-play"));
         let id = "20261120T000000-0001";
         saved(&rig.store(), id, service::State::Done, Some(&one(1)));
         let mut registry = feature(&rig, granted, || false);
@@ -1583,7 +1200,7 @@ mod feature_tests {
 
     #[test]
     fn tags_through_the_commands_find_and_change_dictations() {
-        let rig = Rc::new(rig("feature-tags"));
+        let rig = Arc::new(rig("feature-tags"));
         let (a, b) = ("20261120T000000-0001", "20261121T000000-0002");
         for id in [a, b] {
             saved(&rig.store(), id, service::State::Done, Some(&one(1)));
@@ -1693,7 +1310,7 @@ mod feature_tests {
 
     #[test]
     fn text_actions_through_the_commands_run_undo_and_are_edited() {
-        let rig = Rc::new(rig("feature-actions"));
+        let rig = Arc::new(rig("feature-actions"));
         let id = "20261120T000000-0001";
         saved(&rig.store(), id, service::State::Done, None);
         let mut registry = feature(&rig, granted, || false);
@@ -1764,7 +1381,7 @@ mod feature_tests {
 
     #[test]
     fn the_translate_run_takes_its_language_through_the_command_and_refuses_an_unknown_one() {
-        let rig = Rc::new(rig("feature-translate"));
+        let rig = Arc::new(rig("feature-translate"));
         let id = "20261120T000000-0001";
         saved(&rig.store(), id, service::State::Done, None);
         *rig.rewrite.state.lock().unwrap() = service::RewriterState::Ready;
@@ -1805,7 +1422,7 @@ mod feature_tests {
 
     #[test]
     fn replacements_through_the_commands_are_listed_replaced_and_removed() {
-        let rig = Rc::new(rig("feature-replacements"));
+        let rig = Arc::new(rig("feature-replacements"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -1863,7 +1480,7 @@ mod feature_tests {
 
     #[test]
     fn voice_phrases_through_the_commands_are_listed_added_refused_and_removed() {
-        let rig = Rc::new(rig("feature-voice-phrases"));
+        let rig = Arc::new(rig("feature-voice-phrases"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -1928,7 +1545,7 @@ mod feature_tests {
 
     #[test]
     fn own_voice_commands_through_the_commands_are_listed_added_changed_refused_and_removed() {
-        let rig = Rc::new(rig("feature-voice-commands"));
+        let rig = Arc::new(rig("feature-voice-commands"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -2062,7 +1679,7 @@ mod feature_tests {
 
     #[test]
     fn a_built_in_replacement_is_switched_through_the_command_and_listed() {
-        let rig = Rc::new(rig("feature-builtin"));
+        let rig = Arc::new(rig("feature-builtin"));
         let mut registry = feature(&rig, granted, || false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
@@ -2137,7 +1754,7 @@ mod feature_tests {
 
     #[test]
     fn an_answer_is_handed_out_once_and_unknown_calls_say_so() {
-        let rig = Rc::new(rig("feature-calls"));
+        let rig = Arc::new(rig("feature-calls"));
         let mut registry = feature(&rig, granted, || false);
         let first = run(&mut registry, MODEL_CANCEL, json!({})).unwrap();
         let number = first["call"].as_u64().unwrap();
@@ -2168,7 +1785,7 @@ mod feature_tests {
 
     #[test]
     fn the_text_model_commands_take_an_id_or_the_chosen_model() {
-        let rig = Rc::new(rig("feature-text-model"));
+        let rig = Arc::new(rig("feature-text-model"));
         let mut registry = feature(&rig, granted, || false);
         let unknown = run(&mut registry, TEXT_MODEL_DOWNLOAD, json!({ "id": "gpt" })).unwrap_err();
         assert!(
@@ -2211,7 +1828,7 @@ mod feature_tests {
 
     #[test]
     fn a_probe_through_the_commands_needs_the_microphone_like_a_start() {
-        let blocked_rig = Rc::new(rig("feature-probe-blocked"));
+        let blocked_rig = Arc::new(rig("feature-probe-blocked"));
         blocked_rig.install();
         let mut blocked = feature(
             &blocked_rig,
@@ -2221,7 +1838,7 @@ mod feature_tests {
         let error = run(&mut blocked, PROBE_START, json!({})).unwrap_err();
         assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
         blocked.sync(&|_| false);
-        let rig = Rc::new(rig("feature-probe"));
+        let rig = Arc::new(rig("feature-probe"));
         rig.install();
         let mut registry = feature(&rig, granted, || false);
         let started = call(&mut registry, PROBE_START, json!({})).unwrap();
@@ -2237,7 +1854,7 @@ mod feature_tests {
 
     #[test]
     fn a_start_without_microphone_access_is_refused_and_asks_only_when_it_can() {
-        let rig = Rc::new(rig("feature-mic"));
+        let rig = Arc::new(rig("feature-mic"));
         let mut asking = feature(
             &rig,
             || Permission::Missing { can_request: true },
@@ -2261,7 +1878,7 @@ mod feature_tests {
         let status = run(&mut asking, STATUS, json!({})).unwrap();
         assert_eq!(status["recording"], Value::Null, "nothing started");
         asking.sync(&|_| false);
-        let blocked_rig = Rc::new(service::tests::rig("feature-mic-blocked"));
+        let blocked_rig = Arc::new(service::testing::rig("feature-mic-blocked"));
         let mut blocked = feature(
             &blocked_rig,
             || Permission::Missing { can_request: false },
@@ -2271,7 +1888,7 @@ mod feature_tests {
         assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 3, "no prompt when blocked");
         blocked.sync(&|_| false);
-        let granted_rig = Rc::new(service::tests::rig("feature-mic-now"));
+        let granted_rig = Arc::new(service::testing::rig("feature-mic-now"));
         let mut now = feature(
             &granted_rig,
             || Permission::Missing { can_request: true },
@@ -2286,56 +1903,129 @@ mod feature_tests {
     }
 
     #[test]
-    fn the_text_service_of_the_builder_reaches_the_parts_and_none_without_it() {
-        let text = TextService::new(Box::new(|| Err(std::io::Error::other("never started"))));
-        for given in [Some(text.clone()), None] {
-            let rig = Rc::new(rig("feature-text"));
-            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let (rig2, seen2) = (rig.clone(), seen.clone());
-            let mut feature = DictationFeature {
-                gate: MicGate {
-                    permission: granted,
-                    request: || false,
-                },
-                explain: granted,
-                deps: Box::new(move |_, _, _, text| {
-                    seen2.borrow_mut().push(text);
-                    Ok(rig2.deps())
-                }),
-                ..DictationFeature::default()
-            };
-            if let Some(text) = &given {
-                feature = feature.with_text(text.clone());
-            }
-            let mut registry = Registry::default();
-            registry.register(Box::new(feature));
-            assert!(registry.sync(&|_| true).is_empty());
-            registry.sync(&|_| false);
-            let seen = seen.borrow();
-            assert_eq!(seen.len(), 1, "one start");
-            assert_eq!(seen[0].is_some(), given.is_some());
-            if let (Some(given), Some(passed)) = (&given, &seen[0]) {
-                assert!(given.same(passed), "the same service, not a copy");
-            }
-        }
+    fn the_module_starts_and_stops_the_service_it_was_given() {
+        let rig = Arc::new(rig("feature-service"));
+        let service = over(&rig);
+        let mut registry = Registry::default();
+        registry.register(Box::new(DictationFeature {
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
+            ..DictationFeature::new(service.clone())
+        }));
+        assert!(registry.sync(&|_| false).is_empty());
+        assert!(service.handle().is_none(), "off: nothing listens");
+        assert!(registry.sync(&|_| true).is_empty());
+        let started = call(&mut registry, START, json!({})).unwrap();
+        let handle = service.handle().expect("on");
+        assert_eq!(json!(handle.snapshot().recording), started["started"]);
+        registry.sync(&|_| false);
+        assert!(service.handle().is_none(), "off again for every holder");
     }
 
     #[test]
-    fn the_shared_state_tells_the_ui_when_recording_starts_and_ends() {
-        let rig = Rc::new(rig("feature-mark"));
-        let rig2 = rig.clone();
+    fn another_holders_stop_is_the_truth_for_the_ui_and_the_commands() {
+        let rig = Arc::new(rig("feature-foreign-stop"));
+        rig.install();
+        let service = over(&rig);
         let feature = DictationFeature {
-            shared: Arc::default(),
-            notifier: Notifier::default(),
-            ducking: Ducking::default(),
-            arbiter: Arbiter::default(),
-            text: None,
             gate: MicGate {
                 permission: granted,
                 request: || false,
             },
             explain: granted,
-            deps: Box::new(move |_, _, _, _| Ok(rig2.deps())),
+            ..DictationFeature::new(service.clone())
+        };
+        let shared = feature.shared();
+        shared.set_settings(settings());
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| true).is_empty());
+        let ready = || shared.model() == Some(service::ModelState::Ready);
+        wait_for("the model", ready);
+        call(&mut registry, START, json!({})).unwrap();
+        assert!(shared.recording());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (into, of) = (seen.clone(), Arc::downgrade(&shared));
+        shared.set_on_change(Arc::new(move || {
+            lock(&into).push(of.upgrade().unwrap().model().is_some());
+        }));
+
+        service.stop();
+        assert_eq!(lock(&seen).last(), Some(&false), "the UI hears the truth");
+        assert_eq!(shared.model(), None, "the page shows no model as ready");
+        assert!(shared.read_snapshot(|_| ()).is_none());
+        assert!(!shared.recording());
+        assert_eq!(shared.phase(), ui::panel::Phase::Idle);
+        assert!(shared.bands().is_none() && shared.elapsed().is_none());
+        assert!(!shared.run(|_| panic!("work for a stopped service")));
+        shared.set_settings(settings());
+        shared.review_on_screen(true);
+        for name in [STATUS, LIST, START, TOGGLE] {
+            let error = run(&mut registry, name, json!({})).unwrap_err();
+            let stopped = commands::reason(&service::Error::Stopped);
+            assert_eq!(error.message, stopped, "{name}");
+        }
+
+        registry.sync(&|_| false);
+        assert!(registry.sync(&|_| true).is_empty());
+        wait_for("the model again", ready);
+        call(&mut registry, START, json!({})).unwrap();
+        assert!(shared.recording());
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn after_a_second_start_the_ui_is_told_each_change_once() {
+        let rig = Arc::new(rig("feature-told-once"));
+        let service = over(&rig);
+        let feature = DictationFeature {
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
+            explain: granted,
+            ..DictationFeature::new(service.clone())
+        };
+        let shared = feature.shared();
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = told.clone();
+        shared.set_on_change(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        for on in [true, false, true] {
+            assert!(registry.sync(&|_| on).is_empty());
+        }
+        // Added after the module's callback, so it runs after it in each change.
+        let at_each = Arc::new(Mutex::new(Vec::new()));
+        let into = at_each.clone();
+        service.handle().unwrap().on_change(move || {
+            lock(&into).push(told.load(Ordering::SeqCst));
+        });
+        for name in [START, PAUSE, RESUME, DISCARD] {
+            call(&mut registry, name, json!({})).unwrap();
+        }
+        let at_each = lock(&at_each).clone();
+        assert!(at_each.len() >= 4, "{at_each:?}");
+        for pair in at_each.windows(2) {
+            assert_eq!(pair[1] - pair[0], 1, "{at_each:?}");
+        }
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn the_shared_state_tells_the_ui_when_recording_starts_and_ends() {
+        let rig = Arc::new(rig("feature-mark"));
+        let feature = DictationFeature {
+            gate: MicGate {
+                permission: granted,
+                request: || false,
+            },
+            explain: granted,
+            ..DictationFeature::new(over(&rig))
         };
         let shared = feature.shared();
         let changes = Arc::new(AtomicUsize::new(0));
@@ -2364,7 +2054,7 @@ mod feature_tests {
 
     #[test]
     fn pause_and_resume_through_the_commands_show_in_the_status() {
-        let rig = Rc::new(rig("feature-pause"));
+        let rig = Arc::new(rig("feature-pause"));
         let mut registry = feature(&rig, granted, || false);
         for name in [PAUSE, RESUME] {
             let idle = call(&mut registry, name, json!({})).unwrap_err();
@@ -2406,7 +2096,7 @@ mod feature_tests {
 
     #[test]
     fn a_retry_without_an_id_queues_every_failure_of_this_run() {
-        let rig = Rc::new(rig("feature-retry-failed"));
+        let rig = Arc::new(rig("feature-retry-failed"));
         let mut registry = feature(&rig, granted, || false);
         assert_eq!(
             call(&mut registry, RETRY, json!({})).unwrap(),
@@ -2430,14 +2120,7 @@ mod tests {
     use super::*;
     use toolcrab_core::duck::DUCK_PERCENT_CHOICES;
     use toolcrab_core::setting::{find, validate};
-
-    fn codes(settings: &DictationSettings) -> Vec<String> {
-        settings
-            .languages()
-            .into_iter()
-            .map(|code| code.0)
-            .collect()
-    }
+    use toolcrab_speech::models::TURBO_Q5;
 
     #[test]
     fn a_fresh_install_takes_the_suggested_model_and_the_lightest_when_none_fits() {
@@ -2480,367 +2163,6 @@ mod tests {
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             "turbo only on Apple silicon"
         );
-    }
-
-    #[test]
-    fn defaults_are_the_documented_ones() {
-        let defaults = DictationSettings::default();
-        assert_eq!(codes(&defaults), ["en"]);
-        assert_eq!(defaults.fallback(), None);
-        assert_eq!(defaults.model().id, TURBO_Q5);
-        assert_eq!(defaults.audio_days(), AudioDays::Seven);
-        assert_eq!(defaults.prompt_days(), AudioDays::Seven);
-        assert!(defaults.copy && defaults.auto_paste);
-        assert_eq!(defaults.hotkey, "");
-        assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
-        assert!(
-            defaults.live_draft
-                && defaults.language_hint
-                && defaults.voice_commands
-                && defaults.builtin_replacements
-        );
-    }
-
-    #[test]
-    fn the_saved_note_lasts_the_set_seconds_and_a_value_out_of_range_is_the_default() {
-        let ms = |seconds: i64| {
-            DictationSettings {
-                saved_note_seconds: seconds,
-                ..DictationSettings::default()
-            }
-            .saved_note_ms()
-        };
-        assert_eq!(DictationSettings::default().saved_note_ms(), 4_000);
-        assert_eq!(ms(0), 0, "off");
-        assert_eq!(ms(1), 1_000);
-        assert_eq!(ms(15), 15_000);
-        for broken in [-1, 16, i64::MIN, i64::MAX] {
-            assert_eq!(ms(broken), 4_000, "{broken}");
-        }
-        for choice in SAVED_NOTE_CHOICES {
-            assert_eq!(ms(choice), choice as u64 * 1000);
-        }
-        let mut settings = toolcrab_core::Settings::default();
-        settings.set_key(ID, "saved_note_seconds", 99);
-        let section = settings.section::<DictationSettings>(ID).unwrap();
-        assert_eq!(
-            section.saved_note_ms(),
-            4_000,
-            "a stored value out of range"
-        );
-        settings.set_key(ID, "saved_note_seconds", "six");
-        let (section, errors) = settings.section_by_key::<DictationSettings>(ID);
-        assert_eq!(errors.len(), 1, "a broken value is reported");
-        assert_eq!(section.saved_note_ms(), 4_000, "and is the default");
-    }
-
-    #[test]
-    fn the_pause_reminder_comes_every_set_minutes_and_a_value_out_of_range_is_the_default() {
-        let ms = |minutes: i64| {
-            DictationSettings {
-                pause_reminder_minutes: minutes,
-                ..DictationSettings::default()
-            }
-            .pause_reminder_ms()
-        };
-        assert_eq!(DictationSettings::default().pause_reminder_ms(), 300_000);
-        assert_eq!(ms(0), 0, "off");
-        assert_eq!(ms(1), 60_000);
-        assert_eq!(ms(15), 900_000);
-        for broken in [-1, 16, i64::MIN, i64::MAX] {
-            assert_eq!(ms(broken), 300_000, "{broken}");
-        }
-        assert_eq!(ms(3), 180_000, "between the offered choices");
-        for choice in PAUSE_REMINDER_CHOICES {
-            assert_eq!(ms(choice), choice as u64 * 60_000);
-        }
-        let mut settings = toolcrab_core::Settings::default();
-        settings.set_key(ID, "pause_reminder_minutes", 10);
-        settings.set_key(ID, "pause_sound", true);
-        let section = settings.section::<DictationSettings>(ID).unwrap();
-        assert_eq!(section.pause_reminder_ms(), 600_000, "read from the file");
-        assert!(section.pause_sound);
-        assert!(!DictationSettings::default().pause_sound, "off by default");
-    }
-
-    #[test]
-    fn other_apps_are_lowered_to_the_set_percent() {
-        assert_eq!(DictationSettings::default().duck_level(), Some(0.2));
-        let mut settings = toolcrab_core::Settings::default();
-        settings.set_key(ID, "duck_percent", 50);
-        let section = settings.section::<DictationSettings>(ID).unwrap();
-        assert_eq!(section.duck_level(), Some(0.5), "read from the file");
-        settings.set_key(ID, "duck_others", false);
-        let section = settings.section::<DictationSettings>(ID).unwrap();
-        assert_eq!(section.duck_level(), None);
-    }
-
-    #[test]
-    fn a_send_preview_that_is_not_a_bool_reads_as_on_and_keeps_the_other_keys() {
-        let mut settings = toolcrab_core::Settings::default();
-        settings.set_key(ID, "after_stop", "paste_and_send");
-        let mut read = |set: &dyn Fn(&mut toolcrab_core::Settings), expected: bool| {
-            set(&mut settings);
-            let section = settings.section::<DictationSettings>(ID).unwrap();
-            assert_eq!(section.send_preview, expected);
-            assert_eq!(section.after_stop, "paste_and_send");
-        };
-        read(&|s| s.set_key(ID, "send_preview", "yes"), true);
-        read(&|s| s.set_key(ID, "send_preview", 1), true);
-        read(
-            &|s| s.set_key(ID, "send_preview", Vec::<String>::new()),
-            true,
-        );
-        read(&|s| s.set_key(ID, "send_preview", true), true);
-        read(&|s| s.set_key(ID, "send_preview", false), false);
-    }
-
-    #[test]
-    fn the_section_reads_defaults_and_explicit_values() {
-        let mut settings = toolcrab_core::Settings::default();
-        let read = |settings: &toolcrab_core::Settings| settings.section::<DictationSettings>(ID);
-        assert_eq!(read(&settings).unwrap(), DictationSettings::default());
-        settings.set_key(ID, "languages", vec!["en", "mk"]);
-        settings.set_key(ID, "fallback_language", "he");
-        settings.set_key(ID, "model", "small-q5_1");
-        settings.set_key(ID, "audio_days", "forever");
-        settings.set_key(ID, "prompt_days", "1");
-        settings.set_key(ID, "copy", false);
-        settings.set_key(ID, "future", 1);
-        let section = read(&settings).unwrap();
-        assert_eq!(
-            codes(&section),
-            ["en", "mk"],
-            "a weaker-tier code is offered"
-        );
-        assert_eq!(section.fallback(), None, "he is not among the languages");
-        settings.set_key(ID, "fallback_language", "mk");
-        assert_eq!(
-            read(&settings).unwrap().fallback(),
-            Some(LangCode("mk".into()))
-        );
-        assert_eq!(section.model().id, "small-q5_1");
-        assert_eq!(section.audio_days(), AudioDays::Forever);
-        assert_eq!(
-            section.prompt_days(),
-            AudioDays::One,
-            "apart from audio_days"
-        );
-        assert!(!section.copy && section.auto_paste);
-        assert!(section.auto_actions.is_empty() && !section.send_preview);
-        settings.set_key(ID, "auto_actions", vec!["summarize", "clean_up"]);
-        settings.set_key(ID, "send_preview", true);
-        let chained = read(&settings).unwrap();
-        assert_eq!(chained.auto_actions, ["summarize", "clean_up"], "in order");
-        assert!(chained.send_preview);
-        assert_eq!(section.panel_place(), PanelPlace::BottomCentre, "not set");
-        settings.set_key(ID, "panel_place", "caret");
-        assert_eq!(read(&settings).unwrap().panel_place(), PanelPlace::Caret);
-        settings.set_key(ID, "panel_place", "beside");
-        assert_eq!(
-            read(&settings).unwrap().panel_place(),
-            PanelPlace::BottomCentre,
-            "an unknown word"
-        );
-        settings.set_key(ID, "live_draft", false);
-        assert!(!read(&settings).unwrap().live_draft);
-        settings.set_key(ID, "language_hint", false);
-        assert!(!read(&settings).unwrap().language_hint);
-        settings.set_key(ID, "voice_commands", false);
-        assert!(!read(&settings).unwrap().voice_commands);
-        settings.set_key(ID, "builtin_replacements", false);
-        assert!(!read(&settings).unwrap().builtin_replacements);
-        settings.set_key(ID, "audio_days", 7);
-        assert_eq!(
-            read(&settings).unwrap().audio_days(),
-            AudioDays::Forever,
-            "a number is not a word"
-        );
-    }
-
-    /// `[dictation]` as the app reads it from a config file holding `toml`.
-    fn read_file(toml: &str) -> DictationSettings {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = toolcrab_core::testing::TempDir::new(&format!(
-            "dictation-config-{}",
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let path = dir.join("config.toml");
-        std::fs::write(&path, toml).unwrap();
-        let raw = toolcrab_core::Settings::load(&path).unwrap();
-        let (settings, problems) = raw.section_by_key::<DictationSettings>(ID);
-        assert!(problems.is_empty(), "{problems:?}");
-        settings
-    }
-
-    #[test]
-    fn periods_from_the_file_a_missing_key_is_seven_days_and_a_wrong_one_keeps_for_ever() {
-        let both = |settings: DictationSettings| (settings.audio_days(), settings.prompt_days());
-        let seven = (AudioDays::Seven, AudioDays::Seven);
-        assert_eq!(both(read_file("")), seven, "no section");
-        assert_eq!(both(read_file("[dictation]\ncopy = false\n")), seven);
-        assert_eq!(
-            both(read_file(
-                "[dictation]\naudio_days = \"30\"\nprompt_days = \"1\"\n"
-            )),
-            (AudioDays::Thirty, AudioDays::One)
-        );
-        for value in [
-            "\"14\"",
-            "\"Forever\"",
-            "\" 7\"",
-            "\"\"",
-            "7",
-            "1.5",
-            "true",
-            "[\"7\"]",
-            "{ d = 7 }",
-        ] {
-            let settings = read_file(&format!(
-                "[dictation]\ncopy = false\naudio_days = {value}\nprompt_days = {value}\n"
-            ));
-            assert!(!settings.copy, "{value}: the other keys still read");
-            assert_eq!(
-                both(settings),
-                (AudioDays::Forever, AudioDays::Forever),
-                "{value}"
-            );
-        }
-        let one_wrong = read_file("[dictation]\naudio_days = 7\nprompt_days = \"30\"\n");
-        assert_eq!(
-            both(one_wrong),
-            (AudioDays::Forever, AudioDays::Thirty),
-            "each key alone"
-        );
-    }
-
-    #[test]
-    fn after_a_config_that_failed_to_load_only_a_chosen_period_deletes() {
-        let fallback = toolcrab_core::Settings::default();
-        let both = |settings: DictationSettings, loaded, raw: &toolcrab_core::Settings| {
-            let settings = settings.keep_unless_chosen(loaded, raw);
-            (settings.audio_days(), settings.prompt_days())
-        };
-        let forever = (AudioDays::Forever, AudioDays::Forever);
-        assert_eq!(
-            both(DictationSettings::default(), false, &fallback),
-            forever,
-            "the defaults after a failed load"
-        );
-        assert_eq!(
-            both(DictationSettings::default(), true, &fallback),
-            (AudioDays::Seven, AudioDays::Seven),
-            "a file without the keys"
-        );
-        let mut audio = fallback.clone();
-        audio.set_key(ID, "audio_days", "1");
-        let chosen = read_file("[dictation]\naudio_days = \"1\"\n");
-        assert_eq!(
-            both(chosen.clone(), false, &audio),
-            (AudioDays::One, AudioDays::Forever),
-            "only the key set since"
-        );
-        let mut prompt = fallback.clone();
-        prompt.set_key(ID, "prompt_days", "30");
-        assert_eq!(
-            both(
-                read_file("[dictation]\nprompt_days = \"30\"\n"),
-                false,
-                &prompt
-            ),
-            (AudioDays::Forever, AudioDays::Thirty)
-        );
-        let mut other = fallback.clone();
-        other.set_key(ID, "copy", false);
-        assert_eq!(
-            both(DictationSettings::default(), false, &other),
-            forever,
-            "another [dictation] key set since"
-        );
-        assert_eq!(
-            both(chosen, true, &fallback),
-            (AudioDays::One, AudioDays::Seven),
-            "a config that loaded is read as it is"
-        );
-    }
-
-    #[test]
-    fn languages_keep_offered_codes_once_in_order_else_the_defaults() {
-        let with = |list: &[&str]| DictationSettings {
-            languages: list.iter().map(|code| code.to_string()).collect(),
-            ..DictationSettings::default()
-        };
-        assert_eq!(codes(&with(&["en", "xx", "EN", "en", "de"])), ["en", "de"]);
-        assert_eq!(codes(&with(&["de"])), ["de"]);
-        assert_eq!(codes(&with(&[])), ["en"]);
-        assert_eq!(codes(&with(&["cy", "auto", ""])), ["en"]);
-        assert_eq!(
-            codes(&with(&["uk", "ru", "en"])),
-            ["uk", "ru", "en"],
-            "a choice is kept"
-        );
-    }
-
-    #[test]
-    fn unknown_words_fall_back_to_the_defaults_and_unknown_periods_keep_for_ever() {
-        let settings = DictationSettings {
-            fallback_language: "cy".into(),
-            model: "large-v2".into(),
-            audio_days: "14".into(),
-            prompt_days: "".into(),
-            panel_place: "top".into(),
-            after_stop: "later".into(),
-            review_hotkey: "send".into(),
-            ..DictationSettings::default()
-        };
-        assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
-        assert_eq!(settings.after_stop(), AfterStop::Paste);
-        assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
-        assert_eq!(settings.fallback(), None, "cy is not offered");
-        assert_eq!(settings.model().id, TURBO_Q5);
-        assert_eq!(settings.audio_days(), AudioDays::Forever, "deletes nothing");
-        assert_eq!(
-            settings.prompt_days(),
-            AudioDays::Forever,
-            "deletes nothing"
-        );
-        let auto = DictationSettings {
-            fallback_language: AUTO.into(),
-            ..DictationSettings::default()
-        };
-        assert_eq!(auto.fallback(), None);
-    }
-
-    #[test]
-    fn the_translation_target_is_the_set_language_else_the_first_chosen_other_than_the_text_else_english()
-     {
-        let with = |to: &str, chosen: &[&str]| DictationSettings {
-            translate_to: to.into(),
-            languages: chosen.iter().map(|code| code.to_string()).collect(),
-            ..DictationSettings::default()
-        };
-        let cases = [
-            (with("de", &["en", "ru"]), Some("ru"), Some("de")),
-            (with("ru", &["en"]), Some("ru"), Some("ru")),
-            (with(AUTO, &["en", "ru"]), Some("ru"), Some("en")),
-            (with(AUTO, &["en", "ru"]), Some("en"), Some("ru")),
-            (with(AUTO, &["en"]), Some("ru"), Some("en")),
-            (with(AUTO, &["en"]), Some("en"), None),
-            (with(AUTO, &["ru", "uk"]), Some("en"), Some("ru")),
-            (with(AUTO, &["uk", "ru"]), None, Some("uk")),
-            (with(AUTO, &[]), None, Some("en")),
-            (with("klingon", &["en", "ru"]), Some("ru"), Some("en")),
-            (with("", &["en"]), Some("en"), None),
-        ];
-        for (settings, source, want) in cases {
-            assert_eq!(
-                settings.translate_target(source).as_deref(),
-                want,
-                "{} {:?} from {source:?}",
-                settings.translate_to,
-                settings.languages
-            );
-        }
     }
 
     #[test]

@@ -60,7 +60,10 @@ pre-release.
   you opened in the launcher, not from the system's list of recent files. The crossed-out eye beside
   Continue turns this off, and so does Files to continue with in Settings → Launcher.
 - Launcher: a microphone button in the search field takes one spoken phrase as the search text,
-  when Dictation is on and its speech model is downloaded. It opens nothing by itself.
+  when Dictation is on. It opens nothing by itself.
+- Launcher: while the speech model is not downloaded, a click on the microphone says so under the
+  search field, with the size of the download and a Download button. The line then shows how far
+  the download is, with Cancel, and Try again after a failure.
 - Launcher: a button with a magnifying glass opens the launcher window in the centre of the screen.
   It is the first one above the tabs, also when you chose your own buttons there, and it stands on
   the Launcher page of the main window; the tray icon's menu has a Launcher entry. Each shows the
@@ -178,6 +181,49 @@ pre-release.
 - Processes: Stop works again on a process that got the number of an ended program that had started
   Toolcrab. Before, Toolcrab took it for that program and refused until a restart. The programs
   Toolcrab really was started from stay protected, also when the system does not name them at first.
+- Model downloads: a download you cancel no longer ends as “Download failed” some time later when
+  the connection hangs. When you download another model while one still downloads, the first stops
+  and the new one shows as downloading at once, with Cancel. Before, it looked as if nothing had
+  started until the first had stopped.
+- Dictation: recordings that wait for the speech model are now transcribed as soon as it is there,
+  also when you cancelled its download and started it again. Before, they could go on waiting.
+- Dictation: after you chose a speech model that is not downloaded while recordings were being
+  transcribed, “Say the phrase” now says that the model is missing instead of that a dictation is
+  being transcribed, and the recordings that wait are transcribed oldest first once it is there.
+- Dictation: a recording you stopped while its first words were being transcribed now says that it
+  waits for the speech model when you then choose one that is not downloaded. It keeps the words it
+  has, and the rest is transcribed once the model is there. Before, it said “Transcribing…” though
+  nothing ran.
+- Dictation: a recording you stopped with Escape stays only in the list, also when Toolcrab was
+  restarted before its words were transcribed. Before, its text could be copied or pasted once the
+  speech model was there.
+- Dictation: after Escape the panel no longer goes on showing “Saving…” while the recording waits
+  for the speech model. It says that the recording is saved and closes after the usual time.
+- Dictation: with “Show the text first”, a text whose review panel is no longer open is only saved in
+  the list, and a notice says so. This happens when Toolcrab was restarted before the words were
+  transcribed, when a newer dictation took the panel, or when you retry a failed one. Before, it
+  was copied and could be pasted without you seeing it.
+- Dictation: “After stopping” is now decided when you stop. If you change the setting while a
+  recording is still being turned into text, the change applies to the next dictation, not to that
+  one. Before, a text you wanted to see first could be pasted, and a text to be pasted could be
+  only saved.
+- Dictation: a recording started in Toolcrab’s own window no longer replaces what is on the
+  clipboard when its review panel is gone, for example after a restart. It is saved in the list.
+- Dictation: when an older recording gets its text while you review a newer one, its text actions no
+  longer take the panel away from the newer text. The older text is saved in the list, and a
+  notice says so.
+- Dictation: words you added to a text now give the notice “Dictation saved” when the review panel is
+  gone by the time they are ready, for example after a restart. Before, nothing was said.
+- Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
+  “Nothing heard”, also when it already said that the recording is saved, even minutes ago. It says
+  nothing if you closed that message yourself or are already recording again.
+- Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
+  also when no words are found. Before, it was deleted without a word.
+- Dictation: when you close the review panel before the text is ready and that cannot be saved, for
+  example because the disk is full, the panel closes and a notice says why. The text is not pasted
+  or copied; it stays in the list.
+- Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
+  or “Stop the recording”. Before, only a click did.
 
 ## [0.4.1] - 2026-12-19
 

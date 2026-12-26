@@ -91,12 +91,12 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
 
 /// The pieces to speak for `text`, in order; empty when it has nothing to say. The first
 /// sentence is a piece alone, so speech starts fast, unless it is short: then it joins the next
-/// one. A first sentence with a clause mark that [`split::first_clause`] takes is cut after that
+/// one. A first sentence with a clause mark that `split::first_clause` takes is cut after that
 /// mark instead: its first part is a piece never joined to another, its rest is grouped as any
 /// later sentence is (a short sentence after it may join it). After it, pieces of two sentences,
 /// never across a paragraph or a change of language; an odd last sentence of a paragraph joins
 /// the pair before it when it fits. A
-/// [short](SHORT_UNITS) sentence is never alone in a paragraph with others: it joins the next
+/// short (`SHORT_UNITS`) sentence is never alone in a paragraph with others: it joins the next
 /// sentence, the last one of a paragraph the one before, when they fit together. A sentence
 /// over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause mark,
 /// else between words, else between characters.

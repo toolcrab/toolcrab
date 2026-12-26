@@ -1,0 +1,39 @@
+[package]
+name = "toolcrab_dictation_service"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+icu_normalizer.workspace = true
+icu_properties.workspace = true
+log.workspace = true
+rtrb = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+toolcrab_core.workspace = true
+toolcrab_engine_kit.workspace = true
+toolcrab_fetch.workspace = true
+toolcrab_llm.workspace = true
+toolcrab_platform.workspace = true
+toolcrab_speech.workspace = true
+toolcrab_text_service.workspace = true
+
+[features]
+# The fakes and helpers (`toolcrab_dictation_service::testing`) for the tests of other crates.
+test-support = [
+    "dep:rtrb",
+    "toolcrab_core/test-support",
+    "toolcrab_fetch/test-support",
+    "toolcrab_platform/test-support",
+    "toolcrab_text_service/test-support",
+]
+
+[dev-dependencies]
+rtrb.workspace = true
+toolcrab_core = { workspace = true, features = ["test-support"] }
+toolcrab_fetch = { workspace = true, features = ["test-support"] }
+toolcrab_platform = { workspace = true, features = ["test-support"] }
+toolcrab_text_service = { workspace = true, features = ["test-support"] }

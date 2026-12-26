@@ -103,7 +103,7 @@ mod tests {
 
     /// The times seen from `day` December 2026.
     fn times(day: i64) -> Times {
-        let now = 86_400 * toolcrab_ui::calendar::days_from_civil(2026, 12, day);
+        let now = 86_400 * toolcrab_core::calendar::days_from_civil(2026, 12, day);
         Times::at(now as u64, |_| 0)
     }
 

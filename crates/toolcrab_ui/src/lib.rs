@@ -3,8 +3,8 @@
 //! description of a popover section, reorder by drag (`sortable`), the user's plain copy of a
 //! text (`copy`), pasting what a choice copied (`paste`), a feature's floating panel window
 //! (`panel`), who asked for what a window shows (`opener`), the state row of a downloaded model
-//! (`model_block`), days for lists grouped by day (`calendar`), and the UI texts in the user's
-//! language (`i18n`, with the `t!` and `tn!` macros).
+//! (`model_block`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
+//! macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -28,7 +28,6 @@ macro_rules! primary {
 
 pub mod action_row;
 pub mod attention;
-pub mod calendar;
 pub mod capture;
 pub mod copy;
 pub mod escape;

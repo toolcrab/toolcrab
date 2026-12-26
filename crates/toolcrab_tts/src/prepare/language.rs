@@ -222,7 +222,7 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
 
 /// The ISO 639-1 code of the language most of `text` is written in, or `None` when the detector
 /// cannot tell for sure: no letters, a short or mixed text, a language without such a code. Reads
-/// only the first [`TEXT_PREFIX_CHARS`] characters; never falls back to a default.
+/// only the first `TEXT_PREFIX_CHARS` characters; never falls back to a default.
 ///
 /// Kana: `ja`; Han without kana: `zh`. Cyrillic: the side with more of `і ї є ґ` or `ы э ъ ё`
 /// unless the detector is sure of a third language (then `None`); with letters neither Russian

@@ -5,16 +5,57 @@ use std::path::PathBuf;
 
 use toolcrab_core::setting::validate;
 use toolcrab_core::testing::{capture_logs, logged};
+use toolcrab_engine_kit::Budget;
 use toolcrab_fetch::set::{DownloadFailure, FailureCause};
-use toolcrab_platform::{Capabilities, Support};
-use toolcrab_tts::models::{Q4, Q8};
-use toolcrab_tts::{Quant, tier};
+use toolcrab_platform::{Capabilities, Support, TextBlock};
+use toolcrab_tts::models::{ModelSet, Q4, Q8};
+use toolcrab_tts::{Language, Quant, tier};
 
 use super::*;
-use crate::service::DeleteFailure;
-use crate::service::tests::{FakeFetch, FakeSources, SET, deps, folder, install, until};
+use crate::service::testing::{
+    FakeFetch, FakeSounds, FakeSources, SET, deps, folder, install, until,
+};
+use crate::service::{DeleteFailure, Deps};
 
 const GIB: u64 = 1 << 30;
+
+/// A stopped service whose start gives `model`.
+fn service_over(model: Arc<dyn Model>) -> ReadAloudService {
+    ReadAloudService::new(Box::new(move |_, _| Ok(model.clone())))
+}
+
+impl Shared {
+    /// Over a service that gives `model` once `run`.
+    pub(crate) fn over(model: Arc<dyn Model>) -> Self {
+        Self::new(service_over(model))
+    }
+
+    /// Starts the service as the feature does, without what it tells.
+    pub(crate) fn run(&self) {
+        let hooks = Hooks {
+            publish: Arc::new(|_| ()),
+            tell: Arc::new(|_| ()),
+            moved: Arc::new(|| ()),
+            stopped: Arc::new(|| ()),
+        };
+        let keep = Keep::default();
+        self.service.start(keep, self.as_set(), hooks).unwrap();
+    }
+}
+
+/// Over a service that never starts.
+impl Default for Shared {
+    fn default() -> Self {
+        let never = || std::io::Error::other("never started");
+        Self::new(ReadAloudService::new(Box::new(move |_, _| Err(never()))))
+    }
+}
+
+impl Default for ReadAloudFeature {
+    fn default() -> Self {
+        Self::new(Shared::default().service)
+    }
+}
 
 #[test]
 fn the_tier_picks_the_set_and_no_gpu_offers_nothing() {
@@ -214,17 +255,10 @@ fn a_voice_word_that_is_no_voice_of_its_language_reads_as_auto() {
 }
 
 #[test]
-fn each_language_has_its_voice_setting_and_sample_in_its_order() {
+fn each_language_has_its_voice_setting_in_its_order() {
     for (i, (code, _)) in LANGUAGES.into_iter().enumerate() {
         assert_eq!(VOICE_SETTINGS[i].key, format!("voice_{code}"));
-        assert_eq!(sample(code), SAMPLES[i]);
-        let text = SAMPLES[i];
-        assert!((20..=80).contains(&text.chars().count()), "{code}: short");
-        assert!(text.ends_with('.'), "{code}");
     }
-    let cyrillic = |text: &str| text.chars().any(|c| ('а'..='я').contains(&c));
-    assert!(cyrillic(sample("ru")) && cyrillic(sample("uk")));
-    assert!(sample("uk").contains('і') && !sample("ru").contains('і'));
 }
 
 #[test]
@@ -275,24 +309,22 @@ fn feature(dir: &std::path::Path, budget: &Arc<Budget>) -> (ReadAloudFeature, St
     let dir = dir.to_path_buf();
     let started = Started::default();
     let slot = started.clone();
+    let budget = budget.clone();
+    let service = ReadAloudService::new(Box::new(move |keep, hooks| {
+        let deps = deps(
+            &dir,
+            true,
+            Arc::new(FakeFetch::default()),
+            Some(budget.clone()),
+        );
+        let model = service::start(deps, keep, hooks.publish)?;
+        *lock(&slot) = Some(model.clone());
+        Ok(model as Arc<dyn Model>)
+    }));
     let feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, ducking, keep, publish, _, _| {
-            let model = service::start(
-                Deps {
-                    arbiter,
-                    ducking,
-                    ..deps(&dir, true, Arc::new(FakeFetch::default()), budget)
-                },
-                keep,
-                publish,
-            )?;
-            *lock(&slot) = Some(model.clone());
-            Ok(model as Arc<dyn Model>)
-        }),
         hold_selections: Holds::default().source(),
-        ..ReadAloudFeature::default()
-    }
-    .with_budget(budget.clone());
+        ..ReadAloudFeature::new(service)
+    };
     (feature, started)
 }
 
@@ -512,11 +544,8 @@ impl Holds {
 fn the_selection_hold_is_kept_from_a_start_to_its_stop_only() {
     let holds = Holds::default();
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(|_, _, _, _, _, _, _| {
-            Ok(Arc::new(ReadsSeven::default()) as Arc<dyn Model>)
-        }),
         hold_selections: holds.source(),
-        ..ReadAloudFeature::default()
+        ..ReadAloudFeature::new(service_over(Arc::new(ReadsSeven::default())))
     };
     assert_eq!(holds.count(), (0, 0), "none before the start");
     feature.start().unwrap();
@@ -534,23 +563,23 @@ fn the_selection_hold_is_kept_from_a_start_to_its_stop_only() {
 #[test]
 fn a_failed_start_leaves_no_status_behind() {
     let holds = Holds::default();
+    let service = ReadAloudService::new(Box::new(|_, hooks| {
+        (hooks.publish)(Status {
+            state: State::Unready(Reason::Starting),
+            set: &SET,
+            model: ModelState::Missing,
+            delete_failure: None,
+            reading: false,
+            paused: false,
+            sample: None,
+            reading_number: None,
+            no_room: None,
+        });
+        Err(std::io::Error::other("no thread for the start"))
+    }));
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(|_, _, _, _, publish, _, _| {
-            publish(Status {
-                state: State::Unready(Reason::Starting),
-                set: &SET,
-                model: ModelState::Missing,
-                delete_failure: None,
-                reading: false,
-                paused: false,
-                sample: None,
-                reading_number: None,
-                no_room: None,
-            });
-            Err(anyhow!("no thread for the start"))
-        }),
         hold_selections: holds.source(),
-        ..ReadAloudFeature::default()
+        ..ReadAloudFeature::new(service)
     };
     assert_eq!(
         feature.start().unwrap_err().to_string(),
@@ -914,13 +943,13 @@ fn reading_seven(tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
 
 /// `reading_seven` over `model`.
 fn seven_over(model: Arc<ReadsSeven>, tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
+    let service = ReadAloudService::new(Box::new(move |_, hooks| {
+        *lock(&tell) = Some(hooks.tell);
+        Ok(model.clone() as Arc<dyn Model>)
+    }));
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |_, _, _, _, _, given, _| {
-            *lock(&tell) = Some(given);
-            Ok(model.clone() as Arc<dyn Model>)
-        }),
         hold_selections: Holds::default().source(),
-        ..ReadAloudFeature::default()
+        ..ReadAloudFeature::new(service)
     };
     feature.start().unwrap();
     feature
@@ -1185,18 +1214,16 @@ fn reading_feature(
         install(&dir);
     }
     let at = dir.clone();
+    let service = ReadAloudService::new(Box::new(move |keep, hooks| {
+        let deps = Deps {
+            sources: sources.clone(),
+            ..deps(&at, true, Arc::new(FakeFetch::default()), None)
+        };
+        Ok(service::start(deps, keep, hooks.publish)? as Arc<dyn Model>)
+    }));
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, ducking, keep, publish, _, _| {
-            let deps = Deps {
-                arbiter,
-                ducking,
-                sources: sources.clone(),
-                ..deps(&at, true, Arc::new(FakeFetch::default()), budget)
-            };
-            Ok(service::start(deps, keep, publish)? as Arc<dyn Model>)
-        }),
         hold_selections: Holds::default().source(),
-        ..ReadAloudFeature::default()
+        ..ReadAloudFeature::new(service)
     };
     feature.start().unwrap();
     (feature, dir)
@@ -1494,17 +1521,6 @@ fn every_read_error_is_translated_in_every_language() {
 }
 
 #[test]
-fn every_language_with_a_voice_round_trips_through_its_code() {
-    for (code, language) in LANGUAGES {
-        assert_eq!(language_of(code), language, "{code}");
-        assert_eq!(code_of(language), Some(code), "{code}");
-    }
-    for language in [Language::Other, Language::Ja, Language::Tr] {
-        assert_eq!(code_of(language), None, "{language:?}: no voice");
-    }
-}
-
-#[test]
 fn a_reading_number_is_never_given_again_by_a_model_started_anew() {
     let sources = Arc::new(FakeSources::default());
     sources.copy("Words.");
@@ -1539,8 +1555,8 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_or_a_log() {
     let secret = "Quokka marmalade on the windowsill.";
     let (mut feature, dir) = reading_feature("feature-given", true, Arc::default());
     wait_for_state(&mut feature, "ready");
-    let shared = feature.shared();
-    let id = shared.read_text(secret.into(), Vec::new()).unwrap();
+    let service = feature.service().clone();
+    let id = service.read_text(secret.into(), Vec::new()).unwrap();
     let asked = feature
         .handle(Command::new(READ_RESULT, json!({ "reading": id })))
         .unwrap();
@@ -1550,7 +1566,7 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_or_a_log() {
         "{ended}"
     );
     let status = run(&mut feature, STATUS).unwrap();
-    let nothing = shared.read_text(".".into(), Vec::new()).unwrap();
+    let nothing = service.read_text(".".into(), Vec::new()).unwrap();
     let asked = feature.handle(Command::new(READ_RESULT, json!({ "reading": nothing })));
     let refused = asked
         .and_then(|asked| follow(&mut feature, asked))
@@ -1558,14 +1574,14 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_or_a_log() {
         .to_string();
     assert_eq!(refused, "Nothing is selected.");
 
-    let replaced = shared.read_text(secret.into(), Vec::new()).unwrap();
-    let last = shared.read_text("Other words here.".into(), Vec::new());
+    let replaced = service.read_text(secret.into(), Vec::new()).unwrap();
+    let last = service.read_text("Other words here.".into(), Vec::new());
     assert!(last.is_some_and(|last| last > replaced));
     let replaced = feature
         .handle(Command::new(READ_RESULT, json!({ "reading": replaced })))
         .unwrap();
     assert_eq!(replaced["state"], "replaced", "{replaced}");
-    let model = Arc::downgrade(&lock(&shared.model).clone().unwrap());
+    let model = Arc::downgrade(&service.model().unwrap());
     feature.stop();
     // Each reading's thread holds the model until it has ended and logged its end.
     until("the readings' threads", || model.strong_count() == 0);
@@ -1592,11 +1608,99 @@ fn a_given_text_is_not_read_while_the_voice_model_is_not_ready_or_the_module_is_
     let (mut feature, dir) = reading_feature("feature-given-unready", false, Arc::default());
     wait_for_state(&mut feature, "no_model");
     assert_eq!(
-        feature.shared().read_text("Words.".into(), Vec::new()),
+        feature.service().read_text("Words.".into(), Vec::new()),
         None
     );
     feature.stop();
     std::fs::remove_dir_all(&dir).unwrap();
-    let off = ReadAloudFeature::default().shared();
+    let off = feature.service();
     assert_eq!(off.read_text("Words.".into(), Vec::new()), None);
+}
+
+#[test]
+fn what_a_refused_reading_tells_may_take_the_settings() {
+    let (done, wait) = std::sync::mpsc::channel();
+    // On a thread of its own: a deadlock fails the test and does not hang the run.
+    std::thread::spawn(move || {
+        let dir = folder("feature-hooks-settings");
+        let at = dir.clone();
+        let service = ReadAloudService::new(Box::new(move |keep, hooks| {
+            let deps = Deps {
+                sounds: Arc::new(FakeSounds {
+                    tell: Some(hooks.tell),
+                    ..FakeSounds::default()
+                }),
+                ..deps(&at, true, Arc::new(FakeFetch::default()), None)
+            };
+            Ok(service::start(deps, keep, hooks.publish)? as Arc<dyn Model>)
+        }));
+        let mut feature = ReadAloudFeature {
+            hold_selections: Holds::default().source(),
+            ..ReadAloudFeature::new(service)
+        };
+        feature.start().unwrap();
+        wait_for_state(&mut feature, "no_model");
+        let shared = feature.shared();
+        let (changes, refusals) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (count, seen) = (changes.clone(), Arc::downgrade(&shared));
+        shared.set_on_change(Arc::new(move || {
+            let _ = lock(&seen.upgrade().unwrap().settings).speed();
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let (count, seen) = (refusals.clone(), Arc::downgrade(&shared));
+        shared.set_on_refused(Arc::new(move |_| {
+            seen.upgrade()
+                .unwrap()
+                .set_settings(ReadAloudSettings::default());
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        for (asked, name) in [READ_SELECTION, READ_CLIPBOARD].into_iter().enumerate() {
+            assert!(run(&mut feature, name).is_err(), "{name}: no model");
+            assert_eq!(refusals.load(Ordering::SeqCst), asked + 1, "{name}");
+        }
+        assert!(changes.load(Ordering::SeqCst) >= 2);
+        feature.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(10))
+        .expect("the refused readings end");
+}
+
+#[test]
+fn another_holders_stop_leaves_no_status_and_the_module_can_start_again() {
+    let (mut feature, dir) = reading_feature("feature-foreign-stop", true, Arc::default());
+    let shared = feature.shared();
+    let holder = feature.service().clone();
+    wait_for_state(&mut feature, "ready");
+    until("the published status", || {
+        shared
+            .status()
+            .is_some_and(|status| status.state == State::Ready)
+    });
+    let seen = Arc::<Mutex<Vec<bool>>>::default();
+    let (into, of) = (seen.clone(), Arc::downgrade(&shared));
+    shared.set_on_change(Arc::new(move || {
+        lock(&into).push(of.upgrade().unwrap().status().is_some());
+    }));
+
+    holder.stop();
+    assert!(shared.status().is_none(), "the page shows it not running");
+    assert_eq!(*lock(&seen), [false], "the UI hears of it, with the truth");
+    for name in [STATUS, READ_CLIPBOARD, STOP] {
+        assert_eq!(
+            run(&mut feature, name).unwrap_err().to_string(),
+            "Read aloud is not running",
+            "{name}"
+        );
+    }
+
+    feature.stop();
+    assert!(shared.status().is_none());
+    feature.start().unwrap();
+    wait_for_state(&mut feature, "ready");
+    until("the status again", || shared.status().is_some());
+    feature.stop();
+    assert!(shared.status().is_none(), "its own stop too");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

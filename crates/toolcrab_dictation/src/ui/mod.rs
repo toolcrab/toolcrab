@@ -50,6 +50,8 @@ pub struct DictationModel {
     pub paused: bool,
     /// `None` while the service does not run.
     pub model: Option<ModelState>,
+    /// `Snapshot::to_fetch`.
+    pub to_fetch: u64,
     /// The microphone's last problem.
     pub mic: Option<MicProblem>,
     /// What plays (`Shared::play_position` says where).
@@ -114,6 +116,7 @@ impl DictationModel {
                 phase: panel::Phase::Idle,
                 paused: false,
                 model: None,
+                to_fetch: 0,
                 mic: None,
                 playing: None,
                 speaker: None,
@@ -149,6 +152,7 @@ impl DictationModel {
     /// Takes the service's state now; whether anything changed.
     fn follow(&mut self, shared: &Shared) -> bool {
         let (recording, phase, state) = (shared.recording(), shared.phase(), shared.model());
+        let to_fetch = shared.read_snapshot(|s| s.to_fetch).unwrap_or_default();
         let mic = shared.read_snapshot(|s| s.mic.clone()).flatten();
         let (playing, speaker) = shared
             .read_snapshot(|s| (s.playing.clone(), s.speaker.clone()))
@@ -193,6 +197,7 @@ impl DictationModel {
         if self.recording != recording
             || self.paused != paused
             || self.model != state
+            || self.to_fetch != to_fetch
             || self.mic != mic
             || self.draft != draft
             || self.review != review
@@ -204,6 +209,7 @@ impl DictationModel {
         }
         (self.language_hint, self.review, self.paused) = (language_hint, review, paused);
         (self.playing, self.speaker) = (playing, speaker);
+        self.to_fetch = to_fetch;
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);
         if let Some((revision, listed, deletable)) = rows {
