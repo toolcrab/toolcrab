@@ -6,6 +6,7 @@
 
 pub mod contract;
 pub mod graph;
+pub mod graph_view;
 pub mod logic;
 mod master;
 mod strips;
