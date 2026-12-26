@@ -250,6 +250,12 @@ pub fn volume_before(levels: impl IntoIterator<Item = HeldLevel>, now: u64, sett
         .fold(0.0, f32::max)
 }
 
+/// Whether a session lowered to `written` for a boost and read at `observed` is still there: within
+/// half of what was written, so a quieter session (`Playing::share`) set to 0 is not.
+pub fn still_lowered(written: f32, observed: f32) -> bool {
+    (observed - written).abs() <= written / 2.0
+}
+
 /// Whether a boost may take its sessions as lowered, from each held session's (playing, written
 /// at `QUIET`): one plays and every playing one was written. Else the copy would play its full
 /// gain over an app still heard at its own volume.
@@ -3630,6 +3636,35 @@ mod tests {
             Some("desk"),
             "the device shown stays while an app still plays there"
         );
+    }
+
+    #[test]
+    fn a_boost_divides_only_by_the_volume_that_was_written() {
+        for share in [1.0, 0.5, 0.3, 1e-4] {
+            let written = QUIET * share;
+            assert!(still_lowered(written, written), "{share}");
+            let (low, high) = (written / 2.0, written + written / 2.0);
+            for near in [
+                low,
+                low.next_up(),
+                written * 0.9,
+                written * 1.1,
+                high.next_down(),
+            ] {
+                assert!(still_lowered(written, near), "{share}: {near}");
+            }
+            // Zero, just outside, and what a user or the app sets in between.
+            for other in [0.0, low.next_down(), high.next_up(), 0.01, 0.5, 1.0] {
+                assert!(!still_lowered(written, other), "{share}: {other}");
+            }
+            for none in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -written] {
+                assert!(!still_lowered(written, none), "{share}: {none}");
+            }
+        }
+        assert!(!still_lowered(f32::NAN, QUIET));
+        // A session whose own volume is 0 is lowered to 0.
+        assert!(still_lowered(0.0, 0.0));
+        assert!(!still_lowered(0.0, f32::MIN_POSITIVE));
     }
 
     #[test]

@@ -1932,7 +1932,7 @@ impl State {
             own,
         };
         let idle = !self.held(id).any(|(session, _)| session.playing());
-        let mut quiet: Option<(f32, f32)> = None;
+        let mut quiet: Option<(f32, Option<f32>)> = None;
         let mut lowering = Vec::new();
         let mut writes = Vec::new();
         let mut changing = Vec::new();
@@ -1955,9 +1955,9 @@ impl State {
                 session.observe();
                 continue;
             }
-            let given_back = write.is_none();
+            let target = write.as_ref().map(|write| write.volumes.volume);
             let written = session.write(&claim.original, write, relative, idle);
-            if boosted && !given_back {
+            if boosted && let Some(target) = target {
                 lowering.push((active, written));
                 // The loudest one tells the most exactly what a share of 1 is captured at.
                 let share = playing.share(claim.original.volume);
@@ -1967,7 +1967,9 @@ impl State {
                     && quiet.is_none_or(|(most, _)| share > most)
                     && let Some(volume) = session.observe()
                 {
-                    quiet = Some((share, volume / share));
+                    // One changed from outside since the write is lowered again by the next tick.
+                    let lowered = sessions::still_lowered(target, volume);
+                    quiet = Some((share, lowered.then_some(volume / share)));
                 }
             }
         }
@@ -1977,7 +1979,7 @@ impl State {
             if let Some(boost) = hold.boost.as_ref().filter(|boost| !boost.lowered) {
                 boost.level.hold(before);
             }
-            if let (Some(boost), Some((_, quiet))) = (&mut hold.boost, quiet)
+            if let (Some(boost), Some((_, Some(quiet)))) = (&mut hold.boost, quiet)
                 && !boost.lowered
                 && sessions::all_lowered(lowering)
             {
