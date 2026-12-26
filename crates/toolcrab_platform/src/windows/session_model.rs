@@ -1182,19 +1182,31 @@ pub fn quietest<'a>(originals: impl IntoIterator<Item = &'a Original>) -> Option
         .min_by(|a, b| a.volume.total_cmp(&b.volume))
 }
 
-/// The (instance, identifier) of the `open` sessions no tap holds (`held`, by instance) of the
-/// apps whose sessions `ended` with their tap (`Ledger::forget_ended`). Windows may have opened
-/// one at a lowered volume before the tap could take it, so it is given its volume
-/// (`Ledger::give_back`) before the entry goes.
+/// The `open` sessions (instance, identifier, pid) no tap holds (`held`, by instance) of the apps
+/// whose sessions `ended` (`Ledger::forget_ended`), in two parts:
+/// - The (instance, identifier) of those to give their volume (`Ledger::give_back`) before the
+///   entry goes, as Windows may have opened one lowered before a tap could take it.
+/// - The identifiers of those a live volume tap takes next (`tapped`, by pid). At their own volume
+///   they would be heard until it does, so nothing is written, and their entry has to stay.
 pub fn never_held<'a>(
-    open: impl IntoIterator<Item = (&'a str, &'a str)>,
+    open: impl IntoIterator<Item = (&'a str, &'a str, u32)>,
     ended: &[(String, bool)],
     held: impl Fn(&str) -> bool,
-) -> Vec<(String, String)> {
-    open.into_iter()
-        .filter(|(instance, id)| !held(instance) && ended.iter().any(|(ended, _)| ended == id))
-        .map(|(instance, id)| (instance.to_owned(), id.to_owned()))
-        .collect()
+    tapped: impl Fn(u32) -> bool,
+) -> (Vec<(String, String)>, BTreeSet<String>) {
+    let mut give_back = Vec::new();
+    let mut awaited = BTreeSet::new();
+    for (instance, id, pid) in open {
+        if held(instance) || !ended.iter().any(|(ended, _)| ended == id) {
+            continue;
+        }
+        if tapped(pid) {
+            awaited.insert(id.to_owned());
+        } else {
+            give_back.push((instance.to_owned(), id.to_owned()));
+        }
+    }
+    (give_back, awaited)
 }
 
 /// The `ended` items of the apps that have no `held` session (by identifier) left: their entry
@@ -1456,7 +1468,7 @@ impl Ledger {
 
     /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
     /// false when it needs its entry still, `given_back`). One stays while a tap holds
-    /// another session of it (`held`), or when any of its sessions ended without its own
+    /// another session of it or is about to (`held`), or when any of its sessions ended without its own
     /// volume and no open one got its own written since (`given_back`). True when the list changed.
     pub fn forget_ended(&mut self, ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> bool {
         for (id, _) in ended.iter().filter(|(_, own)| !own) {
@@ -4339,32 +4351,76 @@ mod tests {
     #[test]
     fn a_session_opened_before_the_tap_could_take_it_is_found_when_the_tap_ends() {
         let open = [
-            ("player#1", "player"),
-            ("player#3", "player"),
-            ("music#1", "music"),
-            ("player#4", "player"),
+            ("player#1", "player", 1),
+            ("player#3", "player", 3),
+            ("music#1", "music", 5),
+            ("player#4", "player", 4),
         ];
+        let untapped = |_| false;
         let held = |instance: &str| instance == "player#1";
         let ended = |ids: &[&str]| -> Vec<(String, bool)> {
             ids.iter().map(|id| (id.to_string(), true)).collect()
         };
-        let named = |found: Vec<(String, String)>| -> Vec<String> {
+        let named = |(found, awaited): (Vec<(String, String)>, BTreeSet<String>)| -> Vec<String> {
+            assert!(awaited.is_empty(), "no tap takes one");
             found
                 .into_iter()
                 .map(|(instance, id)| format!("{instance} of {id}"))
                 .collect()
         };
         assert_eq!(
-            named(never_held(open, &ended(&["player", "player"]), held)),
+            named(never_held(
+                open,
+                &ended(&["player", "player"]),
+                held,
+                untapped
+            )),
             ["player#3 of player", "player#4 of player"],
             "each once"
         );
         assert_eq!(
-            named(never_held(open, &ended(&["player", "music"]), held)).len(),
+            named(never_held(
+                open,
+                &ended(&["player", "music"]),
+                held,
+                untapped
+            ))
+            .len(),
             3
         );
-        assert!(never_held(open, &ended(&["player"]), |_| true).is_empty());
-        assert!(never_held(open, &[], held).is_empty(), "a meter ended");
+        assert!(named(never_held(open, &ended(&["player"]), |_| true, untapped)).is_empty());
+        assert!(
+            named(never_held(open, &[], held, untapped)).is_empty(),
+            "a meter ended"
+        );
+    }
+
+    #[test]
+    fn a_session_a_live_tap_takes_next_is_left_out_and_named() {
+        let open = [
+            ("player#1", "player", 1),
+            ("player#3", "player", 3),
+            ("player#4", "player", 4),
+            ("music#1", "music", 5),
+        ];
+        let ended = [("player".to_string(), true)];
+        let held = |instance: &str| instance == "player#1";
+        // The pids of the live taps; the instances given their volume; whether the entry waits.
+        for (tapped, given, waits) in [
+            (&[][..], &["player#3", "player#4"][..], false),
+            (&[3], &["player#4"], true),
+            (&[3, 4], &[], true),
+            // The one with this pid is held already.
+            (&[1], &["player#3", "player#4"], false),
+            // Another app's, of which nothing ended.
+            (&[5], &["player#3", "player#4"], false),
+        ] {
+            let (give_back, awaited) = never_held(open, &ended, held, |pid| tapped.contains(&pid));
+            let instances: Vec<&str> = give_back.iter().map(|(of, _)| of.as_str()).collect();
+            assert_eq!(instances, given, "{tapped:?}");
+            let expected: &[&str] = if waits { &["player"] } else { &[] };
+            assert!(awaited.iter().eq(expected), "{tapped:?}: {awaited:?}");
+        }
     }
 
     #[test]
@@ -4432,26 +4488,101 @@ mod tests {
         open: Option<f32>,
         taken: bool,
     ) -> Option<f32> {
+        let open: Vec<(f32, u32)> = open.map(|volume| (volume, 3)).into_iter().collect();
+        looked_with_taps(ledger, closed, held, &open, &[], taken)
+            .first()
+            .copied()
+    }
+
+    /// `looked` with several sessions no tap took yet, each `open` at (volume, pid), while live
+    /// volume taps play the apps of the pids `tapped`.
+    fn looked_with_taps(
+        ledger: &mut Ledger,
+        closed: &[bool],
+        held: bool,
+        open: &[(f32, u32)],
+        tapped: &[u32],
+        taken: bool,
+    ) -> Vec<f32> {
         let mut ended: Vec<_> = closed
             .iter()
             .map(|&own| ledger.closed("player", own))
             .collect();
         let last = last_closed(&ended, |_| held);
-        let sessions = open.map(|_| ("player#3", "player"));
-        let mut volume = open;
-        for (_, id) in never_held(sessions, &last, |_| false) {
-            let found = open.map(|volume| original(volume, &[]));
-            let Some(given) = ledger.give_back(&id, found.as_ref()) else {
+        let instances: Vec<String> = open.iter().map(|(_, pid)| pid.to_string()).collect();
+        let sessions = (instances.iter().zip(open))
+            .map(|(instance, &(_, pid))| (instance.as_str(), "player", pid));
+        let mut volumes: Vec<f32> = open.iter().map(|&(volume, _)| volume).collect();
+        let (give_back, awaited) =
+            never_held(sessions, &last, |_| false, |pid| tapped.contains(&pid));
+        for (instance, id) in give_back {
+            let at = instances.iter().position(|of| *of == instance).unwrap();
+            let found = original(volumes[at], &[]);
+            let Some(given) = ledger.give_back(&id, Some(&found)) else {
                 continue;
             };
             if taken {
-                volume = Some(given.volume);
+                volumes[at] = given.volume;
             }
             let back = restored(ledger, taken, true);
             ended.push(ledger.given_back(&id, back));
         }
-        ledger.forget_ended(&ended, |_| held);
-        volume
+        ledger.forget_ended(&ended, |id| held || awaited.contains(id));
+        volumes
+    }
+
+    #[test]
+    fn a_new_session_a_live_tap_takes_next_is_not_raised_before() {
+        // The one the tap held closes at its own volume or lowered; Windows opens the next one
+        // at what it was last given.
+        for (own, opened) in [(true, 1.0), (false, QUIET), (false, 0.0)] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[1.0]);
+            let volumes = looked_with_taps(&mut ledger, &[own], false, &[(opened, 7)], &[7], true);
+            assert_eq!(volumes, [opened], "nothing is written: {own}");
+            assert_eq!(listed(&ledger), Some(1.0), "own: {own}");
+            assert_eq!(ledger.must_write("player"), !own);
+            assert_eq!(claimed(&mut ledger, &[opened]), [1.0], "own: {own}");
+            // The tap ends.
+            let back = restored(&ledger, true, true);
+            assert_eq!(
+                back.unwrap().wrote,
+                !own,
+                "an equal volume is written if owed"
+            );
+            assert_eq!(after_the_tap(&mut ledger, &[(true, true)], 1.0), 1.0);
+            assert!(ledger.is_empty(), "own: {own}");
+        }
+    }
+
+    #[test]
+    fn a_new_session_no_live_tap_takes_is_raised_at_once() {
+        // Another app's tap is live, or the app's own has just ended.
+        for tapped in [&[8][..], &[]] {
+            for own in [true, false] {
+                let mut ledger = Ledger::default();
+                claimed(&mut ledger, &[1.0]);
+                let volumes =
+                    looked_with_taps(&mut ledger, &[own], false, &[(QUIET, 7)], tapped, true);
+                assert_eq!(volumes, [1.0], "{tapped:?}, own: {own}");
+                assert!(ledger.is_empty(), "{tapped:?}, own: {own}");
+            }
+        }
+    }
+
+    #[test]
+    fn of_two_new_sessions_only_the_one_no_live_tap_takes_is_raised() {
+        for own in [true, false] {
+            for open in [[(QUIET, 7), (QUIET, 8)], [(QUIET, 8), (QUIET, 7)]] {
+                let mut ledger = Ledger::default();
+                claimed(&mut ledger, &[0.3]);
+                let volumes = looked_with_taps(&mut ledger, &[own], false, &open, &[7], true);
+                let expected = open.map(|(volume, pid)| if pid == 7 { volume } else { 0.3 });
+                assert_eq!(volumes, expected, "own: {own}");
+                assert_eq!(listed(&ledger), Some(0.3), "the other one needs it");
+                assert_eq!(claimed(&mut ledger, &[QUIET]), [0.3], "own: {own}");
+            }
+        }
     }
 
     #[test]

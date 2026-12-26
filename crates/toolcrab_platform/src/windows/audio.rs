@@ -1278,7 +1278,8 @@ impl State {
     /// Reads the sessions of every active render endpoint again: new ones are added (with
     /// their notifications), gone and expired ones dropped, the others keep their objects. When
     /// the last session of an app that a tap holds is gone, the app's open ones that no tap took
-    /// yet get their volume (`give_back_never_held`) before its entry goes.
+    /// yet get their volume (`give_back_never_held`) before its entry goes; it stays for those a
+    /// live tap takes next.
     fn read_sessions(&mut self) -> Result<()> {
         let mut found = BTreeMap::new();
         let mut endpoints = BTreeMap::new();
@@ -1361,8 +1362,9 @@ impl State {
             .map(|(identifier, own)| self.ledger.closed(&identifier, own))
             .collect();
         let last = sessions::last_closed(&ended, |id| self.holds_app(id));
-        ended.extend(self.give_back_never_held(&last));
-        self.forget_ended(&ended);
+        let (given, awaited) = self.give_back_never_held(&last);
+        ended.extend(given);
+        self.forget_ended(&ended, &awaited);
         Ok(())
     }
 
@@ -2360,22 +2362,28 @@ impl State {
             // Another session of the app may have opened since the last look.
             let _ = self.read_sessions();
         }
-        ended.extend(self.give_back_never_held(&ended));
+        let (given, awaited) = self.give_back_never_held(&ended);
+        ended.extend(given);
         self.claims.retain(|_, claim| claim.owner != id);
         self.release_routes(id, false);
-        self.forget_ended(&ended);
+        self.forget_ended(&ended, &awaited);
     }
 
-    /// Gives the open sessions no tap holds of the apps in `ended` what they had
-    /// (`session_model::never_held`), and returns their items for `forget_ended`.
-    fn give_back_never_held(&mut self, ended: &[(String, bool)]) -> Vec<(String, bool)> {
-        let open = self
-            .sessions
-            .iter()
-            .map(|(instance, session)| (instance.as_str(), session.identifier.as_str()));
+    /// Gives the open sessions no tap holds or takes next of the apps in `ended` what they had
+    /// (`session_model::never_held`). Returns their items and the identifiers of those a tap
+    /// takes next, both for `forget_ended`.
+    fn give_back_never_held(
+        &mut self,
+        ended: &[(String, bool)],
+    ) -> (Vec<(String, bool)>, BTreeSet<String>) {
+        let open = self.sessions.iter().map(|(instance, session)| {
+            (instance.as_str(), session.identifier.as_str(), session.pid)
+        });
         let held = |instance: &str| self.claims.contains_key(instance);
+        let tapped = |pid: u32| self.tapped_pids.contains(&pid);
+        let (never_held, awaited) = sessions::never_held(open, ended, held, tapped);
         let mut given = Vec::new();
-        for (instance, identifier) in sessions::never_held(open, ended, held) {
+        for (instance, identifier) in never_held {
             let Some(session) = self.sessions.get(&instance) else {
                 continue;
             };
@@ -2386,7 +2394,7 @@ impl State {
             let restored = session.restore(&volumes, self.ledger.must_write(&identifier));
             given.push(self.ledger.given_back(&identifier, Some(restored)));
         }
-        given
+        (given, awaited)
     }
 
     /// Whether a tap holds a session with `identifier`.
@@ -2396,10 +2404,12 @@ impl State {
             .any(|claim| claim.identifier == identifier)
     }
 
-    /// Forgets the entries `ended` sessions no longer need (`Ledger::forget_ended`).
-    fn forget_ended(&mut self, ended: &[(String, bool)]) {
+    /// Forgets the entries `ended` sessions no longer need (`Ledger::forget_ended`), but for the
+    /// `awaited` identifiers (`give_back_never_held`).
+    fn forget_ended(&mut self, ended: &[(String, bool)], awaited: &BTreeSet<String>) {
         let claims = &self.claims;
-        let held = |id: &str| claims.values().any(|claim| claim.identifier == id);
+        let held =
+            |id: &str| awaited.contains(id) || claims.values().any(|claim| claim.identifier == id);
         if self.ledger.forget_ended(ended, held) {
             self.save_ledger();
         }
