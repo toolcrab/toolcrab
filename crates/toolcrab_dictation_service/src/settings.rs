@@ -597,6 +597,82 @@ mod tests {
     }
 
     #[test]
+    fn a_file_saved_after_a_failed_load_keeps_what_applied_until_then() {
+        let cases = [
+            (None, None, "forever", "forever"),
+            (Some("1"), None, "1", "forever"),
+            (None, Some("30"), "forever", "30"),
+            (Some("7"), Some("forever"), "7", "forever"),
+        ];
+        for (audio, prompt, want_audio, want_prompt) in cases {
+            let mut raw = toolcrab_core::Settings::default();
+            raw.set_key(ID, "copy", false);
+            for (key, chosen) in [("audio_days", audio), ("prompt_days", prompt)] {
+                if let Some(chosen) = chosen {
+                    raw.set_key(ID, key, chosen);
+                }
+            }
+            let read =
+                |raw: &toolcrab_core::Settings| raw.section::<DictationSettings>(ID).unwrap();
+            let applied = read(&raw).keep_unless_chosen(false, &raw);
+            DictationSettings::fill_unchosen(&mut raw);
+            let section = &raw.other[ID];
+            assert_eq!(section["audio_days"].as_str(), Some(want_audio));
+            assert_eq!(section["prompt_days"].as_str(), Some(want_prompt));
+            let loaded = read(&raw).keep_unless_chosen(true, &raw);
+            assert_eq!(loaded, applied, "{audio:?} {prompt:?}");
+            assert!(!loaded.copy, "the other keys stay");
+        }
+    }
+
+    #[test]
+    fn each_word_for_the_stop_and_the_review_hotkey_is_read_as_it_is_written() {
+        let read = |word: &str| {
+            let settings = read_file(&format!(
+                "[dictation]\nafter_stop = \"{word}\"\nreview_hotkey = \"{word}\"\n"
+            ));
+            (settings.after_stop(), settings.review_hotkey())
+        };
+        let cases = [
+            ("paste", AfterStop::Paste, ReviewHotkey::Paste),
+            (
+                "paste_and_send",
+                AfterStop::PasteAndSend,
+                ReviewHotkey::PasteAndSend,
+            ),
+            // A word of one key only is unknown to the other.
+            ("review", AfterStop::Review, ReviewHotkey::Paste),
+            (
+                "new_dictation",
+                AfterStop::Paste,
+                ReviewHotkey::NewDictation,
+            ),
+            ("Review", AfterStop::Paste, ReviewHotkey::Paste),
+            ("", AfterStop::Paste, ReviewHotkey::Paste),
+        ];
+        for (word, after_stop, review_hotkey) in cases {
+            assert_eq!(read(word), (after_stop, review_hotkey), "{word:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_period_is_logged_once_and_a_known_one_never() {
+        toolcrab_core::testing::capture_logs();
+        let lines = || toolcrab_core::testing::logged_here().len();
+        let logged = AtomicBool::new(false);
+        let days = |word: &str| days_or_forever(word, "audio_days", &logged);
+        assert_eq!(days("30"), AudioDays::Thirty);
+        assert_eq!(lines(), 0, "a known word");
+        for word in ["14", "14", "soon"] {
+            assert_eq!(days(word), AudioDays::Forever);
+            assert_eq!(lines(), 1, "{word}");
+        }
+        let other = AtomicBool::new(false);
+        days_or_forever("14", "prompt_days", &other);
+        assert_eq!(lines(), 2, "each key has its own");
+    }
+
+    #[test]
     fn languages_keep_offered_codes_once_in_order_else_the_defaults() {
         let with = |list: &[&str]| DictationSettings {
             languages: list.iter().map(|code| code.to_string()).collect(),

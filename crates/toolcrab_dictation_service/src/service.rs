@@ -122,6 +122,20 @@ mod tests {
     }
 
     #[test]
+    fn two_services_over_the_same_text_service_are_not_the_same() {
+        let text = rig("service-same").deps().text;
+        let build = || {
+            let make: MakeDeps = Box::new(|_| Err(anyhow::anyhow!("never")));
+            DictationService::new(text.clone(), make)
+        };
+        let (one, two) = (build(), build());
+        assert!(one.text().same(two.text()));
+        assert!(!one.same(&two) && !two.same(&one));
+        assert!(!one.clone().same(&two), "nor a clone of one and the other");
+        assert!(one.same(&one.clone()) && one.same(&one));
+    }
+
+    #[test]
     fn each_holder_hears_the_changes_of_the_handle() {
         let rig = Arc::new(rig("service-changes"));
         let parts = rig.clone();
