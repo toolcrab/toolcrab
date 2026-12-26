@@ -1107,3 +1107,30 @@ fn a_failed_dictation_that_was_to_be_reviewed_is_saved_once_retried() {
     assert_eq!(rig.outlet.calls(), []);
     handle.shutdown();
 }
+
+#[test]
+fn a_close_before_the_text_that_cannot_be_written_keeps_the_review_open_and_says_so() {
+    let (rig, handle) = started("review-close-unsaved", AfterStop::Review);
+    handle
+        .apply_settings(without_model(AfterStop::Review))
+        .unwrap();
+    let id = rig.dictate(&handle, &one(1));
+    let file = unwritable(&rig, &id);
+    let refused = handle.review_close(&id, None);
+    assert!(
+        matches!(&refused, Err(Error::Failed(why)) if why.contains(&id)),
+        "{refused:?}"
+    );
+    assert_eq!(state(&handle), Some(ReviewState::Open));
+    assert_eq!(find(&handle, &id).quiet, None, "nothing unsaved is taken");
+    assert_eq!(rig.glances.notices(), [SAVE_FAILED]);
+
+    fs::remove_dir_all(&file).unwrap();
+    handle.review_close(&id, None).unwrap();
+    assert_eq!(review(&handle), None, "once writable, the close goes");
+    assert_eq!(
+        rig.store().load(&id).unwrap().unwrap().quiet,
+        Some(Quiet::ReviewClosed)
+    );
+    handle.shutdown();
+}

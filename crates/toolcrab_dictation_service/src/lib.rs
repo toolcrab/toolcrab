@@ -1240,9 +1240,9 @@ impl DictationHandle {
     }
 
     /// Ends the review without pasting, also one whose paste is under way; `text`, when given
-    /// and not the same, is saved first, and a text that cannot be written (`Error::Failed`,
-    /// with `SAVE_FAILED` shown) keeps the review open. The dictation stays; automatic actions at work on it are
-    /// cancelled and it is not delivered.
+    /// and not the same, is saved first. A text, or a close before the text is done, that cannot
+    /// be written (`Error::Failed`, with `SAVE_FAILED` shown) keeps the review open. The
+    /// dictation stays; automatic actions at work on it are cancelled and it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
@@ -2218,17 +2218,18 @@ impl Controller {
                         Ok(()) => {}
                     }
                 }
+                let done = self
+                    .index(&id)
+                    .is_some_and(|i| self.list[i].state == State::Done);
+                if result.is_ok() && !done {
+                    result = self.change(&id, |d| {
+                        d.quiet = Some(Quiet::ReviewClosed);
+                        Ok(())
+                    });
+                    self.not_saved(&result);
+                }
                 if result.is_ok() {
                     self.end_review();
-                    let done = self
-                        .index(&id)
-                        .is_some_and(|i| self.list[i].state == State::Done);
-                    if !done {
-                        result = self.step(&id, |d| {
-                            d.quiet = Some(Quiet::ReviewClosed);
-                            Ok(())
-                        });
-                    }
                     if self.rewriting.as_ref().is_some_and(|r| r.is_on(&id)) {
                         self.cancel_auto_actions();
                     }

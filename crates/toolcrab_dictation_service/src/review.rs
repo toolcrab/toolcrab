@@ -302,11 +302,16 @@ impl Controller {
             return Ok(());
         }
         let edited = self.change(id, |d| d.edit(text, at).map(drop));
-        if let Err(Error::Failed(reason)) = &edited {
+        self.not_saved(&edited);
+        edited
+    }
+
+    /// Shows `SAVE_FAILED` when `written` is a failed write.
+    pub(super) fn not_saved(&self, written: &Result<(), Error>) {
+        if let Err(Error::Failed(reason)) = written {
             let notice = super::failure_notice(SAVE_FAILED, reason.clone());
             self.glances.notice(notice);
         }
-        edited
     }
 
     pub(super) fn review_paste(
