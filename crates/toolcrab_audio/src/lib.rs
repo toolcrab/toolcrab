@@ -6258,6 +6258,116 @@ pub(crate) mod tests {
         );
     }
 
+    /// Waits for the save of a change made before: it gives a notice of its own.
+    fn saved_and_quiet(setup: &Setup) {
+        wait_until("saved", || saved_file(&setup.dir).is_some());
+        drained(setup);
+    }
+
+    /// Reads `shown` of the app called `name` at each notice from now on.
+    fn read_at_each_notice<T: Send + 'static>(
+        setup: &Setup,
+        name: &'static str,
+        shown: impl Fn(AudioApp) -> T + Send + Sync + 'static,
+    ) -> std::sync::mpsc::Receiver<T> {
+        let (seen, notices) = std::sync::mpsc::channel();
+        let shared = setup.handle.shared.clone();
+        setup.handle.on_change(move || {
+            // The module's stop gives a notice too, with no apps left.
+            if let Some(app) = shared.apps().into_iter().find(|app| app.name == name) {
+                let _ = seen.send(shown(app));
+            }
+        });
+        notices
+    }
+
+    #[test]
+    fn a_starved_tap_whose_rebuild_is_refused_shows_its_error_with_one_notice() {
+        let mut setup = setup("au-starved-refused");
+        started(&mut setup);
+        setup.handle.set_volume(MUSIC, 30).unwrap();
+        saved_and_quiet(&setup);
+        let refused = TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        };
+        let notices = read_at_each_notice(&setup, "Music", |app| app.tap_error);
+
+        setup.source.fail_taps(Some(refused.clone()));
+        starve(&setup.source.tap_meter(&[200]));
+        let shown = notices.recv_timeout(Duration::from_secs(5));
+        assert_eq!(shown, Ok(Some(refused)));
+        drained(&setup);
+        assert!(notices.try_recv().is_err(), "one notice");
+        assert!(setup.source.taps().is_empty());
+        assert_eq!(setup.source.started_at(&[200]).len(), 2);
+    }
+
+    #[test]
+    fn a_starved_tap_rebuilt_with_nothing_to_show_gives_no_notice() {
+        let mut setup = setup("au-starved-quiet");
+        started(&mut setup);
+        setup.handle.set_volume(MUSIC, 30).unwrap();
+        saved_and_quiet(&setup);
+        let old = setup.source.tap_meter(&[200]);
+        let notices = read_at_each_notice(&setup, "Music", |_| ());
+
+        // Heard before and not yet after: a level, which the meters' own polling shows.
+        old.record(0.5, 0.5, Instant::now());
+        starve(&old);
+        wait_until("rebuilt", || setup.source.started_at(&[200]).len() == 2);
+        drained(&setup);
+        assert!(!Arc::ptr_eq(&old, &setup.source.tap_meter(&[200])));
+        assert!(notices.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_starved_tap_whose_rebuild_clears_its_problem_gives_one_notice() {
+        let mut setup = setup("au-starved-cleared");
+        started(&mut setup);
+        let rock = EqPreset::Rock.into();
+        setup.handle.set_equalizer(MUSIC, rock).unwrap();
+        saved_and_quiet(&setup);
+        let old = setup.source.tap_meter(&[200]);
+        old.set_boost_problem(Some(toolcrab_platform::BoostProblem::Helper));
+        assert!(music(&setup).reason.is_some());
+        let notices = read_at_each_notice(&setup, "Music", |app| app.reason);
+
+        starve(&old);
+        let shown = notices.recv_timeout(Duration::from_secs(5));
+        assert_eq!(shown, Ok(None), "it plays again");
+        drained(&setup);
+        assert!(notices.try_recv().is_err(), "one notice");
+    }
+
+    #[test]
+    fn a_starved_duck_tap_that_is_gone_gives_a_notice_before_its_retry() {
+        let (setup, ducking) = ducked_at_once("au-starved-duck-notice");
+        ducking.set(Some(0.2));
+        wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
+        let source = setup.source.clone();
+        let notices = read_at_each_notice(&setup, "Browser", move |app| {
+            (app.audible.is_some(), source.started_at(BROWSER).len())
+        });
+
+        setup.source.fail_taps(Some(TapError::NoOutputDevice));
+        starve(&setup.source.tap_meter(BROWSER));
+        let limit = Instant::now() + Duration::from_secs(5);
+        let starts = loop {
+            let left = limit.saturating_duration_since(Instant::now());
+            let (tapped, starts) = notices
+                .recv_timeout(left)
+                .expect("a notice without the tap");
+            if !tapped {
+                break starts;
+            }
+        };
+        assert_eq!(
+            starts, 2,
+            "at the failed rebuild, not at the retry after it"
+        );
+    }
+
     #[test]
     fn a_master_equalizer_taps_every_following_app_and_a_change_reaches_the_same_taps() {
         let mut setup = setup("au-master-eq");

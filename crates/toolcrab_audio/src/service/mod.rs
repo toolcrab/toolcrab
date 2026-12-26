@@ -2638,7 +2638,8 @@ impl Controller {
     }
 
     /// Rebuilds each volume tap whose input starved (`TapMeter::take_starved_run`), at most
-    /// once per `STARVED_REBUILD_EVERY` per app, at its current gain.
+    /// once per `STARVED_REBUILD_EVERY` per app, at its current gain. Tells the listeners once
+    /// when an app shows something else afterwards.
     fn heal_starved(&mut self, now: Instant) {
         self.starved_rebuilt
             .retain(|_, at| now.saturating_duration_since(*at) < STARVED_REBUILD_EVERY);
@@ -2652,16 +2653,30 @@ impl Controller {
                     .take_starved_run()
                     .then(|| (app.clone(), tap.target.clone(), meter.clone()))
             })
+            .filter(|(app, ..)| !self.starved_rebuilt.contains_key(app))
             .collect();
+        if starved.is_empty() {
+            return;
+        }
+        let before = self.shown_apps();
         for (app, target, meter) in starved {
-            if self.starved_rebuilt.contains_key(&app) {
-                continue;
-            }
             log::info!("tap: {app}: input starved, rebuilding the tap");
             self.starved_rebuilt.insert(app.clone(), now);
             let duck_only = meter.level().relative && meter.equalizer().1.is_flat();
             self.rebuild(app, target, duck_only);
         }
+        if self.shown_apps() != before {
+            self.shared.notify();
+        }
+    }
+
+    /// The apps as shown, without whether sound was measured: a new tap starts with none.
+    fn shown_apps(&self) -> Vec<AudioApp> {
+        let mut apps = self.shared.apps();
+        for app in &mut apps {
+            app.audible = app.audible.map(|_| false);
+        }
+        apps
     }
 
     /// When the first lingering tap is due to go (see `linger_end`).
