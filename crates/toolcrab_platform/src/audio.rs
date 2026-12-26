@@ -2604,7 +2604,7 @@ mod tests {
         let band = |kind, hz, db, q| Some(EqBand { kind, hz, db, q });
         let mut curve = EqCurve::flat();
         curve.bands[0] = band(BandKind::LowShelf, 20.0, -12.0, 0.3);
-        curve.bands[4] = band(BandKind::Peak, 1234.5, 0.5, 6.0);
+        curve.bands[4] = band(BandKind::Peak, 1234.5, 0.5, 0.6);
         curve.bands[9] = band(BandKind::HighShelf, 20_000.0, 12.0, 0.7);
         meter.set_equalizer(curve);
         assert_eq!(meter.equalizer(), (1, curve));

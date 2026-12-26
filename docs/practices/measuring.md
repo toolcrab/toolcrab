@@ -92,7 +92,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use toolcrab_platform::equalizer::{BANDS, EqGains, Equalizer};
 
 fn process(c: &mut Criterion) {
-    let mut equalizer = Equalizer::tuned(EqGains([6.0; BANDS]), 48_000.0);
+    let mut equalizer = Equalizer::tuned(EqGains([6.0; BANDS]).into(), 48_000.0);
     let input = vec![0.25_f32; 512 * 2];
     let mut output = vec![0.0_f32; input.len()];
     c.bench_function("equalizer process 512 stereo", |b| {

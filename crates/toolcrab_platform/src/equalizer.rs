@@ -22,6 +22,8 @@ pub const MAX_HZ: f32 = 20_000.0;
 /// Narrower ones ring, and near `MIN_HZ` single-precision coefficients no longer hold them.
 pub const MIN_Q: f32 = 0.3;
 pub const MAX_Q: f32 = 6.0;
+/// The steepest shelf: above it the response passes the shelf's gain next to the corner.
+pub const MAX_SHELF_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// The width of a slider's band: one octave, so neighbouring bands meet without a dip.
 const SLIDER_Q: f32 = std::f32::consts::SQRT_2;
@@ -82,14 +84,18 @@ pub struct EqBand {
     pub hz: f32,
     /// The gain, within ±`MAX_BAND_DB`; at 0 the band changes nothing.
     pub db: f32,
-    /// The quality factor, `MIN_Q`..=`MAX_Q`: higher is narrower. A shelf above about 0.7
-    /// over- and undershoots next to its corner.
+    /// The quality factor: higher is narrower, for a shelf steeper. `MIN_Q`..=`MAX_Q` for a
+    /// peak, `MIN_Q`..=`MAX_SHELF_Q` for a shelf.
     pub q: f32,
 }
 
 impl EqBand {
     /// Each value within its range; `None` when one is not finite.
     pub fn clamped(self) -> Option<Self> {
+        let max_q = match self.kind {
+            BandKind::Peak => MAX_Q,
+            BandKind::LowShelf | BandKind::HighShelf => MAX_SHELF_Q,
+        };
         [self.hz, self.db, self.q]
             .iter()
             .all(|value| value.is_finite())
@@ -97,7 +103,7 @@ impl EqBand {
                 kind: self.kind,
                 hz: self.hz.clamp(MIN_HZ, MAX_HZ),
                 db: self.db.clamp(-MAX_BAND_DB, MAX_BAND_DB),
-                q: self.q.clamp(MIN_Q, MAX_Q),
+                q: self.q.clamp(MIN_Q, max_q),
             })
     }
 }
@@ -299,7 +305,8 @@ impl Equalizer {
         let bypassed = self.is_flat();
         let mut tuned = [None; BANDS];
         let mut audible = false;
-        // Only these bands can raise the curve: a boost, or a shelf's overshoot.
+        // Only these bands can raise the curve: a boost, or a shelf, whose rounded coefficients
+        // are slightly off at a high rate.
         let mut raises = false;
         for (index, slot) in curve.bands.iter().enumerate() {
             let Some(band) = slot.filter(|band| band.db != 0.0 || self.active[index]) else {
@@ -482,25 +489,10 @@ fn cascade_gain(bands: &[Option<Coefficients<f32>>; BANDS], hz: f64, sample_rate
     })
 }
 
-/// Where `band` resonates, in Hz: a peak at its centre, a shelf half its gain's width beside
-/// its corner. `None` for a band wide enough for the plain grid of `cascade_peak`.
-fn resonance_hz(band: &EqBand, sample_rate: f64) -> Option<f64> {
-    let hz = f64::from(band.hz);
-    let widest_sharp = match band.kind {
-        BandKind::Peak => SLIDER_Q,
-        BandKind::LowShelf | BandKind::HighShelf => std::f32::consts::FRAC_1_SQRT_2,
-    };
-    if band.q <= widest_sharp {
-        return None;
-    }
-    let half_gain = 10f64.powf(f64::from(band.db) / 80.0);
-    let shift = match band.kind {
-        BandKind::Peak => return Some(hz),
-        BandKind::LowShelf => 1.0 / half_gain,
-        BandKind::HighShelf => half_gain,
-    };
-    let to_angle = std::f64::consts::PI / sample_rate;
-    Some(((hz * to_angle).tan() * shift).atan() / to_angle)
+/// Where `band` (clamped) resonates, in Hz: a peak at its centre. `None` for a shelf and for a
+/// peak wide enough for the plain grid of `cascade_peak`.
+fn resonance_hz(band: &EqBand) -> Option<f64> {
+    (band.kind == BandKind::Peak && band.q > SLIDER_Q).then(|| f64::from(band.hz))
 }
 
 /// The highest amplitude gain of `curve`, whose filters are `bands` (`None`: left out), at
@@ -530,7 +522,7 @@ fn cascade_peak(
         .iter()
         .zip(bands)
         .filter(|(_, played)| played.is_some())
-        .filter_map(|(band, _)| resonance_hz(band.as_ref()?, rate))
+        .filter_map(|(band, _)| resonance_hz(band.as_ref()?))
         .flat_map(|hz| {
             (-SHARP_POINTS..=SHARP_POINTS).map(move |point| {
                 hz * 2f64.powf(f64::from(point) / f64::from(SHARP_POINTS) / GRID_PER_OCTAVE)
@@ -1304,7 +1296,13 @@ mod tests {
         let hz: fn(&mut EqBand) -> &mut f32 = |band| &mut band.hz;
         let db: fn(&mut EqBand) -> &mut f32 = |band| &mut band.db;
         let q: fn(&mut EqBand) -> &mut f32 = |band| &mut band.q;
-        for (part, low, high) in [(hz, 20.0, 20_000.0), (db, -12.0, 12.0), (q, MIN_Q, MAX_Q)] {
+        let (peak, shelves): (&[_], &[_]) = (&[Peak], &[LowShelf, HighShelf]);
+        for (part, low, high, kinds) in [
+            (hz, 20.0, 20_000.0, &KINDS[..]),
+            (db, -12.0, 12.0, &KINDS[..]),
+            (q, MIN_Q, 6.0, peak),
+            (q, MIN_Q, std::f32::consts::FRAC_1_SQRT_2, shelves),
+        ] {
             for (value, expected) in [
                 (low, low),
                 (low.next_down(), low),
@@ -1315,9 +1313,9 @@ mod tests {
                 (high.next_down(), high.next_down()),
                 (f32::MAX, high),
             ] {
-                for kind in KINDS {
-                    let (mut given, mut wanted) = (good, good);
-                    (given.kind, wanted.kind) = (kind, kind);
+                for &kind in kinds {
+                    let mut given = band(kind, 1000.0, 3.0, 0.5);
+                    let mut wanted = given;
                     *part(&mut given) = value;
                     *part(&mut wanted) = expected;
                     assert_eq!(given.clamped(), Some(wanted));
@@ -1413,6 +1411,37 @@ mod tests {
                         (played - preamp - expected).abs() < 0.1,
                         "{kind:?} {db} dB: plays {played} dB at {hz} Hz"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shelf_never_passes_its_gain() {
+        // Single-precision coefficients alone put it up to 0.016 dB over (0.005 dB at ±12 dB).
+        const TOLERANCE_DB: f32 = 0.05;
+        for rate in [44_100.0, RATE] {
+            for kind in [LowShelf, HighShelf] {
+                for corner in [MIN_HZ, 100.0, 175.0, 1000.0, 8000.0, 19_000.0] {
+                    for (db, q) in [
+                        (12.0f32, MAX_SHELF_Q),
+                        (-12.0, MAX_SHELF_Q),
+                        (3.0, MAX_SHELF_Q),
+                        (-3.0, MAX_SHELF_Q),
+                        (12.0, MIN_Q),
+                        (12.0, MAX_Q),
+                    ] {
+                        let shelf = lone(kind, corner, db, q);
+                        for step in 0..=1000 {
+                            let hz = MIN_HZ * (MAX_HZ / MIN_HZ).powf(step as f32 / 1000.0);
+                            let heard = response_db(&shelf, hz, rate);
+                            let over = (heard - db.max(0.0)).max(db.min(0.0) - heard);
+                            assert!(
+                                over < TOLERANCE_DB,
+                                "{kind:?} {db} dB at {corner} Hz, Q {q}: {over} dB over at {hz} Hz"
+                            );
+                        }
+                    }
                 }
             }
         }

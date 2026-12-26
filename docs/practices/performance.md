@@ -18,7 +18,7 @@ that slice or the source itself, so a flat equalizer copies nothing.
 **No lock that can block.** Share values through atomics. When the callback must reach state
 behind a `Mutex`, it uses `try_lock` and skips the work when the lock is taken.
 Example in the code: `TapMeter` in `toolcrab_platform/src/audio.rs` carries gain, balance,
-peaks, the wanted band gains (`eq_gains` plus `eq_generation`) and the counters as atomics; the
+peaks, the wanted curve (`eq_bands` plus `eq_generation`) and the counters as atomics; the
 IO block takes the equalizer with `try_lock().ok()`.
 
 **No logging and no syscalls in the callback.** Count instead, and let another thread read and
@@ -29,8 +29,8 @@ buffers; the audio service reads them as `TapCounters` and logs a line at most e
 
 **Fixed-size data in fixed-size arrays.** Per-band and per-channel state is an array sized by a
 constant, not a `Vec`.
-Example in the code: `EqGains([f32; BANDS])` in `toolcrab_platform/src/equalizer.rs`,
-`eq_gains: [AtomicU32; BANDS]` in `TapMeter`.
+Example in the code: `EqCurve { bands: [Option<EqBand>; BANDS] }` in
+`toolcrab_platform/src/equalizer.rs`, `eq_bands: [[AtomicU32; 4]; BANDS]` in `TapMeter`.
 
 **Flat sample buffers and lock-free rings.** Move samples between threads through flat rings,
 never as per-sample or per-chunk heap objects.
