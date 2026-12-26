@@ -1253,6 +1253,31 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_shows_the_error_as_written() {
+        for (error, shown) in [
+            (
+                DownloadError::Network("no route to host".into()),
+                "no route to host",
+            ),
+            (DownloadError::Http(404), "404"),
+            (
+                DownloadError::Disk(io::Error::other("os error 28")),
+                "os error 28",
+            ),
+        ] {
+            let written = error.to_string();
+            let failure = DownloadFailure::of(&error).unwrap();
+            assert_eq!(failure.to_string(), written);
+            assert!(written.contains(shown), "{written}");
+        }
+        let blank = DownloadFailure {
+            cause: FailureCause::Unexpected,
+            detail: String::new(),
+        };
+        assert_eq!(blank.to_string(), "", "the cause is not made up into words");
+    }
+
+    #[test]
     fn http_fetch_reads_through_download() {
         let dir = TempDir::new("set-http-fetch");
         let set = Set::new();
