@@ -1016,6 +1016,7 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
                 spec.name()
             ))
         })?;
+        let value = crate::backdrop::stored(spec.section, spec.key, value);
         let mut stored = Ok(());
         settings::update(cx, |settings| stored = setting::put(settings, spec, &value));
         stored.map_err(failed)?;

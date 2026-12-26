@@ -7,7 +7,7 @@
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::App;
-use serde_json::json;
+use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::{Capabilities, Capability, DisplayNeeds};
@@ -59,6 +59,17 @@ pub fn chosen(settings: &Settings) -> (Backdrop, u8) {
         .and_then(|value| value.as_integer())
         .map_or(DEFAULT_OPACITY, glass::held_opacity);
     (kind, opacity)
+}
+
+/// `value` for `[section] key` as it is stored: an opacity between two steps is the one the
+/// windows show for it, so the file and the windows agree.
+pub(crate) fn stored(section: &str, key: &str, value: Value) -> Value {
+    match value.as_i64() {
+        Some(percent) if (section, key) == (SECTION, OPACITY_KEY) => {
+            json!(glass::held_opacity(percent))
+        }
+        _ => value,
+    }
 }
 
 fn system(capabilities: &Capabilities, has_glass: bool, needs: DisplayNeeds) -> System {
@@ -190,6 +201,62 @@ mod tests {
         reduce_transparency: false,
         increase_contrast: false,
     };
+
+    fn run(name: &str, args: Value, cx: &mut App) -> Result<Value, toolcrab_core::CommandError> {
+        let command = toolcrab_core::Command {
+            name: name.into(),
+            args,
+        };
+        crate::settings_commands::dispatch(command, toolcrab_core::Caller::Mcp, cx)
+    }
+
+    fn set(key: &str, value: Value, cx: &mut App) -> Result<Value, toolcrab_core::CommandError> {
+        let key = format!("{SECTION}.{key}");
+        run("settings.set", json!({ "key": key, "value": value }), cx)
+    }
+
+    fn start(cx: &mut App) {
+        gpui_component::init(cx);
+        settings::store_for_test(cx, Settings::default());
+        cx.set_global(crate::Features(toolcrab_core::Registry::default()));
+        system_changed(MAC, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn an_opacity_between_steps_is_stored_as_the_windows_show_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            start(cx);
+            for (given, held) in [
+                (json!(47), 45),
+                (json!(48), 50),
+                (json!("62"), 60),
+                (json!(40), 40),
+                (json!(41), 40),
+                (json!(99), 100),
+                (json!(100), 100),
+            ] {
+                let answer = set(OPACITY_KEY, given.clone(), cx).unwrap();
+                assert_eq!(answer["value"], json!(held), "{given}");
+                let key = json!({ "key": "general.window_opacity" });
+                assert_eq!(run("settings.get", key, cx).unwrap()["value"], json!(held));
+                let alpha = f32::from(held as u8) / 100.0;
+                assert_eq!(glass::look(Place::Main, cx).alpha, alpha, "{given}");
+            }
+            for refused in [39, 101] {
+                assert!(set(OPACITY_KEY, json!(refused), cx).is_err(), "{refused}");
+                assert_eq!(chosen(settings::get(cx)).1, 100);
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_opacity_is_held_to_a_step() {
+        for (section, key) in [(SECTION, "other"), ("island", OPACITY_KEY)] {
+            assert_eq!(stored(section, key, json!(47)), json!(47));
+        }
+        assert_eq!(stored(SECTION, KIND_KEY, json!("blur")), json!("blur"));
+    }
 
     #[gpui::test]
     fn the_system_is_known_before_the_settings_are(cx: &mut gpui::TestAppContext) {
