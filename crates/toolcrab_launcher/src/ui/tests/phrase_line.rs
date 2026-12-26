@@ -461,6 +461,7 @@ fn in_every_language_and_width_the_progress_keeps_one_size_and_no_line_is_cut(
                     let line = Line {
                         text: text(percent),
                         widest: widest.clone(),
+                        spoken: None,
                         detail: None,
                         is_failure: false,
                         button: Some(SetupButton::Cancel),

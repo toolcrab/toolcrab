@@ -1389,6 +1389,7 @@ pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<Line> {
     Some(Line {
         text,
         widest: None,
+        spoken: None,
         detail: None,
         is_failure,
         button: None,

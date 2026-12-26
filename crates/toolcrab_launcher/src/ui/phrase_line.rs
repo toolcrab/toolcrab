@@ -168,6 +168,7 @@ impl LauncherSection {
             true => theme.danger,
             false => theme.foreground,
         };
+        let label = SharedString::from(line.label().to_string());
         let text = SharedString::from(line.text);
         let full = match line.detail {
             Some(detail) => format!("{text}\n{detail}").into(),
@@ -188,7 +189,7 @@ impl LauncherSection {
                         .debug_selector(|| "launcher-phrase-line".into())
                         .id("launcher-phrase-line")
                         .role(Role::Status)
-                        .aria_label(text.clone())
+                        .aria_label(label)
                         .flex_1()
                         .min_w_0()
                         .h(px(lines as f32 * logic::PHRASE_LINE_HEIGHT))

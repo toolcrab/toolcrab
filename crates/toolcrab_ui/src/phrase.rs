@@ -64,7 +64,12 @@ impl Setup {
                 SetupButton::Retry,
             ),
         };
-        let widest = matches!(self, Self::Downloading { .. }).then(|| progress(100));
+        let (widest, spoken) = match self {
+            Self::Downloading { percent } => {
+                (Some(progress(100)), Some(progress(spoken_percent(percent))))
+            }
+            _ => (None, None),
+        };
         let detail = match self {
             Self::Failed(why) => Some(why.detail).filter(|detail| !detail.trim().is_empty()),
             _ => None,
@@ -72,11 +77,18 @@ impl Setup {
         Line {
             text,
             widest,
+            spoken,
             detail,
             is_failure: button == SetupButton::Retry,
             button: Some(button),
         }
     }
+}
+
+/// The percent a screen reader is told while `percent` shows: the whole ten below it, so that a
+/// download does not talk over the user at each percent. 100 only when 100 shows.
+fn spoken_percent(percent: u8) -> u8 {
+    percent - percent % 10
 }
 
 /// What a view shows beside its field about hearing, localised.
@@ -86,11 +98,21 @@ pub struct Line {
     /// The widest that a `text` which counts gets. Measure this one, so that the line's size does
     /// not change with each step.
     pub widest: Option<String>,
+    /// What a `text` which counts is for a screen reader; it changes in coarser steps. Read it
+    /// with `label`.
+    pub spoken: Option<String>,
     /// A failure's error as written (English, technical), for the text's tooltip.
     pub detail: Option<String>,
     pub is_failure: bool,
     /// The one button at the line's end.
     pub button: Option<SetupButton>,
+}
+
+impl Line {
+    /// The accessible name.
+    pub fn label(&self) -> &str {
+        self.spoken.as_ref().unwrap_or(&self.text)
+    }
 }
 
 /// The button of a `Line`.
@@ -293,6 +315,7 @@ impl Phrase {
             (Shown::Ready { ended, .. }, Offer::Ready) if !ended.get() => Some(Line {
                 text: t!("ui.phrase.ready"),
                 widest: None,
+                spoken: None,
                 detail: None,
                 is_failure: false,
                 button: None,
@@ -374,13 +397,23 @@ mod tests {
     }
 
     fn line(text: &str, button: Option<SetupButton>) -> Option<Line> {
-        let counts = button == Some(SetupButton::Cancel);
         Some(Line {
             text: text.into(),
-            widest: counts.then(|| "Downloading the speech model… 100%".into()),
+            widest: None,
+            spoken: None,
             detail: None,
             is_failure: false,
             button,
+        })
+    }
+
+    fn progress(shown: u8, spoken: u8) -> Option<Line> {
+        let text = |percent: u8| format!("Downloading the speech model… {percent}%");
+        let line = line(&text(shown), Some(SetupButton::Cancel))?;
+        Some(Line {
+            widest: Some(text(100)),
+            spoken: Some(text(spoken)),
+            ..line
         })
     }
 
@@ -434,13 +467,13 @@ mod tests {
             let failure = Line {
                 text: "Download failed: the disk is full".into(),
                 widest: None,
+                spoken: None,
                 detail: Some("os error 28".into()),
                 is_failure: true,
                 button: Some(SetupButton::Retry),
             };
             let not_there = "Speech model is not downloaded";
             let coming = "Downloading the speech model";
-            let progress = |text| line(text, Some(SetupButton::Cancel));
             for (setup, mic, label, expected) in [
                 (
                     Setup::Missing { bytes: 574 * MB },
@@ -452,25 +485,25 @@ mod tests {
                     Setup::Downloading { percent: 0 },
                     Mic::SettingUp,
                     coming,
-                    progress("Downloading the speech model… 0%"),
+                    progress(0, 0),
                 ),
                 (
                     Setup::Downloading { percent: 1 },
                     Mic::SettingUp,
                     coming,
-                    progress("Downloading the speech model… 1%"),
+                    progress(1, 0),
                 ),
                 (
                     Setup::Downloading { percent: 99 },
                     Mic::SettingUp,
                     coming,
-                    progress("Downloading the speech model… 99%"),
+                    progress(99, 90),
                 ),
                 (
                     Setup::Downloading { percent: 100 },
                     Mic::SettingUp,
                     coming,
-                    progress("Downloading the speech model… 100%"),
+                    progress(100, 100),
                 ),
                 (
                     failed(FailureCause::DiskFull, "os error 28"),
@@ -496,6 +529,67 @@ mod tests {
             for mic in [Mic::Absent, Mic::Idle, Mic::Listening, Mic::Decoding] {
                 assert_eq!(mic.setup_label(), None, "{mic:?}");
             }
+        });
+    }
+
+    #[test]
+    fn a_screen_reader_is_told_whole_tens_and_the_whole_only_at_its_end() {
+        for (shown, spoken) in [
+            (0, 0),
+            (1, 0),
+            (9, 0),
+            (10, 10),
+            (11, 10),
+            (19, 10),
+            (20, 20),
+            (55, 50),
+            (89, 80),
+            (90, 90),
+            (99, 90),
+            (100, 100),
+        ] {
+            assert_eq!(spoken_percent(shown), spoken, "{shown}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_label_of_the_line_changes_once_in_ten_percent_and_with_each_state(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let fake = FakePhrases::install(cx);
+            fake.offer
+                .replace(Offer::NeedsSetup(Setup::Missing { bytes: 574 * MB }));
+            let mut phrase = Phrase::default();
+            phrase.click(cx).unwrap();
+            let label = |setup: Setup, cx: &App| {
+                fake.offer.replace(Offer::NeedsSetup(setup));
+                phrase.line(cx).unwrap().label().to_string()
+            };
+            let at = |percent: u8| format!("Downloading the speech model… {percent}%");
+
+            let mut said: Vec<String> = Vec::new();
+            for percent in 0..=100 {
+                said.push(label(Setup::Downloading { percent }, cx));
+            }
+            said.dedup();
+            assert_eq!(said, [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(at));
+
+            for (percent, spoken) in [(45, 40), (41, 40), (38, 30), (0, 0)] {
+                let back = label(Setup::Downloading { percent }, cx);
+                assert_eq!(back, at(spoken), "back at {percent}");
+            }
+
+            assert_eq!(label(Setup::Downloading { percent: 57 }, cx), at(50));
+            assert_eq!(
+                label(failed(FailureCause::DiskFull, "os error 28"), cx),
+                "Download failed: the disk is full"
+            );
+            assert_eq!(
+                label(Setup::Missing { bytes: 574 * MB }, cx),
+                "To speak, download the speech model (574 MB)."
+            );
+            assert_eq!(label(Setup::Downloading { percent: 58 }, cx), at(50));
         });
     }
 
