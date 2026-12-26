@@ -1239,9 +1239,9 @@ impl MixerSection {
                 move |chip, cx| {
                     pick.update(cx, |this, cx| this.pick_eq_chip(&pick_target, chip, cx))
                 },
-                move |cx| {
+                move |window, cx| {
                     reset.update(cx, |this, cx| {
-                        this.change_equalizer(&reset_target, EqChange::Reset, cx)
+                        this.reset_equalizer(&reset_target, window, cx)
                     })
                 },
             )
@@ -1899,7 +1899,7 @@ fn equalizer_row(
     body: gpui::AnyElement,
     width: f32,
     on_pick: impl Fn(EqChip, &mut App) + 'static,
-    on_reset: impl Fn(&mut App) + 'static,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let on_pick = Rc::new(on_pick);
     let (_, per_line) = logic::equalizer_lines(shown.cells(), width);
@@ -1926,16 +1926,18 @@ fn equalizer_row(
     });
     let reset = chip_cell().child(
         Button::new("eq-reset")
+            .debug_selector(|| "eq-reset".into())
             .label(t!("audio.equalizer.reset"))
             .ghost()
             .xsmall()
             .w_full()
             .border_1()
-            .disabled(!shown.reset_enabled())
-            .tooltip(toolcrab_ui::tooltip::text(t!(
-                "audio.equalizer.reset_tooltip"
-            )))
-            .on_click(move |_, _, cx| on_reset(cx)),
+            .disabled(!shown.reset_enabled(mode))
+            .tooltip(toolcrab_ui::tooltip::text(match mode {
+                EqMode::Sliders => t!("audio.equalizer.reset_tooltip"),
+                EqMode::Points => t!("audio.equalizer.reset_points_tooltip"),
+            }))
+            .on_click(move |_, window, cx| on_reset(window, cx)),
     );
     let mut cells = chips.chain([reset]).peekable();
     let lines = std::iter::from_fn(move || {

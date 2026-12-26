@@ -99,8 +99,8 @@ pub enum GraphEvent {
     /// The curve changed under a drag that goes on: play it, do not save it yet.
     Dragged(EqCurve),
     /// A finished change: play this curve and save it. Once at the end of a drag that sent
-    /// `Dragged`; once per key step that changed the curve, per point added or removed and per
-    /// new kind, with no `Dragged` before it.
+    /// `Dragged`; once per key step that changed the curve, per point added or removed, per
+    /// new kind and for `clear`, with no `Dragged` before it.
     DragEnded(EqCurve),
 }
 
@@ -344,6 +344,15 @@ impl GraphView {
             .into_iter()
             .find_map(|forward| graph::neighbour(&self.curve, slot, forward));
         self.finish(next, neighbour, window, cx);
+    }
+
+    /// Removes every point, with the focus on "Add point"; nothing on an empty graph or while the
+    /// mouse holds something.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let none = EqCurve::default();
+        if !self.disabled && !self.dragging() && self.curve != none {
+            self.finish(none, None, window, cx);
+        }
     }
 
     /// Shows and reports `next`, with the point in `slot` selected and focused.
@@ -2327,5 +2336,39 @@ mod tests {
             assert!(name.contains(number) && !name.contains('%'), "{name}");
         }
         assert_eq!(width_name(&curve(), 0), None);
+    }
+
+    #[gpui::test]
+    fn clear_removes_one_or_all_points_once(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let clear = |shown: &mut Shown| {
+            shown
+                .graph
+                .update_in(shown.cx, |graph, window, cx| graph.clear(window, cx));
+            shown.cx.run_until_parked();
+        };
+        for count in [1, BANDS] {
+            shown.start(filled(count));
+            shown.focus(0);
+            clear(&mut shown);
+            let none = EqCurve::default();
+            assert_eq!(
+                shown.events(),
+                [GraphEvent::Selected(None), GraphEvent::DragEnded(none)]
+            );
+            assert_eq!((shown.curve(), shown.selected()), (none, None));
+            assert!(shown.add_focused());
+            clear(&mut shown);
+            assert_eq!(shown.events(), [], "empty already");
+        }
+        shown.start(curve());
+        let at = handle(&curve(), LOW);
+        shown.down(at, MouseButton::Left);
+        clear(&mut shown);
+        assert_eq!(shown.curve(), curve(), "under the hand");
+        shown.up(at, MouseButton::Left);
+        shown.set(|graph, cx| graph.set_disabled(true, cx));
+        clear(&mut shown);
+        assert_eq!(shown.curve(), curve(), "disabled");
     }
 }

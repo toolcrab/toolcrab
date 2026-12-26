@@ -1304,6 +1304,7 @@ audio:
     default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"
     reset_tooltip: "すべての帯域を 0 dB にする"
+    reset_points_tooltip: "すべてのポイントを削除"
   processing:
     master_flat: "マスターイコライザーはフラットです。音は変わりません。"
     master_plays: "専用イコライザーのないアプリはここを通ります。少しの遅れや雑音が出ることがあります。"

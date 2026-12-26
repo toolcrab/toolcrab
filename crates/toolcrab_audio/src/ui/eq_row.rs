@@ -175,6 +175,27 @@ impl MixerSection {
         self.take_eq_step(target, step, cx);
     }
 
+    /// "Reset" in `target`'s row: every band to 0 dB, or no points while it shows the graph.
+    pub(super) fn reset_equalizer(
+        &mut self,
+        target: &EqTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let graph = self
+            .eq_graph
+            .as_ref()
+            .filter(|graph| graph.target == *target);
+        match graph {
+            // The graph reports it as any other change, so an older state cannot undo it.
+            Some(graph) => graph
+                .view
+                .clone()
+                .update(cx, |view, cx| view.clear(window, cx)),
+            None => self.change_equalizer(target, EqChange::Reset, cx),
+        }
+    }
+
     fn remember_eq_view(&mut self, target: &EqTarget, view: EqView, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| {
             model.eq_views.insert(target.clone(), view);
@@ -848,14 +869,13 @@ mod tests {
             shown.saved()["equalizer_points"][0]["db"] == json!(5.5)
         });
 
-        // Back over the chips ("Reset" has nothing to do) to the switch.
+        // Back over "Reset" and the chips to the switch.
         let back = |shown: &mut Shown, stops: usize| {
             for _ in 0..stops {
                 shown.cx.update(|window, cx| window.focus_prev(cx));
             }
         };
-        let chips = APP_EQ_CELLS - 1;
-        back(&mut shown, chips + 2);
+        back(&mut shown, APP_EQ_CELLS + 2);
         press(&mut shown, "space");
         assert_eq!(shown.graph(), None, "Sliders");
         shown.cx.update(|window, cx| window.focus_next(cx));
@@ -1186,5 +1206,85 @@ mod tests {
         assert_eq!(shown.own(), Some(EqChoice::Points));
         assert_ne!(music(&shown.setup).equalizer_points, master);
         assert_eq!(handle.master_equalizer().points, master);
+    }
+
+    const RESET: &str = "eq-reset";
+
+    #[gpui::test]
+    fn reset_removes_every_point_and_the_sliders_keep_their_curve(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-reset", WIDE, cx);
+        let handle = shown.setup.handle.clone();
+        let source = shown.setup.source.clone();
+        let curve = [4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        handle.set_equalizer_bands(MUSIC, &curve).unwrap();
+        let ten: Vec<_> = (1..=BANDS).map(|at| (150.0 * at as f32, 3.0)).collect();
+        for set in [points(&[(500.0, 3.0)]), points(&ten)] {
+            shown.set_points(set);
+            wait_until("tap", || !source.tap_equalizers().is_empty());
+            let old_apps = handle.apps();
+            shown.click(RESET);
+            assert_eq!(shown.graph(), Some(EqCurve::default()));
+            assert_eq!(shown.own(), Some(EqChoice::Points), "the graph stays");
+            assert!(music(&shown.setup).equalizer_points.is_empty());
+            wait_until("not heard", || {
+                let taps = source.tap_equalizers();
+                taps.iter().all(|tap| tap.2.is_flat())
+            });
+            shown.model.update(shown.cx, |model, cx| {
+                model.apps = old_apps;
+                cx.notify();
+            });
+            shown.draw();
+            assert_eq!(shown.graph(), Some(EqCurve::default()), "an old state");
+            shown.wait_saved(EqPoints::default());
+            shown.sync();
+            // The focus is on "Add point".
+            shown.press("space");
+            let added = music(&shown.setup).equalizer_points;
+            assert_eq!(added.0.iter().flatten().count(), 1);
+        }
+        assert_eq!(shown.saved()["equalizer_custom"], json!(curve));
+
+        // A point at 0 dB goes too; without any there is nothing to do.
+        shown.click(RESET);
+        assert!(music(&shown.setup).equalizer_points.is_empty());
+        shown.press("space");
+        let one = music(&shown.setup).equalizer_points;
+        assert!(!one.is_empty());
+
+        // The points kept behind a preset are not what the graph shows.
+        shown.click("eq-chip-rock");
+        shown.click(RESET);
+        assert_eq!(shown.own(), Some(EqPreset::Rock.into()));
+        assert_eq!(handle.kept_equalizer_points(MUSIC), one);
+
+        shown.click("eq-chip-custom");
+        shown.click(TO_SLIDERS);
+        assert_eq!(shown.sliders().map(|db| db as i64)[0], 4);
+        shown.click(RESET);
+        assert_eq!(shown.sliders(), [0.0; BANDS]);
+        assert_eq!(handle.kept_equalizer_points(MUSIC), one, "only the sliders");
+    }
+
+    #[gpui::test]
+    fn reset_is_off_while_there_is_no_point_of_the_apps_own(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-reset-off", NARROW, cx);
+        let handle = shown.setup.handle.clone();
+        let master = points(&[(300.0, 4.0)]);
+        handle.set_master_equalizer_on(true);
+        handle.set_master_equalizer_points(master).unwrap();
+        shown.sync();
+        let place = shown.cx.debug_bounds(RESET).expect("shown");
+        shown.click(RESET);
+        assert_eq!(shown.own(), None, "a follower");
+        assert_eq!(handle.master_equalizer().points, master);
+
+        shown.set_points(points(&[(1000.0, 3.0)]));
+        assert_eq!(shown.cx.debug_bounds(RESET), Some(place), "in place");
+        shown.click(RESET);
+        assert!(music(&shown.setup).equalizer_points.is_empty());
+        shown.click(RESET);
+        assert_eq!(shown.own(), Some(EqChoice::Points));
+        assert_eq!(shown.cx.debug_bounds(RESET), Some(place));
     }
 }

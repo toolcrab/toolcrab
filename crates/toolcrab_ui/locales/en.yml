@@ -1361,6 +1361,7 @@ audio:
     default_tooltip: "Follow the equalizer for all apps"
     reset: "Reset"
     reset_tooltip: "Set every band to 0 dB"
+    reset_points_tooltip: "Remove every point"
   processing:
     master_flat: "The master equalizer is flat. Sound plays untouched."
     master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."

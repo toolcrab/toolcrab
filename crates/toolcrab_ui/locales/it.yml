@@ -1376,6 +1376,7 @@ audio:
     default_tooltip: "Segui l'equalizzatore per tutte le app"
     reset: "Ripristina"
     reset_tooltip: "Porta tutte le bande a 0 dB"
+    reset_points_tooltip: "Rimuovi tutti i punti"
   processing:
     master_flat: "L'equalizzatore generale è neutro. Il suono non cambia."
     master_plays: "Le app senza un proprio equalizzatore usano questo. Possibili un breve ritardo o crepitii."

@@ -1340,6 +1340,7 @@ audio:
     default_tooltip: "Dem Equalizer für alle Apps folgen"
     reset: "Zurücksetzen"
     reset_tooltip: "Alle Bänder auf 0 dB setzen"
+    reset_points_tooltip: "Alle Punkte entfernen"
   processing:
     master_flat: "Der Master-Equalizer ist linear. Der Ton bleibt unverändert."
     master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."

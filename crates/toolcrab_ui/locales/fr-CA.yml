@@ -1376,6 +1376,7 @@ audio:
     default_tooltip: "Suivre l'égaliseur pour toutes les apps"
     reset: "Réinitialiser"
     reset_tooltip: "Mettre toutes les bandes à 0 dB"
+    reset_points_tooltip: "Retirer tous les points"
   processing:
     master_flat: "L’égaliseur général est neutre. Le son n’est pas modifié."
     master_plays: "Les apps sans égaliseur propre passent par celui-ci. Court retard ou grésillements possibles."

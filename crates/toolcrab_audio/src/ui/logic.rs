@@ -933,10 +933,15 @@ impl EqShown {
         self.bands.iter().any(|&db| db != 0) || !self.points.curve().is_flat()
     }
 
-    /// True when "Reset" has work: the target plays its own custom curve and a band is off
-    /// 0 dB. Under a preset, or while following the master, it never has.
-    pub fn reset_enabled(&self) -> bool {
-        self.own == Some(EqChoice::Custom) && self.on()
+    /// True when "Reset" has work: the target plays its own curve of `mode`, and a band is off
+    /// 0 dB or there is a point, at 0 dB too. Under a preset, or while following the master, it
+    /// never has.
+    pub fn reset_enabled(&self, mode: EqMode) -> bool {
+        self.own == Some(mode.own_choice())
+            && match mode {
+                EqMode::Sliders => self.on(),
+                EqMode::Points => !self.points.is_empty(),
+            }
     }
 }
 
@@ -3263,7 +3268,7 @@ mod tests {
         music.equalizer = EqChoice::Custom;
         music.equalizer_own = Some(EqChoice::Custom);
         assert!(
-            !EqShown::of_app(&music).reset_enabled(),
+            !EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
             "custom, all zeros"
         );
         for band in [0, 4, 9] {
@@ -3272,17 +3277,18 @@ mod tests {
                 bands[band] = db;
                 music.equalizer_bands = bands;
                 assert!(
-                    EqShown::of_app(&music).reset_enabled(),
+                    EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
                     "band {band} at {db}"
                 );
                 let master = EqSetting::default().with_curve(bands.map(i64::from));
                 assert!(
-                    EqShown::of_master(master).reset_enabled(),
+                    EqShown::of_master(master).reset_enabled(EqMode::Sliders),
                     "master {band} {db}"
                 );
                 // The master's kept curve under a preset has none.
                 assert!(
-                    !EqShown::of_master(master.with_choice(EqPreset::Rock)).reset_enabled(),
+                    !EqShown::of_master(master.with_choice(EqPreset::Rock))
+                        .reset_enabled(EqMode::Sliders),
                     "master Rock, kept {band} {db}"
                 );
             }
@@ -3290,7 +3296,7 @@ mod tests {
         for db in [12, -12] {
             music.equalizer_bands = [db; BANDS];
             assert!(
-                EqShown::of_app(&music).reset_enabled(),
+                EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
                 "every band at {db}"
             );
         }
@@ -3298,7 +3304,7 @@ mod tests {
         music.equalizer_own = None;
         music.equalizer_bands = [5; BANDS];
         assert!(
-            !EqShown::of_app(&music).reset_enabled(),
+            !EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
             "following a custom master"
         );
         for preset in EqPreset::ALL {
@@ -3307,17 +3313,18 @@ mod tests {
             for bands in [[0; 10], [3; 10], [-12; 10]] {
                 music.equalizer_bands = bands;
                 assert!(
-                    !EqShown::of_app(&music).reset_enabled(),
+                    !EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
                     "{preset:?} {bands:?}"
                 );
             }
         }
         assert!(
-            !EqShown::of_master(EqSetting::default()).reset_enabled(),
+            !EqShown::of_master(EqSetting::default()).reset_enabled(EqMode::Sliders),
             "flat master"
         );
         assert!(
-            !EqShown::of_master(EqSetting::default().with_curve([0; BANDS])).reset_enabled(),
+            !EqShown::of_master(EqSetting::default().with_curve([0; BANDS]))
+                .reset_enabled(EqMode::Sliders),
             "flat custom master"
         );
     }
@@ -4724,5 +4731,35 @@ mod tests {
         assert_eq!(edge_scrolled(295.0, 12.0, 300.0), 300.0, "at the end");
         assert_eq!(edge_scrolled(0.0, 12.0, 0.0), 0.0, "nothing to scroll");
         assert_eq!(edge_scrolled(0.0, 12.0, -3.0), 0.0);
+    }
+
+    #[test]
+    fn reset_has_work_in_the_graph_while_an_own_point_plays() {
+        use crate::service::points::tests::points;
+        let setting = |set| EqSetting {
+            points: set,
+            ..EqSetting::default().with_choice(EqChoice::Points)
+        };
+        let enabled = |setting| {
+            let shown = EqShown::of_master(setting);
+            EqMode::ALL.map(|mode| shown.reset_enabled(mode))
+        };
+        // By mode: sliders, points.
+        assert_eq!(enabled(setting(points(&[(500.0, 3.0)]))), [false, true]);
+        assert_eq!(enabled(setting(points(&[(500.0, 0.0)]))), [false, true]);
+        assert_eq!(enabled(setting(points(&[]))), [false, false]);
+        let kept = setting(points(&[(500.0, 3.0)]));
+        let rock = kept.with_choice(EqPreset::Rock);
+        assert_eq!(enabled(rock), [false, false], "a preset plays");
+        let custom = EqSetting::default().with_curve([1; BANDS]);
+        assert_eq!(enabled(custom), [true, false]);
+        let follower = EqShown {
+            own: None,
+            ..EqShown::of_master(kept)
+        };
+        assert!(
+            !follower.reset_enabled(EqMode::Points),
+            "the master's points"
+        );
     }
 }

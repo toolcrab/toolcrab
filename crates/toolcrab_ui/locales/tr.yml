@@ -1340,6 +1340,7 @@ audio:
     default_tooltip: "Tüm uygulamalar için ekolayzeri izle"
     reset: "Sıfırla"
     reset_tooltip: "Tüm bantları 0 dB yap"
+    reset_points_tooltip: "Tüm noktaları kaldır"
   processing:
     master_flat: "Ana ekolayzer düz. Ses değiştirilmeden çalınır."
     master_plays: "Kendi ekolayzeri olmayan uygulamalar bunu kullanır. Kısa bir gecikme veya çıtırtı olabilir."

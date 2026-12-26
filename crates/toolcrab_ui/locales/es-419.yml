@@ -1376,6 +1376,7 @@ audio:
     default_tooltip: "Seguir el ecualizador para todas las apps"
     reset: "Restablecer"
     reset_tooltip: "Poner todas las bandas en 0 dB"
+    reset_points_tooltip: "Quitar todos los puntos"
   processing:
     master_flat: "El ecualizador maestro está plano. El sonido no cambia."
     master_plays: "Las apps sin ecualizador propio usan este. Puede haber un breve retraso o crujidos."
