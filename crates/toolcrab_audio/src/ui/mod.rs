@@ -395,6 +395,8 @@ impl AudioModel {
             return Some(PanelSubject::Speakers {
                 balance: self.output_balance.is_some(),
                 equalizer: self.eq_mode(&EqTarget::Master),
+                master_off: self.processing_line(&EqTarget::Master)
+                    == Some(processing::Line::MasterOff),
             });
         }
         let app = self
@@ -433,8 +435,12 @@ impl AudioModel {
     }
 
     /// The height the line at the end of `target`'s equalizer row adds, with the gap above it,
-    /// in a row `width` points wide: its problem or its state line; 0 without either.
+    /// in a row `width` points wide: its problem or its state line; 0 without either or without
+    /// the row (`PanelLine::MasterOff` counts itself).
     fn state_space(&self, target: &EqTarget, width: f32, cx: &App) -> f32 {
+        if self.equalizer_shown(target).is_none() {
+            return 0.0;
+        }
         match self.problem(target) {
             Some(text) => problem_height(&text, width, cx) + logic::ROW_PART_GAP,
             None => processing::line_space(self.processing_line(target)),
@@ -465,7 +471,7 @@ impl AudioModel {
         }
     }
 
-    /// The state line of `target`'s equalizer row; `None` where the row has none.
+    /// The state line of `target` (`processing::Processing::line`); `None` where it has none.
     fn processing_line(&self, target: &EqTarget) -> Option<processing::Line> {
         let subject = match target {
             EqTarget::Master => processing::Subject::Master,
@@ -1298,22 +1304,38 @@ impl MixerSection {
         ))
     }
 
-    /// An equalizer row's state line, `processing::LINE_HEIGHT` high, with an info mark or the
-    /// button to the master where `line` has one.
+    /// A state line, `processing::LINE_HEIGHT` high, with an info mark or the button to the
+    /// master or to its setting where `line` has one.
     fn render_processing_line(&self, line: processing::Line, cx: &Context<Self>) -> gpui::Div {
         use processing::Line;
         let theme = cx.theme();
         let section = cx.entity();
-        let open = (line == Line::FollowsMaster).then(|| {
-            Button::new("eq-open-master")
-                .label(t!("audio.processing.open_master"))
+        let button = |id: &'static str, label: String| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .label(label)
                 .outline()
                 .xsmall()
                 .flex_none()
-                .on_click(move |_, _, cx| {
-                    section.update(cx, |this, cx| this.open_master(cx));
-                })
-        });
+        };
+        let open = match line {
+            Line::FollowsMaster => Some(
+                button("eq-open-master", t!("audio.processing.open_master")).on_click(
+                    move |_, _, cx| {
+                        section.update(cx, |this, cx| this.open_master(cx));
+                    },
+                ),
+            ),
+            Line::MasterOff => Some(
+                button("eq-open-settings", t!("audio.processing.open_settings")).on_click(
+                    |_, _, cx| {
+                        // The click may come from the main window, which is about to change page.
+                        cx.defer(|cx| toolcrab_ui::host::show_settings(contract::ID, cx));
+                    },
+                ),
+            ),
+            _ => None,
+        };
         let info = line.info().map(|tip| {
             let tip = SharedString::from(tip);
             div()
@@ -3027,8 +3049,19 @@ mod tests {
         controls: bool,
         cx: &mut gpui::TestAppContext,
     ) -> (crate::tests::Setup, Entity<AudioModel>) {
-        use crate::tests::{native_boost, saved_setup, started};
-        let mut setup = saved_setup(name, file, native_boost());
+        use crate::tests::{native_boost, saved_setup};
+        let setup = saved_setup(name, file, native_boost());
+        running_model_of(setup, master_on, controls, cx)
+    }
+
+    /// [`running_model`] of `setup`, which was not started yet.
+    fn running_model_of(
+        mut setup: crate::tests::Setup,
+        master_on: bool,
+        controls: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (crate::tests::Setup, Entity<AudioModel>) {
+        use crate::tests::started;
         let model = cx.update(|cx| {
             gpui_component::init(cx);
             AudioModel::new(setup.handle.clone(), cx)
@@ -3136,7 +3169,9 @@ mod tests {
 
             handle.set_master_equalizer_on(false);
             set(ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP, cx);
-            let off = drawn_height(&model, presentation, width, false, cx);
+            // The strips' panel says so instead; the rows' speakers have no panel.
+            let strips = presentation == Presentation::Window;
+            let off = drawn_height(&model, presentation, width, strips, cx);
             assert!(off < flat - space, "{width}: no master row while off");
             handle.set_master_equalizer_on(true);
         }
@@ -3704,6 +3739,134 @@ mod tests {
                 assert_eq!(target, Some(EqTarget::Master), "{presentation:?}, {key:?}");
                 cx.update(|window, _| window.remove_window());
             }
+        }
+    }
+
+    #[gpui::test]
+    fn the_panel_is_about_the_selected_app_whatever_app_comes_first(cx: &mut gpui::TestAppContext) {
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-panel-subject", file, false, true, cx);
+        model.update(cx, |model, cx| {
+            // A call app cannot be controlled, so it has no balance.
+            model.apps.sort_by_key(|app| app.controllable);
+            assert!(is_listed(&model.apps[0]) && !model.apps[0].controllable);
+            let order: Vec<String> = model.apps.iter().map(row_key).collect();
+            model.set_strip_selected(Some(MUSIC.into()), cx);
+            let subject = model.panel_subject(&order);
+            assert!(
+                matches!(subject, Some(PanelSubject::App { balance: true, .. })),
+                "{subject:?}"
+            );
+        });
+    }
+
+    /// The Settings pages asked for.
+    #[derive(Default)]
+    struct SettingsAsked(Vec<&'static str>);
+
+    impl gpui::Global for SettingsAsked {}
+
+    #[gpui::test]
+    fn the_speakers_panel_points_to_the_setting_only_while_the_master_is_off(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::{native_boost, saved_setup};
+        use toolcrab_platform::{Capability, Support};
+        const BUTTON: &str = "eq-open-settings";
+        cx.update(|cx| {
+            cx.set_global(SettingsAsked::default());
+            cx.set_global(toolcrab_ui::host::Host {
+                show_settings: |page, cx| cx.global_mut::<SettingsAsked>().0.push(page),
+                ..toolcrab_ui::testing::quiet_host()
+            });
+        });
+        let file = r#"{"version":1,"apps":{}}"#;
+        for (name, support) in [
+            ("au-ui-master-off", Support::Available),
+            ("au-ui-master-none", Support::Absent),
+        ] {
+            let offered = support == Support::Available;
+            let capabilities = native_boost().with(Capability::AppEqualizer, support);
+            let (setup, model) =
+                running_model_of(saved_setup(name, file, capabilities), false, true, cx);
+            model.update(cx, |model, cx| {
+                model.set_strip_selected(Some(logic::SPEAKERS_STRIP.into()), cx);
+            });
+            let mut section = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| {
+                    MixerSection::new(model.clone(), 548.0, Presentation::Window, window, cx)
+                });
+                section = Some(view.clone());
+                gpui_component::Root::new(view, window, cx)
+            });
+            cx.simulate_resize(gpui::size(px(548.0), px(900.0)));
+            let focus = section
+                .unwrap()
+                .read_with(cx, |section, _| section.focus.clone());
+            let stops = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| focus.focus(window, cx));
+                let mut stops = Vec::new();
+                loop {
+                    let stop = tabbed(cx);
+                    if stops.contains(&stop) {
+                        return stops;
+                    }
+                    stops.push(stop);
+                }
+            };
+            // The same open window follows the setting: off, on, off again.
+            let mut others = Vec::new();
+            for on in [false, true, false] {
+                setup.handle.set_master_equalizer_on(on);
+                model.update(cx, |model, cx| model.refresh(cx));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let shown = offered && !on;
+                let at = format!("offered {offered}, on {on}");
+                assert_eq!(cx.debug_bounds(BUTTON).is_some(), shown, "{at}");
+                let line = cx.debug_bounds("eq-processing-line");
+                assert_eq!(line.is_some(), offered, "{at}");
+                if on {
+                    others = stops(cx);
+                }
+            }
+            if !offered {
+                assert_eq!(stops(cx), others, "no stop for a setting that is not here");
+                cx.update(|window, _| window.remove_window());
+                continue;
+            }
+
+            let asked = |cx: &mut gpui::VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<SettingsAsked>().0))
+            };
+            let line = cx.debug_bounds("eq-processing-line").unwrap();
+            let button = cx.debug_bounds(BUTTON).unwrap();
+            assert_eq!(button.right(), line.right() - px(4.0), "at the line's end");
+            cx.simulate_click(line.center(), gpui::Modifiers::none());
+            assert!(asked(cx).is_empty(), "the text is not a button");
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            assert_eq!(asked(cx), [contract::ID], "a click");
+            for key in ["enter", "space"] {
+                // Last in the panel, so it is the last stop.
+                let stop = stops(cx).pop().unwrap();
+                assert!(!others.contains(&stop), "{key}: no Tab stop");
+                cx.update(|window, cx| {
+                    stop.focus(window, cx);
+                    window.draw(cx).clear(cx);
+                });
+                assert!(asked(cx).is_empty(), "the focus alone opens nothing");
+                let keystroke = Keystroke::parse(key).unwrap();
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                assert_eq!(asked(cx), [contract::ID], "{key}");
+            }
+            cx.update(|window, _| window.remove_window());
         }
     }
 

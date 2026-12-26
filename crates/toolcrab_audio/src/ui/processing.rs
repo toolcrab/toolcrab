@@ -42,9 +42,11 @@ pub enum Subject {
     App(AppCurve),
 }
 
-/// The state line of an equalizer row.
+/// The state line of an equalizer row, or of the speakers' panel while the master has no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
+    /// The master is turned off; the line has a button to its setting.
+    MasterOff,
     /// The master is on and flat.
     MasterFlat,
     /// The master is on and shapes the sound; `apps` playing apps follow it.
@@ -84,12 +86,16 @@ impl Processing {
             }
     }
 
-    /// The line `subject`'s equalizer row shows.
+    /// The line `subject`'s equalizer row (the speakers' panel while the master is off) shows.
     pub fn line(self, subject: Subject) -> Option<Line> {
         let marks = self.marks(subject);
         match subject {
             Subject::Master if marks => Some(Line::MasterPlays { apps: self.apps }),
-            Subject::Master => (self.offered && self.master_on).then_some(Line::MasterFlat),
+            Subject::Master => self.offered.then_some(if self.master_on {
+                Line::MasterFlat
+            } else {
+                Line::MasterOff
+            }),
             Subject::App(AppCurve::Follows) => marks.then_some(Line::FollowsMaster),
             Subject::App(AppCurve::LeftOut) => {
                 (self.offered && self.master_plays()).then_some(Line::LeftOut)
@@ -103,6 +109,7 @@ impl Line {
     /// The line's text.
     pub fn text(self) -> String {
         match self {
+            Self::MasterOff => t!("audio.processing.master_off"),
             Self::MasterFlat => t!("audio.processing.master_flat"),
             Self::MasterPlays { .. } => t!("audio.processing.master_plays"),
             Self::OwnCurve => t!("audio.processing.own_curve"),
@@ -122,7 +129,7 @@ impl Line {
                 costs(),
                 t!("audio.processing.apps_now", apps = apps)
             )),
-            Self::OwnCurve | Self::FollowsMaster | Self::LeftOut => None,
+            Self::MasterOff | Self::OwnCurve | Self::FollowsMaster | Self::LeftOut => None,
         }
     }
 }
@@ -213,10 +220,11 @@ mod tests {
                         let at = format!("{processing:?}");
                         assert_eq!(processing.master_flat, is_flat, "{at}");
                         let plays = offered && master_on && !is_flat;
-                        let master_line = match (offered && master_on, is_flat) {
-                            (false, _) => None,
-                            (true, true) => Some(Line::MasterFlat),
-                            (true, false) => Some(Line::MasterPlays { apps }),
+                        let master_line = match (offered, master_on, is_flat) {
+                            (false, _, _) => None,
+                            (true, false, _) => Some(Line::MasterOff),
+                            (true, true, true) => Some(Line::MasterFlat),
+                            (true, true, false) => Some(Line::MasterPlays { apps }),
                         };
                         assert_eq!(processing.line(Subject::Master), master_line, "{at}");
                         assert_eq!(processing.marks(Subject::Master), plays, "{at}");
@@ -236,6 +244,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_line_says_its_own_words() {
+        for (line, words) in [
+            (Line::MasterOff, "The master equalizer is off."),
+            (Line::MasterFlat, "The master equalizer is flat."),
+            (Line::MasterPlays { apps: 1 }, "Apps without their own"),
+            (Line::OwnCurve, "its own equalizer"),
+            (Line::FollowsMaster, "plays the master equalizer"),
+            (Line::LeftOut, "does not change this app"),
+        ] {
+            assert!(line.text().contains(words), "{line:?}: {}", line.text());
+        }
+        assert_eq!(Line::MasterOff.info(), None, "nothing plays through it");
     }
 
     fn app(name: &str, own: Option<EqChoice>, bands: [i8; BANDS]) -> AudioApp {

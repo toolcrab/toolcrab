@@ -1389,6 +1389,8 @@ audio:
     follows_master: "Questa app usa l'equalizzatore generale."
     left_out: "L'equalizzatore generale non cambia questa app: non suona sul dispositivo predefinito."
     open_master: "Apri generale"
+    master_off: "L'equalizzatore generale è disattivato. Attivalo in Impostazioni per regolare il suono di tutte le app."
+    open_settings: "Apri Impostazioni"
     apps_now: "App che ora suonano attraverso di esso: %{apps}"
     mark: "Un equalizzatore modifica questo suono"
   device:

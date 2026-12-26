@@ -24,7 +24,7 @@ use super::{AudioModel, MIC_MUTE_ID, OUTPUT_ID, OUTPUT_MUTE_ID, logic};
 use crate::service::VolumeStore;
 use crate::{AudioFeature, AudioHandle, AudioSettings, MIC_MUTE, MUTE_ALL, MixerLayout, SortMode};
 
-const ID: &str = "audio";
+pub(super) const ID: &str = "audio";
 const OUTPUT_WIDGET: &str = "output";
 
 /// The app list of the audio feature as a GPUI entity, for the mixer section and settings.

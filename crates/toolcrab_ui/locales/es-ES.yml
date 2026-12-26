@@ -1389,6 +1389,8 @@ audio:
     follows_master: "Esta app usa el ecualizador maestro."
     left_out: "El ecualizador maestro no cambia esta app: no suena en el dispositivo predeterminado."
     open_master: "Abrir maestro"
+    master_off: "El ecualizador maestro está apagado. Actívalo en Ajustes para ajustar el sonido de todas las apps."
+    open_settings: "Abrir Ajustes"
     apps_now: "Apps que suenan por él ahora: %{apps}"
     mark: "Un ecualizador cambia este sonido"
   device:

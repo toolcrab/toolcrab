@@ -1353,6 +1353,8 @@ audio:
     follows_master: "Bu uygulama ana ekolayzeri kullanıyor."
     left_out: "Ana ekolayzer bu uygulamayı değiştirmez: varsayılan aygıtta çalmıyor."
     open_master: "Anayı aç"
+    master_off: "Ana ekolayzer kapalı. Tüm uygulamaların sesini ayarlamak için Ayarlar'dan açın."
+    open_settings: "Ayarları aç"
     apps_now: "Şu anda bunun üzerinden çalan uygulamalar: %{apps}"
     mark: "Bu sesi bir ekolayzer değiştiriyor"
   device:

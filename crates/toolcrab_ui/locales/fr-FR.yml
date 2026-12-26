@@ -1389,6 +1389,8 @@ audio:
     follows_master: "Cette app utilise l’égaliseur général."
     left_out: "L’égaliseur général ne change pas cette app : elle ne joue pas sur le périphérique par défaut."
     open_master: "Ouvrir le général"
+    master_off: "L’égaliseur général est désactivé. Activez-le dans les Réglages pour ajuster le son de toutes les apps."
+    open_settings: "Ouvrir les Réglages"
     apps_now: "Apps qui jouent à travers lui : %{apps}"
     mark: "Un égaliseur modifie ce son"
   device:

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 
 use super::eq_mode::EqMode;
+use super::processing::LINE_HEIGHT;
 use crate::service::{EqChoice, EqPoints, EqSetting};
 use toolcrab_platform::{AudioSide, BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
@@ -1491,10 +1492,12 @@ pub fn strip_buttons(kind: StripKind) -> &'static [StripButton] {
 /// controls are offered there; an equalizer by the mode it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelSubject {
-    /// The speakers: the device balance (the device has one) and the master equalizer.
+    /// The speakers: the device balance (the device has one) and the master equalizer, or the
+    /// line that says it is off (`master_off`).
     Speakers {
         balance: bool,
         equalizer: Option<EqMode>,
+        master_off: bool,
     },
     /// An app: play / pause, its output device, its balance and its equalizer.
     App {
@@ -1541,19 +1544,26 @@ pub enum PanelLine {
     Balance,
     /// An equalizer block in this mode with this many cells (`APP_EQ_CELLS` or `MASTER_EQ_CELLS`).
     Equalizer(EqMode, usize),
+    /// The master equalizer is off, with a button to its setting (`processing::Line::MasterOff`).
+    MasterOff,
 }
 
 /// The panel's lines for `subject` (`None`: no strip shows selected, no panel): the title, the
-/// line always there, then the balance and the equalizer where offered.
+/// line always there, then the balance and the equalizer where offered, or the line that the master is off.
 pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
     let Some(subject) = subject else {
         return Vec::new();
     };
-    let (always, balance, shown) = match subject {
-        PanelSubject::Speakers { balance, equalizer } => (
+    let (always, balance, shown, off) = match subject {
+        PanelSubject::Speakers {
+            balance,
+            equalizer,
+            master_off,
+        } => (
             PanelLine::OutputPicker,
             balance,
             equalizer.map(|mode| (mode, MASTER_EQ_CELLS)),
+            master_off,
         ),
         PanelSubject::App {
             playback,
@@ -1564,6 +1574,7 @@ pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
             PanelLine::AppButtons { playback, output },
             balance,
             equalizer.map(|mode| (mode, APP_EQ_CELLS)),
+            false,
         ),
     };
     [
@@ -1571,6 +1582,7 @@ pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
         Some(always),
         balance.then_some(PanelLine::Balance),
         shown.map(|(mode, cells)| PanelLine::Equalizer(mode, cells)),
+        off.then_some(PanelLine::MasterOff),
     ]
     .into_iter()
     .flatten()
@@ -1595,6 +1607,7 @@ pub fn panel_line_height(line: PanelLine, width: f32) -> f32 {
         }
         PanelLine::Balance => BALANCE_ROW_HEIGHT,
         PanelLine::Equalizer(mode, cells) => switched_equalizer_row_height(mode, cells, width),
+        PanelLine::MasterOff => LINE_HEIGHT,
     }
 }
 
@@ -4630,8 +4643,14 @@ mod tests {
             ],
             "no balance: the equalizer moves up"
         );
-        let speakers =
-            |balance, equalizer| strip_panel(Some(PanelSubject::Speakers { balance, equalizer }));
+        let speakers_of = |balance, equalizer, master_off| {
+            strip_panel(Some(PanelSubject::Speakers {
+                balance,
+                equalizer,
+                master_off,
+            }))
+        };
+        let speakers = |balance, equalizer| speakers_of(balance, equalizer, false);
         assert_eq!(
             speakers(true, SLIDERS),
             [
@@ -4651,6 +4670,15 @@ mod tests {
         );
         assert_eq!(speakers(true, None), [Title, OutputPicker, Balance]);
         assert_eq!(speakers(false, None), [Title, OutputPicker]);
+        assert_eq!(
+            speakers_of(true, None, true),
+            [Title, OutputPicker, Balance, MasterOff],
+            "in the equalizer's place"
+        );
+        assert_eq!(
+            speakers_of(false, None, true),
+            [Title, OutputPicker, MasterOff]
+        );
     }
 
     #[test]
@@ -4682,6 +4710,11 @@ mod tests {
                 strip_panel_space(&[Title, OutputPicker, Balance], width),
                 frame(3.0) + 2.0 * tokens::ICON_BUTTON + BALANCE_ROW_HEIGHT,
                 "{width}: the speakers without an equalizer"
+            );
+            assert_eq!(
+                strip_panel_space(&[Title, OutputPicker, Balance, MasterOff], width),
+                frame(4.0) + 2.0 * tokens::ICON_BUTTON + BALANCE_ROW_HEIGHT + 32.0,
+                "{width}: two text lines say that the master is off"
             );
             for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
                 for mode in EqMode::ALL {
