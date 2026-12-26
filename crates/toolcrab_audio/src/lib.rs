@@ -966,6 +966,8 @@ pub(crate) mod tests {
         started_at: Vec<std::time::Instant>,
         started_equalizers: Vec<toolcrab_platform::equalizer::EqCurve>,
         fail_with: Option<TapError>,
+        /// Holds each `start_tap` until the test answers it.
+        tap_gate: Option<TapGate>,
         /// A device every tap towards fails on.
         fail_on: Option<String>,
         /// Live passive meters: pids → meter.
@@ -1013,6 +1015,14 @@ pub(crate) mod tests {
         mic_permission: Option<toolcrab_platform::Permission>,
         /// Runs once, on the controller thread, when the next tap has started.
         on_start: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    /// Says each `start_tap` in `entered`, then waits for its answer: the error, or `None` to
+    /// start it. A gone test holds nothing.
+    #[derive(Clone)]
+    struct TapGate {
+        entered: std::sync::mpsc::Sender<Vec<u32>>,
+        answers: Arc<Mutex<std::sync::mpsc::Receiver<Option<TapError>>>>,
     }
 
     /// Holds each `set_output_balance` until the test lets it go on.
@@ -1302,6 +1312,13 @@ pub(crate) mod tests {
             equalizer: toolcrab_platform::equalizer::EqCurve,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
+            let gate = self.0.lock().unwrap().tap_gate.clone();
+            if let Some(gate) = gate {
+                let _ = gate.entered.send(raw(pids));
+                if let Ok(Some(error)) = gate.answers.lock().unwrap().recv() {
+                    return Err(error);
+                }
+            }
             let mut state = self.0.lock().unwrap();
             state.started.push(raw(pids));
             state.started_at.push(std::time::Instant::now());
@@ -5791,6 +5808,178 @@ pub(crate) mod tests {
             (EqPreset::Flat.into(), kept)
         );
         assert_eq!(saved_master_points(&setup), Some(kept));
+    }
+
+    /// Overlapping master commands with every tap start held until the test answers it.
+    struct Overlap {
+        /// Before `setup`: dropping that waits for a tap start still held.
+        answers: std::sync::mpsc::Sender<Option<TapError>>,
+        setup: Setup,
+        /// The master before the commands: flat, with points of its own.
+        before: EqSetting,
+        entered: std::sync::mpsc::Receiver<Vec<u32>>,
+    }
+
+    type Outcome = std::thread::JoinHandle<Result<EqSetting, String>>;
+
+    impl Overlap {
+        /// Only `followers` follow the master; the others play their own flat.
+        fn new(name: &str, followers: &[&str]) -> Self {
+            let mut setup = setup(name);
+            setup.handle.set_master_equalizer_on(true);
+            started(&mut setup);
+            let handle = setup.handle.clone();
+            for app in [MUSIC, "com.example.Browser", "com.example.daemon"] {
+                if !followers.contains(&app) {
+                    handle.set_equalizer(app, EqPreset::Flat.into()).unwrap();
+                }
+            }
+            handle
+                .set_master_equalizer_points(points(&[(100.0, 3.0)]))
+                .unwrap();
+            handle.set_master_equalizer(EqPreset::Flat.into()).unwrap();
+            planned(&setup);
+            let (enter, entered) = std::sync::mpsc::channel();
+            let (answers, answer) = std::sync::mpsc::channel();
+            setup.source.0.lock().unwrap().tap_gate = Some(TapGate {
+                entered: enter,
+                answers: Arc::new(Mutex::new(answer)),
+            });
+            Self {
+                before: handle.master_equalizer(),
+                setup,
+                entered,
+                answers,
+            }
+        }
+
+        /// Sets the master to `preset` on a thread of its own, which waits for the taps.
+        fn command(&self, preset: EqPreset) -> Outcome {
+            let shared = self.setup.handle.shared.clone();
+            let command = std::thread::spawn(move || {
+                shared
+                    .set_master_equalizer(|master| master.with_choice(preset), service::Apply::Wait)
+            });
+            wait_until("the command's master", || self.plays(preset));
+            command
+        }
+
+        fn plays(&self, preset: EqPreset) -> bool {
+            self.setup.handle.master_equalizer() == self.before.with_choice(preset)
+        }
+
+        /// Waits until a tap on `pids` starts, and holds it there.
+        fn held(&self, pids: &[u32]) {
+            let limit = Duration::from_secs(10);
+            assert_eq!(self.entered.recv_timeout(limit).unwrap(), pids);
+        }
+
+        fn start(&self) {
+            self.answers.send(None).unwrap();
+        }
+
+        fn refuse(&self) {
+            let refused = TapError::Refused {
+                step: "create the tap",
+                status: 1,
+            };
+            self.answers.send(Some(refused)).unwrap();
+        }
+
+        /// The master in the end: shown, and in the file.
+        fn ends_at(self, master: EqSetting) {
+            self.setup.source.0.lock().unwrap().tap_gate = None;
+            drop(self.answers);
+            planned(&self.setup);
+            assert_eq!(self.setup.handle.master_equalizer(), master);
+            let store = VolumeStore::new(self.setup.dir.path().to_path_buf());
+            assert_eq!(store.load_all().unwrap().master_equalizer, master);
+        }
+    }
+
+    #[test]
+    fn a_refused_master_leaves_the_newer_one_which_goes_back_past_it_when_refused_too() {
+        for (index, second_starts) in [false, true].into_iter().enumerate() {
+            let overlap = Overlap::new(&format!("au-overlap-first-refused-{index}"), &[MUSIC]);
+            let first = overlap.command(EqPreset::Rock);
+            overlap.held(&[200]);
+            let second = overlap.command(EqPreset::Pop);
+            overlap.refuse();
+            first.join().unwrap().unwrap_err();
+            assert!(overlap.plays(EqPreset::Pop), "the second one still waits");
+            overlap.held(&[200]);
+            let before = overlap.before;
+            if second_starts {
+                overlap.start();
+                let pop = second.join().unwrap().unwrap();
+                assert_eq!(pop, before.with_choice(EqPreset::Pop));
+                overlap.ends_at(pop);
+            } else {
+                overlap.refuse();
+                second.join().unwrap().unwrap_err();
+                overlap.ends_at(before);
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_master_goes_back_to_an_older_one_that_was_accepted_meanwhile() {
+        let overlap = Overlap::new("au-overlap-second-refused", &[MUSIC]);
+        let first = overlap.command(EqPreset::Rock);
+        overlap.held(&[200]);
+        // The first one's tap is made again for the new device, and refused there.
+        overlap.setup.source.emit(scene(), Some("headphones"));
+        let second = overlap.command(EqPreset::Pop);
+        overlap.start();
+        let rock = first.join().unwrap().unwrap();
+        overlap.held(&[200]);
+        overlap.refuse();
+        overlap.held(&[200]);
+        overlap.refuse();
+        second.join().unwrap().unwrap_err();
+        overlap.ends_at(rock);
+    }
+
+    #[test]
+    fn a_refused_master_never_undoes_a_newer_change_that_waits_for_nothing() {
+        type Newer = fn(&AudioHandle);
+        let ways: [(&str, Newer); 2] = [
+            ("the mixer", |handle| {
+                handle.set_master_equalizer(EqPreset::Vocal.into()).unwrap()
+            }),
+            ("reset", |handle| handle.reset(None).unwrap()),
+        ];
+        for (index, (what, newer)) in ways.into_iter().enumerate() {
+            let overlap = Overlap::new(&format!("au-overlap-at-once-{index}"), &[MUSIC]);
+            let first = overlap.command(EqPreset::Rock);
+            overlap.held(&[200]);
+            newer(&overlap.setup.handle);
+            let master = overlap.setup.handle.master_equalizer();
+            overlap.refuse();
+            first.join().unwrap().unwrap_err();
+            assert_eq!(overlap.setup.handle.master_equalizer(), master, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_master_is_refused_also_when_a_newer_command_cleared_its_error_before_the_answer() {
+        let overlap = Overlap::new("au-overlap-cleared-error", &[MUSIC, "com.example.daemon"]);
+        let first = overlap.command(EqPreset::Rock);
+        overlap.held(&[200]);
+        overlap.refuse();
+        overlap.held(&[600]);
+        assert!(music(&overlap.setup).tap_error.is_some());
+        let second = overlap.command(EqPreset::Pop);
+        wait_until("the error cleared", || {
+            music(&overlap.setup).tap_error.is_none()
+        });
+        overlap.start();
+        first.join().unwrap().unwrap_err();
+        overlap.held(&[200]);
+        overlap.refuse();
+        second.join().unwrap().unwrap_err();
+        let before = overlap.before;
+        overlap.ends_at(before);
     }
 
     #[test]
