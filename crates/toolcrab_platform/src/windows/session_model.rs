@@ -481,8 +481,31 @@ pub struct Written {
     pub volumes: Original,
 }
 
-/// What a session lowered by a relative tap has as its own once it reads `observed` after the
-/// tap wrote `written` from `original`: each volume `rebased_before` (a change from outside is
+/// What to keep of a tap's write on a session that had `original`, to tell a later change from
+/// outside (`rebased_original`): a `relative` tap's, and any tap's that gave the session its own
+/// volume back (`write` is `None`, as from `session_write`) while no session of the app plays
+/// (`idle`). A change over a volume the tap set in place of the app's own is put back, and so is
+/// one on the idle session of an app that plays on another: the mixer moves both, and the
+/// playing one is put back too.
+pub fn kept_write(
+    original: &Original,
+    write: Option<Written>,
+    relative: bool,
+    idle: bool,
+) -> Option<Written> {
+    match write {
+        Some(write) => relative.then_some(write),
+        None => idle.then(|| Written {
+            gain: 1.0,
+            balance: 0.0,
+            lowered: false,
+            volumes: original.clone(),
+        }),
+    }
+}
+
+/// What a session has as its own once it reads `observed` after a tap wrote `written`
+/// (`kept_write`) from `original`: each volume `rebased_before` (a change from outside is
 /// the user's), the master's factor being the gain and each channel's the balance's, as in
 /// `relative_volumes`. Channels whose count changed keep what they had. A lowered session shows
 /// about 0 % in the Windows mixer, so a master changed there is the volume the user wants as it
@@ -3091,6 +3114,95 @@ mod tests {
             [1.0; 3],
             "no boost asked for"
         );
+    }
+
+    /// What a session that had `had` has as its own after a tap `now` wrote it (`active`) and
+    /// it then read `observed`.
+    fn own_after(had: &Original, now: &Playing, active: bool, observed: &Original) -> Original {
+        let write = session_write(had, now, active);
+        kept_write(had, write, now.relative, !active).map_or(had.clone(), |written| {
+            rebased_original(had, &written, observed)
+        })
+    }
+
+    #[test]
+    fn a_mixer_change_while_a_boosted_app_is_idle_is_its_own_volume_from_then_on() {
+        let had = original(0.3, &[1.0, 0.8]);
+        let paused = playing(1.5, false, 0.3, &EqCurve::flat());
+        assert!(paused.boosted, "idle for less than the hold time");
+        let relative = Playing {
+            gain: 1.5,
+            ..playing(1.0, true, 0.8, &rock())
+        };
+        for now in [paused, resting(1.5, 0.3), resting(4.0, 0.3)] {
+            for volume in [0.0, 0.29, 0.31, 0.6, 1.0] {
+                let moved = original(volume, &[1.0, 0.8]);
+                let own = own_after(&had, &now, false, &moved);
+                assert_eq!(own, moved, "{now:?}");
+                // The next pass gives that back, and nothing moves by itself.
+                assert_eq!(session_write(&own, &now, false), None);
+                assert_eq!(own_after(&own, &now, false, &own), own);
+            }
+            let turned = original(0.3, &[0.5, 0.8]);
+            assert_eq!(own_after(&had, &now, false, &turned), turned, "a channel");
+            assert_eq!(own_after(&had, &now, false, &had), had, "Toolcrab's write");
+        }
+        let loud = original(0.8, &[]);
+        assert_eq!(session_write(&loud, &relative, false), None);
+        let moved = original(0.7, &[]);
+        assert_eq!(own_after(&loud, &relative, false, &moved), moved);
+    }
+
+    #[test]
+    fn a_mixer_change_over_a_volume_toolcrab_set_is_put_back() {
+        let had = original(0.3, &[]);
+        let failed = Playing {
+            resting: false,
+            ..resting(1.5, 0.3)
+        };
+        let moved = original(0.6, &[]);
+        for (now, active) in [
+            (playing(1.5, false, 0.3, &rock()), true),
+            (failed, true),
+            (failed, false),
+            (resting(1.0, 0.3), false),
+            (resting(0.4, 0.3), false),
+        ] {
+            assert_eq!(own_after(&had, &now, active, &moved), had, "{now:?}");
+        }
+    }
+
+    #[test]
+    fn a_mixer_change_of_an_app_that_plays_leaves_its_idle_session_as_it_was() {
+        let had = original(0.3, &[]);
+        let boost = playing(1.5, false, 0.3, &EqCurve::flat());
+        for (active, idle, kept) in [
+            (true, false, false),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            let write = session_write(&had, &boost, active);
+            assert_eq!(
+                kept_write(&had, write, false, idle).is_some(),
+                kept,
+                "the session plays: {active}, none of the app does: {idle}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_kept_at_rest_is_what_the_app_gets_back_after_it_played_again() {
+        let had = original(0.3, &[]);
+        let mut ledger = Ledger::default();
+        note(&mut ledger, "music", had.clone());
+        let own = own_after(&had, &resting(1.5, 0.3), false, &original(0.6, &[]));
+        assert!(ledger.replace("music", [&own]));
+        let boost = playing(1.5, false, own.volume, &EqCurve::flat());
+        let lowered = session_write(&own, &boost, true).expect("a write");
+        assert_eq!(lowered.volumes.volume, QUIET);
+        assert_eq!(own_after(&own, &boost, true, &lowered.volumes), own);
+        assert_eq!(session_write(&own, &boost, false), None, "gives it back");
+        assert_eq!(ledger.get("music"), Some(&own), "also after a crash");
     }
 
     #[test]

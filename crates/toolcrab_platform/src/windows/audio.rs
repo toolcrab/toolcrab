@@ -741,7 +741,8 @@ struct Session {
     boosted: Arc<AtomicBool>,
     /// The volumes the app starts with next time, as far as Toolcrab knows.
     left: RefCell<LeftWith>,
-    /// What a relative tap last wrote on it (`None` after any other write).
+    /// What a tap last wrote on it, where a later change from outside is the app's own
+    /// (`session_model::kept_write`).
     written: RefCell<Option<Written>>,
     /// The master volume it holds and since when, noted by `observe`.
     level: Cell<HeldLevel>,
@@ -867,14 +868,25 @@ impl Session {
         self.left.borrow().is(original)
     }
 
-    /// Writes `write`; a `relative` tap's is kept, to tell a later change from outside.
-    fn write(&self, write: Written, relative: bool) -> bool {
-        let channels = &write.volumes.channels;
+    /// Writes `write`, or gives `original` back when it is `None`, as `session_write` says for a
+    /// tap (`relative` or not) that goes on; `idle`: no session of its app plays.
+    fn write(
+        &self,
+        original: &Original,
+        write: Option<Written>,
+        relative: bool,
+        idle: bool,
+    ) -> bool {
+        let volumes = write.as_ref().map_or(original, |write| &write.volumes);
+        let channels = &volumes.channels;
         let done = self.set(
-            write.volumes.volume,
+            volumes.volume,
             (!channels.is_empty()).then_some(channels.as_slice()),
         );
-        self.written.replace((relative && done).then_some(write));
+        self.written.replace(
+            done.then(|| sessions::kept_write(original, write, relative, idle))
+                .flatten(),
+        );
         done
     }
 
@@ -1348,8 +1360,8 @@ impl State {
 
     /// Reads the sessions again, lets every tap take its new sessions, gives back what a
     /// crashed run left, puts the taps' volumes back where they were changed from outside (a
-    /// relative tap keeps the change as the app's own, `rebase`), and pushes the snapshot when
-    /// it changed.
+    /// change of a relative tap's or of an idle app that waits at its own volume is kept as the
+    /// app's own, `rebase`), and pushes the snapshot when it changed.
     fn refresh(&mut self) {
         self.take_hush();
         let read = self.read_sessions();
@@ -1706,7 +1718,7 @@ impl State {
         if !sessions::outdated(hold.applied.as_ref(), &next) && !force && !dead && !leading {
             return;
         }
-        let mut own = self.take_own(id, relative);
+        let mut own = self.take_own(id);
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
@@ -1774,7 +1786,7 @@ impl State {
                 if let Some(mut write) = sessions::session_write(&claim.original, &waiting, false) {
                     // The app is still heard itself, so its channels keep the balance.
                     write.volumes.channels.clear();
-                    session.write(write, relative);
+                    session.write(&claim.original, Some(write), relative, false);
                 } else {
                     session.observe();
                 }
@@ -1802,7 +1814,7 @@ impl State {
         }
         if starting {
             // The user may have moved the Windows mixer while the capture started.
-            own = self.take_own(id, relative);
+            own = self.take_own(id);
         }
         let ready = self
             .holds
@@ -1827,6 +1839,7 @@ impl State {
             resting,
             own,
         };
+        let idle = !self.held(id).any(|(session, _)| session.playing());
         let mut quiet: Option<(f32, f32)> = None;
         let mut lowering = Vec::new();
         for (session, claim) in self.held(id) {
@@ -1836,12 +1849,10 @@ impl State {
                 session.observe();
                 continue;
             }
-            let Some(write) = sessions::session_write(&claim.original, &playing, active) else {
-                session.restore(&claim.original);
-                continue;
-            };
-            let written = session.write(write, relative);
-            if boosted {
+            let write = sessions::session_write(&claim.original, &playing, active);
+            let given_back = write.is_none();
+            let written = session.write(&claim.original, write, relative, idle);
+            if boosted && !given_back {
                 lowering.push((active, written));
                 // The loudest one tells the most exactly what a share of 1 is captured at.
                 let share = playing.share(claim.original.volume);
@@ -1877,11 +1888,9 @@ impl State {
     }
 
     /// The volume hold `id`'s app has of its own (`session_model::loudest_own`), after a change
-    /// from outside under a `relative` tap was kept (`rebase`); its boost plays with it.
-    fn take_own(&mut self, id: u64, relative: bool) -> f32 {
-        if relative {
-            self.rebase(id);
-        }
+    /// from outside was kept (`rebase`); its boost plays with it.
+    fn take_own(&mut self, id: u64) -> f32 {
+        self.rebase(id);
         let own = sessions::loudest_own(self.held(id).map(|(_, claim)| claim.original.volume));
         if let Some(hold) = self.holds.get_mut(&id) {
             hold.own = own;
@@ -1892,8 +1901,8 @@ impl State {
         own
     }
 
-    /// Keeps a volume changed from outside on a session hold `id` lowered relatively as the
-    /// session's own (`session_model::rebased_original`), in its claim and in the list.
+    /// Keeps a volume changed from outside on a session of hold `id` as the session's own, where
+    /// `session_model::kept_write` says so (`rebased_original`), in its claim and in the list.
     fn rebase(&mut self, id: u64) {
         let mut changed = Vec::new();
         for (instance, claim) in &mut self.claims {
