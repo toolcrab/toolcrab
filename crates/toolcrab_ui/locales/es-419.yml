@@ -146,7 +146,7 @@ settings:
         description: "Lo que hay detrás del contenido de las ventanas de Toolcrab. Sólido: un color liso. Transparente: se ve lo que hay detrás de la ventana. Desenfoque: lo mismo, pero borroso. Cristal: cristal esmerilado, en macOS 26 y posteriores (antes, desenfoque)."
       window_opacity:
         label: "Opacidad del fondo"
-        description: "Lo denso que es el fondo de las ventanas, del 40 al 100 por ciento, en pasos de 5. Cuanto más baja, más se ve a través y más cuesta leer el texto. Un fondo sólido no la usa."
+        description: "Lo denso que es el fondo de las ventanas, del 50 al 100 por ciento, en pasos de 5. Cuanto más baja, más se ve a través y más cuesta leer el texto. Un fondo sólido no la usa."
       hotkey:
         label: "Atajo de teclado"
       launch_at_login:

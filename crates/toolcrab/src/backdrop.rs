@@ -44,7 +44,7 @@ pub fn settings() -> [SettingSpec; 2] {
                 max: MAX_OPACITY.into(),
             },
             json!(DEFAULT_OPACITY),
-            "How dense the window background is, from 40 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it.",
+            "How dense the window background is, from 50 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it.",
         )
         .page("General"),
     ]
@@ -197,9 +197,10 @@ mod tests {
             assert_eq!(read(&text), (kind, DEFAULT_OPACITY));
         }
         for (value, opacity) in [
-            ("39", 40),
-            ("40", 40),
-            ("47", 45),
+            ("45", 50),
+            ("49", 50),
+            ("50", 50),
+            ("57", 55),
             ("60", 60),
             ("100", 100),
             ("101", 100),
@@ -272,11 +273,11 @@ mod tests {
         cx.update(|cx| {
             start(cx);
             for (given, held) in [
-                (json!(47), 45),
-                (json!(48), 50),
+                (json!(57), 55),
+                (json!(58), 60),
                 (json!("62"), 60),
-                (json!(40), 40),
-                (json!(41), 40),
+                (json!(50), 50),
+                (json!(51), 50),
                 (json!(99), 100),
                 (json!(100), 100),
             ] {
@@ -287,7 +288,7 @@ mod tests {
                 let alpha = f32::from(held as u8) / 100.0;
                 assert_eq!(glass::look(Place::Main, cx).alpha, alpha, "{given}");
             }
-            for refused in [39, 101] {
+            for refused in [45, 49, 101] {
                 assert!(set(OPACITY_KEY, json!(refused), cx).is_err(), "{refused}");
                 assert_eq!(chosen(settings::get(cx)).1, 100);
             }
@@ -346,7 +347,7 @@ mod tests {
     #[test]
     fn only_the_opacity_is_held_to_a_step() {
         for (section, key) in [(SECTION, "other"), ("island", OPACITY_KEY)] {
-            assert_eq!(stored(section, key, json!(47)), json!(47));
+            assert_eq!(stored(section, key, json!(57)), json!(57));
         }
         assert_eq!(stored(SECTION, KIND_KEY, json!("blur")), json!("blur"));
     }
@@ -400,6 +401,12 @@ mod tests {
             system_changed(MAC, cx);
             assert_eq!(shown(cx), (true, 0.6));
             assert_eq!(muted(cx), strong);
+            store(OPACITY_KEY, 45.into(), cx);
+            assert_eq!(
+                shown(cx),
+                (true, 0.5),
+                "a file from before 50 was the lowest"
+            );
             store(KIND_KEY, "solid".into(), cx);
             assert_eq!(shown(cx), (false, 1.0));
         });

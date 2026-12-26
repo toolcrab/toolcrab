@@ -140,7 +140,7 @@ settings:
         description: "Toolcrab pencerelerindeki içeriğin arkasında ne olduğu. Düz: sade bir renk. Saydam: pencerenin arkasını görürsünüz. Bulanık: aynısı, ama bulanık. Cam: buzlu cam, macOS 26 ve sonrasında (öncesinde bulanık)."
       window_opacity:
         label: "Arka plan opaklığı"
-        description: "Pencere arka planının ne kadar yoğun olduğu: yüzde 40 ile 100 arası, 5'lik adımlarla. Ne kadar düşükse arkası o kadar çok görünür ve metni okumak o kadar zorlaşır. Düz arka planda etkisi yoktur."
+        description: "Pencere arka planının ne kadar yoğun olduğu: yüzde 50 ile 100 arası, 5'lik adımlarla. Ne kadar düşükse arkası o kadar çok görünür ve metni okumak o kadar zorlaşır. Düz arka planda etkisi yoktur."
       hotkey:
         label: "Kısayol tuşu"
       launch_at_login:
