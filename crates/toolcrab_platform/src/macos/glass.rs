@@ -142,7 +142,7 @@ mod tests {
         };
         assert!(fills(&whole, NSSize::new(100.0, 40.0)));
         assert!(fills(&whole, NSSize::new(100.4, 39.6)));
-        for size in [(100.6, 40.0), (100.0, 41.0), (99.0, 40.0)] {
+        for size in [(100.5, 40.0), (100.0, 41.0), (99.0, 40.0)] {
             assert!(!fills(&whole, NSSize::new(size.0, size.1)), "{size:?}");
         }
         assert!(!fills(&PANE, NSSize::new(100.0, 40.0)), "moved");
