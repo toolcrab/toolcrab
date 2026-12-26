@@ -713,8 +713,29 @@ impl GraphView {
             })
     }
 
-    /// The controls under the graph, `CONTROL_LINES` lines; on each, those that are always there
-    /// come first.
+    /// The selected point's number, kind, frequency and gain as text, or how to get one. No node
+    /// for assistive technology: the point itself has this name.
+    fn readout(&self) -> Div {
+        let values = self
+            .selected()
+            .and_then(|slot| point_name(&self.curve, slot));
+        // The longest hint is wider than the narrowest popover in body text.
+        let size = match values {
+            Some(_) => tokens::TEXT_BODY,
+            None => tokens::TEXT_SMALL,
+        };
+        let text = SharedString::from(values.unwrap_or_else(|| t!("audio.equalizer.select_point")));
+        let shown = text.clone();
+        div()
+            .debug_selector(move || format!("eq-readout: {shown}"))
+            .whitespace_nowrap()
+            .text_size(px(size))
+            .when(self.disabled, |this| this.opacity(0.5))
+            .child(text)
+    }
+
+    /// The lines under the graph, `CONTROL_LINES` of them; on each, the controls that are always
+    /// there come first.
     fn controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let line = || h_flex().h(px(BALANCE_ROW_HEIGHT)).flex_none().gap_1();
         v_flex()
@@ -724,6 +745,11 @@ impl GraphView {
             )
             .flex_none()
             .gap_1()
+            .child(
+                line()
+                    .debug_selector(|| "eq-readout".into())
+                    .child(self.readout()),
+            )
             .child(
                 line()
                     .child(self.add_button(cx))
@@ -786,8 +812,8 @@ fn no_room(curve: &EqCurve) -> Option<String> {
     full.then(|| t!("audio.equalizer.points_full", count = BANDS))
 }
 
-/// The name of the point in `slot` for assistive technology: "Point 2, High shelf, 1.2 kHz,
-/// +4.5 dB".
+/// The point in `slot` in words, on screen and for assistive technology: "Point 2, High shelf,
+/// 1.2 kHz, +4.5 dB".
 fn point_name(curve: &EqCurve, slot: usize) -> Option<String> {
     let label = graph::point_label(curve, slot)?;
     Some(
@@ -2770,5 +2796,170 @@ mod tests {
         shown.set(|graph, cx| graph.set_disabled(true, cx));
         clear(&mut shown);
         assert_eq!(shown.curve(), curve(), "disabled");
+    }
+
+    const READOUT: &str = "eq-readout";
+    const HINT: &str = "Add or select a point first.";
+
+    impl Shown<'_> {
+        /// Whether the line under the graph says `text` in the last frame.
+        fn says(&mut self, text: &str) -> bool {
+            let selector: &'static str = format!("{READOUT}: {text}").leak();
+            self.cx.debug_bounds(selector).is_some()
+        }
+
+        /// The places of the line, the button under it and the mark under the graph.
+        fn places(&mut self) -> [Bounds<Pixels>; 3] {
+            [READOUT, "eq-add-point", "under"].map(|id| self.cx.debug_bounds(id).expect(id))
+        }
+    }
+
+    #[gpui::test]
+    fn the_line_says_the_selected_points_values(cx: &mut TestAppContext) {
+        use BandKind::{HighShelf, LowShelf, Peak};
+        let mut shown = Shown::new(cx);
+        shown.select(Some(LOW));
+        for (kind, hz, db, text) in [
+            (Peak, 200.0, 3.0, "Point 1, Peak, 200 Hz, +3 dB"),
+            (LowShelf, 20.0, -12.0, "Point 1, Low shelf, 20 Hz, −12 dB"),
+            (Peak, 999.0, -0.5, "Point 1, Peak, 999 Hz, −0.5 dB"),
+            (Peak, 1000.0, 0.0, "Point 1, Peak, 1 kHz, 0 dB"),
+            (
+                HighShelf,
+                1200.0,
+                4.5,
+                "Point 1, High shelf, 1.2 kHz, +4.5 dB",
+            ),
+            (
+                HighShelf,
+                20_000.0,
+                12.0,
+                "Point 2, High shelf, 20 kHz, +12 dB",
+            ),
+        ] {
+            let mut curve = curve();
+            curve.bands[LOW] = peak(hz, db);
+            shown.start(graph::set_kind(&curve, LOW, kind));
+            assert!(shown.says(text), "{text}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_line_follows_the_mouse_the_keys_the_kind_and_the_selection(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let first = "Point 1, Peak, 200 Hz, +3 dB";
+        let start = handle(&curve(), LOW);
+        shown.down(start, MouseButton::Left);
+        assert!(shown.says(first), "selected by the press");
+        let mut last = first.to_owned();
+        for (hz, db, text) in [
+            (500.0, 6.0, "Hz, +6 dB"),
+            (2000.0, -4.5, "kHz, −4.5 dB"),
+            (8000.0, 0.0, "kHz, 0 dB"),
+        ] {
+            shown.drag((plot().x(hz), plot().y(db)));
+            assert!(shown.dragging());
+            let now = point_name(&shown.curve(), LOW).expect("a point");
+            assert!(now.ends_with(text), "{now}");
+            assert!(shown.says(&now) && !shown.says(&last), "{now}");
+            last = now;
+        }
+        shown.up((plot().x(8000.0), plot().y(0.0)), MouseButton::Left);
+        assert!(shown.says(&last), "after the release");
+
+        shown.start(curve());
+        shown.focus(LOW);
+        shown.cx.simulate_keystrokes("up");
+        assert!(shown.says("Point 1, Peak, 200 Hz, +3.5 dB"));
+        shown.cx.simulate_keystrokes("right");
+        assert!(shown.says("Point 1, Peak, 212 Hz, +3.5 dB"));
+        shown.click(KIND_IDS[1]);
+        assert!(shown.says("Point 1, Low shelf, 212 Hz, +3.5 dB"));
+
+        let other = handle(&curve(), HIGH);
+        shown.down(other, MouseButton::Left);
+        shown.up(other, MouseButton::Left);
+        assert!(shown.says("Point 2, Peak, 4 kHz, −6 dB"));
+        assert!(!shown.says("Point 1, Low shelf, 212 Hz, +3.5 dB"));
+    }
+
+    #[gpui::test]
+    fn without_a_selected_point_the_line_keeps_its_room_and_tells_how(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        assert!(shown.says(HINT));
+        let places = shown.places();
+        let [line, add, _] = places;
+        assert_eq!(f32::from(line.top()), TOP + GRAPH_HEIGHT + 4.0);
+        assert_eq!(f32::from(line.size.height), BALANCE_ROW_HEIGHT);
+        assert!(line.bottom() < add.top());
+        shown.select(Some(LOW));
+        assert!(!shown.says(HINT));
+        assert_eq!(shown.places(), places, "selected");
+        shown.click("eq-remove-point");
+        shown.select(None);
+        assert!(shown.says(HINT));
+        assert_eq!(shown.places(), places, "none selected");
+        shown.start(EqCurve::default());
+        shown.select(Some(LOW));
+        assert!(shown.says(HINT), "an empty slot");
+        assert_eq!(shown.places(), places, "no point at all");
+    }
+
+    #[gpui::test]
+    fn the_line_is_plain_text_dimmed_with_the_graph(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for (selected, size) in [(None, tokens::TEXT_SMALL), (Some(LOW), tokens::TEXT_BODY)] {
+            shown.select(selected);
+            for (disabled, opacity) in [(true, Some(0.5)), (false, None)] {
+                shown.set(|graph, cx| graph.set_disabled(disabled, cx));
+                let mut line = shown.graph.read_with(shown.cx, |graph, _| graph.readout());
+                assert_eq!((Element::id(&line), line.a11y_role()), (None, None));
+                let style = line.style();
+                assert_eq!(style.opacity, opacity);
+                assert_eq!(style.text.color, None, "the normal colour");
+                assert_eq!(style.text.font_size, Some(px(size).into()));
+            }
+        }
+    }
+
+    /// The estimated width of `text` in `size`: a few percent more than in the system font.
+    fn width(text: &str, size: f32) -> f32 {
+        let em = |c: char| match c {
+            '\u{3000}'.. => 1.0,
+            _ if " .,'ijlftrI1".contains(c) => 0.33,
+            _ if c.is_lowercase() => 0.58,
+            _ => 0.66,
+        };
+        text.chars().map(em).sum::<f32>() * size
+    }
+
+    #[test]
+    fn every_translation_of_the_line_fits_the_narrowest_popover() {
+        use toolcrab_ui::i18n::{LANGUAGES, text_in};
+        // The longest values may reach into the empty padding beside them, not past the panel.
+        let room = toolcrab_platform::sizes::MACOS_PANEL_WIDTH
+            - tokens::PANEL_PADDING
+            - crate::ui::logic::ROW_PADDING;
+        for language in LANGUAGES {
+            let read = |key: &str, with: &[(&str, &dyn std::fmt::Display)]| {
+                text_in(language.code, &format!("audio.equalizer.{key}"), with)
+            };
+            let hint = width(&read("select_point", &[]), tokens::TEXT_SMALL);
+            assert!(hint <= room, "{}: hint {hint}", language.code);
+            for kind in ["peak", "low_shelf", "high_shelf"] {
+                let kind = read(&format!("kind.{kind}"), &[]);
+                let text = read(
+                    "point",
+                    &[
+                        ("number", &10),
+                        ("kind", &kind),
+                        ("hz", &"9.95 kHz"),
+                        ("db", &"−11.5 dB"),
+                    ],
+                );
+                let wide = width(&text, tokens::TEXT_BODY);
+                assert!(wide <= room, "{}: {wide}: {text}", language.code);
+            }
+        }
     }
 }

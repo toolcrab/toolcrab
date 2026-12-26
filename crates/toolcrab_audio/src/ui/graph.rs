@@ -41,10 +41,10 @@ pub const HIT_RADIUS: f32 = 16.0;
 pub const PLOT_HEIGHT: f32 = 160.0;
 /// Height of the whole graph: the plot and the frequencies under it.
 pub const GRAPH_HEIGHT: f32 = PLOT_HEIGHT + EQ_LABEL_HEIGHT;
-/// The lines of controls under the graph: the points, then the kind and the width of the
-/// selected one.
-pub const CONTROL_LINES: f32 = 3.0;
-/// Height of the graph with the lines of controls under it.
+/// The lines under the graph: the selected point's values, the buttons that add and remove
+/// points, then the kind and the width of the selected one.
+pub const CONTROL_LINES: f32 = 4.0;
+/// Height of the graph with the lines under it.
 pub const GRAPH_BODY_HEIGHT: f32 =
     GRAPH_HEIGHT + CONTROL_LINES * (ROW_PART_GAP + BALANCE_ROW_HEIGHT);
 /// Room at each side of the plot for the half of a handle that overhangs its end.
@@ -533,9 +533,9 @@ mod tests {
     }
 
     #[test]
-    fn the_body_has_room_for_the_graph_and_three_lines_of_controls() {
+    fn the_body_has_room_for_the_graph_and_the_four_lines_under_it() {
         // Each line is 22 px high with a gap of 4 px above it.
-        assert_eq!(GRAPH_BODY_HEIGHT, 176.0 + 3.0 * 26.0);
+        assert_eq!(GRAPH_BODY_HEIGHT, 176.0 + 4.0 * 26.0);
     }
 
     #[test]
