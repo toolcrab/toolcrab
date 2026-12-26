@@ -638,4 +638,145 @@ mod tests {
         flow.confirm(start, &fake);
         assert_eq!(fake.signals.borrow().len(), 1);
     }
+
+    #[test]
+    fn only_the_exact_pids_and_the_exact_user_decide() {
+        for pid in [2, 299, 301, 399, 401, 499, 501, i32::MAX] {
+            assert_eq!(may_stop(&target(pid, 501, "node"), &me()), Ok(()), "{pid}");
+        }
+        for pid in [i32::MIN, -500, -400, -1, 0, 1] {
+            assert_eq!(
+                may_stop(&target(pid, 501, "node"), &me()),
+                Err(Reason::System(pid))
+            );
+        }
+        for uid in [0, 500, 502, u32::MAX] {
+            assert_eq!(
+                may_stop(&target(77, uid, "node"), &me()),
+                Err(Reason::NotYours),
+                "{uid}"
+            );
+        }
+    }
+
+    #[test]
+    fn running_as_root_lifts_no_other_protection() {
+        let root = Me { uid: 0, ..me() };
+        assert_eq!(may_stop(&target(77, 0, "node"), &root), Ok(()));
+        assert_eq!(
+            may_stop(&target(77, 501, "node"), &root),
+            Err(Reason::NotYours)
+        );
+        assert_eq!(
+            may_stop(&target(1, 0, "launchd"), &root),
+            Err(Reason::System(1))
+        );
+        assert_eq!(
+            may_stop(&target(77, 0, "WindowServer"), &root),
+            Err(Reason::Protected("WindowServer".into()))
+        );
+    }
+
+    /// Runs forever and records which run each call named.
+    #[derive(Default)]
+    struct RunRecorder {
+        stopped: RefCell<Vec<(i32, Option<i64>, bool)>>,
+        looked_at: RefCell<Vec<(i32, i64)>>,
+    }
+
+    impl Stopper for RunRecorder {
+        fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason> {
+            self.stopped.borrow_mut().push((pid, started_us, force));
+            Ok("node".into())
+        }
+
+        fn alive(&self, pid: i32, started_us: i64) -> bool {
+            self.looked_at.borrow_mut().push((pid, started_us));
+            true
+        }
+    }
+
+    #[test]
+    fn both_signals_and_every_look_name_the_run_that_was_asked_about() {
+        let start = Instant::now();
+        let fake = RunRecorder::default();
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        flow.offer_force();
+        flow.confirm(start + FORCE_AFTER, &fake);
+        assert_eq!(
+            *fake.stopped.borrow(),
+            [(123, Some(9), false), (123, Some(9), true)],
+            "a new process with the same pid is not stopped"
+        );
+        assert_eq!(*fake.looked_at.borrow(), [(123, 9), (123, 9)]);
+    }
+
+    #[test]
+    fn the_wait_after_a_force_stop_starts_at_the_force_stop() {
+        let start = Instant::now();
+        let fake = RunRecorder::default();
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        flow.offer_force();
+        let forced = start + Duration::from_secs(10);
+        flow.confirm(forced, &fake);
+        let waiting = Phase::Waiting {
+            force: true,
+            since: forced,
+        };
+        assert_eq!(flow.phase, waiting);
+        flow.tick(start, &fake);
+        assert_eq!(flow.phase, waiting, "a clock reading from before");
+        flow.tick(forced + FORCE_AFTER - Duration::from_millis(1), &fake);
+        assert_eq!(flow.phase, waiting);
+        flow.tick(forced + FORCE_AFTER, &fake);
+        assert_eq!(flow.phase, Phase::Failed(Reason::SurvivedForce));
+        assert!(!flow.watching(), "nothing more to look at");
+    }
+
+    #[test]
+    fn only_a_stopped_row_goes_and_later_looks_do_not_keep_it() {
+        let start = Instant::now();
+        let much_later = start + Duration::from_secs(3600);
+        for phase in [
+            Phase::Confirm { force: false },
+            Phase::Confirm { force: true },
+            Phase::Waiting {
+                force: true,
+                since: start,
+            },
+            Phase::StillRunning(None),
+            Phase::Failed(Reason::Ended),
+        ] {
+            let flow = StopFlow {
+                phase,
+                ..StopFlow::ask(5, 9, "node")
+            };
+            assert!(!flow.finished(much_later), "{:?}", flow.phase);
+        }
+        let mut stopped = StopFlow {
+            phase: Phase::Stopped { at: start },
+            ..StopFlow::ask(5, 9, "node")
+        };
+        let ended = FakeStopper::default();
+        stopped.tick(start + STOPPED_SHOWN, &ended);
+        assert_eq!(stopped.phase, Phase::Stopped { at: start });
+        assert!(stopped.finished(start + STOPPED_SHOWN));
+    }
+
+    #[test]
+    fn a_process_is_not_named_for_a_neighbouring_port() {
+        let ports = [
+            listening(2999, 10),
+            listening(3000, 11),
+            listening(3001, 12),
+        ];
+        assert_eq!(listener_on(&ports, 3000, None), Ok((11, 1_011)));
+        assert!(listener_on(&ports, 3000, Some(10)).is_err());
+        assert!(listener_on(&ports, 3002, Some(12)).is_err());
+    }
 }
