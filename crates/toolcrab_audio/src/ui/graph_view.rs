@@ -130,6 +130,9 @@ enum Grip {
 /// A drag, or a press that may become one.
 struct Held {
     grip: Grip,
+    /// The plot at the press. A held point counts from it, so a graph that moves meanwhile
+    /// does not take the point along.
+    plot: Plot,
     /// `Dragged` was sent.
     moved: bool,
     /// The last curve the owner set meanwhile.
@@ -144,6 +147,8 @@ pub struct GraphView {
     selected: Option<usize>,
     disabled: bool,
     held: Option<Held>,
+    /// The plot as last painted.
+    plot: Option<Plot>,
     /// The focus of the point in each slot; it goes with the point when points cross.
     focus: [FocusHandle; BANDS],
     /// The focus of "Add point".
@@ -182,6 +187,7 @@ impl GraphView {
             selected: None,
             disabled: false,
             held: None,
+            plot: None,
             focus,
             add_focus: cx.focus_handle(),
             remove_focus: cx.focus_handle(),
@@ -318,8 +324,9 @@ impl GraphView {
         // The release of an earlier press may have been lost.
         self.release(cx);
         window.focus(&self.width_focus, cx);
-        self.held = self.selected().map(|slot| Held {
+        self.held = self.selected().zip(self.plot).map(|(slot, plot)| Held {
             grip: Grip::Width(slot),
+            plot,
             moved: false,
             outside: None,
         });
@@ -460,6 +467,7 @@ impl GraphView {
         }
         self.held = grab.map(|grab| Held {
             grip: Grip::Point(grab),
+            plot: *plot,
             moved: false,
             outside: None,
         });
@@ -467,10 +475,18 @@ impl GraphView {
         grab.is_some()
     }
 
+    /// The mouse moves to `at` while it holds something; the graph's plot is `plot` now.
     fn drag_to(&mut self, plot: &Plot, at: (f32, f32), cx: &mut Context<Self>) {
         let Some(held) = &mut self.held else { return };
-        let Grip::Point(grab) = held.grip else { return };
-        let next = graph::drag(&self.curve, plot, grab, at);
+        let Grip::Point(grab) = held.grip else {
+            // The library reads the width from the slider's box, which is as wide as the graph:
+            // elsewhere, the same mouse would mean another width.
+            if (plot.left, plot.width) != (held.plot.left, held.plot.width) {
+                self.release(cx);
+            }
+            return;
+        };
+        let next = graph::drag(&self.curve, &held.plot, grab, at);
         if next != self.curve {
             held.moved = true;
             self.curve = next;
@@ -823,10 +839,10 @@ impl Render for GraphView {
                             f32::from(bounds.origin.y),
                             f32::from(bounds.size.width),
                         );
-                        let (curve, selected) = {
-                            let view = view.read(cx);
+                        let (curve, selected) = view.update(cx, |view, _| {
+                            view.plot = Some(plot);
                             (view.curve, view.selected())
-                        };
+                        });
                         paint_grid(&plot, f32::from(bounds.origin.x), window, cx);
                         paint_curve(&curve, &plot, window, cx);
                         paint_handles(&curve, &plot, selected, window, cx);

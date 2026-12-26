@@ -288,19 +288,26 @@ mod tests {
     struct Page {
         section: Entity<MixerSection>,
         width: f32,
+        height: f32,
+        /// The empty places above and to the left of the mixer.
+        above: f32,
+        left: f32,
     }
 
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
-                .w(px(self.width))
-                .h(px(1000.0))
+                .w(px(self.left + self.width))
+                .h(px(self.above + self.height))
+                .pt(px(self.above))
+                .pl(px(self.left))
                 .child(self.section.clone())
         }
     }
 
     /// The mixer of the fake apps in a window, with Music's equalizer row open.
     struct Shown<'a> {
+        page: Entity<Page>,
         setup: Setup,
         model: Entity<AudioModel>,
         section: Entity<MixerSection>,
@@ -338,10 +345,17 @@ mod tests {
             let (page, cx) = cx.add_window_view(|window, cx| {
                 let at = Presentation::Window;
                 let section = cx.new(|cx| MixerSection::new(shown, width, at, window, cx));
-                Page { section, width }
+                Page {
+                    section,
+                    width,
+                    height: 1000.0,
+                    above: 0.0,
+                    left: 0.0,
+                }
             });
             let section = page.read_with(cx, |page, _| page.section.clone());
             let mut shown = Shown {
+                page,
                 setup,
                 model,
                 section,
@@ -2056,6 +2070,231 @@ mod tests {
         shown.drag((at.0 + 30.0, at.1));
         shown.up((at.0 + 30.0, at.1));
         assert_eq!(shown.choice(MUSIC).1, outside, "nothing was changed");
+    }
+
+    impl Shown<'_> {
+        fn place_page(&mut self, change: impl FnOnce(&mut Page)) {
+            self.page.update(self.cx, |page, cx| {
+                change(page);
+                cx.notify();
+            });
+            self.draw();
+            // The mixer measures its width as it is drawn.
+            self.draw();
+        }
+    }
+
+    /// What happens to the graph on screen while the mouse holds something in it.
+    #[derive(Copy, Clone, PartialEq, Debug)]
+    enum Shift {
+        Nothing,
+        Down,
+        Up,
+        Right,
+        Narrower,
+        Wider,
+    }
+
+    impl Shift {
+        const ALL: [Self; 6] = [
+            Self::Nothing,
+            Self::Down,
+            Self::Up,
+            Self::Right,
+            Self::Narrower,
+            Self::Wider,
+        ];
+
+        fn sideways(self) -> bool {
+            matches!(self, Self::Right | Self::Narrower | Self::Wider)
+        }
+
+        fn apply(self, page: &mut Page) {
+            match self {
+                Self::Nothing => {}
+                Self::Down => page.above += 60.0,
+                Self::Up => page.above -= 60.0,
+                Self::Right => page.left += 60.0,
+                Self::Narrower => page.width -= 60.0,
+                Self::Wider => page.width += 60.0,
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_graph_that_moves_under_a_drag_does_not_move_the_held_point(cx: &mut TestAppContext) {
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        for place in PLACES {
+            let (mut shown, of) = Shown::at_place("au-eq-moved", place, before, cx);
+            // The graph moves after the first step of the drag, or between the press and it.
+            for moved_after in [1, 0] {
+                let mut unmoved = Vec::new();
+                for shift in Shift::ALL {
+                    let at = format!("{place}, {shift:?} after {moved_after}");
+                    shown.place_page(|page| {
+                        (page.above, page.left, page.width) = (100.0, 0.0, WIDE);
+                    });
+                    shown.put_back(of, before);
+                    let start = shown.handle(0);
+                    shown.down(start);
+                    let mut heard = Vec::new();
+                    for (step, by) in [(0.0, -14.0), (0.0, -14.0), (25.0, 10.0), (-40.0, 30.0)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if step == moved_after {
+                            let held = shown.handle(0);
+                            shown.place_page(|page| shift.apply(page));
+                            let stays = shown.handle(0) == held;
+                            assert_eq!(stays, shift == Shift::Nothing, "{at}");
+                        }
+                        shown.drag((start.0 + by.0, start.1 + by.1));
+                        assert_eq!(shown.graph(), Some(shown.choice(of).1.curve()), "{at}");
+                        heard.push(shown.choice(of).1);
+                    }
+                    assert_eq!(heard[0], heard[1], "{at}: the mouse stood still");
+                    assert!(heard[0] != before && heard[2] != heard[1] && heard[3] != heard[2]);
+                    if shift == Shift::Nothing {
+                        unmoved = heard.clone();
+                    }
+                    assert_eq!(heard, unmoved, "{at}");
+                    let end = (start.0 - 40.0, start.1 + 30.0);
+                    shown.up(end);
+                    shown.drag(start);
+                    assert_eq!(shown.choice(of).1, heard[3], "{at}: released");
+                    wait_until("saved", || shown.saved_strip(of) == Some(heard[3]));
+
+                    // The next press finds the handle where it is now.
+                    let (x, y) = shown.handle(0);
+                    shown.down((x, y));
+                    shown.drag((x, y));
+                    assert_eq!(shown.choice(of).1, heard[3], "{at}: no jump");
+                    shown.drag((x, y - 20.0));
+                    shown.up((x, y - 20.0));
+                    assert_ne!(shown.choice(of).1, heard[3], "{at}: a new drag");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_that_comes_above_the_graph_does_not_move_the_held_point(cx: &mut TestAppContext) {
+        let before = points(&[(1000.0, 3.0)]);
+        let (mut shown, of) = Shown::at_place("au-eq-row-above", "app", before, cx);
+        let (_, _, order) = shown.arranged();
+        let with_music = |at: usize| {
+            let mut order: Vec<_> = order.iter().filter(|key| *key != MUSIC).cloned().collect();
+            order.insert(at, MUSIC.into());
+            order
+        };
+        for (from, to) in [(0, 1), (1, 0)] {
+            let place = |shown: &mut Shown, at| {
+                shown
+                    .model
+                    .update(shown.cx, |model, cx| model.reorder(&with_music(at), cx));
+                shown.draw();
+            };
+            place(&mut shown, from);
+            shown.put_back(of, before);
+            let (x, y) = shown.handle(0);
+            shown.down((x, y));
+            shown.drag((x, y - 14.0));
+            let (_, heard) = shown.choice(of);
+            assert_ne!(heard, before);
+            let held = shown.handle(0).1;
+            place(&mut shown, to);
+            assert_eq!(shown.handle(0).1 > held, to > from, "the row is above");
+            shown.drag((x, y - 14.0));
+            assert_eq!(shown.choice(of).1, heard, "{from} to {to}");
+            shown.drag((x, y));
+            assert_eq!(shown.choice(of).1, before, "{from} to {to}: goes on");
+            shown.up((x, y));
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_through_0_db_goes_on_in_a_page_scrolled_to_its_end(cx: &mut TestAppContext) {
+        for place in ["app", "strip"] {
+            let before = points(&[(1000.0, 2.0)]);
+            let (mut shown, of) = Shown::at_place("au-eq-scrolled", place, before, cx);
+            shown.setup.handle.set_master_equalizer_on(false);
+            shown.sync();
+            shown.place_page(|page| page.height = 350.0);
+            shown.section.update(shown.cx, |section, cx| {
+                section.scroll.scroll_to_bottom();
+                section.page_scroll.scroll_to_bottom();
+                cx.notify();
+            });
+            shown.draw();
+            shown.draw();
+            let (x, y) = shown.handle(0);
+            shown.down((x, y));
+            let (mut last, mut lines) = (2.0, Vec::new());
+            for step in 1..=14 {
+                shown.drag((x, y + 2.0 * step as f32));
+                let db = shown.choice(of).1.curve().bands[0].expect("a point").db;
+                assert!(db <= last && last - db <= 1.0, "{place}: {last} to {db}");
+                last = db;
+                lines.push(shown.line_space() > 0.0);
+            }
+            assert!(last < 0.0, "{place}: past 0 dB, at {last}");
+            lines.dedup();
+            assert_eq!(lines, [true, false, true], "the state line moved the graph");
+            shown.up((x, y + 28.0));
+        }
+    }
+
+    #[gpui::test]
+    fn the_width_slider_that_moves_sideways_under_a_drag_ends_it(cx: &mut TestAppContext) {
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        for place in PLACES {
+            let (mut shown, of) = Shown::at_place("au-eq-width-moved", place, before, cx);
+            for moved in [true, false] {
+                let mut unmoved = None;
+                for shift in Shift::ALL {
+                    let at = format!("{place}, {shift:?}, moved {moved}");
+                    shown.place_page(|page| {
+                        (page.above, page.left, page.width) = (100.0, 0.0, WIDE);
+                    });
+                    shown.put_back(of, before);
+                    shown.pick(0);
+                    let (start, next) = (shown.width_place(0.3), shown.width_place(0.5));
+                    let last = shown.width_place(0.7);
+                    shown.down(start);
+                    if moved {
+                        shown.drag(next);
+                    }
+                    let (_, heard) = shown.choice(of);
+                    assert_ne!(heard, before, "{at}: a press alone sets a width");
+                    shown.place_page(|page| shift.apply(page));
+                    for to in [next, last] {
+                        shown.drag(to);
+                        if shift.sideways() {
+                            assert_eq!(shown.choice(of).1, heard, "{at}: ended");
+                            assert_eq!(shown.graph(), Some(heard.curve()), "{at}");
+                        }
+                    }
+                    let (_, end) = shown.choice(of);
+                    if !shift.sideways() {
+                        assert_ne!(end, heard, "{at}: goes on");
+                        assert_eq!(end, *unmoved.get_or_insert(end), "{at}");
+                    }
+                    shown.up(last);
+                    assert_eq!(shown.choice(of).1, end, "{at}: the release");
+                    wait_until("saved", || shown.saved_strip(of) == Some(end));
+
+                    // Nothing is held: the slider takes the next drag, here.
+                    let (from, to) = (shown.width_place(0.6), shown.width_place(0.2));
+                    shown.down(from);
+                    shown.drag(to);
+                    shown.up(to);
+                    let (_, dragged) = shown.choice(of);
+                    assert_ne!(dragged, end, "{at}: a new drag");
+                    shown.drag(from);
+                    assert_eq!(shown.choice(of).1, dragged, "{at}: released");
+                }
+            }
+        }
     }
 
     #[gpui::test]
