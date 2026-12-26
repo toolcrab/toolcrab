@@ -25,6 +25,9 @@ pub const LEASE: Duration = Duration::from_secs(6);
 const ONE_OFF_GAP: Duration = Duration::from_millis(100);
 /// At most this many parents are followed for `Me::ancestors`.
 const MAX_ANCESTORS: usize = 32;
+/// Why nothing is stopped while `Me::ancestors` cannot be read.
+const PARENTS_UNKNOWN: &str =
+    "the system did not tell whether it started Toolcrab; try again in a moment";
 
 /// Where the processes come from (the system, or a fake in tests).
 pub trait Source: Send + Sync {
@@ -121,7 +124,8 @@ pub struct Shared {
     lease: Arc<Lease>,
     source: Box<dyn Source>,
     warmup: Warmup,
-    me: Mutex<Option<Me>>,
+    /// `Me::ancestors`, once they were read.
+    ancestors: Mutex<Option<Vec<(i32, i64)>>>,
     on_change: Mutex<Option<OnChange>>,
 }
 
@@ -138,7 +142,7 @@ impl Shared {
             lease: Arc::new(Lease::new(LEASE)),
             source,
             warmup: Warmup::default(),
-            me: Mutex::new(None),
+            ancestors: Mutex::new(None),
             on_change: Mutex::new(None),
         }
     }
@@ -311,42 +315,55 @@ impl Shared {
         (snapshot, cpu)
     }
 
-    /// This app, with the processes that started it.
+    /// This app, with the processes that started it: read once, and again while the read fails.
     pub fn me(&self) -> Me {
-        let mut me = lock(&self.me);
-        me.get_or_insert_with(|| {
-            let (pid, uid) = self.source.me();
-            let mut ancestors = Vec::new();
-            let mut current = pid;
-            while ancestors.len() < MAX_ANCESTORS {
-                let Some(parent) = self
-                    .process(current)
-                    .and_then(|process| i32::try_from(process.ppid).ok())
-                else {
-                    break;
-                };
-                if parent <= 1 || ancestors.contains(&parent) {
-                    break;
+        let (pid, uid) = self.source.me();
+        let mut ancestors = lock(&self.ancestors);
+        if ancestors.is_none() {
+            *ancestors = self.read_ancestors(pid);
+        }
+        Me {
+            pid,
+            uid,
+            ancestors: ancestors.clone(),
+            protected: self.source.protected(),
+        }
+    }
+
+    /// The pid and the start time of each process in the chain that started `pid`, the nearest
+    /// first; `None` when a read failed.
+    fn read_ancestors(&self, pid: i32) -> Option<Vec<(i32, i64)>> {
+        let mut ancestors: Vec<(i32, i64)> = Vec::new();
+        let mut current = self.process(pid)?;
+        while ancestors.len() < MAX_ANCESTORS {
+            let Ok(parent) = i32::try_from(current.ppid) else {
+                break;
+            };
+            if parent <= 1 || ancestors.iter().any(|(known, _)| *known == parent) {
+                break;
+            }
+            let Some(process) = self.process(parent) else {
+                // Windows keeps the pid of a parent that has exited: the chain ends there if its
+                // child can still be read and still names it.
+                let child = self.process(current.pid.0 as i32)?;
+                if child.ppid != current.ppid {
+                    return None;
                 }
-                ancestors.push(parent);
-                current = parent;
-            }
-            Me {
-                pid,
-                uid,
-                ancestors,
-                protected: self.source.protected(),
-            }
-        })
-        .clone()
+                break;
+            };
+            ancestors.push((parent, process.started_us));
+            current = process;
+        }
+        Some(ancestors)
     }
 
     /// Why a row's Stop would be refused (the rows hold the current user's processes only).
-    pub fn refusal(&self, pid: i32, name: &str) -> Option<Reason> {
+    pub fn refusal(&self, pid: i32, started_us: i64, name: &str) -> Option<Reason> {
         let me = self.me();
         may_stop(
             &Target {
                 pid,
+                started_us,
                 uid: me.uid,
                 name: name.into(),
             },
@@ -400,14 +417,19 @@ impl Stopper for Shared {
         if started_us.is_some_and(|started| started != process.started_us) {
             return Err(Reason::Ended);
         }
+        let me = self.me();
         may_stop(
             &Target {
                 pid,
+                started_us: process.started_us,
                 uid: process.uid,
                 name: process.name.clone(),
             },
-            &self.me(),
+            &me,
         )?;
+        if me.ancestors.is_none() {
+            return Err(Reason::Failed(PARENTS_UNKNOWN.into()));
+        }
         let mode = if force {
             StopMode::Force
         } else {
@@ -461,6 +483,7 @@ impl Drop for Sampler {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A made-up system: processes with CPU times that grow by `step` ns per reading,
@@ -473,6 +496,10 @@ pub(crate) mod tests {
         pub polite_error: Mutex<Option<fn() -> anyhow::Error>>,
         pub reads: AtomicUsize,
         pub app_lookups: AtomicUsize,
+        /// How often one process was asked for.
+        pub process_reads: AtomicUsize,
+        /// The answers the next asks for one process get, before `processes` answers again.
+        pub next_reads: Mutex<VecDeque<Option<ProcessSample>>>,
         pub step: u64,
     }
 
@@ -523,6 +550,8 @@ pub(crate) mod tests {
                 polite_error: Mutex::new(None),
                 reads: AtomicUsize::new(0),
                 app_lookups: AtomicUsize::new(0),
+                process_reads: AtomicUsize::new(0),
+                next_reads: Mutex::default(),
                 step: 50_000_000,
             }
         }
@@ -541,6 +570,10 @@ pub(crate) mod tests {
         }
 
         fn process(&self, pid: Pid) -> Option<ProcessSample> {
+            self.process_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(answer) = lock(&self.next_reads).pop_front() {
+                return answer;
+            }
             if pid == Pid(1) {
                 return Some(ProcessSample {
                     uid: 0,
@@ -768,13 +801,17 @@ pub(crate) mod tests {
     fn me_knows_its_parents_up_to_launchd() {
         let (shared, _) = shared();
         let me = shared.me();
-        assert_eq!((me.pid, me.uid, me.ancestors.clone()), (ME, UID, vec![400]));
-        assert_eq!(shared.refusal(400, "zsh"), Some(Reason::OurParent));
         assert_eq!(
-            shared.refusal(13, "Finder"),
+            (me.pid, me.uid, me.ancestors),
+            (ME, UID, Some(vec![(400, 1_400)]))
+        );
+        assert_eq!(shared.refusal(400, 1_400, "zsh"), Some(Reason::OurParent));
+        assert_eq!(shared.refusal(400, 1_401, "zsh"), None, "another run");
+        assert_eq!(
+            shared.refusal(13, 1_013, "Finder"),
             Some(Reason::Protected("Finder".into()))
         );
-        assert_eq!(shared.refusal(11, "node"), None);
+        assert_eq!(shared.refusal(11, 1_011, "node"), None);
     }
 
     #[test]
@@ -1032,6 +1069,181 @@ pub(crate) mod tests {
         assert!(gap >= Duration::from_millis(400), "{gap:?}");
     }
 
+    /// Toolcrab (`ME`) started by pid 400, itself started by pid 300.
+    fn with_a_grandparent() -> (Arc<Shared>, Arc<FakeSource>) {
+        let (shared, source) = shared();
+        lock(&source.processes)[1].ppid = Pid(300);
+        lock(&source.processes).push(sample(300, 1, "Terminal", 0));
+        (shared, source)
+    }
+
+    /// Another run of `pid`, started at `started_us`.
+    fn reuse(source: &FakeSource, pid: u32, started_us: i64) {
+        lock(&source.processes)
+            .iter_mut()
+            .find(|process| process.pid == Pid(pid))
+            .unwrap()
+            .started_us = started_us;
+    }
+
+    fn exit(source: &FakeSource, pid: u32) {
+        lock(&source.processes).retain(|process| process.pid != Pid(pid));
+    }
+
+    #[test]
+    fn a_process_that_got_the_pid_of_a_parent_can_be_stopped() {
+        let (shared, source) = with_a_grandparent();
+        for pid in [400, 300] {
+            assert_eq!(shared.stop(pid, None, true), Err(Reason::OurParent));
+        }
+        assert!(lock(&source.signals).is_empty());
+
+        reuse(&source, 300, 1_301);
+        assert_eq!(
+            shared.stop(300, Some(1_301), false),
+            Ok("Terminal".into()),
+            "started a microsecond later"
+        );
+        assert_eq!(
+            shared.stop(400, Some(1_400), false),
+            Err(Reason::OurParent),
+            "still the run that started us"
+        );
+        reuse(&source, 400, 9_999);
+        assert_eq!(shared.stop(400, None, true), Ok("zsh".into()));
+        assert_eq!(
+            *lock(&source.signals),
+            [
+                (Pid(300), StopMode::AskToClose),
+                (Pid(400), StopMode::Force)
+            ]
+        );
+        reuse(&source, 400, 1_400);
+        assert_eq!(shared.stop(400, None, true), Err(Reason::OurParent));
+    }
+
+    #[test]
+    fn a_parent_that_exited_has_ended_and_the_one_above_it_stays_refused() {
+        let (shared, source) = with_a_grandparent();
+        assert_eq!(shared.stop(400, None, false), Err(Reason::OurParent));
+        exit(&source, 400);
+        lock(&source.processes)[0].ppid = Pid(1);
+        assert_eq!(shared.stop(400, None, false), Err(Reason::Ended));
+        assert_eq!(shared.stop(300, None, false), Err(Reason::OurParent));
+        assert!(lock(&source.signals).is_empty());
+    }
+
+    #[test]
+    fn a_failed_first_read_of_the_parents_is_read_again() {
+        let (shared, source) = with_a_grandparent();
+        let own = lock(&source.processes).remove(0);
+        assert!(matches!(
+            shared.stop(400, None, true),
+            Err(Reason::Failed(_))
+        ));
+        lock(&source.processes).push(own);
+        for pid in [400, 300] {
+            assert_eq!(shared.stop(pid, None, true), Err(Reason::OurParent));
+        }
+        assert!(lock(&source.signals).is_empty());
+        assert_eq!(shared.stop(11, None, true), Ok("node".into()));
+        exit(&source, ME as u32);
+        assert_eq!(
+            shared.stop(400, None, true),
+            Err(Reason::OurParent),
+            "a good read is kept"
+        );
+    }
+
+    #[test]
+    fn while_the_parents_cannot_be_read_nothing_is_stopped() {
+        let (shared, source) = with_a_grandparent();
+        lock(&source.processes).push(ProcessSample {
+            uid: 0,
+            ..sample(60, 1, "node", 0)
+        });
+        exit(&source, ME as u32);
+        assert_eq!(
+            shared.refusal(11, 1_011, "node"),
+            None,
+            "the row keeps its Stop, which reads the parents again"
+        );
+        for pid in [400, 300, 11, 11] {
+            let refused = shared.stop(pid, None, true).unwrap_err().to_string();
+            assert!(refused.contains("whether it started Toolcrab"), "{refused}");
+        }
+        assert_eq!(shared.stop(60, None, true), Err(Reason::NotYours));
+        assert_eq!(
+            shared.stop(13, None, true),
+            Err(Reason::Protected("Finder".into()))
+        );
+        assert!(lock(&source.signals).is_empty());
+    }
+
+    #[test]
+    fn the_parents_are_read_once_when_the_read_was_good() {
+        let (shared, source) = with_a_grandparent();
+        let reads = || source.process_reads.swap(0, Ordering::SeqCst);
+        shared.me();
+        assert_eq!(reads(), 3, "Toolcrab, its parent, its grandparent");
+        shared.me();
+        shared.me();
+        assert_eq!(reads(), 0);
+
+        let (shared, source) = with_a_grandparent();
+        let reads = || source.process_reads.swap(0, Ordering::SeqCst);
+        exit(&source, ME as u32);
+        shared.me();
+        shared.me();
+        assert_eq!(reads(), 2, "a failed read is tried again each time");
+    }
+
+    #[test]
+    fn a_parent_gone_before_the_first_read_ends_the_chain_for_good() {
+        let (shared, source) = with_a_grandparent();
+        exit(&source, 300);
+        assert_eq!(shared.stop(400, None, true), Err(Reason::OurParent));
+        source.process_reads.store(0, Ordering::SeqCst);
+        shared.me();
+        assert_eq!(source.process_reads.load(Ordering::SeqCst), 0, "kept");
+        lock(&source.processes).push(sample(300, 1, "node", 0));
+        assert_eq!(
+            shared.stop(300, None, true),
+            Ok("node".into()),
+            "a new process with its pid"
+        );
+    }
+
+    #[test]
+    fn a_read_that_fails_half_way_or_meets_a_changed_parent_is_not_kept() {
+        let own = |ppid| Some(sample(ME, ppid, "toolcrab", 0));
+        let parent = |ppid| Some(sample(400, ppid, "zsh", 0));
+        for (case, answers) in [
+            ("the parent, then Toolcrab", vec![own(400), None, None]),
+            ("the parent exits meanwhile", vec![own(400), None, own(1)]),
+            (
+                "the grandparent, then the parent",
+                vec![own(400), parent(300), None, None],
+            ),
+            (
+                "the grandparent exits meanwhile",
+                vec![own(400), parent(300), None, parent(1)],
+            ),
+        ] {
+            let (shared, source) = with_a_grandparent();
+            *lock(&source.next_reads) = answers.into();
+            shared.me();
+            assert!(lock(&source.next_reads).is_empty(), "{case}");
+            for pid in [400, 300] {
+                assert_eq!(
+                    shared.stop(pid, None, true),
+                    Err(Reason::OurParent),
+                    "{case}: {pid}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn at_most_32_parents_are_followed_and_a_loop_of_parents_ends() {
         let parents_of = |parents: i32| {
@@ -1040,10 +1252,12 @@ pub(crate) mod tests {
             *lock(&source.processes) = (ME..=last)
                 .map(|pid| sample(pid, if pid == last { 1 } else { pid + 1 }, "zsh", 0))
                 .collect();
-            shared.me().ancestors
+            shared.me().ancestors.unwrap()
         };
         for (parents, followed) in [(0, 0), (1, 1), (31, 31), (32, 32), (33, 32), (60, 32)] {
-            let expected: Vec<i32> = (1..=followed).map(|n| ME + n).collect();
+            let expected: Vec<(i32, i64)> = (1..=followed)
+                .map(|n| (ME + n, 1_000 + i64::from(ME + n)))
+                .collect();
             assert_eq!(parents_of(parents), expected, "{parents} parents");
         }
 
@@ -1053,7 +1267,10 @@ pub(crate) mod tests {
             sample(400, 401, "zsh", 0),
             sample(401, 400, "zsh", 0),
         ];
-        assert_eq!(shared.me().ancestors, [400, 401]);
+        assert_eq!(
+            shared.me().ancestors,
+            Some(vec![(400, 1_400), (401, 1_401)])
+        );
     }
 
     #[test]
@@ -1099,10 +1316,10 @@ pub(crate) mod tests {
         };
         let shared = Shared::new(Box::new(SystemSource));
         assert_eq!(
-            shared.refusal(i32::MAX, needed),
+            shared.refusal(i32::MAX, 0, needed),
             Some(Reason::Protected(needed.into()))
         );
-        assert_eq!(shared.refusal(i32::MAX, "node"), None);
+        assert_eq!(shared.refusal(i32::MAX, 0, "node"), None);
     }
 
     #[test]

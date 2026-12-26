@@ -378,7 +378,12 @@ impl ProcessesSection {
             return self.render_flow(flow, cx);
         }
         let theme = cx.theme();
-        let refusal = self.model.read(cx).handle.shared().refusal(pid, &name);
+        let refusal = self
+            .model
+            .read(cx)
+            .handle
+            .shared()
+            .refusal(pid, started, &name);
         let entity = cx.entity();
         let stop: AnyElement = match (gone, refusal) {
             (true, _) => div().into_any_element(),

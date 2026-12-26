@@ -14,6 +14,7 @@ pub const STOPPED_SHOWN: Duration = Duration::from_millis(1500);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub pid: i32,
+    pub started_us: i64,
     pub uid: u32,
     pub name: String,
 }
@@ -23,7 +24,8 @@ pub struct Target {
 pub struct Me {
     pub pid: i32,
     pub uid: u32,
-    pub ancestors: Vec<i32>,
+    /// The pid and the start time of each; `None` while they cannot be read.
+    pub ancestors: Option<Vec<(i32, i64)>>,
     /// The names the session needs, never stopped (`OsWords::session_critical`).
     pub protected: &'static [&'static str],
 }
@@ -87,7 +89,8 @@ pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
     if target.pid == me.pid {
         return Err(Reason::Ourselves);
     }
-    if me.ancestors.contains(&target.pid) {
+    let run = (target.pid, target.started_us);
+    if (me.ancestors.iter().flatten()).any(|ancestor| *ancestor == run) {
         return Err(Reason::OurParent);
     }
     if target.uid != me.uid {
@@ -242,7 +245,7 @@ mod tests {
         Me {
             pid: 500,
             uid: 501,
-            ancestors: vec![400, 300],
+            ancestors: Some(vec![(400, 1_400), (300, 1_300)]),
             protected: toolcrab_platform::os_words::MACOS.session_critical,
         }
     }
@@ -250,6 +253,7 @@ mod tests {
     fn target(pid: i32, uid: u32, name: &str) -> Target {
         Target {
             pid,
+            started_us: 1_000 + i64::from(pid),
             uid,
             name: name.into(),
         }
@@ -292,6 +296,24 @@ mod tests {
             Ok(()),
             "next to our pid"
         );
+    }
+
+    #[test]
+    fn a_parent_is_known_by_its_pid_and_its_start_time() {
+        for (pid, started_us, expected) in [
+            (400, 1_400, Err(Reason::OurParent)),
+            (400, 1_399, Ok(())),
+            (400, 1_401, Ok(())),
+            (400, 1_300, Ok(())),
+            (300, 1_300, Err(Reason::OurParent)),
+            (401, 1_400, Ok(())),
+        ] {
+            let run = Target {
+                started_us,
+                ..target(pid, 501, "zsh")
+            };
+            assert_eq!(may_stop(&run, &me()), expected, "{pid} at {started_us}");
+        }
     }
 
     #[test]
