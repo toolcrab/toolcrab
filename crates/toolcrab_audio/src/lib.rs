@@ -7121,6 +7121,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_listener_that_reads_at_each_notice_ends_with_what_the_new_plan_shows() {
+        type Shown = fn(&AudioApp) -> bool;
+        type Before = fn(&Setup);
+        let cases: [(&str, Before, Shown); 3] = [
+            (
+                "left out",
+                |setup| plays_to(setup, &[(200, "hdmi")], Some("speakers")),
+                |app| app.master_left_out,
+            ),
+            (
+                "refused",
+                |setup| {
+                    setup.source.fail_taps(Some(TapError::Refused {
+                        step: "create the tap",
+                        status: 1,
+                    }))
+                },
+                |app| app.tap_error.is_some() && app.reason.is_some(),
+            ),
+            (
+                "not in effect",
+                |setup| {
+                    let source = setup.source.clone();
+                    setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+                        let problem = Some(toolcrab_platform::BoostProblem::Helper);
+                        source.tap_meter_on(&[200]).set_boost_problem(problem);
+                    }));
+                },
+                |app| app.boost_problem.is_some() && app.reason.is_some(),
+            ),
+        ];
+        for (index, (what, before, shown)) in cases.into_iter().enumerate() {
+            let mut setup = saved_setup(
+                &format!("au-notice-after-plan-{index}"),
+                ROCK_MASTER,
+                native_boost(),
+            );
+            started(&mut setup);
+            before(&setup);
+            drained(&setup);
+            assert!(!shown(&music(&setup)), "{what}: not before");
+            let (seen, notices) = std::sync::mpsc::channel();
+            let shared = setup.handle.shared.clone();
+            setup.handle.on_change(move || {
+                let app = shared.apps().into_iter().find(|app| app.name == "Music");
+                let _ = seen.send(app.is_some_and(|app| shown(&app)));
+            });
+            // The switch is not saved and no lease runs, so only the re-plan gives a notice.
+            for on in [true, false] {
+                setup.handle.set_master_equalizer_on(on);
+                let limit = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let left = limit.saturating_duration_since(Instant::now());
+                    let state = notices.recv_timeout(left);
+                    let state = state.unwrap_or_else(|_| panic!("{what}: no notice shows {on}"));
+                    if state == on {
+                        break;
+                    }
+                }
+                drained(&setup);
+                assert_eq!(shown(&music(&setup)), on, "{what}");
+                while notices.try_recv().is_ok() {}
+            }
+        }
+    }
+
+    #[test]
     fn master_equalizer_on_is_off_by_default_and_survives_a_save_and_load() {
         let dir = TempDir::new("au-master-setting");
         let path = dir.path().join("config.toml");
