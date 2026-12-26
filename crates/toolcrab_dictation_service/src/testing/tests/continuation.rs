@@ -576,3 +576,73 @@ fn without_the_panel_a_continuation_begun_while_its_app_was_away_is_still_sent_t
     );
     handle.shutdown();
 }
+
+#[test]
+fn words_merged_with_no_review_open_say_saved_and_nothing_goes_out() {
+    let settings = |model: &str| DictationSettings {
+        model: model.into(),
+        ..with(AfterStop::Review, &[])
+    };
+    for (gone, quiet) in [
+        ("open", false),
+        ("restart", false),
+        ("newer", false),
+        ("retry", false),
+        ("restart", true),
+        ("interrupted", false),
+    ] {
+        let name = format!("merged-{gone}-{quiet}");
+        let small = with(AfterStop::Review, &[]);
+        let (rig, mut handle, id) = reviewed(&name, small.clone());
+        if gone == "retry" {
+            *lock(&rig.engines.fail) = Some(2);
+        } else {
+            handle.apply_settings(settings(TURBO)).unwrap();
+        }
+        handle.review_continue(&id, None, None).unwrap();
+        rig.record(&id, &one(2), 2 * ONE);
+        if quiet {
+            handle.stop_quietly().unwrap();
+        } else {
+            handle.stop().unwrap();
+        }
+        match gone {
+            "restart" => {
+                handle.shutdown();
+                handle = rig.start_with(settings(TURBO));
+            }
+            // Recovered: like any text picked up from an earlier run, it comes in silence.
+            "interrupted" => {
+                handle.shutdown();
+                let mut d = rig.store().load(&id).unwrap().unwrap();
+                (d.state, d.waiting) = (State::Transcribing, None);
+                rig.store().save(&d).unwrap();
+                handle = rig.start_with(settings(TURBO));
+            }
+            "newer" => {
+                rig.clock.advance(1_000);
+                handle.start_recording().unwrap();
+            }
+            "retry" => {
+                wait_state(&handle, &id, State::Failed);
+                *lock(&rig.engines.fail) = None;
+                handle.retry(&id, false).unwrap();
+            }
+            _ => {}
+        }
+        install(&rig.models(), settings(TURBO).model());
+        handle.apply_settings(settings(TURBO)).unwrap();
+        let d = wait_state(&handle, &id, State::Done);
+        assert_eq!(d.text, "w1. w2.", "{name}");
+        let want: &[&str] = match (gone, quiet) {
+            ("open" | "interrupted", _) | (_, true) => &[],
+            ("retry", _) => &[FAILED, SAVED],
+            _ => &[SAVED],
+        };
+        assert_eq!(rig.glances.notices(), want, "{name}");
+        let open = (gone == "open").then_some(ReviewState::Open);
+        assert_eq!(review_state(&handle), open, "{name}");
+        assert_eq!(rig.outlet.calls(), [], "{name}");
+        handle.shutdown();
+    }
+}

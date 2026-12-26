@@ -145,6 +145,8 @@ pre-release.
 - Dictation: when an older recording gets its text while you review a newer one, its text actions no
   longer take the panel away from the newer text. The older text is saved in the list, and a
   notice says so.
+- Dictation: words you added to a text now give the notice “Dictation saved” when the review panel is
+  gone by the time they are ready, for example after a restart. Before, nothing was said.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
   “Nothing heard”, also when it already said that the recording is saved, even minutes ago. It says
   nothing if you closed that message yourself or are already recording again.

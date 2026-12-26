@@ -13,7 +13,7 @@ use super::deliver::{self, Pending, Phase};
 use super::{
     COPIED, Controller, Dictation, ENTER_FAILED, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
     NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
-    SAVE_FAILED, State,
+    SAVE_FAILED, SAVED, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -286,6 +286,20 @@ impl Controller {
         if let Some(review) = self.review.as_mut().filter(|r| r.id == id) {
             review.state = ReviewState::Open;
             self.dirty = true;
+        }
+    }
+
+    /// The new words of `id` are in its text: nothing is delivered, its review shows them, or
+    /// `SAVED` says so when that is gone (a restart, a newer dictation, a failed decode).
+    pub(super) fn merged(&mut self, id: &str) {
+        if self.review.as_ref().is_some_and(|r| r.id == id) {
+            self.continued_done(id);
+        } else if self
+            .index(id)
+            .is_some_and(|i| self.list[i].quiet.is_none() && !self.list[i].recovered)
+        {
+            self.glances
+                .notice(Notice::new(NOTICE, Glyph::Dictation, Label::key(SAVED)));
         }
     }
 

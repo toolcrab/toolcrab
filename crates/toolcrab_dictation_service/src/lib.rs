@@ -3964,9 +3964,8 @@ impl Controller {
                             self.handled(&id, true);
                         }
                         match done {
-                            // The user is reviewing it already: nothing is delivered.
                             Ok(()) if continued && self.outlet.panel_offered() => {
-                                self.continued_done(&id);
+                                self.merged(&id);
                             }
                             Ok(()) => self.deliver(&id, continued),
                             Err(error) => log::error!("dictation {id}: {error}"),
