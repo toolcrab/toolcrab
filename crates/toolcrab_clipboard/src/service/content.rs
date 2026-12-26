@@ -244,20 +244,11 @@ pub(crate) mod tests {
 
     #[test]
     fn image_limit_at_the_boundary() {
+        assert_eq!(MAX_IMAGE_BYTES, 16 * 1024 * 1024);
         let image = |len: usize| kind_for(&PasteboardContent::Image(vec![0; len]), "id");
         assert!(image(MAX_IMAGE_BYTES - 1).is_some(), "one below");
         assert!(image(MAX_IMAGE_BYTES).is_some(), "at the limit");
         assert!(image(MAX_IMAGE_BYTES + 1).is_none(), "one above");
-    }
-
-    #[test]
-    fn a_large_screenshot_is_stored_up_to_16_mib() {
-        const MIB: usize = 1024 * 1024;
-        let stored = |len: usize| kind_for(&PasteboardContent::Image(vec![0; len]), "id").is_some();
-        for mib in [1, 2, 8, 16] {
-            assert!(stored(mib * MIB), "{mib} MiB");
-        }
-        assert!(!stored(17 * MIB), "17 MiB");
     }
 
     #[test]

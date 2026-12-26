@@ -743,7 +743,7 @@ fn drop_unopened_closers(mut value: &str) -> &str {
             return value;
         }
         *left -= 1;
-        value = value[..value.len() - 1].trim_end_matches(['"', '\'']);
+        value = value[..value.len() - 1].trim_end_matches(QUOTES);
     }
 }
 
