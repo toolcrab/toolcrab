@@ -7456,12 +7456,15 @@ pub(crate) mod tests {
             "the UI never waits"
         );
         let args = json!({ "app": "Music", "volume": 70 });
+        let asked = Instant::now();
         let answer = run(&mut setup.registry, SET, args).unwrap();
+        let held = asked.elapsed();
         assert_eq!(
             answer["volume"], 70,
             "it holds, so the late plan is no error"
         );
-        assert!(asked.elapsed() < Duration::from_secs(8));
+        assert!(held >= Duration::from_millis(250), "waited only {held:?}");
+        assert!(held < Duration::from_secs(2), "waited {held:?}");
         permit.send(()).unwrap();
         drained(&setup);
         assert_eq!(music(&setup).volume, 70);

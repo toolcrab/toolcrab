@@ -74,8 +74,12 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 /// How long output stays "audible" after the last loud buffer.
 pub const AUDIBLE_HOLD: Duration = Duration::from_millis(1500);
 
-/// How long a command waits for a new tap to start, or for the plan to settle, before it answers.
+/// How long a command waits for a new tap to start before it answers.
 const TAP_START_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a command that starts no tap waits for the new plan before it answers. Short:
+/// commands run on the UI thread.
+const SETTLE_WAIT: Duration = Duration::from_millis(250);
 
 /// How often an open mixer has the players read again, so a pause in the app's own window
 /// shows on its button.
@@ -1574,7 +1578,7 @@ impl Shared {
     /// Changes the volume setting of `app` (bundle id or name). A new gain reaches an existing
     /// tap at once. With `Apply::Wait`, a tap that must be started is waited for (up to 3 s),
     /// so its failure (such as a missing permission) is the error; without one the answer waits
-    /// as long at most for the new plan, so it shows what plays. With `Apply::Async` the call
+    /// 250 ms at most for the new plan. With `Apply::Async` the call
     /// returns at once and a failure shows up in `apps()` later. Either way a failed tap puts
     /// the app's previous setting back.
     pub fn update(
@@ -1616,7 +1620,7 @@ impl Shared {
         outcome?;
         if apply == Apply::Wait && !starts_tap {
             // The change holds already; a controller too busy to answer in time fails nothing.
-            self.settled(TAP_START_WAIT);
+            self.settled(SETTLE_WAIT);
         }
         let current = self
             .apps()
