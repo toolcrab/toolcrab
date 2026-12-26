@@ -749,22 +749,23 @@ impl TapMeter {
     }
 
     pub fn gain(&self) -> f32 {
-        f32::from_bits(self.gain.load(Ordering::Relaxed))
+        f32::from_bits(self.gain.load(Ordering::Acquire))
     }
 
     pub fn set_gain(&self, gain: f32) {
-        self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+        // Release, like `set_relative`: a reader on another core sees the two in the order written.
+        self.gain.store(gain.max(0.0).to_bits(), Ordering::Release);
     }
 
     /// Whether the gain scales the volume the tapped streams (Linux) or sessions (Windows) had
     /// before the tap (`relative_level`) instead of replacing it. A macOS tap always scales the
     /// app's own sound, so there it changes nothing.
     pub fn relative(&self) -> bool {
-        self.relative.load(Ordering::Relaxed)
+        self.relative.load(Ordering::Acquire)
     }
 
     pub fn set_relative(&self, relative: bool) {
-        self.relative.store(relative, Ordering::Relaxed);
+        self.relative.store(relative, Ordering::Release);
     }
 
     /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right).

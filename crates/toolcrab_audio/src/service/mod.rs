@@ -264,6 +264,94 @@ fn counters_line(
     ))
 }
 
+/// Writes a tap's gain and its `relative` flag in the order that is safe for an audio thread
+/// reading between the two writes: the tap is relative there, and the app's own volume
+/// (0..=1) can only make the old or the new gain quieter.
+fn write_level(relative: bool, set_gain: impl FnOnce(), set_relative: impl FnOnce()) {
+    if relative {
+        set_relative();
+        set_gain();
+    } else {
+        set_gain();
+        set_relative();
+    }
+}
+
+#[cfg(test)]
+mod write_level_tests {
+    use super::write_level;
+    use std::cell::Cell;
+    use toolcrab_platform::relative_level;
+
+    /// The level heard before, between and after the writes that take a tap from `old` to
+    /// `new` (gain, relative) for an app at `own` in the system mixer.
+    fn heard(old: (f32, bool), new: (f32, bool), own: f32) -> [f32; 3] {
+        let state = Cell::new(old);
+        let level = || match state.get() {
+            (gain, true) => relative_level(own, gain),
+            (gain, false) => gain,
+        };
+        let (before, between) = (level(), Cell::new(None));
+        let wrote = || {
+            if between.get().is_none() {
+                between.set(Some(level()));
+            }
+        };
+        write_level(
+            new.1,
+            || {
+                state.set((new.0, state.get().1));
+                wrote();
+            },
+            || {
+                state.set((state.get().0, new.1));
+                wrote();
+            },
+        );
+        assert_eq!(state.get(), new, "both are written");
+        [before, between.get().unwrap(), level()]
+    }
+
+    #[test]
+    fn no_moment_between_the_writes_is_louder_than_both_the_old_and_the_new_level() {
+        // Relative gains end at 1 (100 % or ducked); absolute ones go up to 2 (200 %).
+        let relative = [0.0, 0.04, 1.0];
+        let absolute = [0.0, 0.25, 0.98, 1.0, 2.0];
+        let states: Vec<(f32, bool)> = relative
+            .map(|gain| (gain, true))
+            .into_iter()
+            .chain(absolute.map(|gain| (gain, false)))
+            .collect();
+        for own in [0.0, 0.3, 1.0] {
+            for &old in &states {
+                for &new in &states {
+                    let [before, between, after] = heard(old, new, own);
+                    assert!(
+                        between <= before.max(after),
+                        "own {own}, {old:?} to {new:?}: {before}, {between}, {after}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_at_30_percent_in_the_mixer_never_passes_100_percent_on_the_way() {
+        let cases = [
+            ("stays absolute", (0.25, false), (0.5, false), 0.5),
+            ("stays relative", (1.0, true), (0.5, true), 0.3),
+            ("leaves", (1.0, true), (0.25, false), 0.075),
+            ("leaves for mute", (1.0, true), (0.0, false), 0.0),
+            ("enters", (0.25, false), (1.0, true), 0.075),
+            ("enters from mute", (0.0, false), (1.0, true), 0.0),
+        ];
+        for (what, old, new, expected) in cases {
+            let [_, between, _] = heard(old, new, 0.3);
+            assert!((between - expected).abs() < 1e-6, "{what}: {between}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod counters_line_tests {
     use super::*;
@@ -1643,18 +1731,28 @@ impl Shared {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
             let setting = self.as_played(settings.get(app).copied().unwrap_or_default());
-            let factor = if duckable(app, self.call_apps_allowed()) {
-                self.duck_factor(app, Instant::now())
-            } else {
-                1.0
-            };
+            let gain = self.gain_now(app, &setting);
             let routed = lock(&self.routed_taps).contains(app);
-            meter.set_relative(setting.keeps_own_volume() && !routed);
-            meter.set_gain(ducked_gain(&setting, factor));
+            let relative = setting.keeps_own_volume() && !routed;
+            write_level(
+                relative,
+                || meter.set_gain(gain),
+                || meter.set_relative(relative),
+            );
             meter.set_balance(setting.balance_factor());
             meter.set_equalizer(setting.equalizer_curve());
         }
         meter.is_some()
+    }
+
+    /// The gain of `app`'s tap at the played `setting`, lowered by the ducking now.
+    fn gain_now(&self, app: &str, setting: &Setting) -> f32 {
+        let factor = if duckable(app, self.call_apps_allowed()) {
+            self.duck_factor(app, Instant::now())
+        } else {
+            1.0
+        };
+        ducked_gain(setting, factor)
     }
 
     /// The factor `app`'s volume is multiplied with at `now` (1: not lowered).
@@ -2495,16 +2593,16 @@ impl Controller {
                 Action::Rebuild {
                     app,
                     target,
-                    gain,
                     duck_only,
-                } => self.rebuild(app, target, gain, duck_only),
+                    ..
+                } => self.rebuild(app, target, duck_only),
                 Action::Create {
                     app,
                     target,
-                    gain,
                     duck_only,
+                    ..
                 } => {
-                    self.create(app, target, gain, duck_only);
+                    self.create(app, target, duck_only);
                 }
             }
         }
@@ -2537,8 +2635,8 @@ impl Controller {
 
     /// Starts `app`'s tap again for `target`; the old one goes once the new one runs, or at
     /// once when it fails.
-    fn rebuild(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) {
-        if !self.create(app.clone(), target, gain, duck_only) {
+    fn rebuild(&mut self, app: String, target: TapTarget, duck_only: bool) {
+        if !self.create(app.clone(), target, duck_only) {
             self.taps.remove(&app);
             lock(&self.shared.meters).remove(&app);
         }
@@ -2567,7 +2665,7 @@ impl Controller {
             log::info!("tap: {app}: input starved, rebuilding the tap");
             self.starved_rebuilt.insert(app.clone(), now);
             let duck_only = meter.relative() && meter.equalizer().1.is_flat();
-            self.rebuild(app, target, meter.gain(), duck_only);
+            self.rebuild(app, target, duck_only);
         }
     }
 
@@ -2749,7 +2847,7 @@ impl Controller {
     /// Starts the tap of `app`; true when it runs. One that keeps the app's own volume is
     /// relative from the start (see `Shared::sync_gain`). A `duck_only` tap that fails is retried
     /// with a backoff but shows no error: the user changed nothing.
-    fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
+    fn create(&mut self, app: String, target: TapTarget, duck_only: bool) -> bool {
         let routed = target.routed;
         // A duck tap made after the ramp began starts at the app's own volume and fades down
         // (`Ramp::factor_joined`); one made again (a new device, new pids) keeps its fade.
@@ -2757,15 +2855,17 @@ impl Controller {
             && !self.taps.contains_key(&app)
             && !self.shared.duck_waiting()
             && !lock(&self.shared.duck_joined).contains_key(&app);
-        let gain = if joins {
-            Setting::default().gain()
-        } else {
-            gain
-        };
         let setting = {
             let settings = lock(&self.shared.settings);
             let setting = settings.get(&app).copied().unwrap_or_default();
             self.shared.as_played(setting)
+        };
+        // Not the planned gain: the setting may have changed since, and the gain must belong to
+        // the same setting as the relative flag.
+        let gain = if joins {
+            Setting::default().gain()
+        } else {
+            self.shared.gain_now(&app, &setting)
         };
         let equalizer = setting.equalizer_curve();
         let started = if duck_only || (setting.keeps_own_volume() && !routed) {

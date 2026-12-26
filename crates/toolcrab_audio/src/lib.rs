@@ -8105,4 +8105,48 @@ pub(crate) mod tests {
         wait_until("not ducked", || !setup.handle.ducked());
         wait_until("the duck tap gone", || gain_on(&setup, BROWSER).is_none());
     }
+
+    #[test]
+    fn a_tap_starts_at_the_setting_of_that_moment_not_at_the_planned_one() {
+        // The volume at the plan, the one set before the tap starts, its first gain, and
+        // whether it is relative from the start.
+        for (planned_at, now, first_gain, relative) in
+            [(100, 50, 0.25, false), (200, 100, 1.0, true)]
+        {
+            let what = format!("{planned_at} to {now} %");
+            let mut setup = setup(&format!("au-stale-gain-{planned_at}"));
+            started(&mut setup);
+            let rock = EqPreset::Rock.into();
+            setup
+                .handle
+                .set_equalizer("com.example.Browser", rock)
+                .unwrap();
+            set_volume(&mut setup, "Browser", planned_at);
+            set_volume(&mut setup, "Music", 50);
+            planned(&setup);
+            setup.source.0.lock().unwrap().started_relative.clear();
+
+            // Both taps are made again; Music's comes first and the change arrives during it.
+            let first = Arc::new(Mutex::new(None));
+            let (seen, source, handle) =
+                (first.clone(), setup.source.clone(), setup.handle.clone());
+            setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+                handle.set_volume("com.example.Browser", now).unwrap();
+                let taps = source.clone();
+                source.0.lock().unwrap().on_start = Some(Box::new(move || {
+                    *seen.lock().unwrap() = taps.taps().last().cloned();
+                }));
+            }));
+            setup.source.emit(scene(), Some("headphones"));
+            wait_until("both made again", || first.lock().unwrap().is_some());
+            planned(&setup);
+            assert_eq!(
+                *first.lock().unwrap(),
+                Some((BROWSER.to_vec(), first_gain)),
+                "{what}"
+            );
+            let started_relative = setup.source.0.lock().unwrap().started_relative.clone();
+            assert_eq!(started_relative == [BROWSER.to_vec()], relative, "{what}");
+        }
+    }
 }
