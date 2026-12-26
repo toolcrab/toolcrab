@@ -87,8 +87,8 @@ pub(super) fn reporter(tx: Sender<Msg>) -> impl Fn(Report) + Send + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::DictationHandle;
-    use crate::service::tests::{install as put, rig, settings, wait_for};
+    use crate::DictationHandle;
+    use crate::testing::{install as put, rig, settings, wait_for};
     use toolcrab_speech::models::{SMALL_Q5, TURBO_Q5, VAD, installed};
 
     fn model(id: &str) -> &'static Model {
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(handle.model_delete(TURBO_Q5), Ok(false));
         assert_eq!(
             handle.snapshot().model,
-            crate::service::ModelState::Ready,
+            crate::ModelState::Ready,
             "the chosen model stays"
         );
         drop(handle);

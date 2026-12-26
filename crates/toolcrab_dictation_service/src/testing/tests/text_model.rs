@@ -2,7 +2,7 @@
 //! and the model in memory as the snapshot shows it.
 
 use super::*;
-use crate::service::text_model::{TEXT_DIR, TEXT_MODELS, text_model};
+use crate::text_model::{TEXT_DIR, TEXT_MODELS, text_model};
 use toolcrab_llm::fake::Reply;
 
 const E2B: ModelKind = ModelKind::Gemma4E2b;
@@ -71,15 +71,6 @@ fn the_snapshot_lists_every_text_model_with_the_choice_and_the_advice() {
         ]
     );
     assert_eq!(text.models.len(), TEXT_MODELS.len());
-    let status = crate::commands::status(&handle.snapshot(), None, None);
-    assert_eq!(status["text_model"]["chosen"], "gemma-4-e4b");
-    assert_eq!(status["text_model"]["advised"], "gemma-4-e4b");
-    assert_eq!(status["text_model"]["models"][0]["state"], "ready");
-    assert_eq!(status["text_model"]["models"][0]["in_memory"], false);
-    assert_eq!(
-        status["text_model"]["models"][2]["bytes"],
-        text_model(B12).file.bytes
-    );
     handle.shutdown();
 }
 
@@ -219,8 +210,6 @@ fn the_chosen_model_in_memory_is_unloaded_before_its_file_is_deleted() {
     wait_for("the snapshot", || {
         handle.snapshot().text_model.loaded == Some(E4B)
     });
-    let status = crate::commands::status(&handle.snapshot(), None, None);
-    assert_eq!(status["text_model"]["models"][1]["in_memory"], true);
     assert_eq!(
         handle.text_model_delete(E4B),
         Ok(true),

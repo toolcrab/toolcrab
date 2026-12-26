@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use toolcrab_core::calendar::{civil_from_days, days_from_civil};
 use toolcrab_core::{VersionedFile, has_broken_copy};
 use toolcrab_speech::wav;
 
@@ -418,13 +419,11 @@ pub fn parse_id(id: &str) -> Option<u64> {
     (new_id(millis, random) == id).then_some(millis)
 }
 
-pub(crate) use toolcrab_ui::calendar::{civil_from_days, days_from_civil};
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::dictation::tests::chunk;
-    use crate::service::dictation::{self, Gap, Waiting};
+    use crate::dictation::{self, Gap, Waiting};
+    use crate::testing::chunk;
     use toolcrab_core::testing::{TempDir, assert_mode};
     use toolcrab_platform::AppId;
     use toolcrab_speech::wav::WavSink;
@@ -704,7 +703,7 @@ mod tests {
         store.save(&fixture()).unwrap();
         assert!(!FIXTURE.contains("edited_at"));
         assert_eq!(store.load(ID).unwrap().unwrap().edited_at, None);
-        let mut d = dictation::tests::in_state(dictation::State::Done);
+        let mut d = crate::testing::in_state(dictation::State::Done);
         d.edit("Mine.", 42).unwrap();
         store.save(&d).unwrap();
         assert!(
@@ -728,7 +727,7 @@ mod tests {
             State::Done,
             State::Failed,
         ] {
-            let d = dictation::tests::in_state(state);
+            let d = crate::testing::in_state(state);
             store.save(&d).unwrap();
             assert_eq!(store.load(&d.id).unwrap(), Some(d));
         }
@@ -1001,7 +1000,7 @@ mod tests {
 
     #[test]
     fn voice_phrases_are_saved_loaded_and_a_broken_file_is_moved_aside() {
-        use crate::service::voice::Command;
+        use crate::voice::Command;
         let dir = TempDir::new("dictation-voice-phrases");
         let store = Store::new(dir.path().to_path_buf());
         assert_eq!(
@@ -1055,14 +1054,14 @@ mod tests {
 
     #[test]
     fn chunks_from_before_voice_commands_load_unmarked_and_marks_are_written_only_once_made() {
-        use crate::service::voice::Command;
+        use crate::voice::Command;
         let dir = TempDir::new("dictation-marks");
         let store = Store::new(dir.path().join("dictation"));
         assert!(!FIXTURE.contains("mark"));
         store.save(&fixture()).unwrap();
         let old = store.load(ID).unwrap().unwrap();
         assert_eq!(old.chunks[0].mark, None);
-        let mut d = dictation::tests::in_state(dictation::State::Transcribing);
+        let mut d = crate::testing::in_state(dictation::State::Transcribing);
         d.append(chunk(0, 10, "One.")).unwrap();
         d.command(chunk(10, 20, "New line."), Command::NewLine)
             .unwrap();
@@ -1091,7 +1090,7 @@ mod tests {
 
     #[test]
     fn the_actions_are_saved_loaded_and_a_broken_file_is_moved_aside() {
-        use crate::service::actions::{self, AS_PROMPT};
+        use crate::actions::{self, AS_PROMPT};
         let dir = TempDir::new("dictation-actions");
         let store = Store::new(dir.path().to_path_buf());
         assert_eq!(
@@ -1131,7 +1130,7 @@ mod tests {
     fn versions_are_written_only_once_there_and_round_trip() {
         let dir = TempDir::new("dictation-versions");
         let store = Store::new(dir.path().to_path_buf());
-        let mut d = dictation::tests::in_state(dictation::State::Done);
+        let mut d = crate::testing::in_state(dictation::State::Done);
         d.edit("First.", 5).unwrap();
         store.save(&d).unwrap();
         let path = store.session_dir(&d.id).unwrap().join(JSON);

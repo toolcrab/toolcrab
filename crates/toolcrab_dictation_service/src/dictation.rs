@@ -826,8 +826,9 @@ pub fn decoded_line(d: &Dictation) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use crate::testing::{chunk, in_state, recording};
     use toolcrab_speech::{LangCode, Span};
 
     #[test]
@@ -849,53 +850,6 @@ pub(crate) mod tests {
             "{line}"
         );
         assert!(!line.contains("secret") && !line.contains("пароль"));
-    }
-
-    pub(crate) fn chunk(start: u32, end: u32, text: &str) -> Chunk {
-        Chunk {
-            start,
-            end,
-            lang: "en".into(),
-            p: Some(0.5),
-            source: ChunkSource::Detected,
-            text: text.into(),
-            dropped_stock: false,
-            decode_ms: 10,
-            mark: None,
-        }
-    }
-
-    pub(crate) fn recording(id: &str) -> Dictation {
-        start(
-            &[],
-            id.into(),
-            1_000,
-            Some(AppId::bundle("com.apple.TextEdit")),
-        )
-        .unwrap()
-    }
-
-    pub(crate) fn in_state(state: State) -> Dictation {
-        let mut d = recording("20261125T142233-7f3a");
-        match state {
-            State::Recording => {}
-            State::Pending => d.stop(5_000, None).unwrap(),
-            State::Transcribing => {
-                d.stop(5_000, None).unwrap();
-                d.take("turbo-q5_0").unwrap();
-            }
-            State::Done => {
-                d.stop(5_000, None).unwrap();
-                d.take("turbo-q5_0").unwrap();
-                d.done(0).unwrap();
-            }
-            State::Failed => {
-                d.stop(5_000, None).unwrap();
-                d.take("turbo-q5_0").unwrap();
-                d.fail("boom".into()).unwrap();
-            }
-        }
-        d
     }
 
     const ALL: [State; 5] = [

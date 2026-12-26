@@ -32,7 +32,7 @@ The page stays within the budgets `test_build.py` checks: HTML ≤ 80 KB, JS ≤
 (`<pre>` keeps its own). The product demos (island, mixer, dictation,
 the buttons at a selection, Agents tab) are CSS and inline SVG and move only without `prefers-reduced-motion`; their words
 come from the `ui.*`, `mix.*`, `dict.*`, `sel.*` and `ag.*` keys. The spoken command must be the first
-phrase of that command in `crates/toolcrab_dictation/src/service/phrases.tsv`, and the Agents
+phrase of that command in `crates/toolcrab_dictation_service/src/phrases.tsv`, and the Agents
 tab's button and label names are the app's own words in `crates/toolcrab_ui/locales/<code>.yml`.
 Headings use Onest (SIL OFL 1.1,
 `assets/fonts/`), one weight-680 instance subset to Latin and Cyrillic with fontTools:

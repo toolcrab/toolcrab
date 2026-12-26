@@ -87,7 +87,7 @@ pub fn removing(dictations: &[Dictation], days: AudioDays, now: u64) -> Vec<&str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::dictation::tests::in_state;
+    use crate::testing::in_state;
 
     const START: u64 = 1_000;
 

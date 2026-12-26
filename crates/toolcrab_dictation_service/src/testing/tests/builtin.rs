@@ -83,10 +83,7 @@ fn a_name_switches_every_form_at_once_and_a_partly_off_one_completes() {
     let forms = handle
         .replacement_builtin_name("claude code", false)
         .unwrap();
-    assert_eq!(
-        forms.len(),
-        crate::service::builtin::named("Claude Code").len()
-    );
+    assert_eq!(forms.len(), crate::builtin::named("Claude Code").len());
     let off = handle.snapshot().builtin_off;
     assert_eq!(
         off.len(),

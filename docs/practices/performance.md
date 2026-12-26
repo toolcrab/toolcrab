@@ -73,7 +73,7 @@ dictation `Listing` is rebuilt only when `Rc::ptr_eq` says its source changed
 **Borrow, do not clone.** Render reads entries through indexes or a borrow of the service state.
 It does not clone a whole list or snapshot each frame.
 Example in the code: `read_snapshot(|s| ..)` on the dictation service
-(`toolcrab_dictation/src/service/mod.rs`) lends the snapshot under the lock.
+(`toolcrab_dictation_service/src/lib.rs`) lends the snapshot under the lock.
 
 **Cut text to what is shown before you process it.** A clipboard entry can hold 1,000,000
 characters. Take the characters or lines a row or card can show, then split, map or style them.

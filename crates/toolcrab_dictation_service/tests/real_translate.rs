@@ -3,14 +3,14 @@
 //! for a minute:
 //!
 //! TOOLCRAB_LLM_GEMMA_4_E4B=…/gemma-4-E4B-it-Q4_K_M.gguf \
-//! cargo test -p toolcrab_dictation --release --test real_translate -- --ignored --nocapture
+//! cargo test -p toolcrab_dictation_service --release --test real_translate -- --ignored --nocapture
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use toolcrab_dictation::service::actions::{SUMMARIZE, TRANSLATE, for_text, shipped};
-use toolcrab_dictation::service::rewrite::{LANG, TARGET, english_name, language_name, message};
+use toolcrab_dictation_service::actions::{SUMMARIZE, TRANSLATE, for_text, shipped};
+use toolcrab_dictation_service::rewrite::{LANG, TARGET, english_name, language_name, message};
 use toolcrab_llm::llama::Llama;
 use toolcrab_llm::{Engine, ModelKind, Options};
 use toolcrab_text_service::prompt::{is_long, sentences};

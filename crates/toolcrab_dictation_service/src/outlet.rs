@@ -135,9 +135,12 @@ impl Outlet for SystemOutlet {
 }
 
 #[cfg(test)]
-pub(crate) use fake::{Call, FakeOutlet};
+pub(crate) use fake::Call;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use fake::FakeOutlet;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
 mod fake {
     use std::sync::{Arc, Mutex};
 
@@ -307,9 +310,9 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::deliver::{Delivery, decide};
-    use crate::service::dictation::State;
-    use crate::service::dictation::tests::in_state;
+    use crate::deliver::{Delivery, decide};
+    use crate::dictation::State;
+    use crate::testing::in_state;
 
     #[test]
     fn the_fake_reports_its_facts_and_records_calls_in_order() {

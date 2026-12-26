@@ -2,9 +2,9 @@
 //! answer, the actions file.
 
 use super::*;
-use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE, TRANSLATE};
-use crate::service::rewrite::fake::{Answer, Step};
-use crate::service::rewrite::message;
+use crate::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE, TRANSLATE};
+use crate::rewrite::fake::{Answer, Step};
+use crate::rewrite::message;
 use toolcrab_llm::Options;
 
 const ID: &str = "20261120T000000-0001";
@@ -626,7 +626,7 @@ fn started_in(name: &str, lang: &str, text: &str) -> (Rig, DictationHandle) {
 
 #[test]
 fn summarize_runs_a_long_text_with_its_long_form_and_a_short_one_with_the_shipped_one() {
-    use crate::service::actions::{for_text, shipped};
+    use crate::actions::{for_text, shipped};
     let shipped = shipped(SUMMARIZE).unwrap();
     let long = "The team met today. ".repeat(12);
     let cases = [

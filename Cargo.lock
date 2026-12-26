@@ -7492,6 +7492,23 @@ dependencies = [
  "anyhow",
  "gpui-component",
  "gpui-pre",
+ "log",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_dictation_service",
+ "toolcrab_fetch",
+ "toolcrab_platform",
+ "toolcrab_speech",
+ "toolcrab_text_service",
+ "toolcrab_ui",
+]
+
+[[package]]
+name = "toolcrab_dictation_service"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
  "icu_normalizer",
  "icu_properties",
  "log",
@@ -7505,7 +7522,6 @@ dependencies = [
  "toolcrab_platform",
  "toolcrab_speech",
  "toolcrab_text_service",
- "toolcrab_ui",
 ]
 
 [[package]]

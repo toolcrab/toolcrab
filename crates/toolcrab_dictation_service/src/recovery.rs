@@ -81,8 +81,8 @@ pub fn decide(found: Found) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::dictation::Waiting;
-    use crate::service::dictation::tests::{chunk, in_state};
+    use crate::dictation::Waiting;
+    use crate::testing::{chunk, in_state};
 
     const ID: &str = "20261125T142233-7f3a";
 

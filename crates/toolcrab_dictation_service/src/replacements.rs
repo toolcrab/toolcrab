@@ -1415,7 +1415,7 @@ mod tests {
             );
             assert_eq!(apply(text, &entries), apply_plain(text, &entries));
         }
-        let shipped = crate::service::builtin::all();
+        let shipped = crate::builtin::all();
         for text in texts.iter().chain(&[
             "пишу на пайтон в пайчарм, деплою на хироку и версел",
             "Кубернетис, кубернетіс; КЛИКХАУС!",

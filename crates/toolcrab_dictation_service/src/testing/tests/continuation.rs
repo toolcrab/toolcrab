@@ -2,9 +2,9 @@
 //! its audio and chunks and put into its text at the caret; cancel, empty results, refusals.
 
 use super::*;
-use crate::service::actions::CLEAN_UP;
-use crate::service::dictation::Continuation;
-use crate::service::rewrite::fake::{Answer, Step};
+use crate::actions::CLEAN_UP;
+use crate::dictation::Continuation;
+use crate::rewrite::fake::{Answer, Step};
 
 /// One 6 s piece (`one`), in samples.
 const ONE: usize = 6 * S;

@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use toolcrab_core::calendar::{civil_from_days, days_from_civil};
 use toolcrab_core::{CommandSpec, Effect, LogArgs};
 use toolcrab_platform::Permission;
 use toolcrab_speech::languages::LANGUAGES;
@@ -22,7 +23,6 @@ use crate::service::ModelState;
 use crate::service::actions::{self, ActionError};
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
-use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::voice;
 use crate::service::{
     Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelRefusal, NameError,
@@ -1618,7 +1618,10 @@ pub fn mic_refusal(access: MicAccess) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{Audio, Chunk, RewriteError, State};
+    use crate::service::text_model::{TEXT_MODELS, text_model};
+    use crate::service::{
+        Audio, Chunk, ModelKind, RewriteError, State, TextModelState, TextModels,
+    };
     use toolcrab_speech::LangCode;
 
     fn spec(name: &str) -> CommandSpec {
@@ -2219,6 +2222,102 @@ mod tests {
             bad.contains("yesterday") && bad.contains("YYYY-MM-DD"),
             "{bad}"
         );
+    }
+
+    #[test]
+    fn a_query_finds_the_edited_text_and_not_the_recognized_words() {
+        let mut edited = secret_dictation();
+        edited.chunks[0].text = "w1.".into();
+        edited.text = "Buy milk,\n  and bread.".into();
+        edited.edited_at = Some(5_000);
+        let snapshot = Snapshot {
+            dictations: vec![edited],
+            loaded: true,
+            ..Snapshot::default()
+        };
+        let found = list(&snapshot, &json!({ "query": "BREAD" })).unwrap();
+        assert_eq!(found["dictations"][0]["snippet"], "Buy milk,\n  and bread.");
+        assert_eq!(found["dictations"][0]["edited_at_ms"], 5_000);
+        let gone = list(&snapshot, &json!({ "query": "w1" })).unwrap();
+        assert_eq!(gone["dictations"], json!([]), "the old text is not found");
+    }
+
+    #[test]
+    fn the_text_actions_answer_leaves_out_what_the_chosen_model_is_not_offered() {
+        use crate::service::SavedActions;
+        let ids = |kind| -> Vec<String> {
+            let snapshot = Snapshot {
+                actions: actions::offered(&SavedActions::default(), kind),
+                ..Snapshot::default()
+            };
+            actions(&snapshot)["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            ids(ModelKind::Gemma4E2b),
+            [actions::CLEAN_UP, actions::SUMMARIZE, actions::TRANSLATE]
+        );
+        assert!(ids(ModelKind::Gemma4E4b).contains(&actions::AS_PROMPT.to_string()));
+    }
+
+    /// The E2B file there, the other text models missing, E4B chosen and advised.
+    fn text_models() -> TextModels {
+        TextModels {
+            chosen: ModelKind::Gemma4E4b,
+            advised: Some(ModelKind::Gemma4E4b),
+            models: TEXT_MODELS
+                .iter()
+                .map(|model| TextModelState {
+                    kind: model.kind,
+                    state: if model.kind == ModelKind::Gemma4E2b {
+                        ModelState::Ready
+                    } else {
+                        ModelState::Missing
+                    },
+                })
+                .collect(),
+            ..TextModels::default()
+        }
+    }
+
+    #[test]
+    fn status_lists_every_text_model_with_the_choice_and_the_advice() {
+        let snapshot = Snapshot {
+            text_model: text_models(),
+            ..Snapshot::default()
+        };
+        let status = status(&snapshot, None, None);
+        assert_eq!(status["text_model"]["chosen"], "gemma-4-e4b");
+        assert_eq!(status["text_model"]["advised"], "gemma-4-e4b");
+        assert_eq!(status["text_model"]["models"][0]["state"], "ready");
+        assert_eq!(status["text_model"]["models"][0]["in_memory"], false);
+        assert_eq!(
+            status["text_model"]["models"][2]["bytes"],
+            text_model(ModelKind::Gemma4_12b).file.bytes
+        );
+    }
+
+    #[test]
+    fn status_marks_only_the_text_model_in_memory() {
+        let snapshot = Snapshot {
+            text_model: TextModels {
+                loaded: Some(ModelKind::Gemma4E4b),
+                ..text_models()
+            },
+            ..Snapshot::default()
+        };
+        let status = status(&snapshot, None, None);
+        let in_memory: Vec<&Value> = status["text_model"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| &model["in_memory"])
+            .collect();
+        assert_eq!(in_memory, [false, true, false]);
     }
 
     #[test]

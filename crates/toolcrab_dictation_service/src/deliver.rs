@@ -115,8 +115,8 @@ pub fn not_pasted(dictation: &Dictation, auto_paste: bool, now: &Moment) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::dictation::State;
-    use crate::service::dictation::tests::in_state;
+    use crate::dictation::State;
+    use crate::testing::in_state;
 
     fn app(name: &str) -> Option<AppId> {
         Some(AppId::bundle(name))

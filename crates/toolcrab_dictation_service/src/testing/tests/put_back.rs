@@ -4,7 +4,7 @@
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use super::*;
-use crate::service::review::{ACTIVATE_WAIT_MS, KEYS_ANSWER_MS, SEND_DELAY_MS};
+use crate::review::{ACTIVATE_WAIT_MS, KEYS_ANSWER_MS, SEND_DELAY_MS};
 
 fn term() -> AppId {
     AppId::bundle("com.apple.Terminal")

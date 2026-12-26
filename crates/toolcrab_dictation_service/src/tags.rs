@@ -167,8 +167,8 @@ pub fn prune(tags: &[Tag], d: &mut Dictation) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::State;
-    use crate::service::dictation::tests::in_state;
+    use crate::State;
+    use crate::testing::in_state;
 
     fn tag(id: &str, name: &str) -> Tag {
         Tag {

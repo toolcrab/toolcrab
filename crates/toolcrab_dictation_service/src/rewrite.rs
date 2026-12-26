@@ -143,8 +143,9 @@ pub fn fill(instruction: &str, d: &Dictation, target: Option<&str>) -> String {
     prompt::fill(instruction, source_language(d), target)
 }
 
-#[cfg(test)]
-pub(crate) mod fake {
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod fake {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -152,7 +153,7 @@ pub(crate) mod fake {
     use std::time::Duration;
 
     use super::*;
-    use crate::service::Clock;
+    use crate::Clock;
 
     /// One step of a scripted answer.
     #[derive(Debug, Clone)]
@@ -179,15 +180,15 @@ pub(crate) mod fake {
     }
 
     #[derive(Default)]
-    pub(crate) struct Script {
+    pub struct Script {
         pub(crate) answers: Mutex<VecDeque<Answer>>,
         /// `(system, user)` of each call.
-        pub(crate) calls: Mutex<Vec<(String, String)>>,
+        pub calls: Mutex<Vec<(String, String)>>,
         /// The call waits in an `Until`.
         pub(crate) waiting: AtomicBool,
         /// Pieces given, over all calls.
         pub(crate) pieces: AtomicUsize,
-        pub(crate) state: Mutex<RewriterState>,
+        pub state: Mutex<RewriterState>,
     }
 
     /// A rewriter that answers each call with the next scripted `Answer`; without one, the
@@ -247,8 +248,8 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::dictation::tests::{chunk, in_state};
-    use crate::service::dictation::{Mark, State};
+    use crate::dictation::{Mark, State};
+    use crate::testing::{chunk, in_state};
     use icu_properties::props::Script;
     use toolcrab_speech::languages::LANGUAGES;
     use toolcrab_text_service::prompt::ENGLISH_NAMES;
@@ -264,8 +265,8 @@ mod tests {
     use std::sync::Mutex;
     use toolcrab_llm::{Error as LlmError, ModelKind};
 
-    use crate::service::holder::{Held, TextHolder};
-    use crate::service::text_model::Keep;
+    use crate::holder::{Held, TextHolder};
+    use crate::text_model::Keep;
     use std::sync::Arc;
     use toolcrab_fetch::testing::FakeFetch;
     use toolcrab_text_service::service::Parts;

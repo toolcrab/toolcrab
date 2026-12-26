@@ -136,8 +136,8 @@ pub fn snippet(text: &str, query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::State;
-    use crate::service::dictation::tests::in_state;
+    use crate::State;
+    use crate::testing::in_state;
     use toolcrab_platform::AppId;
 
     fn tag(id: &str, name: &str) -> Tag {

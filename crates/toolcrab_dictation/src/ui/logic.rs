@@ -3791,7 +3791,7 @@ mod tests {
     mod row_actions {
         use super::super::*;
         use crate::service::actions::{CLEAN_UP, SUMMARIZE};
-        use crate::service::dictation::tests::in_state;
+        use crate::service::testing::in_state;
         use crate::service::{ActionFailure, RewriteError, RewriterState, Running, Version};
         use crate::ui::panel_actions::{ActionsState, Named, UndoButton};
 

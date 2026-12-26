@@ -95,7 +95,7 @@ mod tests {
 
     use super::*;
     use crate::calls::Calls;
-    use crate::service::tests::{Rig, rig, settings};
+    use crate::service::testing::{Rig, rig, settings};
     use crate::{Running, lock};
 
     /// The tools the test host opened.

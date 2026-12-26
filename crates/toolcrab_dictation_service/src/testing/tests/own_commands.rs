@@ -3,9 +3,9 @@
 //! the built-in stops with an ending, which take the same stop.
 
 use super::*;
-use crate::service::actions::{CLEAN_UP, SUMMARIZE};
-use crate::service::review::{SEND_DELAY_MS, SEND_PREVIEW_MS};
-use crate::service::rewrite::fake::Answer;
+use crate::actions::{CLEAN_UP, SUMMARIZE};
+use crate::review::{SEND_DELAY_MS, SEND_PREVIEW_MS};
+use crate::rewrite::fake::Answer;
 
 const SIGNATURE: &str = "Best regards,\nAlex";
 
@@ -488,9 +488,9 @@ fn bad_own_commands_are_refused_and_nothing_is_written() {
     );
     assert_eq!(
         refused("fine words", stop(Some("no_such"), Ending::AsSet)),
-        Err(Error::Action(
-            crate::service::actions::ActionError::Unknown("no_such".into())
-        ))
+        Err(Error::Action(crate::actions::ActionError::Unknown(
+            "no_such".into()
+        )))
     );
     assert_eq!(
         refused("fine words", insert("  ")),
@@ -520,9 +520,9 @@ fn bad_own_commands_are_refused_and_nothing_is_written() {
     );
     assert_eq!(
         handle.voice_command_update(change(&made.id, stop(Some("no_such"), Ending::Paste))),
-        Err(Error::Action(
-            crate::service::actions::ActionError::Unknown("no_such".into())
-        ))
+        Err(Error::Action(crate::actions::ActionError::Unknown(
+            "no_such".into()
+        )))
     );
     let rows: Vec<OwnCommand> = handle
         .voice_commands()

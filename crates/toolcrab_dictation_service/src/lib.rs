@@ -23,8 +23,13 @@ pub mod retention;
 pub mod review;
 pub mod rewrite;
 mod running;
+mod settings;
 pub mod store;
 pub mod tags;
+// Only the tests of this crate use all of it.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod testing;
 pub mod voice;
 pub mod worker;
 
@@ -43,6 +48,11 @@ pub use retention::AudioDays;
 pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
 pub use rewrite::{ModelRewriter, NoRewriter, RewriteError, Rewriter, RewriterState};
 pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
+pub use settings::{
+    AUTO, DEFAULT_LANGUAGES, DEFAULT_PAUSE_REMINDER_MINUTES, DEFAULT_SAVED_NOTE_SECONDS,
+    DictationSettings, ID, MAX_PAUSE_REMINDER_MINUTES, MAX_SAVED_NOTE_SECONDS,
+    PAUSE_REMINDER_CHOICES, SAVED_NOTE_CHOICES,
+};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
@@ -89,7 +99,6 @@ use toolcrab_speech::recorder::{BANDS, Meter, RecEvent, Recorder};
 use toolcrab_speech::whisper::{Whisper, WhisperVad};
 use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 
-use crate::DictationSettings;
 use drafts::{COMMAND_SILENCE, Drafts};
 use model_files::reporter;
 use recovery::Decision;
@@ -3244,7 +3253,7 @@ impl Controller {
 
     /// Adds each pair (`replacements::add`) and writes the file once; the entries, or the first
     /// refusal with nothing written.
-    pub(super) fn replacements_add(
+    pub(crate) fn replacements_add(
         &mut self,
         pairs: &[(String, String)],
     ) -> Result<Vec<Replacement>, Error> {
@@ -3262,7 +3271,7 @@ impl Controller {
     /// The pairs `before → after` teaches (`replacements::learned_names`) whose heard words no
     /// known pair has (the user's or a built-in one switched on), added to the user's; those
     /// added. A failed write is logged and adds none.
-    pub(super) fn learn_names(&mut self, before: &str, after: &str) -> Vec<Replacement> {
+    pub(crate) fn learn_names(&mut self, before: &str, after: &str) -> Vec<Replacement> {
         let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
         let known: HashSet<String> = replacements::merged(&self.replacements, builtin)
             .iter()
@@ -4099,7 +4108,7 @@ impl Controller {
     /// Copies the text of `id` and pastes it, with an Enter after when `send`, as `deliver`
     /// decides, or says why not. While another paste not from review is under way, its copy
     /// would take that paste's place on the pasteboard: it waits in `handovers` instead.
-    pub(super) fn hand_over(&mut self, id: &str, send: bool) {
+    pub(crate) fn hand_over(&mut self, id: &str, send: bool) {
         if self.pasting() {
             self.handovers.push_back((id.into(), send));
             return;
@@ -4419,6 +4428,3 @@ fn carry_of(d: &Dictation) -> Carry {
         hint: None,
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

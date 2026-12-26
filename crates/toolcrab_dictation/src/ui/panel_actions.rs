@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn the_snapshot_gives_this_dictations_run_failure_and_undo_only() {
-        let mut d: Dictation = crate::service::dictation::tests::in_state(State::Done);
+        let mut d: Dictation = crate::service::testing::in_state(State::Done);
         d.id = "d".into();
         let mut snapshot = Snapshot {
             rewriter: RewriterState::Ready,
@@ -745,7 +745,7 @@ mod tests {
             rewriter: RewriterState::Ready,
             ..ActionsState::default()
         };
-        let mut d: Dictation = crate::service::dictation::tests::in_state(State::Done);
+        let mut d: Dictation = crate::service::testing::in_state(State::Done);
         d.text = "Привет, мир".into();
         d.text_lang = Some("ru".into());
         let ours = ReviewActions::of_dictation(&state, &d.id, Some(&d));

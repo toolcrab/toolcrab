@@ -2,8 +2,8 @@
 //! happens; with no words a new one is gone, a continuation keeps its text.
 
 use super::*;
-use crate::service::actions::CLEAN_UP;
-use crate::service::rewrite::fake::Answer;
+use crate::actions::CLEAN_UP;
+use crate::rewrite::fake::Answer;
 
 /// One 6 s piece (`one`), in samples.
 const ONE: usize = 6 * S;

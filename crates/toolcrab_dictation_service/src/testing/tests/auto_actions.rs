@@ -2,10 +2,10 @@
 //! transcribed, before it is pasted, sent or shown, and the preview before a send.
 
 use super::*;
-use crate::service::actions::{AS_PROMPT, ActionError, CLEAN_UP, SUMMARIZE};
-use crate::service::review::{SEND_DELAY_MS, SEND_PREVIEW_MS};
-use crate::service::rewrite::fake::{Answer, Step};
-use crate::service::rewrite::rewrite_error;
+use crate::actions::{AS_PROMPT, ActionError, CLEAN_UP, SUMMARIZE};
+use crate::review::{SEND_DELAY_MS, SEND_PREVIEW_MS};
+use crate::rewrite::fake::{Answer, Step};
+use crate::rewrite::rewrite_error;
 
 fn term() -> AppId {
     AppId::bundle("com.apple.Terminal")
@@ -650,14 +650,6 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
         Err(Error::Action(ActionError::TooSmallModel(AS_PROMPT.into()))),
         "anywhere in a chain"
     );
-    let listed = crate::commands::actions(&snapshot);
-    assert!(
-        listed["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["id"] != AS_PROMPT)
-    );
     case.rig.choose_text(ModelKind::Gemma4E4b, Keep::default());
     wait_for("E4B is offered it again", || {
         case.handle
@@ -686,10 +678,7 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
 fn an_automatic_translation_into_the_language_of_the_text_is_skipped_and_the_text_is_delivered() {
     let settings = DictationSettings {
         translate_to: "en".into(),
-        ..with(
-            AfterStop::Paste,
-            &[CLEAN_UP, crate::service::actions::TRANSLATE],
-        )
+        ..with(AfterStop::Paste, &[CLEAN_UP, crate::actions::TRANSLATE])
     };
     let case = run("auto-translate-skipped", settings, Outcome::Done);
     assert_eq!(case.text(), "Step one.");
