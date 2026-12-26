@@ -107,8 +107,9 @@ const STARVED_REBUILD_EVERY: Duration = Duration::from_secs(60);
 pub enum Apply {
     /// Return at once; the volumes file is written a moment later. For the UI.
     Async,
-    /// Save now and wait (up to 3 s) for the taps to follow, so the answer shows what plays and
-    /// a new tap's failure is the answer. For the CLI.
+    /// Save now and, where the method says so, wait a limited time for the controller. For the
+    /// CLI. An answer shows the plan after the change at most, not a failure found while it
+    /// plays (a boost on Windows starts later); `apps()` shows it then.
     Wait,
 }
 
@@ -1214,7 +1215,8 @@ impl Shared {
     /// at once, and taps are made or removed where it needs or no longer needs one; earlier
     /// failures of those apps are forgotten. Saved as `apply` says. As in `update`, with
     /// `Apply::Wait` a new tap that fails is the error and the previous master is back, unless
-    /// a newer change was made meanwhile (`Master`).
+    /// a newer change was made meanwhile (`Master`); where no new tap is needed it does not wait
+    /// for the plan.
     pub fn set_master_equalizer(
         &self,
         change: impl FnOnce(EqSetting) -> EqSetting,
@@ -1578,9 +1580,9 @@ impl Shared {
     /// Changes the volume setting of `app` (bundle id or name). A new gain reaches an existing
     /// tap at once. With `Apply::Wait`, a tap that must be started is waited for (up to 3 s),
     /// so its failure (such as a missing permission) is the error; without one the answer waits
-    /// 250 ms at most for the new plan. With `Apply::Async` the call
-    /// returns at once and a failure shows up in `apps()` later. Either way a failed tap puts
-    /// the app's previous setting back.
+    /// 250 ms at most for the new plan, else it shows the change with the state of the last
+    /// plan. With `Apply::Async` the call returns at once and a failure shows up in `apps()`
+    /// later. Either way a failed tap puts the app's previous setting back.
     pub fn update(
         &self,
         app: &str,
@@ -1640,7 +1642,8 @@ impl Shared {
 
     /// Sets `app` back to 100 %, unmuted, centred and following the master equalizer, or every
     /// app when `app` is `None`, which also sets the master back to flat. An app that is not
-    /// running can be named by its bundle id. Returns the bundle ids that were reset.
+    /// running can be named by its bundle id. Returns the bundle ids that were reset; `apply` only
+    /// says when it is saved: the taps follow later, and a failure shows up in `apps()`.
     pub fn reset(&self, app: Option<&str>, apply: Apply) -> Result<Vec<String>, String> {
         let (reset, followers) = {
             let mut settings = lock(&self.settings);
