@@ -2189,6 +2189,26 @@ fn many_keys_without_a_password_take_linear_time() {
 }
 
 #[test]
+fn a_link_with_many_values_ends_each_at_its_semicolon_in_linear_time() {
+    const CHARS: usize = 200_000;
+    let link = |part: &str, end: &str| {
+        format!(
+            "jdbc:sqlserver://h:1433;{}{end}",
+            part.repeat(CHARS / part.len())
+        )
+    };
+    let password = Verdict::Likely(Reason::CredentialAssignment);
+    // `#` and `&` belong to a value after `;`, and the placeholders before it are no password.
+    for end in ["password=#abc9;encrypt=no", "password=$ABC&9x;encrypt=no"] {
+        assert_linear(&link("password=$ABC;", end), password);
+        assert_linear(&link("user=sa;", end), password);
+    }
+    assert_linear(&link("password=$ABC;", "encrypt=no"), Verdict::No);
+    // Nothing ends these values, and the link is not the last word.
+    assert_linear(&link("token:a:", " x"), Verdict::No);
+}
+
+#[test]
 fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
     // By shape `hunter=2` is as good a pair as `port=5432`; hiding every such line is worse.
     for text in [
