@@ -1560,12 +1560,64 @@ const CREDENTIAL_NAMES: &[&str] = &[
     "myToken",
     "spring.datasource.password",
     "éToken",
+    // No border before the word: only the longest words count then.
+    "PGPASSWORD",
+    "DBPassword",
+    "dbpassword",
+    "mypassword",
+    "rootpassword",
+    "épassword",
+    "vncpasswd",
+    "sshpassphrase",
+    "casinopassword",
+    // `key` and its kind in one word.
+    "secretkey",
+    "SECRETKEY",
+    "privatekey",
+    "accesskey",
+    // A digit is a border.
+    "oauth2Token",
+    "oauth2token",
+    "s3secret",
+    "v2ApiKey",
+    // A number at the end.
+    "API_KEY_2",
+    "TOKEN_1",
+    "token-10",
+    "password.2",
+    "password2",
+    "secretKey2",
+    "PGPASSWORD_2",
+    // More kinds of keys.
+    "encryption_key",
+    "ENCRYPTION_KEY",
+    "encryptionKey",
+    "signing_key",
+    "signing-key",
 ];
 
 /// Look-alikes: another last word, no border before it, or a `key` of no secret kind.
 const OTHER_NAMES: &[&str] = &[
     "mytoken",
-    "mypassword",
+    "mysecret",
+    "mypwd",
+    "mysecretkey",
+    "nopassword",
+    "NOPASSWD",
+    "hockey",
+    "sort_key_2",
+    "page_2",
+    "mytoken_2",
+    "2",
+    "_2",
+    // More than one number, or no number.
+    "token_2_3",
+    "token__2",
+    "token_2a",
+    "token_v2",
+    "api_key_",
+    "passwordless",
+    "PASSWORD_LENGTH",
     "étoken",
     "MYTOKEN",
     "tokenizer",
@@ -1618,7 +1670,15 @@ fn a_key_is_judged_by_its_last_words() {
             assert_steady(&text, Verdict::No);
         }
     }
-    for text in ["secretary: Ann", "--key-file=/etc/x", "api key: abc"] {
+    for text in [
+        "secretary: Ann",
+        "--key-file=/etc/x",
+        "api key: abc",
+        "deploy ALL=(ALL) NOPASSWD: ALL",
+        "%admin ALL=(ALL) NOPASSWD:ALL",
+        // The key's own name, with its number.
+        "token1 = token1",
+    ] {
         assert_steady(text, Verdict::No);
     }
 }

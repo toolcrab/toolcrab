@@ -57,18 +57,23 @@ pub const MAX_CHARS: usize = 64;
 pub const MIX_CHARS: std::ops::RangeInclusive<usize> = 20..=160;
 
 /// Words that make a name a credential when they end it: `password`, `DB_PASSWORD`, `myToken`.
-const CREDENTIAL_WORDS: &[&str] = &[
-    "password",
-    "passwd",
-    "pwd",
-    "passphrase",
-    "secret",
-    "token",
-    "apikey",
-];
+const CREDENTIAL_WORDS: &[&str] = &["password", "passwd", "pwd", "passphrase", "secret", "token"];
 
-/// What a `key` must be to count: `api_key` or `privateKey`, but not `sort_key` or `public_key`.
-const SECRET_KEY_KINDS: &[&str] = &["api", "access", "secret", "private", "client", "auth"];
+/// The words of `CREDENTIAL_WORDS` that count without a border before them: `PGPASSWORD`.
+const UNMISTAKABLE_WORDS: &[&str] = &["password", "passwd", "passphrase"];
+
+/// What a `key` must be to count: `api_key`, `privateKey` or `secretkey`, but not `sort_key` or
+/// `public_key`.
+const SECRET_KEY_KINDS: &[&str] = &[
+    "api",
+    "access",
+    "secret",
+    "private",
+    "client",
+    "auth",
+    "encryption",
+    "signing",
+];
 
 /// Unquoted values that say "on", "off" or "nothing", in any case.
 const CONSTANTS: &[&str] = &["none", "null", "nil", "undefined", "true", "false"];
@@ -223,7 +228,9 @@ fn has_credential_assignment(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     CREDENTIAL_WORDS.iter().chain(&["key"]).any(|word| {
         lower.match_indices(word).any(|(start, _)| {
-            let (name, after_key) = line.split_at(start + word.len());
+            let after_word = &line[start + word.len()..];
+            let number = after_word.len() - without_number(after_word).len();
+            let (name, after_key) = line.split_at(start + word.len() + number);
             if !is_credential_name(name) {
                 return false;
             }
@@ -482,28 +489,60 @@ fn after_separator(after_key: &str) -> Option<&str> {
         .or_else(|| separator.strip_prefix(['=', ':']))
 }
 
+/// `text` without the number it starts with, which may stand after a joiner: `_2`, `1`.
+fn without_number(text: &str) -> &str {
+    let digits = text.strip_prefix(['_', '-', '.']).unwrap_or(text);
+    let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() < digits.len() {
+        rest
+    } else {
+        text
+    }
+}
+
 /// Whether the last word of `name` is one of `CREDENTIAL_WORDS`, or its last two are one of
 /// `SECRET_KEY_KINDS` and `key`: `access_token`, `X-Api-Key`, `clientSecret`, but not `mytoken`.
+/// A number after them is ignored: `API_KEY_2`.
 fn is_credential_name(name: &str) -> bool {
+    let unnumbered = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = if unnumbered.len() < name.len() {
+        without_joiner(unnumbered)
+    } else {
+        name
+    };
     let ends_with_one_of = |name: &str, words: &[&str]| {
         words
             .iter()
             .any(|word| strip_last_word(name, word).is_some())
     };
     ends_with_one_of(name, CREDENTIAL_WORDS)
-        || strip_last_word(name, "key").is_some_and(|kind| {
-            let kind = kind.strip_suffix(['_', '-', '.']).unwrap_or(kind);
-            ends_with_one_of(kind, SECRET_KEY_KINDS)
+        || UNMISTAKABLE_WORDS.iter().any(|word| {
+            // `NOPASSWD: ALL` of sudoers.
+            strip_end(name, word).is_some_and(|before| strip_last_word(before, "no").is_none())
         })
+        || strip_end(name, "key")
+            .is_some_and(|kind| ends_with_one_of(without_joiner(kind), SECRET_KEY_KINDS))
 }
 
-/// What stands before `word` (ASCII, any case) at the end of `name`. A word starts after a
-/// character that is no letter or digit, or with a capital after a small letter.
-fn strip_last_word<'a>(name: &'a str, word: &str) -> Option<&'a str> {
+/// `name` without the one `_`, `-` or `.` it may end in.
+fn without_joiner(name: &str) -> &str {
+    name.strip_suffix(['_', '-', '.']).unwrap_or(name)
+}
+
+/// What stands before `word` (ASCII, any case) at the end of `name`.
+fn strip_end<'a>(name: &'a str, word: &str) -> Option<&'a str> {
     let (before, last) = name.split_at_checked(name.len().checked_sub(word.len())?)?;
-    let is_start = !before.ends_with(char::is_alphanumeric)
-        || (before.ends_with(char::is_lowercase) && last.starts_with(char::is_uppercase));
-    (is_start && last.eq_ignore_ascii_case(word)).then_some(before)
+    last.eq_ignore_ascii_case(word).then_some(before)
+}
+
+/// `strip_end`, when `word` is a whole word: it starts after a character that is no letter, or
+/// with a capital after a small letter.
+fn strip_last_word<'a>(name: &'a str, word: &str) -> Option<&'a str> {
+    strip_end(name, word).filter(|before| {
+        !before.ends_with(char::is_alphabetic)
+            || (before.ends_with(char::is_lowercase)
+                && name[before.len()..].starts_with(char::is_uppercase))
+    })
 }
 
 /// A template stand-in rather than a value: `<password>`, `{{token}}`, `{password}`, `${VAR}`,
