@@ -377,6 +377,30 @@ mod tests {
     }
 
     #[test]
+    fn each_line_says_whose_curve_the_sound_passes_through() {
+        for (line, says) in [
+            (Line::MasterFlat, "The master equalizer is flat."),
+            (
+                Line::MasterPlays { apps: 0 },
+                "Apps without their own equalizer play through this one.",
+            ),
+            (
+                Line::MasterPlays { apps: 7 },
+                "Apps without their own equalizer play through this one.",
+            ),
+            (Line::OwnCurve, "passes through its own equalizer."),
+            (Line::FollowsMaster, "plays the master equalizer."),
+            (
+                Line::LeftOut,
+                "The master equalizer does not change this app",
+            ),
+        ] {
+            let text = line.text();
+            assert!(text.contains(says), "{line:?}: {text}");
+        }
+    }
+
+    #[test]
     fn the_info_mark_names_the_costs_beside_the_masters_lines_and_counts_only_players() {
         let costs = t!("settings.audio.master_equalizer_on_description");
         assert_eq!(Line::MasterFlat.info(), Some(costs.clone()));
