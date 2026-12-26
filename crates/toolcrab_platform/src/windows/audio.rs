@@ -65,7 +65,7 @@ use super::audio_model::{
 use super::imaging::Com;
 use super::session_model::{
     self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, LastPlayed, Ledger, LeftWith,
-    Original, Playing, Written,
+    Original, Playing, Restored, Written,
 };
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
@@ -830,9 +830,10 @@ impl Session {
     }
 
     /// Sets the master volume and, when given and the count fits, each channel's volume; only
-    /// what differs is written.
-    fn set(&self, volume: f32, channel_levels: Option<&[f32]>) -> bool {
-        let mut done = self.observe() == Some(volume) || {
+    /// what differs is written, or all of it with `must_write`.
+    fn set(&self, volume: f32, channel_levels: Option<&[f32]>, must_write: bool) -> bool {
+        let same = self.observe() == Some(volume);
+        let mut done = (same && !must_write) || {
             // SAFETY: a live session volume; our event context outlives the call.
             let written = unsafe { self.simple.SetMasterVolume(volume, &OUR_CHANGE) }.is_ok();
             self.observe();
@@ -842,7 +843,7 @@ impl Session {
             let now = self.read_channels().unwrap_or_default();
             if now.len() == levels.len() {
                 for (index, (&level, &was)) in levels.iter().zip(&now).enumerate() {
-                    if level != was {
+                    if must_write || level != was {
                         // SAFETY: a live channel volume; the channel is below its count.
                         done &=
                             unsafe { channels.SetChannelVolume(index as u32, level, &OUR_CHANGE) }
@@ -869,12 +870,16 @@ impl Session {
         self.left.borrow().stays(volumes.volume, &volumes.channels)
     }
 
-    /// Gives `original` back; false when the app may not start with it next time.
-    fn restore(&self, original: &Original) -> bool {
+    /// Gives `original` back, with `must_write` also where the session has it already.
+    fn restore(&self, original: &Original, must_write: bool) -> Restored {
         self.written.replace(None);
         let channels = (!original.channels.is_empty()).then_some(original.channels.as_slice());
-        self.set(original.volume, channels);
-        self.left.borrow().is(original)
+        let done = self.set(original.volume, channels, must_write);
+        Restored {
+            own: self.left.borrow().is(original),
+            wrote: must_write && done,
+            open: !self.expired(),
+        }
     }
 
     /// Writes `write`, or gives `original` back when it is `None`, as `session_write` says for a
@@ -891,6 +896,7 @@ impl Session {
         let done = self.set(
             volumes.volume,
             (!channels.is_empty()).then_some(channels.as_slice()),
+            false,
         );
         self.written.replace(
             done.then(|| sessions::kept_write(original, write, relative, idle))
@@ -1536,7 +1542,8 @@ impl State {
             }
             let give_back = |session: &Session| {
                 let volumes = self.ledger.give_back(&id, session.read().as_ref());
-                volumes.is_some_and(|volumes| session.restore(&volumes))
+                // An equal one is written too: Windows may last have been given a lowered one.
+                volumes.is_some_and(|volumes| session.restore(&volumes, true).settles())
             };
             let found: Vec<&Session> = self
                 .sessions
@@ -2331,14 +2338,12 @@ impl State {
                 continue;
             };
             // A session that is gone keeps its entry, for when the app plays again.
-            let session = self.sessions.get(&instance);
-            let restored = session.is_some_and(|session| {
+            let must_write = self.ledger.must_write(&claim.identifier);
+            let restored = self.sessions.get(&instance).map(|session| {
                 session.boosted.store(false, Ordering::SeqCst);
-                session.restore(&claim.original)
+                session.restore(&claim.original, must_write)
             });
-            let open = session.is_some_and(|session| !session.expired());
-            self.ledger.settle(&claim.identifier, restored, open);
-            ended.push((claim.identifier, restored));
+            ended.push(self.ledger.given_back(&claim.identifier, restored));
         }
         self.release_routes(id, false);
         self.forget_ended(&ended);

@@ -599,6 +599,25 @@ impl LeftWith {
     }
 }
 
+/// What came of giving a session its own volumes back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Restored {
+    /// Windows has them for it (`LeftWith::is`).
+    pub own: bool,
+    /// They were written even where the session already had them, and Windows took them.
+    pub wrote: bool,
+    /// It had not expired by then.
+    pub open: bool,
+}
+
+impl Restored {
+    /// Whether the app starts next with proper volumes, whatever an earlier session of it was
+    /// left at: these are the last ones Windows was given for it.
+    pub fn settles(self) -> bool {
+        self.own && self.wrote && self.open
+    }
+}
+
 /// The factor a captured block is played back with: `gain` over the session volume it was
 /// captured at; 0 (silence) when the block's `peak` does not fit that volume (`fits_session`).
 pub fn replay_factor(gain: f32, session: f32, peak: f32) -> f32 {
@@ -1324,19 +1343,27 @@ impl Ledger {
         self.sessions.remove(id).is_some()
     }
 
-    /// The tap of a session of `id` ended: it got its `own` volume back or not, and is still
-    /// `open` or not. An open one with its own volume settles what an earlier session is owed:
-    /// Windows has a proper volume of the app again, and the listed one may be the sibling's.
-    pub fn settle(&mut self, id: &str, own: bool, open: bool) {
-        if own && open {
+    /// Whether a session of `id` that is given its volumes back must have them written even where
+    /// they are equal: Windows was last given those of a session that ended lowered.
+    pub fn must_write(&self, id: &str) -> bool {
+        self.owed.contains(id)
+    }
+
+    /// Takes what came of giving a session of `id` its volumes back as its tap ends, written as
+    /// `must_write` says (`None`: the session is gone), and returns its item for `forget_ended`.
+    /// One that `settles` pays what an earlier session is owed; the listed volume may be that
+    /// sibling's, so it is not given to the open one.
+    pub fn given_back(&mut self, id: &str, restored: Option<Restored>) -> (String, bool) {
+        if restored.is_some_and(Restored::settles) {
             self.owed.remove(id);
         }
+        (id.to_owned(), restored.is_some_and(|restored| restored.own))
     }
 
     /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
     /// whether it ended with its own volume, `LeftWith::is`). One stays while a tap holds
     /// another session of it (`held`), or when any of its sessions ended without its own
-    /// volume and no open one got its own back since (`settle`). True when the list changed.
+    /// volume and no open one got its own written since (`given_back`). True when the list changed.
     pub fn forget_ended(&mut self, ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> bool {
         for (id, _) in ended.iter().filter(|(_, own)| !own) {
             self.owed.insert(id.clone());
@@ -3905,17 +3932,25 @@ mod tests {
         assert!(ledger.forget_ended(&ended(true), |_| false));
     }
 
-    /// The end of a tap that held sessions of "player", none held by another tap: each is given
-    /// back its own volume (true) or not, and is still open or not. Then the volume that an open
-    /// session at `found` has after Toolcrab's next look (`Ledger::give_back`).
+    /// What comes of giving a session of "player" its own volume back: Windows takes it (`own`)
+    /// or not, and the session is still `open` or not.
+    fn restored(ledger: &Ledger, own: bool, open: bool) -> Option<Restored> {
+        Some(Restored {
+            own,
+            wrote: own && ledger.must_write("player"),
+            open,
+        })
+    }
+
+    /// The end of a tap that held sessions of "player", none held by another tap: each is
+    /// `restored` as (own, open). Then the volume that an open session at `found` has after
+    /// Toolcrab's next look (`Ledger::give_back`).
     fn after_the_tap(ledger: &mut Ledger, sessions: &[(bool, bool)], found: f32) -> f32 {
+        let mut ended = Vec::new();
         for &(own, open) in sessions {
-            ledger.settle("player", own, open);
+            let restored = restored(ledger, own, open);
+            ended.push(ledger.given_back("player", restored));
         }
-        let ended: Vec<_> = sessions
-            .iter()
-            .map(|&(own, _)| ("player".to_string(), own))
-            .collect();
         ledger.forget_ended(&ended, |_| false);
         ledger
             .give_back("player", Some(&original(found, &[])))
@@ -3962,8 +3997,9 @@ mod tests {
             );
         }
         // One of the two is still held by another tap: the entry stays for a crash of that one.
-        next.settle("player", true, true);
-        assert!(!next.forget_ended(&[("player".into(), true)], |_| true));
+        let back = restored(&next, true, true);
+        let ended = next.given_back("player", back);
+        assert!(!next.forget_ended(&[ended], |_| true));
         assert_eq!(listed(&next), Some(0.3));
         assert!(next.note("player", [Some(&original(QUIET, &[]))]));
         assert!(next.forget_ended(&[("player".into(), true)], |_| false));
@@ -3995,8 +4031,10 @@ mod tests {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[0.3, 0.3]);
             ledger.forget_ended(&[("player".into(), false)], |_| true);
-            ledger.settle("player", own, open);
-            assert!(!ledger.forget_ended(&[("player".into(), true)], |_| false));
+            let back = restored(&ledger, own, open);
+            let ended = ledger.given_back("player", back);
+            assert_eq!(ended, ("player".to_string(), own));
+            assert!(!ledger.forget_ended(&[ended], |_| false));
             let given = ledger.give_back("player", Some(&original(QUIET, &[])));
             assert_eq!(given.unwrap().volume, 0.3, "own: {own}, open: {open}");
         }
@@ -4005,7 +4043,67 @@ mod tests {
         claimed(&mut ledger, &[0.3]);
         assert_eq!(after_the_tap(&mut ledger, &[(true, true)], 0.3), 0.3);
         assert!(ledger.is_empty());
-        ledger.settle("player", true, true);
+        let back = restored(&ledger, true, true);
+        ledger.given_back("player", back);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_debt_is_settled_only_by_a_volume_that_reached_windows() {
+        // #1 pauses at its own volume; #2 closes while lowered, so Windows last had that.
+        let owed = || {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3, 0.3]);
+            assert!(!ledger.must_write("player"), "nothing is owed yet");
+            ledger.forget_ended(&[("player".into(), false)], |_| true);
+            ledger
+        };
+        let done = Restored {
+            own: true,
+            wrote: true,
+            open: true,
+        };
+        assert!(owed().must_write("player"), "though #1 has its volume");
+        assert!(!owed().must_write("music"), "another app");
+        for (restored, settled) in [
+            (Some(done), true),
+            (
+                Some(Restored {
+                    wrote: false,
+                    ..done
+                }),
+                false,
+            ),
+            (
+                Some(Restored {
+                    open: false,
+                    ..done
+                }),
+                false,
+            ),
+            (Some(Restored { own: false, ..done }), false),
+            (None, false),
+        ] {
+            let mut ledger = owed();
+            let ended = ledger.given_back("player", restored);
+            assert_eq!(ledger.must_write("player"), !settled, "{restored:?}");
+            assert_eq!(ledger.forget_ended(&[ended], |_| false), settled);
+            let next_run = Ledger::decode(&ledger.encode());
+            assert_eq!(next_run.is_empty(), settled, "in the file: {restored:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_debt_needs_no_write_of_an_equal_volume() {
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[0.3]);
+        let kept = Restored {
+            own: true,
+            wrote: false,
+            open: true,
+        };
+        let ended = ledger.given_back("player", Some(kept));
+        assert!(ledger.forget_ended(&[ended], |_| false));
         assert!(ledger.is_empty());
     }
 
