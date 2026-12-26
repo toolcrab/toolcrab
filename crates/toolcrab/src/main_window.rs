@@ -416,6 +416,8 @@ impl MainWindow {
             cx.observe_window_bounds(window, |this, window, _| {
                 this.bounds = window.window_bounds();
             }),
+            // Before the sections are built: a section that keeps its own focus has the last word.
+            cx.on_focus_lost(window, Self::keep_focus),
             cx.on_release(|this: &mut Self, cx| {
                 let mut nav = this.nav;
                 if nav.mode == Mode::Settings {
@@ -498,6 +500,12 @@ impl MainWindow {
             }
         }
         cx.notify();
+    }
+
+    /// The focused control left the window. The window takes the focus, or its shortcuts would do
+    /// nothing until the next click.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -922,6 +930,9 @@ impl Render for MainWindow {
 mod tests {
     use super::*;
 
+    // The opacity slider is on the page only where windows can be translucent.
+    #[cfg(target_os = "macos")]
+    mod focus;
     mod refused;
 
     const ALL: [&str; 7] = [
