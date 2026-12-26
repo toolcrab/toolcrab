@@ -28,7 +28,6 @@ macro_rules! primary {
 
 pub mod action_row;
 pub mod attention;
-pub mod calendar;
 pub mod capture;
 pub mod copy;
 pub mod escape;
@@ -68,6 +67,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, h_flex, v_flex};
 /// The full Lucide icon set (gpui-component's `IconName` has only a few of them).
 pub use gpui_kit_assets::IconName as Lucide;
+pub use toolcrab_core::calendar;
 
 /// Sizes in points. Controls that come from gpui-component keep its own scale; these tokens
 /// are where that scale has no value or the layout must know a height in advance.
