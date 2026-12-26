@@ -259,6 +259,7 @@ pub(crate) mod tests {
         increase_contrast: false,
     };
 
+    #[cfg(target_os = "macos")]
     fn run(name: &str, args: Value, cx: &mut App) -> Result<Value, toolcrab_core::CommandError> {
         let command = toolcrab_core::Command {
             name: name.into(),
@@ -267,11 +268,13 @@ pub(crate) mod tests {
         crate::settings_commands::dispatch(command, toolcrab_core::Caller::Mcp, cx)
     }
 
+    #[cfg(target_os = "macos")]
     fn set(key: &str, value: Value, cx: &mut App) -> Result<Value, toolcrab_core::CommandError> {
         let key = format!("{SECTION}.{key}");
         run("settings.set", json!({ "key": key, "value": value }), cx)
     }
 
+    #[cfg(target_os = "macos")]
     fn start(cx: &mut App) {
         gpui_component::init(cx);
         settings::store_for_test(cx, Settings::default());
