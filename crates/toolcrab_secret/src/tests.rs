@@ -1353,3 +1353,48 @@ fn a_token_like_word_at_the_end_of_a_sentence_is_no() {
         assert_steady(text, Verdict::No);
     }
 }
+
+#[test]
+fn a_tab_a_walrus_or_an_arrow_separates_a_key_from_its_value() {
+    for text in [
+        "password\t=\thunter2",
+        "password\t:\thunter2",
+        "password:\thunter2",
+        "password \t = \t hunter2",
+        "password\u{a0}= hunter2",
+        "password := \"hunter2\"",
+        "password := hunter2",
+        "password:=hunter2",
+        "PASSWORD\t:=\thunter2",
+        "'password' => 'hunter2'",
+        "'password' => 'hunter2',",
+        "'password'=>'hunter2'",
+        "\"api_key\"\t=>\t\"abc\"",
+        ":password => 'hunter2'",
+        "'password' => $lower",
+        "\"password\": \"hunter2\"",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+    for text in [
+        "password\thunter2",
+        "password\t=\t",
+        "password :=",
+        "password := \"\"",
+        "password := $DB_PASSWORD",
+        "password := click the link",
+        "'password' =>",
+        "'password' => ''",
+        "'password' => '<password>'",
+        "'password' => $DB_PASSWORD",
+        "token => token.trim()",
+        "password => hunter2",
+        "const id = tokens.map(token => token.id)",
+        "'passwordless' => 'hunter2'",
+        "mytoken\t:=\tabc",
+        "password != hunter2",
+        "password -> hunter2",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}

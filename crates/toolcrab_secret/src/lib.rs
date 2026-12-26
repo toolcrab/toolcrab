@@ -198,7 +198,7 @@ fn is_random_mix(word: &str) -> bool {
     MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol
 }
 
-/// `key=value`, `key: value`, `"key": "value"` where the value is the last word on the line.
+/// `key=value`, `key: value`, `key := value`, `"key" => "value"` where the value is the last word on the line.
 /// Requiring the last word keeps prose like "password: click the link below" out.
 fn has_credential_assignment(line: &str) -> bool {
     // ASCII lowercase keeps byte offsets equal to the original line.
@@ -209,19 +209,29 @@ fn has_credential_assignment(line: &str) -> bool {
             if before.is_some_and(|c| c.is_alphanumeric()) {
                 return false;
             }
-            let after_key = lower[start + key.len()..].trim_start_matches(['"', '\'', ' ']);
-            let Some(after_separator) = after_key
-                .strip_prefix('=')
-                .or_else(|| after_key.strip_prefix(':'))
-            else {
+            let Some(value) = after_separator(&line[start + key.len()..]) else {
                 return false;
             };
-            let value = line[lower.len() - after_separator.len()..]
-                .trim()
-                .trim_matches(|c: char| "\"',;".contains(c));
+            let value = value.trim().trim_matches(|c: char| "\"',;".contains(c));
             !value.is_empty() && !value.contains(char::is_whitespace) && !is_placeholder(value)
         })
     })
+}
+
+/// What follows the `=`, `:`, `:=` or `=>` after a key. `=>` needs quotes around the key or the
+/// value: `token => token.id` is a function.
+fn after_separator(after_key: &str) -> Option<&str> {
+    const QUOTES: [char; 2] = ['"', '\''];
+    let separator =
+        after_key.trim_start_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
+    if let Some(value) = separator.strip_prefix("=>")
+        && (after_key.starts_with(QUOTES) || value.trim_start().starts_with(QUOTES))
+    {
+        return Some(value);
+    }
+    separator
+        .strip_prefix(":=")
+        .or_else(|| separator.strip_prefix(['=', ':']))
 }
 
 /// A query key that ends in one of `CREDENTIAL_KEYS` after a non-alphanumeric character:
