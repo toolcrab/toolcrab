@@ -198,6 +198,11 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_names_its_two_sides_in_order() {
+        assert_eq!(EqMode::ALL.map(EqMode::label), ["Sliders", "Points"]);
+    }
+
+    #[test]
     fn playing_points_need_the_graph_an_own_custom_curve_the_sliders_and_the_rest_is_free() {
         use EqMode::{Points, Sliders};
         for asked in EqMode::ALL {
