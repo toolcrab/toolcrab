@@ -2301,6 +2301,8 @@ impl Controller {
                         self.route_failed.remove(app);
                         self.route_attempts.remove(app);
                     }
+                    // A start that ended after the caller forgot them may have put one back.
+                    self.shared.forget_errors(&retry);
                     self.reconcile();
                     if let Some(reply) = reply {
                         let _ = reply.send(retry.iter().try_for_each(|app| self.outcome(app)));

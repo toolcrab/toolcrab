@@ -5873,12 +5873,7 @@ pub(crate) mod tests {
                 .unwrap();
             handle.set_master_equalizer(EqPreset::Flat.into()).unwrap();
             planned(&setup);
-            let (enter, entered) = std::sync::mpsc::channel();
-            let (answers, answer) = std::sync::mpsc::channel();
-            setup.source.0.lock().unwrap().tap_gate = Some(TapGate {
-                entered: enter,
-                answers: Arc::new(Mutex::new(answer)),
-            });
+            let (entered, answers) = gate_tap_starts(&setup);
             Self {
                 before: handle.master_equalizer(),
                 setup,
@@ -6693,6 +6688,72 @@ pub(crate) mod tests {
             step: "create the tap",
             status: 1,
         })
+    }
+
+    /// Holds each `start_tap` from now on: its pids arrive, and it goes on with the answer sent.
+    /// With the sender dropped no start is held.
+    fn gate_tap_starts(
+        setup: &Setup,
+    ) -> (
+        std::sync::mpsc::Receiver<Vec<u32>>,
+        std::sync::mpsc::Sender<Option<TapError>>,
+    ) {
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (answers, answer) = std::sync::mpsc::channel();
+        setup.source.0.lock().unwrap().tap_gate = Some(TapGate {
+            entered: enter,
+            answers: Arc::new(Mutex::new(answer)),
+        });
+        (entered, answers)
+    }
+
+    #[test]
+    fn a_change_that_needs_no_tap_leaves_no_error_of_the_start_it_overtook() {
+        type Undo = fn(&mut Setup);
+        let undos: [(&str, Undo); 4] = [
+            ("100 %", |setup| {
+                setup.handle.set_volume(MUSIC, 100).unwrap()
+            }),
+            ("reset", |setup| {
+                run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+            }),
+            ("reset all", |setup| {
+                run(&mut setup.registry, RESET, json!({})).unwrap();
+            }),
+            ("reset volumes", |setup| setup.handle.reset_volumes()),
+        ];
+        for (index, (what, undo)) in undos.into_iter().enumerate() {
+            let mut setup = setup(&format!("au-overtaken-start-{index}"));
+            started(&mut setup);
+            let (entered, answers) = gate_tap_starts(&setup);
+            setup.handle.set_volume(MUSIC, 50).unwrap();
+            let limit = Duration::from_secs(10);
+            assert_eq!(entered.recv_timeout(limit).unwrap(), [200], "{what}");
+            undo(&mut setup);
+            answers.send(refusal()).unwrap();
+            drained(&setup);
+            let app = music(&setup);
+            assert_eq!((app.volume, app.reason), (100, None), "{what}");
+            assert!(app.tap_error.is_none(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_waited_for_an_overtaken_start_answers_without_its_error() {
+        let mut setup = setup("au-overtaken-answer");
+        started(&mut setup);
+        let (entered, answers) = gate_tap_starts(&setup);
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        let refuse = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            answers.send(refusal()).unwrap();
+        });
+        let args = json!({ "app": "Music", "volume": 100 });
+        let answer = run(&mut setup.registry, SET, args).unwrap();
+        refuse.join().unwrap();
+        assert_eq!(answer["volume"], 100);
+        assert_eq!(answer["reason"], Value::Null);
     }
 
     #[test]
