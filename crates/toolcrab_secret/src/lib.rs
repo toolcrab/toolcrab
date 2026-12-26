@@ -26,8 +26,7 @@ pub enum Reason {
     HighEntropy,
     /// A known token shape as one word of a longer text.
     EmbeddedToken(TokenKind),
-    /// A line `key=value` or `key: value` with a credential key (`password`, `token`, …) and a
-    /// one-word value.
+    /// A credential key (`password`, `token`, …), a separator (`=`, `:`, `:=`, `=>`) and a value.
     CredentialAssignment,
     /// A credential flag (`--password`, `--token`, …) followed by a word.
     CredentialFlag,
@@ -56,7 +55,7 @@ pub const MAX_CHARS: usize = 64;
 /// The length range of a `RandomMix` word, in characters.
 pub const MIX_CHARS: std::ops::RangeInclusive<usize> = 20..=160;
 
-/// Key names that, followed by `=` or `:` and a one-word value, mark a credential.
+/// Key names that, followed by a separator and a value, mark a credential.
 const CREDENTIAL_KEYS: &[&str] = &[
     "password",
     "passwd",
@@ -72,6 +71,8 @@ const CREDENTIAL_KEYS: &[&str] = &[
 
 /// Command-line flags whose next word is a credential.
 const CREDENTIAL_FLAGS: &[&str] = &["--password", "--passwd", "--token", "--api-key", "--secret"];
+
+const QUOTES: [char; 2] = ['"', '\''];
 
 /// 10^8 guesses: what zxcvbn charges for 8 random characters, and its own "score 3" boundary.
 pub const MIN_GUESSES: u64 = 100_000_000;
@@ -198,8 +199,8 @@ fn is_random_mix(word: &str) -> bool {
     MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol
 }
 
-/// `key=value`, `key: value`, `key := value`, `"key" => "value"` where the value is the last word on the line.
-/// Requiring the last word keeps prose like "password: click the link below" out.
+/// A credential key, a separator and a value: the value is the last word on the line, or
+/// `is_value_before_more` tells it from prose like "password: click the link below".
 fn has_credential_assignment(line: &str) -> bool {
     // ASCII lowercase keeps byte offsets equal to the original line.
     let lower = line.to_ascii_lowercase();
@@ -209,19 +210,121 @@ fn has_credential_assignment(line: &str) -> bool {
             if before.is_some_and(|c| c.is_alphanumeric()) {
                 return false;
             }
-            let Some(value) = after_separator(&line[start + key.len()..]) else {
+            let after_key = &line[start + key.len()..];
+            let Some(rest) = after_separator(after_key) else {
                 return false;
             };
-            let value = value.trim().trim_matches(|c: char| "\"',;".contains(c));
-            !value.is_empty() && !value.contains(char::is_whitespace) && !is_placeholder(value)
+            let last = rest.trim().trim_matches(|c: char| "\"',;".contains(c));
+            let is_last_word = !last.is_empty() && !last.contains(char::is_whitespace);
+            // `url_credential` judges the query of a link.
+            let is_in_link = line[..start]
+                .rsplit(|c: char| QUOTES.contains(&c) || c.is_whitespace())
+                .next()
+                .is_some_and(|word| word.contains("://"));
+            (is_last_word && !is_placeholder(last))
+                || (!is_in_link
+                    && is_value_before_more(&after_key[..after_key.len() - rest.len()], rest))
         })
     })
+}
+
+/// Whether `rest` starts with a value although it is more than one word. `separator` is all that
+/// stands between the key and `rest`. True for
+/// - `key=value` without spaces and `"key": "value"`, whatever follows;
+/// - another quoted value, spaces inside allowed, or a word after `=`, when the line ends there
+///   or a comment or the next pair follows;
+/// - a word after `:`, when a comment follows.
+fn is_value_before_more(separator: &str, rest: &str) -> bool {
+    // `==`, and the `=>` of a function.
+    if rest.starts_with(['=', '>']) {
+        return false;
+    }
+    let is_colon = separator.ends_with(':');
+    let is_attached = !separator.contains(char::is_whitespace);
+    let is_spaced = rest.starts_with(char::is_whitespace);
+    let start = rest.trim_start();
+    let quoted = quoted_value(start);
+    // `password= host=db` has an empty value.
+    if quoted.is_none() && is_attached && is_spaced && !is_colon {
+        return false;
+    }
+    let (value, after) = quoted.unwrap_or_else(|| first_value(start));
+    // A template, a tag or a command: `${{ secrets.X }}`, `<your password>`, `$(cat file)`.
+    let is_expression = value.contains(char::is_whitespace)
+        && ["<", "{", "[", "`", "${", "$("]
+            .iter()
+            .any(|open| value.starts_with(open));
+    let plain = value
+        .trim()
+        .trim_matches(QUOTES)
+        .trim_end_matches(|c| ".:!?…)`".contains(c));
+    let is_constant = ["none", "null", "nil", "undefined", "true", "false"]
+        .iter()
+        .any(|constant| plain.eq_ignore_ascii_case(constant));
+    if is_expression || is_constant || is_placeholder(plain) {
+        return false;
+    }
+    if (is_attached && !is_spaced && !is_colon)
+        || (quoted.is_some() && separator.starts_with(QUOTES))
+    {
+        return true;
+    }
+    let after = after.trim_start_matches(|c: char| {
+        c.is_whitespace() || ",;".contains(c) || (quoted.is_some() && "\"')]}[{".contains(c))
+    });
+    let is_prose = is_colon && quoted.is_none();
+    if let Some(comment) = after.strip_prefix('#').or_else(|| after.strip_prefix("//")) {
+        return !is_prose || comment.is_empty() || comment.starts_with(char::is_whitespace);
+    }
+    !is_prose && (after.is_empty() || starts_with_pair(after, quoted.is_some()))
+}
+
+/// The text between the quote `text` starts with and the next one, and what follows it.
+fn quoted_value(text: &str) -> Option<(&str, &str)> {
+    let quote = text.chars().next().filter(|c| QUOTES.contains(c))?;
+    let inner = &text[1..];
+    let (end, _) = inner
+        .match_indices(quote)
+        .find(|(end, _)| !inner[..*end].ends_with('\\'))?;
+    Some((&inner[..end], &inner[end + 1..]))
+}
+
+/// The first word of `text`, cut at `&`, `;` and `,`, and what follows it. A bracket at its start
+/// is kept whole; one that never closes takes the rest of the line.
+fn first_value(text: &str) -> (&str, &str) {
+    const BRACKETS: [(&str, char); 6] = [
+        ("<", '>'),
+        ("{", '}'),
+        ("[", ']'),
+        ("`", '`'),
+        ("${", '}'),
+        ("$(", ')'),
+    ];
+    let bracket = BRACKETS.iter().find(|(open, _)| text.starts_with(open));
+    let closed = bracket.map_or(0, |(open, close)| {
+        text[open.len()..]
+            .find(*close)
+            .map_or(text.len(), |end| open.len() + end)
+    });
+    let end = text[closed..]
+        .find(|c: char| c.is_whitespace() || "&;,".contains(c))
+        .map_or(text.len(), |end| closed + end);
+    text.split_at(end)
+}
+
+/// `key=…`, and with `colon` also `key: …`; the key may end in a quote.
+fn starts_with_pair(text: &str, colon: bool) -> bool {
+    let after_key = text.trim_start_matches(|c: char| c.is_alphanumeric() || "_-.".contains(c));
+    let separator =
+        after_key.trim_start_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
+    after_key.len() < text.len()
+        && ((separator.starts_with('=') && !separator.starts_with("=="))
+            || (colon && separator.starts_with(':')))
 }
 
 /// What follows the `=`, `:`, `:=` or `=>` after a key. `=>` needs quotes around the key or the
 /// value: `token => token.id` is a function.
 fn after_separator(after_key: &str) -> Option<&str> {
-    const QUOTES: [char; 2] = ['"', '\''];
     let separator =
         after_key.trim_start_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
     if let Some(value) = separator.strip_prefix("=>")

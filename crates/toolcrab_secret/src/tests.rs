@@ -1398,3 +1398,115 @@ fn a_tab_a_walrus_or_an_arrow_separates_a_key_from_its_value() {
         assert_steady(text, Verdict::No);
     }
 }
+
+#[test]
+fn a_credential_is_found_when_more_follows_it_on_the_line() {
+    for text in [
+        // `key=value` and `--flag=value` without spaces: whatever follows.
+        "tool --password=hunter2 --verbose",
+        "tool --token=abc123 --verbose",
+        "tool --API-KEY=abc123 build",
+        "tool --password='two words' --verbose",
+        "docker run -e DB_PASSWORD=hunter2 -p 80:80 image",
+        "psql password=hunter2 host=db",
+        "password=hunter2 # local",
+        "password=hunter2 and more words",
+        "password=\"hunter2 host=db",
+        "Server=db;Password=hunter2;Database=my shop",
+        "GET /login?token=abc&page=1 HTTP/1.1",
+        "curl www.example.com/?token=abc -o out.json",
+        "url=\"https://example.com\" password=hunter2 host=db",
+        "{\"url\":\"https://example.com\",\"password\":\"two words\"}",
+        "password={\"k\":\"v\",\"n\":1} host=db",
+        "password=${PW:-hunter} host=db",
+        "password=none1 host=db",
+        // A quoted value, with or without spaces.
+        "password = \"two words\"",
+        "password = 'two words';",
+        "password: \"two words\"",
+        "password := \"two words\"",
+        "password = \"say \\\" twice\"",
+        "password= \"two words\"",
+        "password = \"hunter2\" # local",
+        "password: \"hunter2\" //local",
+        "{ password: \"hunter2\", host: \"db\" }",
+        "{\"password\": \"hunter2\", \"host\": \"db\"}",
+        "[{\"password\": \"hunter2\"}, {\"id\": 1}]",
+        "{ \"password\": \"hunter2\" }",
+        "curl -d '{\"password\": \"hunter2\"}' -o out.json",
+        "'password' => 'hunter2', 'host' => 'db'",
+        // A word with spaces before it: a comment or another pair must follow.
+        "password = hunter2 # local",
+        "password = hunter2 #local",
+        "password = hunter2 // local",
+        "password = hunter2, host = db",
+        "password = hunter2; db.host = x",
+        "password: hunter2 # local",
+        "password: hunter2 #",
+        "password: hunter2, // local",
+        "password\t=\thunter2\t# local",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}
+
+#[test]
+fn a_line_that_only_looks_like_a_credential_with_more_after_it_is_no() {
+    for text in [
+        // Other keys.
+        "tool --passwordless=1 --verbose",
+        "tool --token-file=/etc/x --verbose",
+        "export PATH=/usr/bin # no secret",
+        "mytoken=abc host=db",
+        // No value.
+        "password= # local",
+        "tool --password= --verbose --dry-run",
+        "password= host=db user=bob",
+        "password=\"\" host=db",
+        "password=\" \" host=db",
+        "password = '' # local",
+        "Server=db;Password=;Database=my shop",
+        "GET /login?token=&page=1 HTTP/1.1",
+        "password=... and so on",
+        // Placeholders, expressions and constants.
+        "tool --password=<password> --verbose",
+        "tool --password=\"$DB_PASS\" --verbose",
+        "tool --token={{ token }} --verbose",
+        "password=<your password> host=db",
+        "set (password=<password>) in the file",
+        "set TOKEN=$TOKEN. Then run it",
+        "see https://example.com/?token={{token}}&next=1 in the docs",
+        "export TOKEN=$(gh auth token)",
+        "export TOKEN=`gh auth token`",
+        "export TOKEN=\"$(gh auth token)\"",
+        "token: \"${{ secrets.DEPLOY }}\"",
+        "token: [\"a\", \"b\"]",
+        "secret={ key: 1 }",
+        "Password: <input type=\"text\" name=\"p\">",
+        "Password: <input type=\"text",
+        "def connect(host, password=None, port=1):",
+        "f(token=true) # on",
+        "\"token\": null, \"x\": 1",
+        // Comparisons, functions and types.
+        "if password == \"two words\"",
+        "if (password==secret) return 1",
+        "tokens.map(token=>call(token, 1))",
+        "fn f(token: &str, name: &str) -> bool {",
+        "token = \"Bearer\" + token",
+        "password = \"hunter2\" == x",
+        // Prose.
+        "my password is hunter2 and I like it",
+        "password = click the link",
+        "password = = hunter2",
+        "password = hunter2, a == b",
+        "password = hunter2 = x",
+        "password: see #123",
+        "password: see //server/share",
+        "Password: \"hunter2\" is weak",
+        "Reset your password: add reset=1 to the link",
+        "Password: yes, note: it expires",
+        "password = \"two words",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
