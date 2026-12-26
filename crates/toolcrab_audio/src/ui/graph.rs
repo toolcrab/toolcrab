@@ -149,6 +149,33 @@ pub fn curve_line(curve: &EqCurve, plot: &Plot) -> Vec<(f32, f32)> {
     line
 }
 
+/// The areas between `line`, a `curve_line` of `plot`, and 0 dB: one outline for each stretch
+/// above or below it, left to right. Each starts and ends on 0 dB and closes along it, so none
+/// crosses itself or another; where the line is at 0 dB there is none.
+pub fn fill_outlines(line: &[(f32, f32)], plot: &Plot) -> Vec<Vec<(f32, f32)>> {
+    let zero = plot.y(0.0);
+    let side = |point: &(f32, f32)| point.1.total_cmp(&zero);
+    let mut outlines = Vec::new();
+    let mut rest = line;
+    let mut start = line.first().map_or(plot.left, |point| point.0);
+    for run in line.chunk_by(|a, b| side(a) == side(b)) {
+        rest = &rest[run.len()..];
+        let last = run[run.len() - 1];
+        let end = rest.first().map_or(last.0, |next| {
+            last.0 + (next.0 - last.0) * ((zero - last.1) / (next.1 - last.1))
+        });
+        if side(&last).is_ne() {
+            let mut outline = Vec::with_capacity(run.len() + 2);
+            outline.push((start, zero));
+            outline.extend_from_slice(run);
+            outline.push((end, zero));
+            outlines.push(outline);
+        }
+        start = end;
+    }
+    outlines
+}
+
 /// The vertical lines: x and the label under each.
 pub fn frequency_grid(plot: &Plot) -> [(f32, String); GRID_HZ.len()] {
     GRID_HZ.map(|hz| (plot.x(hz), band_label(hz)))
@@ -647,6 +674,119 @@ mod tests {
                 .fold(f32::MAX, f32::min)
         };
         assert_eq!(top(&twice), PLOT.top);
+    }
+
+    /// Checks what holds for every fill: each point is on `line` or on 0 dB, in order and within
+    /// the plot, each outline is on one side and closed on 0 dB, and all points of `line` off
+    /// 0 dB are used once.
+    #[track_caller]
+    fn fill_of(line: &[(f32, f32)]) -> Vec<Vec<(f32, f32)>> {
+        let outlines = fill_outlines(line, &PLOT);
+        let mut used = Vec::new();
+        for outline in &outlines {
+            let (first, last) = (outline[0], outline[outline.len() - 1]);
+            assert_eq!((first.1, last.1), (ZERO_Y, ZERO_Y));
+            let inner = &outline[1..outline.len() - 1];
+            assert!(!inner.is_empty());
+            assert!(
+                inner.iter().all(|point| point.1 < ZERO_Y)
+                    || inner.iter().all(|point| point.1 > ZERO_Y)
+            );
+            used.extend_from_slice(inner);
+        }
+        let off_zero: Vec<_> = line.iter().copied().filter(|at| at.1 != ZERO_Y).collect();
+        assert_eq!(used, off_zero);
+        let xs: Vec<f32> = outlines.iter().flatten().map(|point| point.0).collect();
+        assert!(xs.is_sorted());
+        assert!(xs.iter().all(|x| (100.0..=400.0).contains(x)));
+        outlines
+    }
+
+    #[test]
+    fn a_flat_curve_has_no_fill() {
+        for flat in [EqCurve::flat(), curve(&[(4, peak(1000.0, 0.0))])] {
+            assert!(fill_of(&curve_line(&flat, &PLOT)).is_empty());
+        }
+        assert!(fill_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_boost_or_a_cut_is_one_fill_from_edge_to_edge() {
+        for db in [6.0, -6.0] {
+            // A shelf at each end keeps the whole curve off 0 dB.
+            let shelves = curve(&[
+                (0, band(BandKind::LowShelf, 632.4555, db, MAX_SHELF_Q)),
+                (1, band(BandKind::HighShelf, 632.4555, db, MAX_SHELF_Q)),
+            ]);
+            let line = curve_line(&shelves, &PLOT);
+            let outlines = fill_of(&line);
+            assert_eq!(outlines.len(), 1);
+            let outline = &outlines[0];
+            assert_eq!(outline[0], (100.0, ZERO_Y));
+            assert_eq!(outline[outline.len() - 1], (400.0, ZERO_Y));
+            assert_eq!(outline.len(), line.len() + 2);
+            assert!(outline[1..=line.len()].iter().all(|&(_, y)| if db > 0.0 {
+                y < ZERO_Y
+            } else {
+                y > ZERO_Y
+            }));
+        }
+    }
+
+    #[test]
+    fn a_curve_that_crosses_zero_has_a_fill_on_each_side() {
+        let low = (0, band(BandKind::LowShelf, 200.0, 6.0, MAX_SHELF_Q));
+        let cut = (1, peak(1000.0, -9.0));
+        let high = (2, band(BandKind::HighShelf, 5000.0, 6.0, MAX_SHELF_Q));
+        let once = curve(&[
+            low,
+            (1, band(BandKind::HighShelf, 2000.0, -6.0, MAX_SHELF_Q)),
+        ]);
+        for (curve, above) in [
+            (once, vec![true, false]),
+            (curve(&[low, cut, high]), vec![true, false, true]),
+        ] {
+            let outlines = fill_of(&curve_line(&curve, &PLOT));
+            let sides: Vec<bool> = outlines.iter().map(|o| o[1].1 < ZERO_Y).collect();
+            assert_eq!(sides, above);
+            assert_eq!(outlines[0][0].0, 100.0);
+            assert_eq!(outlines.last().unwrap().last().unwrap().0, 400.0);
+            for pair in outlines.windows(2) {
+                assert_eq!(pair[0].last(), pair[1].first(), "they meet at the crossing");
+            }
+        }
+    }
+
+    #[test]
+    fn a_crossing_is_where_the_line_meets_zero() {
+        // 10 above to 30 below: a quarter of the way.
+        let line = [(100.0, 190.0), (140.0, 230.0)];
+        assert_eq!(
+            fill_of(&line),
+            [
+                vec![(100.0, ZERO_Y), (100.0, 190.0), (110.0, ZERO_Y)],
+                vec![(110.0, ZERO_Y), (140.0, 230.0), (140.0, ZERO_Y)],
+            ]
+        );
+        // From 0 dB, back to it, along it, off again, and across on a sample.
+        let line = [
+            (100.0, ZERO_Y),
+            (110.0, 190.0),
+            (120.0, ZERO_Y),
+            (130.0, ZERO_Y),
+            (140.0, 210.0),
+            (150.0, ZERO_Y),
+            (160.0, 190.0),
+            (170.0, ZERO_Y),
+        ];
+        assert_eq!(
+            fill_of(&line),
+            [
+                vec![(100.0, ZERO_Y), (110.0, 190.0), (120.0, ZERO_Y)],
+                vec![(130.0, ZERO_Y), (140.0, 210.0), (150.0, ZERO_Y)],
+                vec![(150.0, ZERO_Y), (160.0, 190.0), (170.0, ZERO_Y)],
+            ]
+        );
     }
 
     #[test]

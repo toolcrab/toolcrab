@@ -8,9 +8,9 @@ use gpui::prelude::*;
 use gpui::{
     AccessibleAction, App, BorderStyle, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
     Font, Hitbox, HitboxBehavior, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, PathBuilder, Pixels,
-    Point, Role, SharedString, Stateful, Subscription, TextAlign, TextRun, Window, canvas, div,
-    fill, point, px, quad, relative, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, Path, PathBuilder,
+    Pixels, Point, Role, SharedString, Stateful, Subscription, TextAlign, TextRun, Window, canvas,
+    div, fill, point, px, quad, relative, size,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
@@ -28,6 +28,8 @@ use crate::service::EqPoints;
 
 /// Line width of the curve and of a handle's edge.
 const STROKE: f32 = 2.0;
+/// Alpha of the area between the curve and 0 dB, in the curve's colour.
+const FILL_ALPHA: f32 = 0.22;
 /// Outer radius of the ring around the selected handle, within the plot's side room.
 const RING_RADIUS: f32 = HANDLE_RADIUS + 3.5;
 const _: () = assert!(RING_RADIUS <= PLOT_SIDE_ROOM);
@@ -1076,19 +1078,35 @@ fn paint_label(
     }
 }
 
+/// The curve over the see-through area between it and 0 dB.
 fn paint_curve(curve: &EqCurve, plot: &Plot, window: &mut Window, cx: &App) {
+    let colour = cx.theme().slider_bar;
+    let line = graph::curve_line(curve, plot);
+    if let Some(area) = area_path(&line, plot) {
+        window.paint_path(area, colour.opacity(FILL_ALPHA));
+    }
     let mut path = PathBuilder::stroke(px(STROKE));
-    for (index, (x, y)) in graph::curve_line(curve, plot).into_iter().enumerate() {
-        let at = point(px(x), px(y));
-        if index == 0 {
-            path.move_to(at);
-        } else {
-            path.line_to(at);
-        }
-    }
+    path.add_polygon(&points(&line), false);
     if let Ok(path) = path.build() {
-        window.paint_path(path, cx.theme().slider_bar);
+        window.paint_path(path, colour);
     }
+}
+
+/// The area between `line` and 0 dB; `None` for a flat curve.
+fn area_path(line: &[(f32, f32)], plot: &Plot) -> Option<Path<Pixels>> {
+    let outlines = graph::fill_outlines(line, plot);
+    if outlines.is_empty() {
+        return None;
+    }
+    let mut path = PathBuilder::fill();
+    for outline in &outlines {
+        path.add_polygon(&points(outline), true);
+    }
+    path.build().ok()
+}
+
+fn points(line: &[(f32, f32)]) -> Vec<Point<Pixels>> {
+    line.iter().map(|&(x, y)| point(px(x), px(y))).collect()
 }
 
 /// The handles: hollow, the selected one filled and in a ring.
@@ -1346,6 +1364,55 @@ mod tests {
 
         fn dragging(&mut self) -> bool {
             self.graph.read_with(self.cx, |graph, _| graph.dragging())
+        }
+    }
+
+    #[test]
+    fn the_painted_area_is_the_one_between_the_line_and_zero() {
+        let peak = |hz, db| {
+            Some(EqBand {
+                kind: BandKind::Peak,
+                hz,
+                db,
+                q: 1.0,
+            })
+        };
+        let mut curve = EqCurve::flat();
+        let area_of = |curve: &EqCurve| area_path(&graph::curve_line(curve, &plot()), &plot());
+        assert!(area_of(&curve).is_none(), "flat");
+        for (hz, db) in [(100.0, 9.0), (1000.0, -9.0), (8000.0, 6.0)] {
+            let slot = curve.bands.iter().position(Option::is_none);
+            curve.bands[slot.expect("a free slot")] = peak(hz, db);
+            let zero = plot().y(0.0);
+            let wanted: f32 = graph::curve_line(&curve, &plot())
+                .windows(2)
+                .map(|pair| {
+                    let (a, b) = (pair[0].1 - zero, pair[1].1 - zero);
+                    let height = if a * b < 0.0 {
+                        (a * a + b * b) / (a - b).abs()
+                    } else {
+                        (a + b).abs()
+                    };
+                    (pair[1].0 - pair[0].0) * height / 2.0
+                })
+                .sum();
+            let path = area_of(&curve).expect("an area");
+            let painted: f32 = path
+                .vertices
+                .chunks(3)
+                .map(|corners| {
+                    let [a, b, c] = [0, 1, 2].map(|corner| {
+                        let at = corners[corner].xy_position;
+                        (f32::from(at.x), f32::from(at.y))
+                    });
+                    ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)).abs() / 2.0
+                })
+                .sum();
+            assert!(wanted > 100.0);
+            assert!(
+                (painted - wanted).abs() < wanted * 0.01,
+                "{painted} is not {wanted}"
+            );
         }
     }
 
