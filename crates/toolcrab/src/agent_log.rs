@@ -1730,10 +1730,16 @@ audio.set: changed | audio.set app=<app> volume=0
 audio.set odd: audio.set app=<app> volume=<volume> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.balance: changed | audio.balance app=<app> balance=-100
 audio.balance odd: audio.balance app=<app> balance=<balance> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
-audio.equalizer: changed | audio.equalizer app=<app> preset=flat bands=["<a>","<b>"] points=["<a>","<b>"]
-audio.equalizer odd: audio.equalizer app=<app> preset=<preset> bands=<bands> points=<points> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
-audio.master_equalizer: changed | audio.master_equalizer preset=flat bands=["<a>","<b>"] points=["<a>","<b>"]
-audio.master_equalizer odd: audio.master_equalizer preset=<preset> bands=<bands> points=<points> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.equalizer: changed | audio.equalizer app=<app> preset=flat saved=<saved> bands=["<a>","<b>"] points=["<a>","<b>"]
+audio.equalizer odd: audio.equalizer app=<app> preset=<preset> saved=<saved> bands=<bands> points=<points> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.master_equalizer: changed | audio.master_equalizer preset=flat saved=<saved> bands=["<a>","<b>"] points=["<a>","<b>"]
+audio.master_equalizer odd: audio.master_equalizer preset=<preset> saved=<saved> bands=<bands> points=<points> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.preset_save: changed | audio.preset_save name=<name> app=<app> master=true bands=["<a>","<b>"] points=["<a>","<b>"] replace=true
+audio.preset_save odd: audio.preset_save name=<name> app=<app> master=<master> bands=<bands> points=<points> replace=<replace> x_list=["<a>"] x_object={"a":"<b>"} …
+audio.preset_rename: changed | audio.preset_rename preset=<preset> name=<name>
+audio.preset_rename odd: audio.preset_rename preset=<preset> name=<name> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.preset_delete: changed | audio.preset_delete preset=<preset>
+audio.preset_delete odd: audio.preset_delete preset=<preset> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.mute: changed | audio.mute app=<app> muted=true
 audio.mute odd: audio.mute app=<app> muted=<muted> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.mute_all: changed | audio.mute_all muted=true
