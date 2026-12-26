@@ -289,14 +289,16 @@ impl Controller {
         }
     }
 
-    /// The new words of `id` are in its text: nothing is delivered, its review shows them, or
-    /// `SAVED` says so when that is gone (a restart, a newer dictation, a failed decode).
-    pub(super) fn merged(&mut self, id: &str) {
+    /// The new words of `id`, if any were heard (`added`), are in its text: nothing is
+    /// delivered, its review shows them, or `SAVED` says so when that is gone (a restart, a
+    /// newer dictation, a failed decode).
+    pub(super) fn merged(&mut self, id: &str, added: bool) {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.continued_done(id);
-        } else if self
-            .index(id)
-            .is_some_and(|i| self.list[i].quiet.is_none() && !self.list[i].recovered)
+        } else if added
+            && self
+                .index(id)
+                .is_some_and(|i| self.list[i].quiet.is_none() && !self.list[i].recovered)
         {
             self.glances
                 .notice(Notice::new(NOTICE, Glyph::Dictation, Label::key(SAVED)));

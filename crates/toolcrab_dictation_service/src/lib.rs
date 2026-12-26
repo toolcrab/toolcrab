@@ -3952,9 +3952,10 @@ impl Controller {
                     }
                     if current.last {
                         self.remember(carry);
-                        let continued = self
-                            .index(&id)
-                            .is_some_and(|i| self.list[i].continued.is_some());
+                        let (continued, added) = self.index(&id).map_or((false, false), |i| {
+                            let d = &self.list[i];
+                            (d.continued.is_some(), !d.added().is_empty())
+                        });
                         let at = self.clock.now_ms();
                         let done = self.step(&id, |d| d.done(at));
                         if done.is_ok()
@@ -3967,7 +3968,7 @@ impl Controller {
                         }
                         match done {
                             Ok(()) if continued && self.outlet.panel_offered() => {
-                                self.merged(&id);
+                                self.merged(&id, added);
                             }
                             Ok(()) => self.deliver(&id, continued),
                             Err(error) => log::error!("dictation {id}: {error}"),

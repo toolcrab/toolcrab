@@ -697,6 +697,28 @@ fn words_added_to_a_dictation_recovered_long_ago_say_saved_unless_interrupted_ag
 }
 
 #[test]
+fn a_continuation_without_words_that_ends_with_no_review_open_says_nothing() {
+    let settings = DictationSettings {
+        model: TURBO.into(),
+        ..with(AfterStop::Review, &[])
+    };
+    let (rig, handle, id) = reviewed("merged-no-words", with(AfterStop::Review, &[]));
+    handle.apply_settings(settings.clone()).unwrap();
+    handle.review_continue(&id, None, None).unwrap();
+    rig.record(&id, &audio(&[(2_000, None)]), ONE + 2 * S);
+    handle.stop().unwrap();
+    rig.clock.advance(1_000);
+    handle.start_recording().unwrap();
+    install(&rig.models(), settings.model());
+    handle.apply_settings(settings).unwrap();
+    assert_eq!(wait_state(&handle, &id, State::Done).text, "w1.");
+    assert_eq!(review_state(&handle), None);
+    assert_eq!(rig.glances.notices(), [] as [&str; 0], "nothing was added");
+    assert_eq!(rig.outlet.calls(), []);
+    handle.shutdown();
+}
+
+#[test]
 fn without_the_panel_words_added_to_a_recovered_dictation_go_out_as_their_stop_says() {
     let settings = with(AfterStop::PasteAndSend, &[]);
     for agent in [false, true] {
