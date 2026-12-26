@@ -980,3 +980,97 @@ fn a_bare_variable_needs_a_letter() {
     }
     assert_no(&["password=$_TOKEN", "password=$DB_PASS2"]);
 }
+
+// Each exempt shape against random text that comes close to it: a password must not pass for an
+// address, a path, a colour or a file name.
+// From about 20 characters on zxcvbn's guess count saturates and its split into words and random
+// parts can differ between runs, so the long values are random in more than 75% of their length.
+
+#[test]
+fn a_password_around_an_at_sign_is_no_mail_address() {
+    assert_no(&["Xk9mP2vL5q@example.com", "Xk9.mP2_vL5q@Mail.example.org"]);
+    assert_entropy(&[
+        "Xk9#mP2vL5qR7tZ4wN8bQcH3xG6@x.org", // `#` is no part of a mail name
+        "Xk9mP2vL5q@Qn8",                    // no domain after the `@`
+        "Xk9mP2vL5q@Qn8.wR3",
+    ]);
+}
+
+#[test]
+fn a_password_with_a_backslash_or_a_colon_is_no_windows_path() {
+    assert_no(&["C:\\9mP2$vL5q", "k:\\9mP2$vL5q"]);
+    assert_entropy(&["Xk\\9mP2$vL5q", "k:9mP2$vL5q", "9:\\mP2$vL5q"]);
+}
+
+#[test]
+fn long_numbers_are_no_but_digits_with_password_symbols_are_likely() {
+    assert_no(&[
+        "4971-8317-2946-5520",
+        "+4971-8317-2946-5520",
+        "(4971)8317-2946-5520",
+        "4971/8317/2946/5520",
+        "4971,8317,2946,5520",
+        "v8317.2946.5520.7163",
+        "V8317.2946.5520.7163",
+    ]);
+    assert_entropy(&[
+        "8317!2946$5520&71",
+        "4971-8317-2946-55!0",
+        "$8317-2946-5520-71",
+    ]);
+}
+
+#[test]
+fn hex_with_colons_is_no_but_a_password_with_colons_is_likely() {
+    assert_no(&["9fB3:e7C1:42Ad::8E", "2A07:9fB3::e7C1"]);
+    assert_entropy(&[
+        "Xk9:mP2:vL5q",   // two colons, not hex
+        "9fB3:e7C142Ad6", // hex, one colon
+    ]);
+}
+
+#[test]
+fn a_colour_has_3_4_6_or_8_hex_digits() {
+    assert_no(&["#7Ec94bA2", "#9fB3e7C1", "#7Ec94b", "#7Ec9", "#7Ec"]);
+    assert_entropy(&[
+        "#7Ec94b2",   // 7 digits
+        "#7Ec94bA2f", // 9 digits
+        "#aB9k2Qx7",  // 8 characters, not hex
+    ]);
+}
+
+#[test]
+fn a_password_with_a_dot_is_no_file_name() {
+    assert_no(&[
+        "Xk9mP2vL5q.mp4",
+        "Xk9mP2vL5q.MP4",
+        "Xk9_mP2-vL5q.mp4",
+        "Xk9mP2vL5qR7.h2k9w",
+    ]);
+    assert_entropy(&[
+        "Xk9mP2vL5q.Mp4",      // both cases in the extension
+        "Xk9mP2vL5q.7z",       // the extension starts with a digit
+        "Xk9mP2vL5qR7.h2k9w4", // 6 characters after the dot
+        "Xk9mP2v.L5qRt8Zw",
+        "Xk9#mP2vL5q.mp4", // `#` in the stem
+        "Xk9#mP2v.L5q",
+        ".Xk9mP2vL5q",
+    ]);
+}
+
+#[test]
+fn a_password_with_a_dot_is_no_domain() {
+    assert_no(&[
+        "Xk9mP2vL5qR7tZ4wN8bQcH3xG6.online",
+        "Xk9mP2vL5qR7tZ4wN8bQcH3xG6.ONLINE",
+        "Xk9mP2vL5q-R7tZ4wN8bQcH3xG6.online",
+    ]);
+    assert_entropy(&[
+        "Xk9mP2vL5qR7tZ4wN8bQcH3xG6.onLine", // both cases in the top label
+        "Xk9#mP2vL5qR7tZ4wN8bQcH3xG6.online",
+        "-Xk9mP2vL5qR7tZ4wN8bQcH3xG6.online",
+        "Xk9mP2vL5qR7tZ4wN8bQcH3xG6-.online",
+        "Xk9mP2vL5q..R7tZ4wN8bQcH3xG6.online",
+        "Xk9mP2.vL5q",
+    ]);
+}
