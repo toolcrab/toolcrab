@@ -111,6 +111,26 @@ pre-release.
   slider in a browser no longer shows the buttons when no text was selected.
 - Tray icon: a click on it closes the open panel again after a mark (keep awake, a timer, a
   recording) appeared beside the icon. Before, the panel closed and opened again at once.
+- Updates: Cancel ends a download at once when the network hangs. Before, it went on until the
+  network gave up, 30 to 60 seconds later, and then showed as failed.
+- Updates: Cancel now also counts in the last moments, while the download is checked or, on a Mac,
+  unpacked. Before, the update still ended as ready to install. The downloaded installer is removed,
+  and the version is offered again.
+- Updates: Cancel, Install and Cancel again in quick succession now leaves the download cancelled.
+  Before, the second Cancel could get lost.
+- Clipboard history: a copied line of code such as `password: config.get()`, `token: null` or
+  `let password = env.PASSWORD` no longer counts as a likely password, and neither does a key with
+  no value (`password= host=db`) or a long name of a branch or a picture. Code that could be a real
+  password, such as `password: input.value`, still counts.
+- Clipboard history: more passwords and keys are recognised: one with more text behind it on the
+  line (`psql password=hunter2 host=db`), one after `:=` or `=>`, names such as `PGPASSWORD` and
+  `encryption_key`, a known token right before the full stop of a sentence, and more kinds of
+  Stripe, Slack and GitLab tokens.
+- Clipboard history: a long text gets the same answer every time it is checked for a password, and
+  a line that ends in very many closing brackets is checked in milliseconds instead of seconds.
+- Processes: Stop works again on a process that got the number of an ended program that had started
+  Toolcrab. Before, Toolcrab took it for that program and refused until a restart. The programs
+  Toolcrab really was started from stay protected, also when the system does not name them at first.
 
 ## [0.4.1] - 2026-12-19
 
