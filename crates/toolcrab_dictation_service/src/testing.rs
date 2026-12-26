@@ -425,6 +425,8 @@ struct FetchState {
     fetched: Mutex<Vec<&'static str>>,
     /// Fetches wait while set, until cancelled.
     hold: AtomicBool,
+    /// A held fetch hears no cancel while set, as a read that hangs in a stalled network.
+    deaf: AtomicBool,
     /// Fetches that a cancel ended.
     stopped: AtomicUsize,
     fail: Mutex<Option<DownloadError>>,
@@ -459,7 +461,7 @@ impl Fetch for FakeFetch {
         lock(&self.0.fetched).push(id);
         progress(0, file.bytes);
         while self.0.hold.load(Ordering::SeqCst) {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) && !self.0.deaf.load(Ordering::SeqCst) {
                 self.0.stopped.fetch_add(1, Ordering::SeqCst);
                 return Err(DownloadError::Cancelled);
             }

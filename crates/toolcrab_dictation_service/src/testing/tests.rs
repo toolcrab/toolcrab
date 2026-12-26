@@ -339,6 +339,112 @@ fn a_failed_or_cancelled_download_leaves_the_dictations_waiting_for_the_model() 
 }
 
 #[test]
+fn a_download_that_outlives_its_cancel_and_ends_well_queues_the_waiting_dictations() {
+    let rig = rig("download-deaf");
+    let handle = rig.start();
+    let old = rig.dictate(&handle, &one(4));
+    rig.clock.advance(1_000);
+    let new = rig.dictate(&handle, &one(8));
+    let waiting = || [&old, &new].map(|id| find(&handle, id).waiting);
+    rig.fetch.deaf.store(true, Ordering::SeqCst);
+    rig.hold_downloads(true);
+    handle.model_download().unwrap();
+    wait_for("the fetch", || !lock(&rig.fetch.fetched).is_empty());
+    assert_eq!(waiting(), [Some(Waiting::Downloading); 2]);
+    handle.model_cancel().unwrap();
+    assert_eq!(waiting(), [Some(Waiting::NoModel); 2]);
+    handle.model_download().unwrap();
+    assert_eq!(waiting(), [Some(Waiting::Downloading); 2]);
+
+    rig.hold_downloads(false);
+    wait_for("the model", || handle.snapshot().model == ModelState::Ready);
+    wait_state(&handle, &new, State::Done);
+    assert_eq!(rig.decoded(), [4, 8], "the oldest first, each once");
+    assert_eq!(waiting(), [None; 2]);
+    assert_eq!(texts(&find(&handle, &old)), ["w4."]);
+    assert_eq!(rig.stopped_downloads(), 0);
+    assert_eq!(
+        *lock(&rig.fetch.fetched),
+        [VAD.id, SMALL_Q5],
+        "the first thread fetched it all"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn after_a_cancel_the_dictations_wait_for_a_model_until_the_next_download_ends() {
+    let rig = rig("download-cancel-waiting");
+    let handle = rig.start();
+    let old = rig.dictate(&handle, &one(4));
+    rig.clock.advance(1_000);
+    let new = rig.dictate(&handle, &one(8));
+    rig.hold_downloads(true);
+    handle.model_download().unwrap();
+    wait_for("the fetch", || !lock(&rig.fetch.fetched).is_empty());
+    handle.model_cancel().unwrap();
+    wait_for("the end of the fetch", || rig.stopped_downloads() == 1);
+    for id in [&old, &new] {
+        let d = find(&handle, id);
+        assert_eq!(
+            (d.state, d.waiting),
+            (State::Pending, Some(Waiting::NoModel))
+        );
+    }
+    assert_eq!(handle.snapshot().model, ModelState::Missing);
+    assert_eq!(rig.decoded(), Vec::<u32>::new());
+
+    rig.hold_downloads(false);
+    handle.model_download().unwrap();
+    wait_state(&handle, &new, State::Done);
+    assert_eq!(rig.decoded(), [4, 8]);
+    handle.shutdown();
+}
+
+#[test]
+fn files_found_on_the_disk_at_any_refresh_queue_the_waiting_dictations() {
+    let rig = rig("found-on-disk");
+    let handle = rig.start();
+    let old = rig.dictate(&handle, &one(4));
+    rig.clock.advance(1_000);
+    let new = rig.dictate(&handle, &one(8));
+    // Deleting another model reads the folder again and asks for nothing else.
+    let refresh = || assert_eq!(handle.model_delete(TURBO), Ok(false));
+
+    install(&rig.models(), settings().model());
+    refresh();
+    assert_eq!(
+        (handle.snapshot().model, find(&handle, &old).waiting),
+        (ModelState::Missing, Some(Waiting::NoModel)),
+        "the detector is still missing"
+    );
+    assert_eq!(rig.decoded(), Vec::<u32>::new());
+
+    install(&rig.models(), &VAD);
+    refresh();
+    assert_eq!(handle.snapshot().model, ModelState::Ready);
+    wait_state(&handle, &new, State::Done);
+    assert_eq!(rig.decoded(), [4, 8], "the oldest first");
+    assert_eq!(find(&handle, &old).waiting, None);
+    refresh();
+    assert_eq!(rig.decoded(), [4, 8], "nothing is decoded twice");
+    assert!(lock(&rig.fetch.fetched).is_empty());
+    handle.shutdown();
+}
+
+#[test]
+fn a_download_asked_for_files_already_on_the_disk_queues_the_dictations_and_fetches_nothing() {
+    let rig = rig("download-found");
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(5));
+    rig.install();
+    handle.model_download().unwrap();
+    assert_eq!(handle.snapshot().model, ModelState::Ready);
+    assert_eq!(wait_state(&handle, &id, State::Done).text, "w5.");
+    assert!(lock(&rig.fetch.fetched).is_empty());
+    handle.shutdown();
+}
+
+#[test]
 fn the_bytes_to_fetch_are_those_of_the_detector_and_the_chosen_model_not_on_the_disk() {
     let small = settings().model();
     let cases: [(&str, &[&Model], u64); 4] = [

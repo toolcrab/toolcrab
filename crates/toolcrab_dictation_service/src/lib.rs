@@ -2035,7 +2035,6 @@ impl Controller {
         }
         self.retention();
         self.refresh_model();
-        self.rewait();
     }
 
     fn save(&self, d: &Dictation) {
@@ -2302,7 +2301,6 @@ impl Controller {
             Call::Cancel(reply) => {
                 self.downloads.cancel();
                 self.refresh_model();
-                self.rewait();
                 answer(reply, Ok(()))
             }
             Call::ModelDelete(id, reply) => {
@@ -3614,6 +3612,8 @@ impl Controller {
         }
     }
 
+    /// Reads which model files are there and what the model's state is by them, the only place
+    /// that sets it, and looks at the waiting dictations again (`rewait`).
     fn refresh_model(&mut self) {
         let installed = models::installed(&self.models);
         self.downloaded = model_files::downloaded(&installed);
@@ -3622,6 +3622,7 @@ impl Controller {
         self.to_fetch = missing.iter().map(|file| file.bytes).sum();
         self.model = self.downloads.state(chosen.id, missing.is_empty());
         self.dirty = true;
+        self.rewait();
     }
 
     /// Sets what each Pending dictation waits for; with the model there, queues them oldest
@@ -4326,32 +4327,28 @@ impl Controller {
         }
         self.hold_ducking();
         self.refresh_model();
-        self.rewait();
     }
 
     fn start_download(&mut self) {
-        if self.model == ModelState::Ready {
-            return;
-        }
         let model = self.settings.model();
-        self.downloads.start(
-            model.id,
-            model_files::missing(model, &models::installed(&self.models)),
-            self.models.clone(),
-            self.fetch.clone(),
-            reporter(self.tx.clone()),
-        );
+        let missing = model_files::missing(model, &models::installed(&self.models));
+        if !missing.is_empty() {
+            self.downloads.start(
+                model.id,
+                missing,
+                self.models.clone(),
+                self.fetch.clone(),
+                reporter(self.tx.clone()),
+            );
+        }
         self.refresh_model();
-        self.rewait();
     }
 
     fn downloaded(&mut self, result: Result<(), DownloadError>) {
-        let again = self.downloads.finished(result);
-        self.refresh_model();
-        if again.is_some() {
+        if self.downloads.finished(result).is_some() {
             self.start_download();
         } else {
-            self.rewait();
+            self.refresh_model();
         }
     }
 
