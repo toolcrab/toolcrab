@@ -1524,8 +1524,10 @@ mod tests {
         assert_ne!(reserved_names_in("en"), reserved_names_in("uk"));
         assert_eq!(reserved_names(), reserved_names_in(&i18n::locale()));
         let shown = crate::ui::logic::EqShown::of_app(&crate::tests::music(&running("cmd-chips")));
-        for (chip, _) in shown.chips(crate::ui::eq_mode::EqMode::Sliders) {
-            assert!(reserved_names().contains(&chip.label()), "{}", chip.label());
+        let none = crate::service::Presets::default();
+        for (chip, _) in shown.chips(crate::ui::eq_mode::EqMode::Sliders, &none) {
+            let label = chip.label(&none);
+            assert!(reserved_names().contains(&label), "{label}");
         }
     }
 
