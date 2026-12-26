@@ -73,11 +73,6 @@ impl EqPresets {
             confirm: cx.focus_handle(),
         }
     }
-
-    /// The focus is on a button that Enter in the name field moved it to.
-    pub(super) fn focus_moved_by_enter(&self, window: &Window) -> bool {
-        self.save_button.is_focused(window) || self.confirm.is_focused(window)
-    }
 }
 
 /// The user's preset whose curve `shown` plays, or for an own curve the one its edit started

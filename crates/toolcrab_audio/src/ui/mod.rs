@@ -843,8 +843,7 @@ impl MixerSection {
                     let now = cx.background_executor().now();
                     let key = &event.keystroke.key;
                     this.key_guard.key_down(key, now);
-                    if this.key_guard.is_spent(key) && this.eq_presets.focus_moved_by_enter(window)
-                    {
+                    if this.key_guard.is_spent(key) {
                         cx.stop_propagation();
                     }
                 }
@@ -2137,9 +2136,10 @@ fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
 }
 
 /// An equalizer row: the `switch` line; the chips of `shown` in its mode with the user's
-/// `presets` (a click calls `on_pick`), the `preset_cells` and "Reset" (calls `on_reset`) on as many lines as a mixer
-/// `width` points wide needs (`logic::equalizer_lines`); under them `body`, the band sliders or
-/// the graph. `name` tells a screen reader whose equalizer the controls inside belong to.
+/// `presets` (a click calls `on_pick`), the `preset_cells` and "Reset" (calls `on_reset`) on as
+/// many lines as a mixer `width` points wide needs (`logic::equalizer_lines`); under them `body`,
+/// the band sliders or the graph. `name` tells a screen reader whose equalizer the controls
+/// inside belong to.
 fn equalizer_row(
     (id, name): (String, String),
     (shown, mode, presets): (&EqShown, EqMode, &Presets),
