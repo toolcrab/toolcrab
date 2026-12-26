@@ -549,7 +549,7 @@ pub fn rebased_original(original: &Original, written: &Written, observed: &Origi
             observed.volume,
             written.gain,
         )
-    } else if (observed.volume - written.volumes.volume).abs() <= QUIET / 2.0 {
+    } else if still_lowered(written.volumes.volume, observed.volume) {
         original.volume
     } else {
         observed.volume
@@ -1678,6 +1678,30 @@ mod tests {
         let idle = session_write(&had, &ducked, false).unwrap();
         let turned = rebased_original(&had, &idle, &original(0.1, &[1.0])).volume;
         assert!((turned - 0.2).abs() < 1e-6, "idle: at the gain, {turned}");
+    }
+
+    #[test]
+    fn a_quieter_session_moved_to_zero_while_lowered_stays_at_zero() {
+        for share in [1.0, 0.5, 0.3, 1e-3] {
+            let had = original(share, &[1.0]);
+            let now = playing(1.0, true, 1.0, &rock());
+            let write = session_write(&had, &now, true).unwrap();
+            let lowered = write.volumes.volume;
+            assert!((lowered / QUIET - share).abs() < 1e-6, "{share}: {lowered}");
+            let read = |volume| rebased_original(&had, &write, &original(volume, &[1.0])).volume;
+            assert_eq!(read(lowered), share, "untouched");
+            assert_eq!(read(lowered * 1.01), share, "rounded by Windows");
+            assert_eq!(read(0.0), 0.0, "{share}: moved to 0");
+            let edge = lowered / 2.0;
+            assert_eq!(read(edge), share, "{share}: at the edge");
+            assert_eq!(read(edge.next_down()), edge.next_down(), "{share}");
+            assert_eq!(read(lowered * 1.6), lowered * 1.6, "{share}: louder");
+        }
+        let silent = original(0.0, &[1.0]);
+        let now = playing(1.0, true, 1.0, &rock());
+        let write = session_write(&silent, &now, true).unwrap();
+        let read = |volume| rebased_original(&silent, &write, &original(volume, &[1.0])).volume;
+        assert_eq!((read(0.0), read(0.4)), (0.0, 0.4), "at 0 before");
     }
 
     #[test]
