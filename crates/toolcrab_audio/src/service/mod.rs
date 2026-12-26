@@ -1631,9 +1631,9 @@ impl Shared {
     /// app when `app` is `None`, which also sets the master back to flat. An app that is not
     /// running can be named by its bundle id. Returns the bundle ids that were reset.
     pub fn reset(&self, app: Option<&str>, apply: Apply) -> Result<Vec<String>, String> {
-        let reset: Vec<String> = {
+        let (reset, followers) = {
             let mut settings = lock(&self.settings);
-            let reset = match app {
+            let reset: Vec<String> = match app {
                 None => {
                     lock(&self.master_equalizer).set(EqSetting::default());
                     std::mem::take(&mut *settings).into_keys().collect()
@@ -1653,9 +1653,14 @@ impl Shared {
                 }
             };
             self.sync_taps(&settings);
-            reset
+            // The master went flat too, so each app that follows it changed.
+            let followers = match app {
+                None => self.followers(&settings),
+                Some(_) => Vec::new(),
+            };
+            (reset, followers)
         };
-        Ok(self.apply_reset(reset, apply))
+        Ok(self.apply_reset(reset, followers, apply))
     }
 
     /// Sets every app back to 100 %, unmuted and centred, as `reset(None, ..)` does, but each
@@ -1681,17 +1686,17 @@ impl Shared {
             self.sync_taps(&settings);
             changed
         };
-        self.apply_reset(reset, apply)
+        self.apply_reset(reset, Vec::new(), apply)
     }
 
-    /// Saves the settings of the apps `reset` changed (and the master equalizer) and has their
-    /// taps planned again; returns `reset`.
-    fn apply_reset(&self, reset: Vec<String>, apply: Apply) -> Vec<String> {
+    /// Saves the settings of the apps `reset` changed (and the master equalizer), forgets the
+    /// earlier failures of those apps and of the `followers` the master changed, and has their
+    /// taps tried again where still needed; returns `reset`.
+    fn apply_reset(&self, reset: Vec<String>, followers: Vec<String>, apply: Apply) -> Vec<String> {
+        let changed = [reset.as_slice(), &followers].concat();
+        self.forget_errors(&changed);
         self.persist(apply);
-        for key in &reset {
-            lock(&self.errors).remove(key);
-        }
-        let _ = self.reconcile(Vec::new(), false);
+        let _ = self.reconcile(changed, false);
         self.notify();
         reset
     }

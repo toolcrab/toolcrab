@@ -6655,6 +6655,101 @@ pub(crate) mod tests {
         assert_eq!(saved, json!({ "version": 1, "apps": {} }));
     }
 
+    /// Whether Music and the browser show a tap error.
+    fn tap_errors(setup: &Setup) -> (bool, bool) {
+        let failed = |key| app_named(setup, key).tap_error.is_some();
+        (failed(MUSIC), failed("com.example.Browser"))
+    }
+
+    fn refusal() -> Option<TapError> {
+        Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        })
+    }
+
+    #[test]
+    fn a_reset_of_all_clears_the_refusals_of_apps_that_only_followed_the_master() {
+        let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let mut setup = saved_setup("au-reset-followers", rock, native_boost());
+        setup.source.fail_taps(refusal());
+        setup.handle.set_master_equalizer_on(true);
+        started(&mut setup);
+        assert_eq!(tap_errors(&setup), (true, true), "no app gets the master");
+        run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+        drained(&setup);
+        assert_eq!(
+            tap_errors(&setup),
+            (true, true),
+            "nothing of its own to reset"
+        );
+
+        let tries = starts_on(&setup, &[200]);
+        let reset = run(&mut setup.registry, RESET, json!({})).unwrap();
+        assert_eq!(reset["reset"], json!([]), "none had a setting of its own");
+        drained(&setup);
+        assert_eq!(tap_errors(&setup), (false, false));
+        assert!(music(&setup).reason.is_none());
+        assert_eq!(starts_on(&setup, &[200]), tries, "flat needs no tap");
+    }
+
+    #[test]
+    fn a_volume_reset_of_all_tries_the_kept_equalizer_again_and_no_unchanged_app() {
+        let file = r#"{"version":1,"apps":{"com.apple.Music":{"volume":50,"muted":false,"equalizer":"pop"},"com.example.Browser":{"volume":100,"muted":false,"equalizer":"jazz"}}}"#;
+        for allowed in [true, false] {
+            let name = format!("au-reset-retry-{allowed}");
+            let mut setup = saved_setup(&name, file, native_boost());
+            setup.source.fail_taps(refusal());
+            started(&mut setup);
+            assert_eq!(tap_errors(&setup), (true, true));
+            let tries = [&[200][..], &[101, 102]].map(|pids| starts_on(&setup, pids));
+            if allowed {
+                setup.source.fail_taps(None);
+            }
+
+            setup.handle.reset_volumes();
+            drained(&setup);
+            let app = music(&setup);
+            assert_eq!(
+                (app.volume, app.equalizer_own),
+                (100, Some(EqPreset::Pop.into()))
+            );
+            assert_eq!(starts_on(&setup, &[200]), tries[0] + 1);
+            assert_eq!(
+                taps_playing(&setup, EqPreset::Pop.gains()).contains(&(vec![200], true)),
+                allowed,
+                "Pop is heard"
+            );
+            assert_eq!(
+                tap_errors(&setup),
+                (!allowed, true),
+                "an error still true shows again, and the unchanged browser keeps its own"
+            );
+            assert_eq!(starts_on(&setup, &[101, 102]), tries[1]);
+        }
+    }
+
+    #[test]
+    fn a_reset_of_one_app_tries_the_master_again_for_it_alone() {
+        for allowed in [true, false] {
+            let name = format!("au-reset-one-{allowed}");
+            let file = r#"{"version":1,"apps":{"com.apple.Music":{"volume":50,"muted":false}},"master_equalizer":"rock"}"#;
+            let mut setup = saved_setup(&name, file, native_boost());
+            setup.source.fail_taps(refusal());
+            setup.handle.set_master_equalizer_on(true);
+            started(&mut setup);
+            assert_eq!(tap_errors(&setup), (true, true));
+            if allowed {
+                setup.source.fail_taps(None);
+            }
+            run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+            drained(&setup);
+            assert_eq!(tap_errors(&setup), (!allowed, true));
+            let rock = taps_playing(&setup, EqPreset::Rock.gains());
+            assert_eq!(rock.contains(&(vec![200], true)), allowed);
+        }
+    }
+
     #[test]
     fn without_an_app_equalizer_a_saved_master_plays_flat_is_refused_and_stays_in_the_file() {
         let mut setup = saved_setup(
