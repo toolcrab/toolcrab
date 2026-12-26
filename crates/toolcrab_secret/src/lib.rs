@@ -138,15 +138,14 @@ pub fn classify(text: &str) -> Verdict {
     if text.lines().any(has_credential_flag) {
         return Verdict::Likely(Reason::CredentialFlag);
     }
-    let all_words = || {
-        text.split_whitespace()
-            .map(|word| word.trim_matches(|c: char| "\"'`,;()[]{}<>".contains(c)))
-            .filter(|word| !word.is_empty())
-    };
-    if let Some(reason) = all_words().find_map(url_credential) {
+    if let Some(reason) = text.split_whitespace().find_map(url_credential) {
         return Verdict::Likely(reason);
     }
-    let words = || all_words().filter(|word| !is_url(word) && !is_uuid(word) && !is_email(word));
+    let words = || {
+        text.split_whitespace()
+            .map(|word| word.trim_matches(|c: char| "\"'`,;()[]{}<>".contains(c)))
+            .filter(|word| !is_url(word) && !is_uuid(word) && !is_email(word))
+    };
     if let Some(kind) = words().find_map(token_in_prose) {
         return Verdict::Likely(Reason::EmbeddedToken(kind));
     }
@@ -251,8 +250,13 @@ fn has_credential_assignment(line: &str) -> bool {
             }
             let last = rest.trim().trim_matches(|c: char| "\"',;".contains(c));
             let is_last_word = !last.is_empty() && !last.contains(char::is_whitespace);
-            // `url_credential` judges the query of a link.
-            (is_last_word && !is_placeholder(last))
+            // `url_credential` judges the rest of a link.
+            let value = if is_in_link {
+                last.split(['&', '#', ';']).next().unwrap_or_default()
+            } else {
+                last
+            };
+            (is_last_word && !is_placeholder(value) && !is_placeholder_in_prose(value))
                 || (!is_in_link && is_value_before_more(separator, rest))
         })
     })
@@ -579,6 +583,32 @@ fn is_placeholder(value: &str) -> bool {
         || (value.len() >= 3 && value.chars().all(|c| matches!(c, 'x' | 'X')))
 }
 
+/// A placeholder with the end of a sentence, a quote or a bracket behind it: `<token>).`.
+fn is_placeholder_in_prose(value: &str) -> bool {
+    let value = without_closers(value);
+    !value.is_empty() && is_placeholder(value)
+}
+
+/// `text` without the punctuation at its end. The `}` or `>` of a bracket that the value after the
+/// last `=` opens stays: `?token=${TOKEN}` of `?token=${TOKEN}).`.
+fn without_closers(text: &str) -> &str {
+    let kept = text.trim_end_matches(|c: char| "\"'`,;:.()[]{}<>".contains(c));
+    let value = kept.rfind('=').map_or(0, |equals| equals + 1);
+    let own_closers = text[kept.len()..]
+        .char_indices()
+        .take_while(|(at, close)| {
+            let open = match close {
+                '}' => '{',
+                '>' => '<',
+                _ => return false,
+            };
+            let before = &text[value..kept.len() + at];
+            before.matches(open).count() > before.matches(*close).count()
+        })
+        .count();
+    &text[..kept.len() + own_closers]
+}
+
 /// `value` without the trailing `}` / `]` it does not open, and the quotes before them: the end
 /// of a one-line mapping such as `{"token": "{{token}}"}`.
 fn drop_unopened_closers(mut value: &str) -> &str {
@@ -597,6 +627,7 @@ fn drop_unopened_closers(mut value: &str) -> &str {
 /// userinfo, a known token in the path, query or fragment, or a query pair with a credential
 /// key. Path and query parts are not judged by randomness: ids and hashes there are ordinary.
 fn url_credential(word: &str) -> Option<Reason> {
+    let word = without_closers(word);
     let separator = word.find("://")?;
     let scheme = word[..separator]
         .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))

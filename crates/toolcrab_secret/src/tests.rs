@@ -796,13 +796,8 @@ fn an_empty_or_placeholder_password_in_a_link_is_no() {
         "https://example.com/login?password=",
         "https://example.com/login?token={{token}}&page=1 is the template",
         "see https://example.com/login?password=<password>&next=/ in the docs",
-    ]);
-    // Brackets are trimmed off the ends of a word, so a placeholder ending a link is a value: an
-    // accepted false positive.
-    assert_reason(
         "https://example.com/login?password=<password>",
-        Reason::CredentialAssignment,
-    );
+    ]);
     // Placeholder shapes at their edges are values.
     assert_reason("postgres://u:xx@h/db", Reason::CredentialAssignment);
     assert_reason("postgres://u:<>@h/db", Reason::CredentialAssignment);
@@ -969,6 +964,91 @@ fn a_placeholder_inside_a_one_line_mapping_stays_a_placeholder() {
         "password=abc}",
     ] {
         assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
+fn a_placeholder_is_no_password_wherever_it_ends() {
+    for placeholder in [
+        "${TOKEN}",
+        "{token}",
+        "<token>",
+        "<password>",
+        "$TOKEN",
+        "%TOKEN%",
+        "{{ token }}",
+        "{{token}}",
+        "****",
+    ] {
+        for (before, after) in [
+            ("https://example.com/?token=", ""),
+            ("https://example.com/?token=", "&page=1"),
+            ("https://example.com/?token=", "#top"),
+            ("https://example.com/?token=", ";page=1"),
+            ("see https://example.com/?token=", " in the docs"),
+            ("see https://example.com/?token=", "."),
+            ("see https://example.com/?token=", ", then go on"),
+            ("(see https://example.com/?token=", ")"),
+            ("(https://example.com/?token=", "). Then go on"),
+            ("<https://example.com/?token=", "> is the link"),
+            ("{\"url\":\"https://example.com/?token=", "\"}"),
+            ("token=", ""),
+            ("token=", "."),
+            ("set token=", "."),
+            ("(set token=", ")"),
+            ("(set token=", ")."),
+            ("set `token=", "`."),
+            ("set token=", ". Then go on"),
+            ("the token: ", "."),
+        ] {
+            assert_steady(&format!("{before}{placeholder}{after}"), Verdict::No);
+        }
+    }
+    for text in [
+        // Nothing but punctuation in a link.
+        "see (https://example.com/?token=) now",
+        "see https://example.com/?token={} now",
+        "see https://example.com/?token=... now",
+        "https://example.com/?token=&page=1",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn a_value_that_only_resembles_a_placeholder_is_a_password() {
+    for value in [
+        // Never closed.
+        "${abc123XYZ",
+        "<abc",
+        "%ABC",
+        // The marks stand inside.
+        "hun$ter2",
+        "hun{ter2}",
+        "hun<ter>",
+        "100%sure",
+        // More than a name.
+        "$hunter2",
+        "$HUNTER!",
+        "${PW:-hunter}",
+        "<b>x</b>",
+        "<p@ss>",
+    ] {
+        for (before, after) in [
+            ("https://example.com/?token=", ""),
+            ("see https://example.com/?token=", " in the docs"),
+            ("(see https://example.com/?token=", ")."),
+            ("set token=", ""),
+            ("(set token=", ")."),
+        ] {
+            assert_steady(
+                &format!("{before}{value}{after}"),
+                Verdict::Likely(Reason::CredentialAssignment),
+            );
+        }
+    }
+    for text in ["password=...", "password=)))", "password={}"] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
 }
 
