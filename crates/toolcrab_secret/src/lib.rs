@@ -124,7 +124,7 @@ pub fn classify(text: &str) -> Verdict {
         return Verdict::Likely(reason);
     }
     let words = || all_words().filter(|word| !is_url(word) && !is_uuid(word) && !is_email(word));
-    if let Some(kind) = words().find_map(known_token) {
+    if let Some(kind) = words().find_map(token_in_prose) {
         return Verdict::Likely(Reason::EmbeddedToken(kind));
     }
     if words().any(|word| is_random_mix(word) && !is_excluded(word)) {
@@ -309,7 +309,7 @@ fn url_credential(word: &str) -> Option<Reason> {
     }
     tail.split(['/', '?', '#', '&', ';']).find_map(|part| {
         let (key, value) = part.split_once('=').unwrap_or(("", part));
-        if let Some(kind) = known_token(value) {
+        if let Some(kind) = token_in_prose(value) {
             Some(Reason::EmbeddedToken(kind))
         } else if is_credential_key(key) && !value.is_empty() && !is_placeholder(value) {
             Some(Reason::CredentialAssignment)
@@ -338,6 +338,17 @@ fn has_private_key(text: &str) -> bool {
             .map(|end| &rest[..end])
             .is_some_and(|label| !label.contains('\n') && label.contains("PRIVATE KEY"))
     })
+}
+
+/// A known token between quotes or brackets, or at the end of a sentence. Only the ends are cut:
+/// a JWT keeps its inner dots, and `sk-1.2.3.` stays a version.
+fn token_in_prose(word: &str) -> Option<TokenKind> {
+    const OPENERS: &str = "\"'`([{<“”„‘’‚«»";
+    const CLOSERS: &str = "\"'`)]}>“”‘’«».,;:!?…";
+    known_token(
+        word.trim_start_matches(|c| OPENERS.contains(c))
+            .trim_end_matches(|c| CLOSERS.contains(c)),
+    )
 }
 
 fn known_token(text: &str) -> Option<TokenKind> {

@@ -1248,3 +1248,108 @@ fn a_random_uuid_is_no_but_one_wrong_group_makes_it_a_random_text() {
         "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0k3a", // `k` is not hex
     ]);
 }
+
+/// `classify(text)` is `verdict` in 100 calls.
+fn assert_steady(text: &str, verdict: Verdict) {
+    for _ in 0..100 {
+        assert_eq!(classify(text), verdict, "{text:?}");
+    }
+}
+
+/// One made-up token of every kind.
+fn one_token_of_each_kind() -> [(String, TokenKind); 8] {
+    [
+        (token(&["gh", "p_"], 36), TokenKind::GitHub),
+        (token(&["sk", "-"], 40), TokenKind::ApiKey),
+        (
+            format!("AK{}", "IAFAKEFAKEFAKE0000"),
+            TokenKind::AwsAccessKey,
+        ),
+        (
+            format!("xo{}", "xb-1234567890-abcdefghij"),
+            TokenKind::Slack,
+        ),
+        (token(&["sk", "_test_"], 24), TokenKind::Stripe),
+        (format!("eyJhbGci.eyJzdWIi.{}", tail(40)), TokenKind::Jwt),
+        (token(&["np", "m_"], 36), TokenKind::Npm),
+        (token(&["AI", "za"], 35), TokenKind::GoogleApiKey),
+    ]
+}
+
+#[test]
+fn a_token_is_found_with_punctuation_quotes_or_brackets_around_it() {
+    for (token, kind) in one_token_of_each_kind() {
+        for (before, after) in [
+            ("", ""),
+            ("", "."),
+            ("", "..."),
+            ("", "…"),
+            ("", ","),
+            ("", ";"),
+            ("", ":"),
+            ("", "!"),
+            ("", "?"),
+            ("", ")"),
+            ("", "]"),
+            ("", "\""),
+            ("", "'"),
+            ("(", ")."),
+            ("[", "],"),
+            ("{", "}"),
+            ("<", ">."),
+            ("\"", "\"."),
+            ("\"", ".\""),
+            ("'", "';"),
+            ("`", "`."),
+            ("(\"", "\")."),
+            ("“", ".”"),
+            ("‘", "’,"),
+            ("«", "»."),
+            ("„", "“."),
+        ] {
+            assert_steady(
+                &format!("the value is {before}{token}{after}"),
+                Verdict::Likely(Reason::EmbeddedToken(kind)),
+            );
+        }
+        assert_steady(
+            &format!("It is {token}. Please keep it safe."),
+            Verdict::Likely(Reason::EmbeddedToken(kind)),
+        );
+        assert_steady(
+            &format!("see https://example.com/cb?code={token}."),
+            Verdict::Likely(Reason::EmbeddedToken(kind)),
+        );
+    }
+}
+
+#[test]
+fn a_token_copied_with_the_dot_after_it_is_likely() {
+    for (token, _) in one_token_of_each_kind() {
+        assert_likely(&[&format!("{token}."), &format!("({token}).")]);
+    }
+}
+
+#[test]
+fn a_token_like_word_at_the_end_of_a_sentence_is_no() {
+    let short_github = token(&["gh", "p_"], 29);
+    let long_aws = format!("AK{}", "IAFAKEFAKEFAKE00001");
+    for text in [
+        "we use sk-1.2.3.",
+        "sk-1.2.3.",
+        "update to sk-1.2.3-beta.build.20.",
+        "see sk-tokens.example.com.",
+        "we use sk-learn.",
+        "the prefix is ghp_.",
+        "the prefix is \"sk-\".",
+        "see eyJhbGci.eyJzdWIi.",
+        "see eyJhbGci.eyJzdWIi.ab.",
+        "see eyJhbGci.eyJzdWIi..",
+        "cd ./sk-this-is-a-long-kebab-name",
+        "cd .sk-this-is-a-long-kebab-name",
+        &format!("the value is {short_github}."),
+        &format!("the value is {long_aws}."),
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
