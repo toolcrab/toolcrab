@@ -1997,6 +1997,24 @@ mod tests {
     }
 
     #[test]
+    fn changes_that_were_taken_wait_until_they_are_released() {
+        for marks in [&[Some(10)][..], &[None], &[Some(10), None]] {
+            let mut all = Copies::of(&[MUSIC, CHAT]);
+            all.take();
+            assert!(all.catching_up.is_empty(), "nothing changed yet");
+            for &pid in marks {
+                all.changed.mark(pid);
+            }
+            all.take();
+            assert!(!all.catching_up.is_empty(), "{marks:?} wait");
+            all.take();
+            assert!(!all.catching_up.is_empty(), "{marks:?} after an empty look");
+            all.release(160);
+            assert!(all.catching_up.is_empty(), "{marks:?} are applied");
+        }
+    }
+
+    #[test]
     fn a_change_is_seen_at_every_moment_it_is_taken() {
         let all = Copies::of(&[MUSIC, CHAT]);
         for pid in [Some(10), None] {
@@ -2380,6 +2398,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_block_without_a_whole_frame_leaves_the_copy_where_it_was() {
+        let gains = ChannelGains::new(0.5, 0.0, 2);
+        let mut glide = ReplayGlide::START;
+        for samples in [0, 1] {
+            glide.mix(&[0.5; 2][..samples], 2, gains, true, BLOCK, RATE);
+            assert_eq!(glide, ReplayGlide::START, "{samples} of 2 samples");
+        }
+        for samples in [2, 3] {
+            let mut glide = ReplayGlide::START;
+            glide.mix(&[0.5; 3][..samples], 2, gains, true, BLOCK, RATE);
+            assert_eq!(glide.own, gains, "{samples} samples are one frame");
+        }
+    }
+
     const RATE: f32 = 48_000.0;
 
     /// Block `index` (480 stereo frames, 10 ms) of a 100 Hz tone, the right side half as loud.
@@ -2507,6 +2540,27 @@ mod tests {
             furthest(&again, &expected) < 1e-4,
             "the next sound is filtered from its first frame"
         );
+    }
+
+    #[test]
+    fn silence_is_filtered_only_until_the_last_sound_has_rung_out() {
+        const UNTOUCHED: f32 = 7.0;
+        let curve = EqPreset::BassBoost.gains().into();
+        let mut filter = ReplayFilter::new(960);
+        let went_through = |filter: &mut ReplayFilter| {
+            filter.filtered.fill(UNTOUCHED);
+            let mut block = [0.0; 960];
+            let out = filter.filter(&mut block, 2, RATE, curve, QUIET, true);
+            assert!(out.iter().all(|sample| sample.abs() < 1.0));
+            filter.filtered.iter().all(|&sample| sample != UNTOUCHED)
+        };
+        assert!(!went_through(&mut filter), "before any sound");
+        filtered(&mut filter, 0, curve, QUIET);
+        assert!(went_through(&mut filter), "the tail");
+        for _ in 0..200 {
+            went_through(&mut filter);
+        }
+        assert!(!went_through(&mut filter), "two seconds later");
     }
 
     #[test]
@@ -3884,6 +3938,30 @@ mod tests {
         assert_eq!(given(0.25, &[0.5, 0.8]), original(0.3, &[0.5, 0.8]));
         assert_eq!(given(0.9, &[0.5, 0.5]), original(0.9, &[0.5, 0.5]));
         assert_eq!(given(0.9, &[]).channels, [1.0, 0.8], "not readable");
+    }
+
+    #[test]
+    fn after_a_crash_a_balance_either_of_two_sessions_was_left_with_goes() {
+        let own = original(0.3, &[1.0, 0.8]);
+        let left = [original(QUIET, &[1.0, 0.0]), original(0.2, &[0.0, 0.8])];
+        let ledger = after_a_crash(own.clone(), &left);
+        let given = |volume, channels: &[f32]| {
+            ledger
+                .give_back("player", Some(&original(volume, channels)))
+                .unwrap()
+        };
+        for session in &left {
+            assert_eq!(given(session.volume, &session.channels), own);
+        }
+        // Half a percent off is still Toolcrab's; the next number is the user's.
+        assert_eq!(given(0.2, &[0.005, 0.8]), own);
+        let beside = [f32::next_up(0.005), 0.8];
+        assert_eq!(given(0.2, &beside), original(0.3, &beside));
+        assert_eq!(
+            given(0.2, &[0.0, 0.0]),
+            original(0.3, &[0.0, 0.0]),
+            "one side of each is neither's balance"
+        );
     }
 
     #[test]
