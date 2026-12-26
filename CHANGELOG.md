@@ -211,12 +211,14 @@ pre-release.
   clipboard when its review panel is gone, for example after a restart. It is saved in the list.
 - Dictation: when an older recording gets its text while you review a newer one, its text actions no
   longer take the panel away from the newer text. The older text is saved in the list, and a
-  notice says so.
+  notice says so, also when its text actions were skipped because another one was running.
 - Dictation: words you added to a text now give the notice “Dictation saved” when the review panel is
-  gone by the time they are ready, for example after a restart. Before, nothing was said.
+  gone by the time they are ready, for example after a restart. Before, nothing was said. This also
+  holds for a text that an earlier restart had interrupted.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
   “Nothing heard”, also when it already said that the recording is saved, even minutes ago. It says
-  nothing if you closed that message yourself or are already recording again.
+  nothing if you closed that message yourself, are already recording again, or if another
+  dictation is still being turned into text or is in review.
 - Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
   also when no words are found. Before, it was deleted without a word.
 - Dictation: when you close the review panel before the text is ready and that cannot be saved, for
@@ -756,7 +758,8 @@ pre-release.
 - Dictation: a dictation tagged Prompt is now kept for its days counting from its last paste
   into another app, also a paste from the list, instead of from when it was recorded.
 - Dictation: without the review panel, a dictation continued from the list is now sent, or not,
-  as its own stop says, not as the first stop did.
+  as its own stop says, not as the first stop did. When you added no words, nothing is pasted,
+  copied or sent.
 - Dictation (Linux, KDE and sway on Wayland): where the dictation panel cannot show, the Review
   ending, its hotkey and the live draft are hidden, and a saved Review pastes instead. Automatic
   text actions and Continue recording paste their result instead of leaving it in a review

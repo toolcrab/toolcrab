@@ -1027,7 +1027,7 @@ fn older_after_newer(name: &str, after: AfterStop, busy: bool) -> (Case, String)
 
 #[test]
 fn the_actions_of_an_older_dictation_leave_the_review_of_a_newer_one_open() {
-    for after in PASTE_MODES {
+    for after in [AfterStop::Paste, AfterStop::PasteAndSend, AfterStop::Review] {
         for busy in [false, true] {
             let name = format!("auto-older-{after:?}-{busy}");
             let (case, newer) = older_after_newer(&name, after, busy);
@@ -1040,12 +1040,17 @@ fn the_actions_of_an_older_dictation_leave_the_review_of_a_newer_one_open() {
             let text = if busy { "w1." } else { "Step two." };
             assert_eq!(case.text(), text, "{name}: in the list");
             assert_eq!(case.rig.outlet.calls(), [], "{name}: nothing pasted unseen");
-            let notices = case.rig.glances.notices();
+            let notices = case.rig.glances.detailed();
             assert_eq!(
-                notices.iter().filter(|n| **n == SAVED).count(),
-                1,
-                "{name}: {notices:?}"
+                notices[0],
+                (SAVED, busy.then_some(ACTIONS_BUSY)),
+                "{name}: one notice says both"
             );
+            // The newer one says its own, for sure only while the user's action goes on.
+            if busy {
+                assert_eq!(notices[1..], [(ACTIONS_BUSY, None)], "{name}");
+            }
+            assert!(!notices[1..].iter().any(|n| n.0 == SAVED), "{name}");
             case.handle.shutdown();
         }
     }

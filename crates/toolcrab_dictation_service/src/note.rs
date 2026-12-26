@@ -52,12 +52,19 @@ impl Controller {
     }
 
     /// The decoding of `id` ended: kept, or deleted as `empty`, which also takes back a note
-    /// that says saved, or that said so until its time was up. A note the user closed does not
-    /// come back, nor does one while the next recording runs or in place of another's.
-    pub(super) fn note_decoded(&mut self, id: &str, empty: bool) {
+    /// that says saved, or that said so until its time was up. One the user `closed` does not
+    /// come back, nor does one in place of another's: of several empty ones in a row only the
+    /// last is reported. While another dictation is at work (`other_at_work`) an empty one is
+    /// not reported at all, and its note goes.
+    pub(super) fn note_decoded(&mut self, id: &str, empty: bool, closed: bool) {
+        if empty && self.other_at_work() {
+            if self.saved_note.as_ref().is_some_and(|n| n.id == id) {
+                self.note_close();
+            }
+            return;
+        }
         let until_ms = self.clock.now_ms() + self.settings.saved_note_ms();
-        let closed = self.note_closed.as_deref() == Some(id);
-        if empty && !closed && self.saved_note.is_none() && self.recording.is_none() {
+        if empty && !closed && self.saved_note.is_none() {
             self.note_stopped(id, true);
         }
         if let Some(note) = self
@@ -74,6 +81,17 @@ impl Controller {
         }
     }
 
+    /// Whether a dictation is recording, in review or on its way to its text, so that "nothing
+    /// heard" would seem to be about it. One recovered is never handed on, so it does not count.
+    fn other_at_work(&self) -> bool {
+        self.recording.is_some()
+            || self.review.is_some()
+            || self
+                .list
+                .iter()
+                .any(|d| !d.recovered && matches!(d.state, State::Pending | State::Transcribing))
+    }
+
     /// Moves the note on: gone when its time is up at `now` or its dictation went, saved when
     /// that failed or waits for the speech model.
     pub(super) fn note_due(&mut self, now: u64) {
@@ -87,7 +105,7 @@ impl Controller {
                 if dictation.is_some_and(|d| d.state == State::Failed || d.waiting.is_some()) =>
             {
                 let id = note.id.clone();
-                self.note_decoded(&id, false);
+                self.note_decoded(&id, false, false);
             }
             NoteState::Saving => {}
             other if other.until_ms().is_some_and(|at| at <= now) => self.note_close(),

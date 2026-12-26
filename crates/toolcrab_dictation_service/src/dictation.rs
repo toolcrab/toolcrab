@@ -182,7 +182,8 @@ pub struct Dictation {
     pub state: State,
     /// Only with `State::Pending`.
     pub waiting: Option<Waiting>,
-    /// Interrupted by a quit or a crash and picked up at the next start: never delivered.
+    /// Interrupted by a quit or a crash and picked up at the next start: never delivered. Stays
+    /// until a continuation of it is stopped (`stop`).
     pub recovered: bool,
     /// Samples already decoded; the next job starts here.
     pub consumed: u32,
@@ -533,10 +534,11 @@ impl Dictation {
     }
 
     /// Recording → Pending, `duration_ms` long, waiting for `waiting` (`None`: the model is
-    /// there).
+    /// there). It ends what an earlier interruption meant (`recovered`): the user is back.
     pub fn stop(&mut self, duration_ms: u64, waiting: Option<Waiting>) -> Result<(), Refusal> {
         self.only_in(Action::Stop, &[State::Recording])?;
         self.state = State::Pending;
+        self.recovered = false;
         self.duration_ms = duration_ms;
         self.waiting = waiting;
         Ok(())
@@ -1760,6 +1762,23 @@ mod tests {
             Some("de"),
             "no words, no change"
         );
+    }
+
+    #[test]
+    fn a_recovered_dictation_counts_as_one_until_a_continuation_of_it_is_stopped() {
+        let mut d = continued("One.", 4);
+        d.recovered = true;
+        let mut cancelled = d.clone();
+        cancelled.cancel().unwrap();
+        assert!(cancelled.recovered, "given up: as before it");
+        let mut interrupted = d.clone();
+        interrupted.recover().unwrap();
+        assert!(interrupted.recovered);
+        d.stop(9_000, None).unwrap();
+        assert!(!d.recovered);
+        d.take("turbo").unwrap();
+        d.recover().unwrap();
+        assert!(d.recovered, "interrupted again, while it was decoded");
     }
 
     #[test]

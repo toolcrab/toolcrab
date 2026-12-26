@@ -1094,6 +1094,23 @@ fn a_text_whose_review_gave_way_to_a_newer_one_is_saved_and_not_handed_on() {
 }
 
 #[test]
+fn a_text_whose_review_is_open_is_not_handed_on_when_no_panel_is_offered_any_more() {
+    let (rig, handle) = started("review-panel-lost", AfterStop::Review);
+    let id = rig.hold_decode(&handle, 1);
+    *lock(&rig.outlet.no_panel) = true;
+    rig.release_decode();
+    wait_state(&handle, &id, State::Done);
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle
+        .apply_settings(without_model(AfterStop::Review))
+        .unwrap();
+    assert_eq!(review(&handle).map(|r| r.id), Some(id));
+    assert_eq!(rig.outlet.calls(), []);
+    assert!(rig.glances.notices().is_empty());
+    handle.shutdown();
+}
+
+#[test]
 fn a_failed_dictation_that_was_to_be_reviewed_is_saved_once_retried() {
     let (rig, handle) = started("review-retried", AfterStop::Review);
     *lock(&rig.engines.fail) = Some(1);

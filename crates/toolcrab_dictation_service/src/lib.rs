@@ -1082,7 +1082,7 @@ impl DictationHandle {
             review: None,
             review_on_screen: true,
             saved_note: None,
-            note_closed: None,
+            notes_closed: HashSet::new(),
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1809,8 +1809,9 @@ struct Controller {
     review_on_screen: bool,
     /// `Snapshot::saved_note`.
     saved_note: Option<SavedNote>,
-    /// The dictation whose note the user closed: nothing more is said about it.
-    note_closed: Option<String>,
+    /// The dictations whose note the user closed, each until it is decoded or removed: nothing
+    /// more is said about them.
+    notes_closed: HashSet<String>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -2142,7 +2143,7 @@ impl Controller {
             Call::Resume(reply) => answer(reply, self.resume()),
             Call::NoteClose(reply) => {
                 if let Some(note) = &self.saved_note {
-                    self.note_closed = Some(note.id.clone());
+                    self.notes_closed.insert(note.id.clone());
                 }
                 self.note_close();
                 answer(reply, Ok(()))
@@ -3079,6 +3080,7 @@ impl Controller {
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         self.list.retain(|d| d.id != id);
         self.troubles.retain(|t| t.id != id);
+        self.notes_closed.remove(id);
         self.queue.retain(|queued| queued != id);
         self.resume.take_if(|r| r.id == id);
         if self.review.as_ref().is_some_and(|r| r.id == id) {
@@ -3950,9 +3952,10 @@ impl Controller {
                     }
                     if current.last {
                         self.remember(carry);
-                        let continued = self
-                            .index(&id)
-                            .is_some_and(|i| self.list[i].continued.is_some());
+                        let (continued, added) = self.index(&id).map_or((false, false), |i| {
+                            let d = &self.list[i];
+                            (d.continued.is_some(), !d.added().is_empty())
+                        });
                         let at = self.clock.now_ms();
                         let done = self.step(&id, |d| d.done(at));
                         if done.is_ok()
@@ -3964,8 +3967,8 @@ impl Controller {
                             self.handled(&id, true);
                         }
                         match done {
-                            Ok(()) if continued && self.outlet.panel_offered() => {
-                                self.merged(&id);
+                            Ok(()) if continued && (!added || self.outlet.panel_offered()) => {
+                                self.merged(&id, added);
                             }
                             Ok(()) => self.deliver(&id, continued),
                             Err(error) => log::error!("dictation {id}: {error}"),
@@ -4127,6 +4130,7 @@ impl Controller {
             return;
         };
         if let Some(quiet) = d.quiet {
+            let closed = self.notes_closed.remove(id);
             let empty = quiet == Quiet::Stopped && !continued && d.text.trim().is_empty();
             let removed = empty
                 && self
@@ -4135,7 +4139,7 @@ impl Controller {
                         log::warn!("dictation {id}: the empty one stays: {error}");
                     })
                     .is_ok();
-            self.note_decoded(id, removed);
+            self.note_decoded(id, removed, closed);
             return;
         }
         if d.recovered {
@@ -4157,16 +4161,18 @@ impl Controller {
             .with_panel(self.outlet.panel_offered());
         let then = match ending {
             _ if in_review => Then::Stay,
-            AfterStop::Review => {
-                self.glances.notice(notice(SAVED));
-                Then::Stay
-            }
+            AfterStop::Review => Then::Stay,
             AfterStop::Paste => Then::Paste,
             AfterStop::PasteAndSend => Then::Send,
         };
         let running = !continued && self.auto_actions(id, then, with.action.as_deref());
-        if !running && then != Then::Stay {
-            self.hand_over(id, then == Then::Send);
+        if running {
+            return;
+        }
+        match then {
+            Then::Stay if in_review => {}
+            Then::Stay => self.glances.notice(notice(SAVED)),
+            Then::Paste | Then::Send => self.hand_over(id, then == Then::Send),
         }
     }
 

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::actions::CLEAN_UP;
-use crate::rewrite::fake::Answer;
+use crate::rewrite::fake::{Answer, Step};
 
 /// One 6 s piece (`one`), in samples.
 const ONE: usize = 6 * S;
@@ -591,7 +591,7 @@ fn a_saved_note_turns_to_nothing_heard_when_the_late_decode_finds_no_words() {
         ("words", one(2), true),
     ] {
         let (rig, handle) = ready(&format!("note-late-{name}"), AfterStop::Paste);
-        rig.hold_decode(&handle, 1);
+        let held = rig.hold_decode(&handle, 1);
         let id = stopped_quietly(&rig, &handle, &samples);
         handle.apply_settings(with_turbo(AfterStop::Paste)).unwrap();
         decided(&handle);
@@ -600,6 +600,8 @@ fn a_saved_note_turns_to_nothing_heard_when_the_late_decode_finds_no_words() {
 
         let settings = with(AfterStop::Paste);
         tick(&rig, &handle, 3_000, &settings);
+        // Its text actions would open a review, which keeps the note silent.
+        handle.delete(&held).unwrap();
         rig.release_decode();
         if heard {
             wait_state(&handle, &id, State::Done);
@@ -767,8 +769,9 @@ fn nothing_heard_is_said_after_the_saved_note_expired_unless_closed_recording_or
                 handle = rig.start_with(settings.clone());
             }
             OtherClosed => {
-                stopped_quietly(&rig, &handle, &one(1));
+                let other = stopped_quietly(&rig, &handle, &one(1));
                 handle.note_close().unwrap();
+                handle.delete(&other).unwrap();
             }
             Recording => drop(handle.start_recording().unwrap()),
             Off => settings.saved_note_seconds = 0,
@@ -790,6 +793,195 @@ fn nothing_heard_is_said_after_the_saved_note_expired_unless_closed_recording_or
         assert_eq!(note(&handle).is_some(), said, "{what:?}: 1 ms before");
         tick(&rig, &handle, 1, &settings);
         assert_eq!(note(&handle), None, "{what:?}: gone on the dot");
+        handle.shutdown();
+    }
+}
+
+/// Installs the turbo model and waits until `id`, which has no words, is removed.
+fn decoded_empty(rig: &Rig, handle: &DictationHandle, id: &str, settings: &DictationSettings) {
+    install(&rig.models(), settings.model());
+    handle.apply_settings(settings.clone()).unwrap();
+    wait_for("the removal", || {
+        handle.snapshot().dictations.iter().all(|d| d.id != id)
+    });
+}
+
+fn nothing_heard_for(id: &str, rig: &Rig) -> Option<SavedNote> {
+    Some(SavedNote {
+        id: id.into(),
+        state: NoteState::NothingHeard {
+            until_ms: rig.clock.now_ms() + 4_000,
+        },
+    })
+}
+
+#[test]
+fn nothing_heard_of_an_older_dictation_is_not_said_while_a_newer_one_is_decoded() {
+    let (rig, handle) = ready("note-older-empty", AfterStop::Paste);
+    let settings = with_turbo(AfterStop::Paste);
+    handle.apply_settings(settings.clone()).unwrap();
+    let empty = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+    rig.clock.advance(1_000);
+    let words = rig.dictate(&handle, &one(2));
+    assert_eq!(note(&handle), None, "the start closed it");
+    *lock(&rig.engines.hold) = Some(2);
+    decoded_empty(&rig, &handle, &empty, &settings);
+    wait_for("the held decode", || {
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    let state = find(&handle, &words).state;
+    assert_eq!(state, State::Transcribing, "the panel shows this one");
+    assert_eq!(note(&handle), None);
+    rig.release_decode();
+    wait_state(&handle, &words, State::Done);
+    assert_eq!(note(&handle), None, "nor afterwards");
+    handle.shutdown();
+}
+
+#[test]
+fn nothing_heard_is_not_said_over_the_review_of_another_dictation_nor_once_it_closes() {
+    let (rig, handle) = ready("note-review", AfterStop::Paste);
+    let words = stopped_quietly(&rig, &handle, &one(1));
+    wait_state(&handle, &words, State::Done);
+    let settings = with_turbo(AfterStop::Paste);
+    handle.apply_settings(settings.clone()).unwrap();
+    rig.clock.advance(1_000);
+    let empty = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+    // Its review alone, its text done: a continuation given up.
+    handle.review_continue(&words, None, None).unwrap();
+    handle.discard().unwrap();
+    assert_eq!(find(&handle, &words).state, State::Done);
+    decoded_empty(&rig, &handle, &empty, &settings);
+    assert_eq!(handle.snapshot().review.map(|r| r.id), Some(words.clone()));
+    assert_eq!(note(&handle), None);
+    handle.review_close(&words, None).unwrap();
+    assert_eq!(note(&handle), None, "nor once it closes");
+    handle.shutdown();
+}
+
+#[test]
+fn a_note_still_shown_goes_without_nothing_heard_when_the_actions_of_another_open_its_review() {
+    for shown in ["saving", "saved"] {
+        let (rig, handle) = ready(&format!("note-under-review-{shown}"), AfterStop::Paste);
+        *lock(&rig.rewrite.answers) = [Answer {
+            steps: vec![Step::Until(1_000)],
+            end: Ok("Clean.".into()),
+        }]
+        .into();
+        let settings = with(AfterStop::Paste);
+        let other = rig.hold_decode(&handle, 1);
+        let empty = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+        if shown == "saved" {
+            handle.apply_settings(with_turbo(AfterStop::Paste)).unwrap();
+            decided(&handle);
+            assert_eq!(note(&handle), saved_for(&empty, &rig, 4_000));
+            handle.apply_settings(settings.clone()).unwrap();
+        } else {
+            assert_eq!(note_state(&handle), Some(NoteState::Saving));
+        }
+        rig.release_decode();
+        wait_for("the removal", || {
+            handle.snapshot().dictations.iter().all(|d| d.id != empty)
+        });
+        let review = handle.snapshot().review.map(|r| r.id);
+        assert_eq!(review, Some(other), "{shown}: its action still runs");
+        assert_eq!(note(&handle), None, "{shown}");
+
+        wait_for("the action at work", || {
+            rig.rewrite.waiting.load(Ordering::SeqCst)
+        });
+        rig.clock.advance(1_000);
+        wait_for("the end of the review", || {
+            handle.snapshot().review.is_none()
+        });
+        tick(&rig, &handle, PASTE_DELAY_MS, &settings);
+        let pasted = [Out::CopyKeeping("Clean.".into()), Out::Paste];
+        assert_eq!(rig.outlet.calls(), pasted, "{shown}");
+        assert_eq!(note(&handle), None, "{shown}: nor once the review closed");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_recovered_dictation_still_to_be_decoded_does_not_hold_back_nothing_heard() {
+    for recovered in [true, false] {
+        let (rig, handle) = ready(&format!("note-recovered-{recovered}"), AfterStop::Paste);
+        let settings = with_turbo(AfterStop::Paste);
+        handle.apply_settings(settings.clone()).unwrap();
+        let empty = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+        rig.clock.advance(1_000);
+        let words = rig.dictate(&handle, &one(2));
+        handle.shutdown();
+        let mut d = rig.store().load(&words).unwrap().unwrap();
+        d.recovered = recovered;
+        rig.store().save(&d).unwrap();
+        let handle = rig.start_with(settings.clone());
+        decoded_empty(&rig, &handle, &empty, &settings);
+        let said = nothing_heard_for(&empty, &rig).filter(|_| recovered);
+        assert_eq!(note(&handle), said, "recovered: {recovered}");
+        wait_state(&handle, &words, State::Done);
+        assert_eq!(note(&handle), said, "recovered: {recovered}, at its end");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn of_two_empty_dictations_in_a_row_the_last_is_reported() {
+    let (rig, handle) = ready("note-two-empty", AfterStop::Paste);
+    let settings = with_turbo(AfterStop::Paste);
+    handle.apply_settings(settings.clone()).unwrap();
+    let silence = audio(&[(2_000, None)]);
+    let first = stopped_quietly(&rig, &handle, &silence);
+    rig.clock.advance(1_000);
+    let last = stopped_quietly(&rig, &handle, &silence);
+    tick(&rig, &handle, 4_000, &settings);
+    assert_eq!(note(&handle), None, "both notes are gone");
+    decoded_empty(&rig, &handle, &last, &settings);
+    assert!(handle.snapshot().dictations.iter().all(|d| d.id != first));
+    assert_eq!(note(&handle), nothing_heard_for(&last, &rig));
+    handle.shutdown();
+}
+
+/// What comes after two dictations without words whose notes were both closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Decoded,
+    /// The second is deleted, so the first is the last to be decoded and could speak.
+    SecondDeleted,
+    /// A third one, whose note is not closed.
+    Third,
+}
+
+#[test]
+fn each_note_the_user_closed_stays_closed_and_one_not_closed_is_said() {
+    for then in [Then::Decoded, Then::SecondDeleted, Then::Third] {
+        let (rig, handle) = ready(&format!("notes-closed-{then:?}"), AfterStop::Paste);
+        let settings = with_turbo(AfterStop::Paste);
+        handle.apply_settings(settings.clone()).unwrap();
+        let silence = audio(&[(2_000, None)]);
+        let [first, second] = [(); 2].map(|()| {
+            let id = stopped_quietly(&rig, &handle, &silence);
+            handle.note_close().unwrap();
+            rig.clock.advance(1_000);
+            id
+        });
+        let last = match then {
+            Then::Decoded => second,
+            Then::SecondDeleted => {
+                handle.delete(&second).unwrap();
+                first
+            }
+            Then::Third => {
+                let third = stopped_quietly(&rig, &handle, &silence);
+                tick(&rig, &handle, 4_000, &settings);
+                third
+            }
+        };
+        assert_eq!(note(&handle), None, "{then:?}");
+        decoded_empty(&rig, &handle, &last, &settings);
+        assert!(handle.snapshot().dictations.is_empty(), "{then:?}");
+        let said = nothing_heard_for(&last, &rig).filter(|_| then == Then::Third);
+        assert_eq!(note(&handle), said, "{then:?}");
         handle.shutdown();
     }
 }

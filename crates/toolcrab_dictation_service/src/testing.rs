@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use rtrb::{Consumer, Producer};
-use toolcrab_core::notice::Glance;
+use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
 use toolcrab_fetch::testing::install as install_file;
 use toolcrab_platform::AppId;
@@ -503,6 +503,27 @@ impl FakeGlances {
                     text: Label::Key { key, .. },
                     ..
                 }) => Some(*key),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text keys of the notices, in order, each with that of its detail.
+    fn detailed(&self) -> Vec<(&'static str, Option<&'static str>)> {
+        let key = |label: &Label| match label {
+            Label::Key { key, .. } => Some(*key),
+            _ => None,
+        };
+        lock(&self.0)
+            .iter()
+            .filter_map(|glance| match glance {
+                Glance::Notice(notice) => {
+                    let detail = match &notice.detail {
+                        Some(Detail::Text(label)) => key(label),
+                        _ => None,
+                    };
+                    Some((key(&notice.text)?, detail))
+                }
                 _ => None,
             })
             .collect()

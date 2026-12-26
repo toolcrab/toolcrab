@@ -199,8 +199,9 @@ impl Controller {
     /// another action runs, nothing runs either: `ACTIONS_BUSY` is shown and the text is
     /// handled as after a failed chain, so it opens in review and is not pasted (false only
     /// where no review can show, as a failure then delivers it). The open review of another
-    /// dictation is never replaced: the actions still run, the text only stays in the list and
-    /// `SAVED` says so.
+    /// dictation is never replaced: the actions still run, the text only stays in the list. A
+    /// text that stays there with no review of its own is said to be `SAVED`, in one notice with
+    /// `ACTIONS_BUSY`, as a later notice takes the place of an earlier one.
     pub(super) fn auto_actions(&mut self, id: &str, mut then: Then, extra: Option<&str>) -> bool {
         let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
@@ -216,14 +217,22 @@ impl Controller {
         let Some(first) = chain.pop_front().filter(|_| ready) else {
             return false;
         };
-        if then != Then::Stay && self.review.as_ref().is_some_and(|r| r.id != id) {
-            self.glances
-                .notice(Notice::new(NOTICE, Glyph::Dictation, Label::key(SAVED)));
+        let in_review = self.review.as_ref().map(|r| r.id == id);
+        if in_review == Some(false) {
             then = Then::Stay;
         }
-        if self.rewriting.is_some() {
-            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ACTIONS_BUSY));
-            self.glances.notice(notice);
+        let busy = self.rewriting.is_some();
+        let notice = |key| Notice::new(NOTICE, Glyph::Dictation, Label::key(key));
+        match (then == Then::Stay && in_review != Some(true), busy) {
+            (true, true) => {
+                let saved = notice(SAVED).detail(Label::key(ACTIONS_BUSY));
+                self.glances.notice(saved);
+            }
+            (true, false) => self.glances.notice(notice(SAVED)),
+            (false, true) => self.glances.notice(notice(ACTIONS_BUSY)),
+            (false, false) => {}
+        }
+        if busy {
             if then == Then::Stay {
                 return true;
             }

@@ -646,3 +646,193 @@ fn words_merged_with_no_review_open_say_saved_and_nothing_goes_out() {
         handle.shutdown();
     }
 }
+
+/// Piece 1 done and recovered in an earlier run, started again with `settings`; the id.
+fn recovered(
+    name: &str,
+    settings: &DictationSettings,
+    panel: bool,
+) -> (Rig, DictationHandle, String) {
+    let (rig, handle, id) = reviewed(name, with(AfterStop::Review, &[]));
+    handle.shutdown();
+    let mut d = rig.store().load(&id).unwrap().unwrap();
+    d.recovered = true;
+    rig.store().save(&d).unwrap();
+    *lock(&rig.outlet.no_panel) = !panel;
+    let handle = rig.start_with(settings.clone());
+    (rig, handle, id)
+}
+
+#[test]
+fn words_added_to_a_dictation_recovered_long_ago_say_saved_unless_interrupted_again() {
+    let settings = DictationSettings {
+        model: TURBO.into(),
+        ..with(AfterStop::Review, &[])
+    };
+    for interrupted in [false, true] {
+        let name = format!("recovered-continued-{interrupted}");
+        let (rig, mut handle, id) = recovered(&name, &settings, true);
+        handle.review_continue(&id, None, None).unwrap();
+        rig.record(&id, &one(2), 2 * ONE);
+        handle.stop().unwrap();
+        if interrupted {
+            handle.shutdown();
+            let mut d = rig.store().load(&id).unwrap().unwrap();
+            (d.state, d.waiting) = (State::Transcribing, None);
+            rig.store().save(&d).unwrap();
+            handle = rig.start_with(settings.clone());
+        } else {
+            rig.clock.advance(1_000);
+            handle.start_recording().unwrap();
+        }
+        install(&rig.models(), settings.model());
+        handle.apply_settings(settings.clone()).unwrap();
+        let d = wait_state(&handle, &id, State::Done);
+        assert_eq!((d.text.as_str(), d.recovered), ("w1. w2.", interrupted));
+        let want: &[&str] = if interrupted { &[] } else { &[SAVED] };
+        assert_eq!(rig.glances.notices(), want, "{name}");
+        assert_eq!(rig.outlet.calls(), [], "{name}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_continuation_without_words_that_ends_with_no_review_open_says_nothing() {
+    let settings = DictationSettings {
+        model: TURBO.into(),
+        ..with(AfterStop::Review, &[])
+    };
+    let (rig, handle, id) = reviewed("merged-no-words", with(AfterStop::Review, &[]));
+    handle.apply_settings(settings.clone()).unwrap();
+    handle.review_continue(&id, None, None).unwrap();
+    rig.record(&id, &audio(&[(2_000, None)]), ONE + 2 * S);
+    handle.stop().unwrap();
+    rig.clock.advance(1_000);
+    handle.start_recording().unwrap();
+    install(&rig.models(), settings.model());
+    handle.apply_settings(settings).unwrap();
+    assert_eq!(wait_state(&handle, &id, State::Done).text, "w1.");
+    assert_eq!(review_state(&handle), None);
+    assert_eq!(rig.glances.notices(), [] as [&str; 0], "nothing was added");
+    assert_eq!(rig.outlet.calls(), []);
+    handle.shutdown();
+}
+
+#[test]
+fn without_the_panel_words_added_to_a_recovered_dictation_go_out_as_their_stop_says() {
+    let settings = with(AfterStop::PasteAndSend, &[]);
+    for agent in [false, true] {
+        let name = format!("recovered-no-panel-{agent}");
+        let (rig, handle, id) = recovered(&name, &settings, false);
+        handle.review_continue(&id, None, None).unwrap();
+        rig.record(&id, &one(2), 2 * ONE);
+        handle.stop_to(Ending::AsSet, agent).unwrap();
+        wait_state(&handle, &id, State::Done);
+        for ms in [PASTE_DELAY_MS, crate::review::SEND_DELAY_MS] {
+            rig.clock.advance(ms);
+            handle.apply_settings(settings.clone()).unwrap();
+        }
+        let mut want = vec![Out::CopyKeeping("w1. w2.".into()), Out::Paste];
+        want.extend((!agent).then_some(Out::Enter));
+        assert_eq!(rig.outlet.calls(), want, "{name}: an agent never sends");
+        handle.shutdown();
+    }
+}
+
+/// How a recording ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    User,
+    Agent,
+    DiskFull,
+    MicFailed,
+}
+
+const ENDS: [End; 4] = [End::User, End::Agent, End::DiskFull, End::MicFailed];
+
+/// Continues `id`, whose file holds piece 1, with 2 s of silence that end as `end` says, and
+/// lets the time of a paste and its Enter pass.
+fn go_on_without_words(rig: &Rig, handle: &DictationHandle, id: &str, end: End) {
+    handle.review_continue(id, None, None).unwrap();
+    rig.record(id, &audio(&[(2_000, None)]), ONE + 2 * S);
+    match end {
+        End::User => drop(handle.stop().unwrap()),
+        End::Agent => drop(handle.stop_to(Ending::AsSet, true).unwrap()),
+        End::DiskFull => handle.inject(RecEvent::DiskFull).unwrap(),
+        End::MicFailed => handle.inject(RecEvent::Failed("unplugged".into())).unwrap(),
+    }
+    wait_state(handle, id, State::Done);
+    pass_a_paste(rig, handle);
+}
+
+fn pass_a_paste(rig: &Rig, handle: &DictationHandle) {
+    for ms in [PASTE_DELAY_MS, crate::review::SEND_DELAY_MS] {
+        rig.clock.advance(ms);
+        handle
+            .apply_settings(with(AfterStop::PasteAndSend, &[]))
+            .unwrap();
+    }
+}
+
+#[test]
+fn without_the_panel_a_recovered_dictation_continued_without_words_goes_nowhere() {
+    let settings = with(AfterStop::PasteAndSend, &[]);
+    // With no app known in front a delivery only copies.
+    for front in [Some(term()), None] {
+        for end in ENDS {
+            let name = format!("recovered-no-words-{}-{end:?}", front.is_some());
+            let (rig, handle, id) = recovered(&name, &settings, false);
+            *lock(&rig.outlet.frontmost) = front.clone();
+            go_on_without_words(&rig, &handle, &id, end);
+            assert_eq!(rig.outlet.calls(), [], "{name}");
+            assert_eq!(rig.glances.notices(), [] as [&str; 0], "{name}");
+            let d = find(&handle, &id);
+            assert_eq!((d.text.as_str(), d.versions.len()), ("w1.", 0), "{name}");
+            assert_eq!(samples_of(&rig, &id) as usize, ONE + 2 * S, "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn without_the_panel_a_delivered_dictation_continued_without_words_is_not_handed_on_again() {
+    for front in [Some(term()), None] {
+        for end in ENDS {
+            let name = format!("delivered-no-words-{}-{end:?}", front.is_some());
+            let rig = rig(&name);
+            rig.install();
+            *lock(&rig.outlet.no_panel) = true;
+            *lock(&rig.outlet.can_paste) = true;
+            *lock(&rig.outlet.frontmost) = front.clone();
+            let handle = rig.start_with(with(AfterStop::PasteAndSend, &[]));
+            let id = rig.dictate(&handle, &one(1));
+            wait_state(&handle, &id, State::Done);
+            pass_a_paste(&rig, &handle);
+            let delivered = match front {
+                Some(_) => vec![Out::CopyKeeping("w1.".into()), Out::Paste, Out::Enter],
+                None => vec![Out::Copy("w1.".into())],
+            };
+            assert_eq!(rig.outlet.calls(), delivered, "{name}: its own stop");
+            let notices = rig.glances.notices();
+
+            go_on_without_words(&rig, &handle, &id, end);
+            assert_eq!(rig.outlet.calls(), delivered, "{name}: nothing more");
+            assert_eq!(rig.glances.notices(), notices, "{name}");
+            assert_eq!(find(&handle, &id).text, "w1.", "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_continuation_without_words_opens_its_review_again_also_when_the_panel_is_gone() {
+    let (rig, handle, id) = reviewed("no-words-panel-lost", with(AfterStop::Review, &[]));
+    handle.review_continue(&id, None, None).unwrap();
+    *lock(&rig.outlet.no_panel) = true;
+    rig.record(&id, &audio(&[(2_000, None)]), ONE + 2 * S);
+    handle.stop().unwrap();
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review_state(&handle), Some(ReviewState::Open));
+    assert_eq!(rig.outlet.calls(), []);
+    handle.shutdown();
+}
