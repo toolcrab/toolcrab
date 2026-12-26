@@ -996,6 +996,10 @@ mod tests {
                 assert!(stops < 5, "no Tab stop");
                 shown.cx.update(|window, cx| window.focus_next(cx));
                 shown.press(key);
+                if count(&shown) < more {
+                    // Enter on a point went on to its controls.
+                    shown.press("escape");
+                }
             }
         }
         shown.press("delete");
@@ -2131,6 +2135,49 @@ mod tests {
             shown.draw();
             shown.press("backspace");
             assert_eq!(music(&shown.setup).volume, 100, "{place}: the mixer's key");
+        }
+    }
+
+    #[gpui::test]
+    fn enter_reaches_the_controls_of_each_point_and_escape_goes_back(cx: &mut TestAppContext) {
+        for place in PLACES {
+            let mut set = points(&[(4000.0, 1.0), (100.0, 3.0), (800.0, -2.0)]);
+            let (mut shown, of) = Shown::at_place("au-eq-enter", place, set, cx);
+            // The kind and the width of the first, the middle and the last by frequency.
+            for slot in [1, 2, 0] {
+                let at = format!("{place}, slot {slot}");
+                shown.pick(slot);
+                shown.press("enter");
+                assert_eq!(
+                    shown.choice(of).1,
+                    set,
+                    "{at}: Enter itself changes nothing"
+                );
+                shown.tab();
+                shown.press("space");
+                let shelf = with_kind(set, slot, BandKind::LowShelf);
+                assert_eq!(shown.choice(of).1, shelf, "{at}: the second kind");
+                shown.press("escape");
+                // Back on the point: an arrow moves it.
+                shown.press("up");
+                let moved = shown.choice(of).1;
+                for other in 0..3 {
+                    let (now, before) = (moved.0[other], shelf.0[other]);
+                    assert_eq!(now != before, other == slot, "{at}: {other}");
+                }
+                shown.press("enter");
+                for _ in 0..3 {
+                    shown.tab();
+                }
+                shown.press("right");
+                let wide = shown.choice(of).1;
+                for other in 0..3 {
+                    let (now, before) = (wide.0[other], moved.0[other]);
+                    assert_eq!(now != before, other == slot, "{at}, width: {other}");
+                }
+                assert_eq!(music(&shown.setup).volume, 40, "{at}");
+                set = wide;
+            }
         }
     }
 }

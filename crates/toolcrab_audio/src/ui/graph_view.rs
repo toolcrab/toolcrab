@@ -33,6 +33,8 @@ const KINDS: [BandKind; 3] = [BandKind::Peak, BandKind::LowShelf, BandKind::High
 const POINT_CONTEXT: &str = "EqGraphPoint";
 /// The key context of the focused width slider.
 const WIDTH_CONTEXT: &str = "EqGraphWidth";
+/// The key context around the controls under the graph.
+const CONTROLS_CONTEXT: &str = "EqGraphControls";
 /// The width slider's values are a `graph::width_share` in percent.
 const PERCENT: f32 = 100.0;
 
@@ -49,6 +51,16 @@ struct MovePoint {
 #[action(namespace = audio, no_json)]
 struct RemovePoint;
 
+/// Enter on the focused point: on to its controls.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = audio, no_json)]
+struct OpenControls;
+
+/// Escape on one of the controls: back to their point.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = audio, no_json)]
+struct BackToPoint;
+
 /// An arrow key on the focused width slider; `large` with Shift.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = audio, no_json)]
@@ -57,7 +69,7 @@ struct StepWidth {
     large: bool,
 }
 
-/// The keys of a focused point and of the width slider. They win over the mixer's keys around the graph.
+/// The keys of a focused point and of the controls. They win over the mixer's keys around the graph.
 pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     [
         ("left", Nudge::Left, false),
@@ -74,6 +86,10 @@ pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     .chain(
         ["delete", "backspace"].map(|key| KeyBinding::new(key, RemovePoint, Some(POINT_CONTEXT))),
     )
+    .chain([
+        KeyBinding::new("enter", OpenControls, Some(POINT_CONTEXT)),
+        KeyBinding::new("escape", BackToPoint, Some(CONTROLS_CONTEXT)),
+    ])
     .chain(
         [
             ("left", false, false),
@@ -132,6 +148,8 @@ pub struct GraphView {
     focus: [FocusHandle; BANDS],
     /// The focus of "Add point".
     add_focus: FocusHandle,
+    /// The focus of the first kind button.
+    kind_focus: FocusHandle,
     width: Entity<SliderState>,
     width_focus: FocusHandle,
     /// The last press took no handle.
@@ -164,6 +182,7 @@ impl GraphView {
             held: None,
             focus,
             add_focus: cx.focus_handle(),
+            kind_focus: cx.focus_handle(),
             width,
             width_focus: cx.focus_handle().tab_stop(true),
             pressed_empty: false,
@@ -237,6 +256,31 @@ impl GraphView {
         // The owner may have selected another point, or none.
         self.select(Some(slot), cx);
         self.change(graph::nudge(&self.curve, slot, way, large), cx);
+    }
+
+    /// Moves the focus from the point in `slot` to the first of its controls; nothing while the
+    /// mouse holds something.
+    fn open_controls(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled && !self.dragging() {
+            // The owner may have selected another point, or none.
+            self.select(Some(slot), cx);
+            window.focus(&self.kind_focus, cx);
+        }
+    }
+
+    /// Moves the focus from a control to its point. The key goes on to the mixer's surroundings
+    /// from "Add point", which belongs to no point, and during a drag.
+    fn back_to_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected() {
+            Some(slot)
+                if !self.add_focus.is_focused(window)
+                    && !self.dragging()
+                    && !cx.has_active_drag() =>
+            {
+                window.focus(&self.focus[slot], cx)
+            }
+            _ => cx.propagate(),
+        }
     }
 
     /// Makes the point in `slot` one of `kind`; nothing while the mouse holds a point. The focus
@@ -491,6 +535,9 @@ impl GraphView {
             .on_action(
                 cx.listener(move |this, _: &RemovePoint, window, cx| this.remove(slot, window, cx)),
             )
+            .on_action(cx.listener(move |this, _: &OpenControls, window, cx| {
+                this.open_controls(slot, window, cx)
+            }))
             // Else any mouse button would focus this point, also where `press` takes another.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(focus.is_focused(window), |this| {
@@ -541,7 +588,8 @@ impl GraphView {
                 .border_1()
                 .selected(on)
                 .toggled(on)
-                .disabled(self.disabled || selected.is_none());
+                .disabled(self.disabled || selected.is_none())
+                .when(kind == KINDS[0], |this| this.track_focus(&self.kind_focus));
             let button = match selected {
                 Some(slot) => button
                     .when_some(kind_name(&self.curve, slot, kind), |this, name| {
@@ -631,6 +679,10 @@ impl GraphView {
     fn controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let line = || h_flex().h(px(BALANCE_ROW_HEIGHT)).flex_none().gap_1();
         v_flex()
+            .key_context(CONTROLS_CONTEXT)
+            .on_action(
+                cx.listener(|this, _: &BackToPoint, window, cx| this.back_to_point(window, cx)),
+            )
             .flex_none()
             .gap_1()
             .child(
@@ -638,7 +690,16 @@ impl GraphView {
                     .child(self.add_button(cx))
                     .child(self.remove_button(cx)),
             )
-            .child(line().child(self.kind_buttons(cx)))
+            .child(
+                line()
+                    // Enter held on a point repeats here; its release must not press a button.
+                    .capture_key_down(|event, window, _| {
+                        if event.is_held {
+                            window.prevent_default();
+                        }
+                    })
+                    .child(self.kind_buttons(cx)),
+            )
             .child(
                 line()
                     .text_size(px(tokens::TEXT_SMALL))
@@ -942,6 +1003,11 @@ mod tests {
     use crate::ui::graph::HIT_RADIUS;
     use crate::ui::{EQUALIZER_CONTEXT, ResetVolume, VolumeDown, VolumeDownFine};
 
+    /// Escape around the mixer, as in the popover.
+    #[derive(Clone, PartialEq, Debug, gpui::Action)]
+    #[action(namespace = audio_test, no_json)]
+    struct Dismiss;
+
     const LEFT: f32 = 40.0;
     const TOP: f32 = 30.0;
     const WIDTH: f32 = 332.0;
@@ -956,6 +1022,8 @@ mod tests {
         focus: FocusHandle,
         mixer_keys: usize,
         resets: usize,
+        /// Escapes that reached the mixer's surroundings.
+        escapes: usize,
     }
 
     impl Render for Page {
@@ -966,6 +1034,7 @@ mod tests {
                 .on_action(cx.listener(|this, _: &VolumeDown, _, _| this.mixer_keys += 1))
                 .on_action(cx.listener(|this, _: &VolumeDownFine, _, _| this.mixer_keys += 1))
                 .on_action(cx.listener(|this, _: &ResetVolume, _, _| this.resets += 1))
+                .on_action(cx.listener(|this, _: &Dismiss, _, _| this.escapes += 1))
                 .size_full()
                 .pl(px(LEFT))
                 .pt(px(TOP))
@@ -981,7 +1050,9 @@ mod tests {
                             div()
                                 .flex_none()
                                 .h(px(1.0))
-                                .debug_selector(|| "under".into()),
+                                .debug_selector(|| "under".into())
+                                .id("under")
+                                .on_drag((), |_, _, _, cx| cx.new(|_| gpui::Empty)),
                         ),
                 )
         }
@@ -1024,11 +1095,14 @@ mod tests {
         fn new(cx: &mut TestAppContext) -> Shown<'_> {
             cx.update(gpui_component::init);
             cx.update(crate::ui::init);
+            let escape = KeyBinding::new("escape", Dismiss, Some("MixerSection"));
+            cx.update(|cx| cx.bind_keys([escape]));
             let (page, cx) = cx.add_window_view(|window, cx| Page {
                 graph: cx.new(|cx| GraphView::new(curve(), window, cx)),
                 focus: cx.focus_handle(),
                 mixer_keys: 0,
                 resets: 0,
+                escapes: 0,
             });
             let graph = page.read_with(cx, |page, _| page.graph.clone());
             let events: Rc<RefCell<Vec<GraphEvent>>> = Rc::default();
@@ -2098,6 +2172,178 @@ mod tests {
         shown.tab(true);
         shown.press_key("space");
         assert_eq!(shown.kinds(), [BandKind::HighShelf, BandKind::Peak]);
+    }
+
+    impl Shown<'_> {
+        fn kind_focused(&mut self) -> bool {
+            let graph = self.graph.clone();
+            self.cx
+                .update(|window, cx| graph.read(cx).kind_focus.is_focused(window))
+        }
+
+        /// The release of `key` alone, and a frame.
+        fn lift_key(&mut self, key: &'static str) {
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+            self.draw();
+        }
+
+        fn escapes(&mut self) -> usize {
+            self.page.read_with(self.cx, |page, _| page.escapes)
+        }
+    }
+
+    #[gpui::test]
+    fn enter_on_a_point_goes_to_its_first_control_and_escape_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let mut curve = curve();
+        curve.bands[2] = peak(900.0, 1.0);
+        // As a shelf it would turn into a peak if Enter pressed the button it goes to.
+        let curve = graph::set_kind(&curve, HIGH, BandKind::HighShelf);
+        for slot in [LOW, 2, HIGH] {
+            shown.start(curve);
+            shown.focus(slot);
+            shown.events();
+            shown.press_key("enter");
+            assert!(shown.kind_focused(), "slot {slot}");
+            assert_eq!(shown.selected(), Some(slot));
+            assert_eq!(shown.curve(), curve, "nothing pressed");
+            // From each control but "Add point", also backwards to "Remove point".
+            for (stops, forward) in [(0, true), (1, true), (2, true), (3, true), (1, false)] {
+                for _ in 0..stops {
+                    shown.tab(forward);
+                }
+                assert_eq!(shown.focused(), None);
+                assert_eq!(shown.width_focused(), stops == 3);
+                shown.press_key("escape");
+                assert_eq!(shown.focused(), Some(slot), "{stops} on, {forward}");
+                shown.press_key("enter");
+            }
+            assert_eq!(shown.events(), [], "no change and no other selection");
+        }
+        assert_eq!(shown.escapes(), 0);
+    }
+
+    #[gpui::test]
+    fn enter_held_on_a_point_presses_no_button(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let curve = graph::set_kind(&curve(), HIGH, BandKind::HighShelf);
+        shown.start(curve);
+        shown.focus(HIGH);
+        shown.draw();
+        let down = |shown: &mut Shown, is_held| {
+            shown.cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            });
+            shown.draw();
+        };
+        for is_held in [false, true, true] {
+            down(&mut shown, is_held);
+        }
+        shown.lift_key("enter");
+        assert!(shown.kind_focused());
+        assert_eq!(shown.curve(), curve);
+
+        // Pressed there, a long press still counts once.
+        for is_held in [false, true, true] {
+            down(&mut shown, is_held);
+        }
+        assert_eq!(shown.curve(), curve, "not before the release");
+        shown.lift_key("enter");
+        let next = graph::set_kind(&curve, HIGH, BandKind::Peak);
+        assert_eq!(shown.curve(), next);
+        assert_eq!(shown.events().last(), Some(&GraphEvent::DragEnded(next)));
+    }
+
+    #[gpui::test]
+    fn without_its_point_enter_and_escape_stay_with_the_mixer(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.start(curve());
+        shown.set(|graph, cx| graph.set_selected(None, cx));
+        let page = shown.page.read_with(shown.cx, |page, _| page.focus.clone());
+        shown.cx.update(|window, cx| window.focus(&page, cx));
+        shown.draw();
+        shown.press_key("enter");
+        assert!(!shown.kind_focused());
+        assert_eq!((shown.selected(), shown.curve()), (None, curve()));
+        assert_eq!(shown.events(), []);
+
+        // "Add point" belongs to no point, with one selected or without.
+        let add = shown
+            .graph
+            .read_with(shown.cx, |graph, _| graph.add_focus.clone());
+        for (escapes, slot) in [(1, None), (2, Some(LOW))] {
+            shown.set(|graph, cx| graph.set_selected(slot, cx));
+            shown.cx.update(|window, cx| window.focus(&add, cx));
+            shown.draw();
+            shown.press_key("escape");
+            assert_eq!(shown.escapes(), escapes);
+            assert!(shown.add_focused());
+        }
+
+        // On a point Escape goes to the surroundings as before.
+        shown.focus(LOW);
+        shown.draw();
+        shown.press_key("escape");
+        assert_eq!(shown.escapes(), 3);
+        assert_eq!(shown.focused(), Some(LOW));
+
+        // The mouse holds the point.
+        let at = handle(&curve(), LOW);
+        shown.down(at, MouseButton::Left);
+        shown.press_key("enter");
+        assert_eq!(shown.focused(), Some(LOW));
+        shown.up(at, MouseButton::Left);
+        shown.press_key("enter");
+        assert!(shown.kind_focused());
+
+        // The mouse holds the point while the focus is on a control.
+        let kind = shown
+            .graph
+            .read_with(shown.cx, |graph, _| graph.kind_focus.clone());
+        shown.down(at, MouseButton::Left);
+        shown.cx.update(|window, cx| window.focus(&kind, cx));
+        shown.draw();
+        shown.press_key("escape");
+        assert_eq!(shown.escapes(), 4);
+        assert!(shown.kind_focused());
+        shown.up(at, MouseButton::Left);
+
+        // Something else is dragged, e.g. a strip: Escape is for that drag.
+        let under = shown.cx.debug_bounds("under").expect("the mark").center();
+        let under = (f32::from(under.x), f32::from(under.y));
+        shown.down(under, MouseButton::Left);
+        shown.drag((under.0 + 30.0, under.1));
+        shown.cx.update(|window, cx| {
+            assert!(cx.has_active_drag());
+            window.focus(&kind, cx);
+        });
+        shown.draw();
+        shown.press_key("escape");
+        assert_eq!(shown.escapes(), 5);
+        assert!(shown.kind_focused());
+        shown.up(under, MouseButton::Left);
+        shown.press_key("escape");
+        assert_eq!(shown.focused(), Some(LOW));
+    }
+
+    #[gpui::test]
+    fn enter_selects_its_point_again(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for other in [Some(HIGH), None] {
+            shown.start(curve());
+            shown.focus(LOW);
+            shown.set(|graph, cx| graph.set_selected(other, cx));
+            shown.draw();
+            shown.events();
+            shown.press_key("enter");
+            assert_eq!(shown.events(), [GraphEvent::Selected(Some(LOW))]);
+            assert!(shown.kind_focused());
+            shown.press_key("escape");
+            assert_eq!(shown.focused(), Some(LOW));
+        }
     }
 
     #[test]
