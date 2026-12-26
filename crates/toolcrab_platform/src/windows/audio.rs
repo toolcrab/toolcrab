@@ -1375,9 +1375,24 @@ impl State {
         }
     }
 
-    /// Lets every tap take its new sessions and writes all their volumes again.
+    /// Lets every tap take its new sessions and writes all their volumes again, the boosts that
+    /// must stop first (`session_model::apply_order`).
     fn reapply(&mut self) {
-        let ids: Vec<u64> = self.holds.keys().copied().collect();
+        let copied = |hold: &Hold| hold.boost.is_some();
+        let ids: Vec<u64> = if self.holds.values().any(copied) {
+            let playing: Vec<u32> = self.sessions.values().map(|session| session.pid).collect();
+            let parents = super::processes::parent_pids();
+            sessions::apply_order(
+                self.holds
+                    .iter()
+                    .map(|(&id, hold)| (id, copied(hold).then_some(hold.pids.as_slice()))),
+                &playing,
+                |pid| parents.get(&pid).copied(),
+                std::process::id(),
+            )
+        } else {
+            self.holds.keys().copied().collect()
+        };
         for id in ids {
             self.claim(id);
             self.apply(id, Instant::now(), true);

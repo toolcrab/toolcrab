@@ -818,6 +818,24 @@ pub fn loopback_roots(
     Ok(roots)
 }
 
+/// The order in which the taps `holds` (each id, and its processes while a copy of them plays)
+/// are applied when the sessions `playing` were just read; `parent` and `own` as in
+/// `loopback_roots`. A copy whose process tree now holds another app must stop, so its tap goes
+/// first: starting any other copy can take seconds, and it would play that app multiplied
+/// meanwhile. The rest keeps its order.
+pub fn apply_order<'a>(
+    holds: impl IntoIterator<Item = (u64, Option<&'a [u32]>)>,
+    playing: &[u32],
+    parent: impl Fn(u32) -> Option<u32>,
+    own: u32,
+) -> Vec<u64> {
+    let (mut first, rest): (Vec<_>, Vec<_>) = holds.into_iter().partition(|(_, copied)| {
+        copied.is_some_and(|pids| loopback_roots(pids, playing, &parent, own).is_err())
+    });
+    first.extend(rest);
+    first.into_iter().map(|(id, _)| id).collect()
+}
+
 /// The step `loopback_roots` cannot do when Toolcrab is in an app's process tree.
 pub const STARTED_TOOLCRAB: &str = "boost an app that started Toolcrab";
 /// The step `loopback_roots` cannot do when another process in the tree plays on its own.
@@ -2587,6 +2605,54 @@ mod tests {
         assert_eq!(loopback_roots(&[50], &[], &parent, 50), toolcrab, "itself");
         assert_eq!(loopback_roots(&[10], &[], &parent, 60), toolcrab);
         assert_eq!(loopback_roots(&[10], &[], &parent, 50), Ok(vec![10]));
+    }
+
+    #[test]
+    fn a_copy_that_now_holds_another_app_is_stopped_before_any_other_starts() {
+        // 10 started 20, which started 30; 40 is on its own. 1 is Toolcrab, started by 90.
+        let parent = tree(&[(20, 10), (30, 20), (40, 2), (1, 90)]);
+        let order = |holds: &[(u64, u32, bool)], playing: &[u32]| {
+            let holds: Vec<(u64, [u32; 1], bool)> = holds
+                .iter()
+                .map(|&(id, pid, copied)| (id, [pid], copied))
+                .collect();
+            let holds = holds
+                .iter()
+                .map(|(id, pids, copied)| (*id, copied.then_some(pids.as_slice())));
+            apply_order(holds, playing, &parent, 1)
+        };
+        let (copied, waits) = (true, false);
+
+        // The child's tap is older: the parent's copy goes first all the same.
+        assert_eq!(order(&[(1, 20, waits), (2, 10, copied)], &[10, 20]), [2, 1]);
+        // The parent's tap is older.
+        assert_eq!(order(&[(1, 10, copied), (2, 20, waits)], &[10, 20]), [1, 2]);
+        // The child's tap has no session yet: nothing is copied that should not be.
+        assert_eq!(order(&[(1, 20, waits), (2, 10, copied)], &[10]), [1, 2]);
+        // Two parents of the one that starts, and only one of them copied.
+        assert_eq!(
+            order(
+                &[(1, 30, waits), (2, 20, copied), (3, 10, copied)],
+                &[10, 20, 30]
+            ),
+            [2, 3, 1]
+        );
+        assert_eq!(
+            order(
+                &[(1, 30, waits), (2, 20, waits), (3, 10, copied)],
+                &[10, 20, 30]
+            ),
+            [3, 1, 2]
+        );
+        // The lowest of three runs on its own; the one above it does not.
+        assert_eq!(
+            order(&[(1, 30, copied), (2, 20, copied)], &[20, 30]),
+            [2, 1]
+        );
+        // Unrelated apps, and a copy that would play Toolcrab itself.
+        assert_eq!(order(&[(1, 40, waits), (2, 10, copied)], &[10, 40]), [1, 2]);
+        assert_eq!(order(&[(1, 40, waits), (2, 90, copied)], &[40, 90]), [2, 1]);
+        assert_eq!(order(&[], &[10, 20]), [0u64; 0]);
     }
 
     #[test]
