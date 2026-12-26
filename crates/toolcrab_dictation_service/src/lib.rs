@@ -3736,9 +3736,20 @@ impl Controller {
         Ok(())
     }
 
-    /// Gives the worker the next queued dictation, when it is free and the model is there.
+    /// Gives the worker, when it is free, the next queued dictation; without the model, has the
+    /// queued ones wait for it instead (`rewait` queues them again).
     fn dispatch(&mut self) {
-        if self.current.is_some() || self.model != ModelState::Ready {
+        if self.current.is_some() {
+            return;
+        }
+        let waiting = self.waiting();
+        if waiting.is_some() {
+            // Only those stopped during a live job, which has ended: `rewait` took out the rest.
+            for id in std::mem::take(&mut self.queue) {
+                if let Err(error) = self.step(&id, |d| d.wait(waiting)) {
+                    log::error!("dictation {id}: {error}");
+                }
+            }
             return;
         }
         let model = self.settings.model().id;

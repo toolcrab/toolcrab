@@ -540,40 +540,129 @@ fn a_model_changed_away_and_back_during_a_decode_queues_the_waiting_ones_oldest_
 }
 
 #[test]
-fn a_dictation_stopped_in_a_live_job_keeps_its_place_when_the_model_goes_missing() {
+fn a_dictation_stopped_in_a_live_job_waits_for_the_model_once_that_job_ends() {
     let rig = rig("live-stop-model-gone");
     rig.install();
     let handle = rig.start();
-    *lock(&rig.engines.hold) = Some(1);
-    let id = handle.start_recording().unwrap();
-    let mut samples = five()[..8 * S].to_vec();
-    samples.extend(audio(&[(1_500, None)]));
-    rig.record(&id, &samples, samples.len());
-    wait_for("the live decode", || {
-        rig.clock.advance(LIVE_CHECK_MS);
-        rig.engines.held.load(Ordering::SeqCst) == 1
-    });
-    handle.stop().unwrap();
+    let id = rig.stop_in_live_job(&handle);
     handle.apply_settings(turbo()).unwrap();
     assert_eq!(handle.probe_start(None), Err(Error::Busy), "the job runs");
+    assert_eq!(find(&handle, &id).state, State::Transcribing);
     rig.release_decode();
-    wait_for("the end of the live job", || {
-        handle.probe_start(None) == Err(Error::NoModel)
-    });
+    rig.live_job_ends(&handle);
     let d = find(&handle, &id);
-    assert_eq!((d.state, texts(&d)), (State::Transcribing, vec!["w1."]));
+    assert_eq!(
+        (d.state, d.waiting, texts(&d)),
+        (State::Pending, Some(Waiting::NoModel), vec!["w1."])
+    );
+    assert_eq!(
+        rig.store().load(&id).unwrap().unwrap().state,
+        State::Pending,
+        "on the disk too"
+    );
     rig.clock.advance(1_000);
     let new = rig.dictate(&handle, &one(8));
-    // A look at the still missing model takes only the waiting one out of the queue.
+    // Another look at the still missing model changes nothing.
     handle.apply_settings(turbo()).unwrap();
+    assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel));
+    assert_eq!(rig.decoded(), [1]);
 
     rig.turbo_arrives(&handle);
-    assert_eq!(
-        texts(&wait_state(&handle, &id, State::Done)),
-        ["w1.", "w2."]
-    );
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!((d.waiting, texts(&d)), (None, vec!["w1.", "w2."]));
     wait_state(&handle, &new, State::Done);
-    assert_eq!(rig.decoded(), [1, 2, 8], "nothing lost, nothing twice");
+    rig.clock.advance(1_000);
+    let last = rig.dictate(&handle, &one(12));
+    wait_state(&handle, &last, State::Done);
+    assert_eq!(rig.decoded(), [1, 2, 8, 12], "nothing lost, nothing twice");
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_stopped_in_a_live_job_goes_on_at_once_when_the_newly_chosen_model_is_there() {
+    let rig = rig("live-stop-model-there");
+    rig.install();
+    install(&rig.models(), turbo().model());
+    let handle = rig.start();
+    let id = rig.stop_in_live_job(&handle);
+    handle.apply_settings(turbo()).unwrap();
+    let d = find(&handle, &id);
+    assert_eq!((d.state, d.waiting), (State::Transcribing, None));
+    rig.release_decode();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1.", "w2."]);
+    assert_eq!(rig.decoded(), [1, 2]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_stopped_in_a_live_job_goes_on_when_the_model_comes_before_that_job_ends() {
+    let rig = rig("live-stop-model-back");
+    rig.install();
+    let handle = rig.start();
+    let id = rig.stop_in_live_job(&handle);
+    handle.apply_settings(turbo()).unwrap();
+    rig.turbo_arrives(&handle);
+    assert_eq!(find(&handle, &id).state, State::Transcribing);
+    rig.release_decode();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1.", "w2."]);
+    assert_eq!(rig.decoded(), [1, 2]);
+    handle.shutdown();
+}
+
+#[test]
+fn two_dictations_stopped_during_a_live_job_both_wait_for_the_model_and_go_oldest_first() {
+    let rig = rig("live-stop-two");
+    rig.install();
+    let old = rig.saved_failed(&one(5));
+    let handle = rig.start();
+    let first = rig.stop_in_live_job(&handle);
+    rig.clock.advance(1_000);
+    let second = rig.dictate(&handle, &one(8));
+    handle.apply_settings(turbo()).unwrap();
+    rig.release_decode();
+    rig.live_job_ends(&handle);
+    handle.retry(old, false).unwrap();
+    for id in [old, &first, &second] {
+        let d = find(&handle, id);
+        assert_eq!(
+            (d.state, d.waiting),
+            (State::Pending, Some(Waiting::NoModel)),
+            "{id}"
+        );
+    }
+
+    rig.turbo_arrives(&handle);
+    for id in [old, &first, &second] {
+        wait_state(&handle, id, State::Done);
+    }
+    assert_eq!(texts(&find(&handle, &first)), ["w1.", "w2."]);
+    assert_eq!(rig.decoded(), [1, 5, 2, 8], "the oldest first, each once");
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_stopped_in_a_live_job_that_fails_waits_for_the_model_too() {
+    let rig = rig("live-stop-job-fails");
+    rig.install();
+    let handle = rig.start();
+    let id = rig.stop_in_live_job(&handle);
+    handle.apply_settings(turbo()).unwrap();
+    *lock(&rig.engines.fail) = Some(1);
+    rig.release_decode();
+    rig.live_job_ends(&handle);
+    let d = find(&handle, &id);
+    assert_eq!(
+        (d.state, d.waiting, texts(&d)),
+        (State::Pending, Some(Waiting::NoModel), vec![])
+    );
+    assert!(troubles(&handle).is_empty(), "the dictation did not fail");
+
+    *lock(&rig.engines.fail) = None;
+    rig.turbo_arrives(&handle);
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1.", "w2."]);
     handle.shutdown();
 }
 
@@ -738,6 +827,28 @@ impl Rig {
 
     fn release_decode(&self) {
         *lock(&self.engines.hold) = None;
+    }
+
+    /// Records pieces 1 and 2 and stops while a live job is held at piece 1; the id.
+    fn stop_in_live_job(&self, handle: &DictationHandle) -> String {
+        *lock(&self.engines.hold) = Some(1);
+        let id = handle.start_recording().unwrap();
+        let mut samples = five()[..8 * S].to_vec();
+        samples.extend(audio(&[(1_500, None)]));
+        self.record(&id, &samples, samples.len());
+        wait_for("the live decode", || {
+            self.clock.advance(LIVE_CHECK_MS);
+            self.engines.held.load(Ordering::SeqCst) == 1
+        });
+        handle.stop().unwrap();
+        id
+    }
+
+    /// Waits until nothing runs, while the model is missing.
+    fn live_job_ends(&self, handle: &DictationHandle) {
+        wait_for("the end of the live job", || {
+            handle.probe_start(None) == Err(Error::NoModel)
+        });
     }
 
     /// Puts the files of `turbo` on the disk and has the service look.

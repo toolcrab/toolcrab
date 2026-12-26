@@ -525,9 +525,11 @@ impl Dictation {
         Ok(())
     }
 
-    /// Sets what a Pending dictation waits for.
+    /// Pending or Transcribing → Pending, waiting for `waiting` (`None`: the model is there);
+    /// what is decoded stays.
     pub fn wait(&mut self, waiting: Option<Waiting>) -> Result<(), Refusal> {
-        self.only_in(Action::Wait, &[State::Pending])?;
+        self.only_in(Action::Wait, &[State::Pending, State::Transcribing])?;
+        self.state = State::Pending;
         self.waiting = waiting;
         Ok(())
     }
@@ -883,7 +885,9 @@ mod tests {
     fn each_change_applies_only_in_its_states() {
         use State::*;
         only_in(Action::Stop, &[Recording], |d| d.stop(1, None));
-        only_in(Action::Wait, &[Pending], |d| d.wait(Some(Waiting::NoModel)));
+        only_in(Action::Wait, &[Pending, Transcribing], |d| {
+            d.wait(Some(Waiting::NoModel))
+        });
         only_in(Action::Take, &[Pending], |d| d.take("turbo"));
         only_in(Action::Append, &[Recording, Transcribing], |d| {
             d.append(chunk(0, 10, "Hi."))
