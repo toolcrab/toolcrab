@@ -2638,6 +2638,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_route_is_tried_again_only_when_the_device_list_changes() {
+        let setup = with_devices("au-route-list-changes");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        drained(&setup);
+        setup.handle.set_app_output(MUSIC, Some("desk")).unwrap();
+        wait_until("on the default after two tries", || {
+            starts_on(&setup, &[200]) == 4
+                && setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
+        });
+        setup.source.0.lock().unwrap().fail_on = None;
+
+        setup.source.emit(scene(), Some("speakers"));
+        drained(&setup);
+        assert_eq!(starts_on(&setup, &[200]), 4, "the same devices: not tried");
+        assert_eq!(
+            setup.source.tap_outputs(),
+            [(vec![200], "speakers".to_string())]
+        );
+
+        let tv = device("tv", "TV");
+        setup.source.0.lock().unwrap().outputs.push(tv);
+        setup.source.emit(scene(), Some("speakers"));
+        drained(&setup);
+        assert_eq!(
+            setup.source.tap_outputs(),
+            [(vec![200], "desk".to_string())]
+        );
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
+    }
+
+    #[test]
     fn a_route_neither_saved_nor_applied_says_so() {
         let mut setup = with_devices("au-route-unsaved");
         let file = setup.dir.path().join("volumes.json");
@@ -4125,6 +4157,59 @@ pub(crate) mod tests {
         assert_eq!(starts(&[200]), 2, "not again within a minute");
         assert_eq!(starts(&browser), 1, "the other app's tap is untouched");
         assert!(Arc::ptr_eq(&new, &setup.source.tap_meter(&[200])));
+    }
+
+    #[test]
+    fn messages_do_not_make_the_starved_check_run_more_often() {
+        const POLL: Duration = Duration::from_millis(20);
+        let mut setup = setup("au-starved-poll");
+        started(&mut setup);
+        setup.handle.set_volume(MUSIC, 30).unwrap();
+        drained(&setup);
+        starve(&setup.source.tap_meter(&[200]));
+        wait_until("rebuilt", || setup.source.started_at(&[200]).len() == 2);
+        drained(&setup);
+        // Not rebuilt again within a minute, so from here a check only takes the starved run.
+        let meter = setup.source.tap_meter(&[200]);
+        let began = Instant::now();
+        let mut checks = 0;
+        for _ in 0..200 {
+            starve(&meter);
+            // The second answer comes after the loop has gone round once.
+            drained(&setup);
+            drained(&setup);
+            if !meter.take_starved_run() {
+                checks += 1;
+            }
+        }
+        let polls = began.elapsed().as_millis() / POLL.as_millis();
+        // One more for each end of the time measured.
+        assert!(checks <= polls + 2, "{checks} checks in {polls} polls");
+    }
+
+    #[test]
+    fn the_starved_check_alone_gives_no_notice_before_the_save_is_due() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let mut setup = setup("au-starved-quiet-wait");
+        started(&mut setup);
+        let watching = Arc::new(AtomicBool::new(false));
+        let early = Arc::new(AtomicUsize::new(0));
+        let saved = setup.dir.path().join("volumes.json");
+        setup.handle.on_change({
+            let (watching, early) = (watching.clone(), early.clone());
+            move || {
+                if watching.load(Ordering::SeqCst) && !saved.exists() {
+                    early.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        drained(&setup);
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
+        watching.store(true, Ordering::SeqCst);
+        wait_until("saved", || saved_volume(&setup, MUSIC) == Some(50));
+        drained(&setup);
+        assert_eq!(early.load(Ordering::SeqCst), 0, "notices before the save");
     }
 
     #[test]
@@ -8608,6 +8693,35 @@ pub(crate) mod tests {
             Duration::from_millis(300),
             || setup.source.levels().is_empty(),
             "nothing starts again in rows",
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_strips_lease_alone_stops_the_levels() {
+        use AudioSide::*;
+        let setup = with_mic("au-level-strips-end");
+        setup.handle.set_device_controls_open(false);
+        // Whether the levels stopped while the panel's lease still ran. A busy machine may see
+        // the stop too late, so one such try is enough; without the strips' own wake none is.
+        let stopped_by_the_strips = || {
+            let strips_end = Instant::now() + service::METER_LEASE;
+            setup.handle.keep_strips();
+            drained(&setup);
+            std::thread::sleep(service::METER_LEASE / 2);
+            let panel_end = Instant::now() + service::METER_LEASE;
+            setup.handle.keep_panel();
+            drained(&setup);
+            if setup.source.levels() != [Output] {
+                return false;
+            }
+            wait_until("levels stop", || setup.source.levels().is_empty());
+            let stopped = Instant::now();
+            assert!(stopped >= strips_end, "not while the strips show");
+            stopped < panel_end
+        };
+        assert!(
+            (0..5).any(|_| stopped_by_the_strips()),
+            "the levels ran on until the panel's lease ended"
         );
     }
 
