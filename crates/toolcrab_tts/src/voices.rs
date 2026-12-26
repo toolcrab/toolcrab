@@ -38,9 +38,9 @@ pub struct Voice {
     pub rvq: &'static [u8],
     /// What is spoken in the reference, the engine's `voice_text`; no trailing whitespace.
     pub text: &'static str,
-    /// The voice reading its language's sample (`toolcrab_read_aloud`), recorded with the model:
-    /// a chained Ogg Vorbis, one logical stream per unit of the sample, stereo with both
-    /// channels equal, at [`crate::SAMPLE_RATE`].
+    /// The voice reading its language's sample (`toolcrab_read_aloud_service`), recorded with
+    /// the model: a chained Ogg Vorbis, one logical stream per unit of the sample, stereo with
+    /// both channels equal, at [`crate::SAMPLE_RATE`].
     pub sample: &'static [u8],
 }
 

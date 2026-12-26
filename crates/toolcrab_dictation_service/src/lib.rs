@@ -1,6 +1,13 @@
-//! The dictation service: the record and its changes, its files, the pure decisions taken at
-//! start (recovery, retention) and at the end of each dictation (delivery), and the runtime
-//! behind `DictationHandle`. No gpui.
+//! Dictation as a service, without UI. The app builds one `DictationService`, and each user of it
+//! holds a clone. The Dictation module (`toolcrab_dictation`) starts and stops it. While it is
+//! stopped, a holder gets no handle (`DictationService::handle` is `None`), and a handle kept from
+//! before the stop is dead.
+//!
+//! `service` is the shared service, `system` its real parts on this computer, `settings` the
+//! `[dictation]` settings. Among the others are the record and its changes (`dictation`), its
+//! files (`store`), the pure decisions taken at start (`recovery`, `retention`) and at the end of
+//! each dictation (`deliver`), and the worker that turns speech into text (`worker`). The crate
+//! root has the runtime behind `DictationHandle`.
 //!
 //! The controller thread `toolcrab-dictation` owns the dictations, every store write, the
 //! `Outlet` and the playback of a saved recording. It takes calls from the handles, events from

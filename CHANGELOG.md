@@ -114,6 +114,12 @@ pre-release.
   slider in a browser no longer shows the buttons when no text was selected.
 - Tray icon: a click on it closes the open panel again after a mark (keep awake, a timer, a
   recording) appeared beside the icon. Before, the panel closed and opened again at once.
+- Model downloads: a download you cancel no longer ends as “Download failed” some time later when
+  the connection hangs. When you download another model while one still downloads, the first stops
+  and the new one shows as downloading at once, with Cancel. Before, it looked as if nothing had
+  started until the first had stopped.
+- Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
+  or “Stop the recording”. Before, only a click did.
 
 ## [0.4.1] - 2026-12-19
 

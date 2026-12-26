@@ -1,11 +1,18 @@
-//! The voice model of Read aloud, without UI: the set of files this machine's tier gets, its
-//! download, cancel and deletion (`toolcrab_fetch::set`), and the holder that keeps it in memory
+//! Read aloud as a service, without UI. The app builds one `ReadAloudService`, and each user of it
+//! holds a clone. The Read aloud module (`toolcrab_read_aloud`) starts and stops it. While it is
+//! stopped, a holder gets no model (`ReadAloudService::model` is `None`), and
+//! `ReadAloudService::read_text` reads nothing and returns `None`.
+//!
+//! The crate root is the voice model: the set of files this machine's tier gets, its download,
+//! cancel and deletion (`toolcrab_fetch::set`), and the holder that keeps it in memory
 //! (`toolcrab_tts::SpeechHolder`, in the app's shared memory budget). Every slow step (a look at
 //! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
 //! a thread of its own; the calls of the feature only read and change the cached state. Each
 //! change is published as a `Status`. At quit, `finish_stops` waits for the holders a stop drops.
-//! `read` reads text aloud with the model; `samples` decodes the voices' samples shipped in the
-//! app.
+//!
+//! `service` is the shared service, `system` its real parts on this computer. `read` reads text
+//! aloud with the model; `languages` has the languages read and their sample sentences; `samples`
+//! decodes the voices' samples shipped in the app.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

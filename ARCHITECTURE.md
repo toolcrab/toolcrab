@@ -548,10 +548,22 @@ feature its id starts with, and `Done` hears once whether it succeeded, at once 
 
 **Phrases** (`toolcrab_ui::phrase`). A field of any feature can be filled by one spoken phrase.
 The dictation installs the `PhraseSource`; a view keeps a `Phrase` beside its field and draws its
-microphone button from `Mic` (none while the dictation is off, the way to the setup while the
-speech model is not ready). Each start gets an owner of its own, and the text goes only to the
-view that started it; no other view shows or gets it. One phrase is heard at a time in the whole
-app; a start while another phrase or a dictation runs is refused with the reason.
+microphone button from `Mic` (no button while the dictation is off). Each start gets an owner of
+its own, and the text goes only to the view that started it; no other view shows or gets it. One
+phrase is heard at a time in the whole app; a start while another phrase or a dictation runs is
+refused with the reason.
+
+- **Without the speech model** a click on the microphone (`Phrase::click`) neither listens nor
+  downloads. From then on `Phrase::line` gives the view a `Line` to draw, made from the model's
+  `Setup`: the size of the download, how far it is, or why it failed. The work is done by the one
+  button of that line (`SetupButton`): `Download`, `Cancel` or `Retry`. The button does what its
+  label says, whatever the state is by then, and the second click of a double click does nothing.
+- **The model comes** while a view has its line: `Phrase::follow` turns the line to "ready", without
+  a button, and ends it after `READY_FOR` (6 s). Nothing listens by itself; that takes a new click.
+- **The line goes** with `Phrase::go_on` (the user types), unless a download runs, and always with
+  `Phrase::put_away` (the view closes). Neither stops the download.
+- **Its size** is measured with `Line::widest`, the text at 100 %, while the percent counts, so a
+  step of the percent does not change it.
 
 **The launcher** (`toolcrab_launcher::ui`, pure rules in `ui/logic.rs`). One section in every
 surface: a grid of tiles in the popover, the island and the main window (`Layout::Grid`), a row
@@ -585,8 +597,15 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   run. The list the user asks for by a heading of time or the row of a mass, and the way back from
   it, is held whole for as long, as other rows come under the pointer. A file's row stays held until
   its opening ended, as a slow disk may answer late. A failure becomes an attention item.
-- **Microphone.** A heard phrase becomes the search text and opens nothing by itself. Typing ends
-  the phrase, and so does closing the section.
+- **Microphone** (`ui/phrase_line.rs`). A heard phrase becomes the search text and opens nothing by
+  itself. Typing ends the phrase, and so does closing the section. The line under the field says
+  what the microphone does, why a phrase gave no text, or where the speech model is, with the
+  button for its download (Phrases, above). Typing leaves the progress of a running download there;
+  closing the section removes the line, but the download goes on. When the line changes its size
+  without the user's doing, every tile is held for 600 ms (`OPEN_GUARD`), as others come under the
+  pointer. A press on the microphone or on the line's button acts only when it is released on the
+  same one and that still means the same. A press on the line's button within 600 ms after it took
+  the place of another does nothing: it was meant for the one before.
 - **Opening a file** (`Launcher::open_file`, `reveal`). Only the user's click or Enter opens a
   file, never a command. One that could run something, or of which the system does not tell, is
   shown in its folder instead of opened. The row's folder button and Enter with the secondary key
