@@ -430,4 +430,67 @@ mod tests {
             assert!(masks.glass.is_empty() && masks.set.is_empty() && masks.drawn.is_empty());
         });
     }
+
+    #[gpui::test]
+    fn the_glass_goes_with_another_kind_and_stays_with_another_opacity(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{self as glass, System};
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            cx.set_global(System {
+                translucent: true,
+                glass: true,
+                ..System::default()
+            });
+            glass::set(Backdrop::Glass, 70, cx);
+            glass::follow(Place::Filled, window, cx);
+            let panes = vec![surface(0.0, 0.0, 10.0, 10.0, 2.0).pane()];
+            set_glass(panes, true, window, cx);
+        });
+        let mut has_glass = |kind, opacity| {
+            cx.update(|_, cx| glass::set(kind, opacity, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let id = window.window_handle().window_id();
+                cx.global::<Masks>().glass.contains_key(&id)
+            })
+        };
+        assert!(has_glass(Backdrop::Glass, 60));
+        // The window itself stays clear: only the panes tell the two kinds apart.
+        assert!(!has_glass(Backdrop::Transparent, 60));
+    }
+
+    #[gpui::test]
+    fn a_new_blur_is_hidden_until_it_is_cut_and_surfaces_are_followed_only_for_a_material(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{self as glass, System};
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            gpui_component::init(cx);
+            cx.set_global(System {
+                translucent: true,
+                glass: true,
+                ..System::default()
+            });
+            glass::follow(Place::Shaped, window, cx);
+        });
+        let mac = cfg!(target_os = "macos");
+        for (kind, filled, shaped, mask) in [
+            (Backdrop::Transparent, false, false, None),
+            (Backdrop::Glass, true, true, None),
+            (Backdrop::Blur, false, mac, mac.then_some(BlurMask::Hidden)),
+        ] {
+            cx.update(|_, cx| glass::set(kind, 70, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let follows = |place| follower(place, px(0.0), px(0.0), cx).is_some();
+                assert_eq!(follows(Place::Filled), filled, "{kind:?}");
+                assert_eq!(follows(Place::Shaped), shaped, "{kind:?}");
+                let id = window.window_handle().window_id();
+                assert_eq!(cx.global::<Masks>().set.get(&id), mask.as_ref(), "{kind:?}");
+            });
+        }
+    }
 }

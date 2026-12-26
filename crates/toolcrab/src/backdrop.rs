@@ -192,6 +192,15 @@ mod tests {
     };
 
     #[gpui::test]
+    fn the_system_is_known_before_the_settings_are(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            read_system(cx);
+            assert_eq!(System::now(cx).translucent, cfg!(target_os = "macos"));
+            assert_eq!(System::now(cx).glass, toolcrab_platform::glass_available());
+        });
+    }
+
+    #[gpui::test]
     fn a_change_of_a_setting_or_of_the_system_shows_at_once_and_keeps_the_stored_word(
         cx: &mut gpui::TestAppContext,
     ) {

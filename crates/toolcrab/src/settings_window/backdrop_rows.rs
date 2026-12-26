@@ -175,6 +175,14 @@ fn moved(opacity: u8, key: &str) -> Option<u8> {
     Some(held_opacity(wanted))
 }
 
+/// Moves the thumb to `opacity`, changed elsewhere: by a key, a command or another window.
+fn show_opacity(opacity: u8, slider: &Entity<SliderState>, window: &mut Window, cx: &mut App) {
+    let opacity = f32::from(opacity);
+    if slider.read(cx).value().end() != opacity {
+        slider.update(cx, |slider, cx| slider.set_value(opacity, window, cx));
+    }
+}
+
 fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement {
     let (kind, opacity) = chosen(cx);
     let locked = opacity_locked(kind, System::now(cx)).is_some();
@@ -183,12 +191,7 @@ fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement 
         let state = state.read(cx);
         (state.slider.clone(), state.focus.clone())
     };
-    // Changed elsewhere: a key, a command, another window.
-    if slider.read(cx).value().end() != f32::from(opacity) {
-        slider.update(cx, |slider, cx| {
-            slider.set_value(f32::from(opacity), window, cx);
-        });
-    }
+    show_opacity(opacity, &slider, window, cx);
     let ring = !locked && focus.is_focused(window) && window.last_input_was_keyboard();
     let track = div()
         .id("window-opacity")
@@ -318,6 +321,24 @@ mod tests {
         for (setting, label) in [(KIND, "Window background"), (OPACITY, "Background opacity")] {
             assert_eq!(setting_label(setting), label);
         }
+    }
+
+    #[test]
+    fn each_kind_has_its_own_english_name() {
+        let labels = Backdrop::ALL.map(kind_label);
+        assert_eq!(labels, ["Solid", "Transparent", "Blur", "Glass"]);
+    }
+
+    #[gpui::test]
+    fn the_thumb_goes_to_an_opacity_changed_elsewhere(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let slider = cx.new(|_| SliderState::new().min(40.0).max(100.0).default_value(70.0));
+            for opacity in [45, 45, 100] {
+                show_opacity(opacity, &slider, window, cx);
+                assert_eq!(slider.read(cx).value().end(), f32::from(opacity));
+            }
+        });
     }
 
     struct Fields;
