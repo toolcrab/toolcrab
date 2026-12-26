@@ -600,10 +600,9 @@ impl LeftWith {
 }
 
 /// The factor a captured block is played back with: `gain` over the session volume it was
-/// captured at. 0 (silence) when that volume is not above 0, or when the block's `peak` is too
-/// loud for it (see `GUARD`).
+/// captured at; 0 (silence) when the block's `peak` does not fit that volume (`fits_session`).
 pub fn replay_factor(gain: f32, session: f32, peak: f32) -> f32 {
-    if session.is_nan() || session <= 0.0 || !gain.is_finite() || peak > session * GUARD {
+    if !gain.is_finite() || !fits_session(session, peak, false) {
         return 0.0;
     }
     gain.max(0.0) / session
@@ -883,8 +882,9 @@ pub const SETTLE_RETRY: Duration = Duration::from_millis(50);
 /// Measured: a playing stream moves in 30–40 ms.
 pub const MOVE_SETTLE: Duration = Duration::from_millis(400);
 
-/// Why a boost that could not start or stopped (`error`) leaves the app at 100 %; `None` when
-/// the app's processes are gone, as nothing of it plays then, and while its sound settles.
+/// Why a boost could not start or stopped (`error`): the app plays at most at 100 % and without
+/// its equalizer; `None` when the app's processes are gone, as nothing of it plays then, and
+/// while its sound settles.
 pub fn boost_problem(error: &TapError) -> Option<BoostProblem> {
     match error {
         TapError::ProcessesGone => None,
@@ -1128,8 +1128,8 @@ pub fn quietest<'a>(originals: impl IntoIterator<Item = &'a Original>) -> Option
 pub struct Ledger {
     sessions: BTreeMap<String, Original>,
     routes: BTreeMap<String, AppDevice>,
-    /// The volumes the listed sessions were left at (`LeftWith`), one for each session; an
-    /// identifier that is not here has sessions whose volumes are not known or just change.
+    /// The different volumes the listed sessions were left at (`LeftWith`); an identifier that is
+    /// not here has sessions whose volumes are not known or just change.
     wrote: BTreeMap<String, Vec<Original>>,
     /// The listed sessions of which one ended without its own volume, so the next one of the
     /// app may start lowered; not in the file, as every entry read from it counts as such.

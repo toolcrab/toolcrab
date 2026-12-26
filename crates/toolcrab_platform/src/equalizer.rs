@@ -234,7 +234,8 @@ pub struct Equalizer {
     coefficients: [Coefficients<f32>; BANDS],
     coefficients_to: [Coefficients<f32>; BANDS],
     /// Linear gain before the bands: the inverse of the bands' highest gain (see
-    /// `cascade_peak`), 1 when no band boosts; gliding to `preamp_to`.
+    /// `cascade_peak`), 1 when nothing raises the curve (a cutting shelf can, slightly, at a high
+    /// rate); gliding to `preamp_to`.
     preamp: f32,
     preamp_to: f32,
     /// The filtered sound's share of the output (0: the input as it is), gliding to `wet_to`.
