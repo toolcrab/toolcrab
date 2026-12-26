@@ -1,6 +1,5 @@
 //! The runtime against the fakes of `testing`.
 
-use toolcrab_core::notice::Detail;
 use toolcrab_engine_kit::IDLE_MS;
 use toolcrab_speech::models::MODELS;
 use toolcrab_speech::pipeline::SPAN_CLOSED;

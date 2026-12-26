@@ -4160,16 +4160,18 @@ impl Controller {
             .with_panel(self.outlet.panel_offered());
         let then = match ending {
             _ if in_review => Then::Stay,
-            AfterStop::Review => {
-                self.glances.notice(notice(SAVED));
-                Then::Stay
-            }
+            AfterStop::Review => Then::Stay,
             AfterStop::Paste => Then::Paste,
             AfterStop::PasteAndSend => Then::Send,
         };
         let running = !continued && self.auto_actions(id, then, with.action.as_deref());
-        if !running && then != Then::Stay {
-            self.hand_over(id, then == Then::Send);
+        if running {
+            return;
+        }
+        match then {
+            Then::Stay if in_review => {}
+            Then::Stay => self.glances.notice(notice(SAVED)),
+            Then::Paste | Then::Send => self.hand_over(id, then == Then::Send),
         }
     }
 

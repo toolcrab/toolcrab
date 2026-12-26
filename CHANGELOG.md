@@ -144,7 +144,7 @@ pre-release.
   clipboard when its review panel is gone, for example after a restart. It is saved in the list.
 - Dictation: when an older recording gets its text while you review a newer one, its text actions no
   longer take the panel away from the newer text. The older text is saved in the list, and a
-  notice says so.
+  notice says so, also when its text actions were skipped because another one was running.
 - Dictation: words you added to a text now give the notice “Dictation saved” when the review panel is
   gone by the time they are ready, for example after a restart. Before, nothing was said. This also
   holds for a text that an earlier restart had interrupted.
