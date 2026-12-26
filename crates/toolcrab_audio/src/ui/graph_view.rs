@@ -355,6 +355,8 @@ impl GraphView {
                 }
             }
             Some(_) => {}
+            // The library's own drag outlives one that `release` ended early.
+            None if cx.has_active_drag() => {}
             // A step of assistive technology on the slider itself: as an arrow key.
             None => {
                 let band = self.selected().and_then(|slot| self.curve.bands[slot]);
@@ -477,7 +479,8 @@ impl GraphView {
         }
     }
 
-    fn release(&mut self, cx: &mut Context<Self>) {
+    /// Ends a drag under way as the mouse's release does; further moves of the mouse change nothing.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
         let Some(held) = self.held.take() else { return };
         if held.moved {
             cx.emit(GraphEvent::DragEnded(self.curve));

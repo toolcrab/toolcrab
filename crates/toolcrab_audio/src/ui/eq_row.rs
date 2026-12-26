@@ -21,6 +21,8 @@ pub(super) struct EqGraph {
     pub(super) view: Entity<GraphView>,
     /// What the graph set last, and when (see `eq_mode::takes_over`).
     sent: Option<(EqPoints, Instant)>,
+    /// Whether it was last shown in strips.
+    strips: bool,
     _events: Subscription,
 }
 
@@ -81,8 +83,10 @@ impl AudioModel {
 
 impl MixerSection {
     /// Gives the graph on screen the curve of its target, makes it for a target that has none
-    /// yet, and drops it when no row shows one.
+    /// yet, and drops it when no row shows one. Between rows and strips the graph moves away from
+    /// under the mouse, so that ends a drag.
     pub(super) fn sync_eq_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let strips = self.strips(cx);
         let model = self.model.read(cx);
         let target = self
             .eq_target(cx)
@@ -96,13 +100,16 @@ impl MixerSection {
         let points = eq_mode::graph_points(&shown);
         if let Some(graph) = self
             .eq_graph
-            .as_ref()
+            .as_mut()
             .filter(|graph| graph.target == target)
         {
             let sent = graph.sent.map(|(points, at)| (points, at.elapsed()));
             if eq_mode::takes_over(points, sent, failed) {
                 let curve = points.curve();
                 graph.view.update(cx, |view, cx| view.set_curve(curve, cx));
+            }
+            if std::mem::replace(&mut graph.strips, strips) != strips {
+                graph.view.update(cx, |view, cx| view.release(cx));
             }
             return;
         }
@@ -112,6 +119,7 @@ impl MixerSection {
             _events: cx.subscribe(&view, Self::on_eq_graph),
             view,
             sent: None,
+            strips,
         });
     }
 
@@ -1943,6 +1951,111 @@ mod tests {
         shown.up((x, y + 40.0));
         shown.toggle(BROWSER);
         assert_eq!(shown.graph(), Some(moved.curve()), "no press is stuck");
+    }
+
+    impl Shown<'_> {
+        /// The mixer drawn at `presentation` with `layout` in the settings.
+        fn show_as(&mut self, layout: MixerLayout, presentation: Presentation) {
+            self.section.update(self.cx, |section, cx| {
+                section.presentation = presentation;
+                cx.notify();
+            });
+            self.lay_out(layout);
+        }
+
+        /// The place on the width slider at `share` of its box.
+        fn width_place(&mut self, share: f32) -> (f32, f32) {
+            let slider = self.cx.debug_bounds("eq-width").expect("the slider");
+            let at = slider.left() + slider.size.width * share;
+            (f32::from(at), f32::from(slider.center().y))
+        }
+    }
+
+    #[gpui::test]
+    fn a_layout_change_during_a_drag_ends_it(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-layout-held", WIDE, MUSIC, cx);
+        shown.model.update(shown.cx, |model, cx| {
+            model.set_device_controls_open(true, cx);
+        });
+        let rows = (MixerLayout::Rows, Presentation::Window);
+        let strips = (MixerLayout::Strips, Presentation::Window);
+        // The popover shows rows whatever the setting.
+        let popover = (MixerLayout::Strips, Presentation::Popover);
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        for (strip, row) in [
+            (MUSIC, row_of(MUSIC)),
+            (logic::SPEAKERS_STRIP, ExtraRow::MasterEqualizer),
+        ] {
+            shown.select(Some(strip));
+            shown.open(Some(row));
+            for (from, to) in [
+                (rows, strips),
+                (strips, rows),
+                (popover, strips),
+                (strips, popover),
+            ] {
+                for grip in ["point", "width"] {
+                    let at = format!("{strip}, {from:?} to {to:?}, {grip}");
+                    shown.show_as(from.0, from.1);
+                    shown.put_back(strip, before);
+                    shown.pick(0);
+                    let ((x, y), (to_x, to_y)) = if grip == "point" {
+                        let (x, y) = shown.handle(0);
+                        ((x, y), (x, y - 20.0))
+                    } else {
+                        (shown.width_place(0.3), shown.width_place(0.5))
+                    };
+                    shown.down((x, y));
+                    shown.drag((to_x, to_y));
+                    let (_, heard) = shown.choice(strip);
+                    assert_ne!(heard, before, "{at}");
+
+                    shown.show_as(to.0, to.1);
+                    assert_eq!(shown.graph(), Some(heard.curve()), "{at}");
+                    for step in [10.0, 40.0] {
+                        shown.drag((to_x + step, to_y - step));
+                        assert_eq!(shown.graph(), Some(heard.curve()), "{at}: {step}");
+                        assert_eq!(shown.choice(strip).1, heard, "{at}: {step}");
+                    }
+                    shown.up((to_x + 40.0, to_y - 40.0));
+                    assert_eq!(shown.choice(strip).1, heard, "{at}: the release");
+                    wait_until("saved", || shown.saved_strip(strip) == Some(heard));
+
+                    // Nothing is held: the graph takes the next drag, here.
+                    let (x, y) = shown.handle(0);
+                    shown.down((x, y));
+                    shown.drag((x, y + 20.0));
+                    shown.up((x, y + 20.0));
+                    let (_, next) = shown.choice(strip);
+                    assert_ne!(next, heard, "{at}: a new drag");
+                    shown.drag((x, y));
+                    assert_eq!(shown.choice(strip).1, next, "{at}: released");
+                }
+            }
+        }
+        shown.show_as(strips.0, strips.1);
+        shown.toggle(BROWSER);
+        assert_eq!(shown.selected().as_deref(), Some(BROWSER), "no stuck press");
+    }
+
+    #[gpui::test]
+    fn a_layout_change_during_a_press_shows_what_came_from_outside(cx: &mut TestAppContext) {
+        let mut shown = Shown::strip("au-eq-layout-press", WIDE, MUSIC, cx);
+        shown.open(Some(row_of(MUSIC)));
+        shown.put_back(MUSIC, points(&[(1000.0, 3.0)]));
+        let at = shown.handle(0);
+        shown.down(at);
+        let outside = points(&[(1000.0, -5.0)]);
+        shown.set_strip_points(MUSIC, outside);
+        assert_ne!(shown.graph(), Some(outside.curve()), "held");
+        // The same layout again ends nothing.
+        shown.lay_out(MixerLayout::Strips);
+        assert_ne!(shown.graph(), Some(outside.curve()), "still held");
+        shown.lay_out(MixerLayout::Rows);
+        assert_eq!(shown.graph(), Some(outside.curve()));
+        shown.drag((at.0 + 30.0, at.1));
+        shown.up((at.0 + 30.0, at.1));
+        assert_eq!(shown.choice(MUSIC).1, outside, "nothing was changed");
     }
 
     #[gpui::test]
