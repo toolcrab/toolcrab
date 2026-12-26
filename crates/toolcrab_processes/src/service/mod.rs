@@ -342,19 +342,38 @@ impl Shared {
             if parent <= 1 || ancestors.iter().any(|(known, _)| *known == parent) {
                 break;
             }
-            let Some(process) = self.process(parent) else {
-                // Windows keeps the pid of a parent that has exited: the chain ends there if its
-                // child can still be read and still names it.
-                let child = self.process(current.pid.0 as i32)?;
-                if child.ppid != current.ppid {
-                    return None;
-                }
-                break;
+            let process = match self.process(parent) {
+                Some(process) => process,
+                None => match self.read_parent_again(pid, &current)? {
+                    Some(process) => process,
+                    None => break,
+                },
             };
             ancestors.push((parent, process.started_us));
             current = process;
         }
         Some(ancestors)
+    }
+
+    /// The parent of `child` after one failed read of it, read once more and then looked up in
+    /// the user's list. `Some(None)` when it is in neither: it has exited (Windows keeps its
+    /// pid in the child) or is another user's and hidden. `None` when that cannot be told: the
+    /// child cannot be read or has a new parent, or the list lacks even `own_pid`.
+    fn read_parent_again(
+        &self,
+        own_pid: i32,
+        child: &ProcessSample,
+    ) -> Option<Option<ProcessSample>> {
+        if self.source.process(child.pid)?.ppid != child.ppid {
+            return None;
+        }
+        if let Some(parent) = self.source.process(child.ppid) {
+            return Some(Some(parent));
+        }
+        let listed = self.source.processes();
+        let find = |pid: Pid| listed.iter().find(|process| process.pid == pid);
+        find(Pid::try_from(own_pid).ok()?)?;
+        Some(find(child.ppid).cloned())
     }
 
     /// Why a row's Stop would be refused (the rows hold the current user's processes only).
@@ -1206,12 +1225,75 @@ pub(crate) mod tests {
         source.process_reads.store(0, Ordering::SeqCst);
         shared.me();
         assert_eq!(source.process_reads.load(Ordering::SeqCst), 0, "kept");
+        assert_eq!(source.reads.load(Ordering::SeqCst), 1, "listed once");
         lock(&source.processes).push(sample(300, 1, "node", 0));
         assert_eq!(
             shared.stop(300, None, true),
             Ok("node".into()),
             "a new process with its pid"
         );
+    }
+
+    #[test]
+    fn a_living_parent_whose_read_fails_stays_in_the_chain() {
+        let own = || Some(sample(ME, 400, "toolcrab", 0));
+        let parent = || Some(sample(400, 300, "zsh", 0));
+        for (case, answers, lists) in [
+            ("the parent, once", vec![own(), None, own()], 0),
+            ("the parent, twice", vec![own(), None, own(), None], 1),
+            (
+                "the grandparent, once",
+                vec![own(), parent(), None, parent()],
+                0,
+            ),
+            (
+                "the grandparent, twice",
+                vec![own(), parent(), None, parent(), None],
+                1,
+            ),
+        ] {
+            let (shared, source) = with_a_grandparent();
+            *lock(&source.next_reads) = answers.into();
+            assert_eq!(
+                shared.me().ancestors,
+                Some(vec![(400, 1_400), (300, 1_300)]),
+                "{case}"
+            );
+            assert!(lock(&source.next_reads).is_empty(), "{case}");
+            assert_eq!(source.reads.load(Ordering::SeqCst), lists, "{case}");
+            for pid in [400, 300] {
+                assert_eq!(
+                    shared.stop(pid, None, true),
+                    Err(Reason::OurParent),
+                    "{case}: {pid}"
+                );
+            }
+            assert!(lock(&source.signals).is_empty(), "{case}");
+            assert_eq!(shared.stop(11, None, true), Ok("node".into()), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_parent_that_is_never_readable_ends_the_chain_and_stop_stays_usable() {
+        for (hidden, protected) in [(400, vec![]), (300, vec![(400, 1_400)])] {
+            let (shared, source) = with_a_grandparent();
+            exit(&source, hidden);
+            assert_eq!(shared.stop(11, None, true), Ok("node".into()), "{hidden}");
+            assert_eq!(shared.me().ancestors, Some(protected), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn a_parent_missing_from_a_failed_list_leaves_the_chain_unknown() {
+        let (shared, source) = with_a_grandparent();
+        let own = lock(&source.processes).remove(0);
+        *lock(&source.next_reads) = vec![Some(own.clone()), None, Some(own.clone()), None].into();
+        assert_eq!(shared.me().ancestors, None, "a list without Toolcrab");
+        assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+        lock(&source.processes).push(own);
+        for pid in [400, 300] {
+            assert_eq!(shared.stop(pid, None, true), Err(Reason::OurParent));
+        }
     }
 
     #[test]
