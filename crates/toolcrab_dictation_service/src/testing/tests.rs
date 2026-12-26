@@ -426,7 +426,11 @@ fn files_found_on_the_disk_at_any_refresh_queue_the_waiting_dictations() {
     assert_eq!(rig.decoded(), [4, 8], "the oldest first");
     assert_eq!(find(&handle, &old).waiting, None);
     refresh();
-    assert_eq!(rig.decoded(), [4, 8], "nothing is decoded twice");
+    // The worker decodes in order: a second decode of the first two would come before this one.
+    rig.clock.advance(1_000);
+    let last = rig.dictate(&handle, &one(12));
+    wait_state(&handle, &last, State::Done);
+    assert_eq!(rig.decoded(), [4, 8, 12], "nothing is decoded twice");
     assert!(lock(&rig.fetch.fetched).is_empty());
     handle.shutdown();
 }
