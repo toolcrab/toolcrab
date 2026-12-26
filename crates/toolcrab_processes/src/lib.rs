@@ -810,7 +810,14 @@ mod tests {
             snapshot.ports.len(),
             with_folder,
         );
-        assert!(shared.me().ancestors.iter().all(|pid| *pid > 1));
+        assert!(
+            shared
+                .me()
+                .ancestors
+                .unwrap()
+                .iter()
+                .all(|(pid, _)| *pid > 1)
+        );
     }
 
     #[test]

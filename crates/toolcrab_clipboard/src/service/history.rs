@@ -612,6 +612,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_text_and_links_name_the_app_they_came_from() {
+        let link = Entry {
+            kind: EntryKind::Link {
+                url: "https://example.com".into(),
+            },
+            ..text("l", "")
+        };
+        for (entry, named) in [
+            (text("t", "x"), true),
+            (link, true),
+            (image("i", "h"), false),
+            (files("f", &["/a"]), false),
+        ] {
+            assert_eq!(entry.kind.is_text(), named, "{}", entry.id);
+            assert_eq!(entry.app(), None, "{}: no app known", entry.id);
+            let slack = AppId::from("com.tinyspeck.slackmacgap");
+            let entry = Entry {
+                source_app: Some(slack.clone()),
+                ..entry
+            };
+            assert_eq!(entry.app(), named.then_some(&slack), "{}", entry.id);
+        }
+    }
+
+    #[test]
+    fn the_words_of_command_output_are_the_ones_in_the_file() {
+        for (mark, word) in [(SecretMark::Likely, "likely"), (SecretMark::Kept, "kept")] {
+            assert_eq!(mark.as_str(), word);
+            assert_eq!(serde_json::to_value(mark).unwrap(), word);
+        }
+        assert_eq!(Origin::Selection.as_str(), "selection");
+        assert_eq!(
+            serde_json::to_value(Origin::Selection).unwrap(),
+            "selection"
+        );
+    }
+
+    #[test]
     fn the_same_text_again_takes_the_newest_formatting_and_orphans_the_old() {
         let mut history = History::default();
         history.add(formatted("a", "same", "one", true, true));
@@ -1173,6 +1211,60 @@ pub(crate) mod tests {
         assert_eq!(history.entries()[1].id, "img-new");
     }
 
+    #[test]
+    fn clearing_and_putting_all_back_restores_the_copy_order() {
+        let entries = vec![
+            text("a", "1"),
+            pinned(image("p", "h")),
+            formatted("b", "2", "b", true, true),
+            pinned(text("q", "3")),
+            text("c", "4"),
+        ];
+        for (all, taken_ids, left) in [
+            (false, vec!["a", "b", "c"], vec!["p", "q"]),
+            (true, vec!["a", "p", "b", "q", "c"], vec![]),
+        ] {
+            let mut history = History::from_entries(entries.clone());
+            let taken = history.take_cleared(all);
+            let got: Vec<&str> = taken.iter().map(|taken| taken.entry.id.as_str()).collect();
+            assert_eq!(got, taken_ids, "all: {all}");
+            assert_eq!(copy_order(&history), left, "all: {all}");
+            assert_eq!(history.put_back_all(taken), Vec::<String>::new());
+            assert_eq!(history.in_copy_order(), entries, "all: {all}");
+        }
+        assert_eq!(History::default().take_cleared(true), []);
+        let mut only_pinned = History::from_entries(vec![pinned(text("p", "x"))]);
+        assert_eq!(only_pinned.take_cleared(false), []);
+        assert_eq!(copy_order(&only_pinned), ["p"]);
+    }
+
+    #[test]
+    fn putting_all_back_reports_the_files_refused_and_those_over_the_limit() {
+        let mut entries = vec![formatted("again", "same", "old", true, false)];
+        entries.extend((2..MAX_UNPINNED).map(|i| text(&format!("e{i}"), &format!("t{i}"))));
+        entries.push(image("last", "h"));
+        let mut history = History::from_entries(entries);
+        let taken = history.take_cleared(false);
+        assert_eq!(taken.len(), MAX_UNPINNED);
+        history.add(text("new", "same"));
+        assert_eq!(
+            history.put_back_all(taken),
+            ["old.rtf"],
+            "copied again meanwhile; exactly at the limit nothing else goes"
+        );
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+
+        let taken = history.take_cleared(false);
+        history.add(text("newer", "one more"));
+        assert_eq!(
+            history.put_back_all(taken),
+            ["last.png"],
+            "one over the limit: the oldest goes"
+        );
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+        assert_eq!(copy_order(&history)[..3], ["newer", "new", "e2"]);
+    }
+
     fn marked(id: &str, body: &str, mark: Option<SecretMark>, created_at: u64) -> Entry {
         Entry {
             secret: mark,
@@ -1208,6 +1300,7 @@ pub(crate) mod tests {
     fn expired_likely_entries_go_at_exactly_the_lifetime() {
         let created = 1_000;
         let lifetime = LIKELY_SECRET_LIFETIME_SECS;
+        assert_eq!(lifetime, 300, "five minutes");
         let history = || {
             let mut likely = marked("likely", "a", Some(SecretMark::Likely), created);
             likely.rich = Some(RichFiles {
@@ -1268,6 +1361,43 @@ pub(crate) mod tests {
         assert_eq!(marks, [Some(SecretMark::Kept), None]);
         assert!(history.is_kept(&EntryKind::Text { text: " a ".into() }));
         assert!(!history.is_kept(&EntryKind::Text { text: "b".into() }));
+    }
+
+    #[test]
+    fn keeping_the_same_content_marks_that_entry_whatever_its_mark() {
+        let kind = |text: &str| EntryKind::Text { text: text.into() };
+        for mark in [None, Some(SecretMark::Likely), Some(SecretMark::Kept)] {
+            let mut history = History::from_entries(vec![
+                marked("other", "other", Some(SecretMark::Likely), 1),
+                marked("a", "pw", mark, 1),
+            ]);
+            let before = history.in_copy_order().to_vec();
+            history.keep_same(&kind("unknown"));
+            assert_eq!(history.in_copy_order(), before, "{mark:?}: no such content");
+            history.keep_same(&kind(" pw\n"));
+            assert_eq!(
+                history.mark_of(&kind("pw")),
+                Some(SecretMark::Kept),
+                "{mark:?}"
+            );
+            assert_eq!(
+                history.mark_of(&kind("other")),
+                Some(SecretMark::Likely),
+                "{mark:?}: the other entry stays marked"
+            );
+        }
+    }
+
+    #[test]
+    fn the_history_has_a_content_at_any_place() {
+        let kind = |text: &str| EntryKind::Text { text: text.into() };
+        let history = history_of(3);
+        for content in ["t0", " t1 ", "t2\n"] {
+            assert!(history.has(&kind(content)), "{content:?}");
+        }
+        assert!(!history.has(&kind("t")));
+        assert!(!history.has(&files("f", &["t0"]).kind), "another kind");
+        assert!(!History::default().has(&kind("t0")));
     }
 
     #[test]

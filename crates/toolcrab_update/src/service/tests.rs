@@ -2,9 +2,15 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::TryRecvError;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use toolcrab_fetch::{Response, TextResponse};
+
+mod stall;
+
+use stall::{Hang, Stall};
 
 use super::*;
 use crate::bundle::tests::FakeTools;
@@ -88,6 +94,41 @@ fn status(status: u16, reset: Option<u64>) -> Answer {
     }
 }
 
+/// Longer than any step that is not held.
+const SOON: Duration = Duration::from_secs(5);
+
+/// Waits until `done`, at most `SOON`; `what` tells what is wrong when it does not come.
+#[track_caller]
+fn wait_until(what: impl Fn() -> String, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + SOON;
+    while !done() {
+        assert!(Instant::now() < deadline, "{}", what());
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Holds a step of the service, deaf to a cancel, until the test lets it go.
+struct Gate {
+    /// Told when the step is held; gone once the step has ended.
+    reached: Sender<()>,
+    /// A message lets the step go on, a closed channel breaks it.
+    free: Receiver<()>,
+}
+
+impl Gate {
+    /// The gate and the test's ends of `reached` and `free`.
+    fn new() -> (Self, Receiver<()>, Sender<()>) {
+        let (reached, held) = mpsc::channel();
+        let (release, free) = mpsc::channel();
+        (Self { reached, free }, held, release)
+    }
+
+    fn hold(&self) -> Result<(), String> {
+        let _ = self.reached.send(());
+        self.free.recv().map_err(|_| "timed out".to_string())
+    }
+}
+
 /// The fake network: scripted answers and every request made.
 #[derive(Default)]
 struct Net {
@@ -103,9 +144,15 @@ struct Net {
     break_at: Mutex<Option<usize>>,
     /// The next body sets the flag after this many bytes of the file.
     cancel_at: Mutex<Option<(usize, Arc<AtomicBool>)>>,
+    /// The next request it names hangs.
+    stall: Mutex<Option<Stall>>,
 }
 
 impl Net {
+    fn stall(&self, wanted: impl Fn(Hang) -> bool) -> Option<Stall> {
+        lock(&self.stall).take_if(|stall| wanted(stall.at))
+    }
+
     fn list(&self, answers: impl IntoIterator<Item = Answer>) {
         *lock(&self.list) = answers.into_iter().collect();
     }
@@ -131,6 +178,9 @@ struct FakeHttp(Arc<Net>);
 impl Http for FakeHttp {
     fn get(&self, url: &str, from: Option<u64>) -> Result<Response, String> {
         lock(&self.0.gets).push((url.to_string(), from));
+        if let Some(stall) = self.0.stall(|at| at == Hang::Connect) {
+            stall.gate.hold()?;
+        }
         let Some(file) = lock(&self.0.files).get(url).cloned() else {
             return Ok(Response {
                 status: 404,
@@ -140,6 +190,14 @@ impl Http for FakeHttp {
             });
         };
         let start = from.unwrap_or(0) as usize;
+        if from.is_some() && start >= file.len() {
+            return Ok(Response {
+                status: 416,
+                range_start: None,
+                total: Some(file.len() as u64),
+                body: Box::new(io::empty()),
+            });
+        }
         Ok(Response {
             status: if from.is_some() { 206 } else { 200 },
             range_start: from,
@@ -149,6 +207,7 @@ impl Http for FakeHttp {
                 pos: start,
                 break_at: lock(&self.0.break_at).take(),
                 cancel_at: lock(&self.0.cancel_at).take(),
+                stall: self.0.stall(|at| matches!(at, Hang::Body(_))),
             }),
         })
     }
@@ -156,6 +215,9 @@ impl Http for FakeHttp {
     fn get_text(&self, url: &str, etag: Option<&str>) -> Result<TextResponse, String> {
         lock(&self.0.texts).push((url.to_string(), etag.map(String::from)));
         let answer = if url == LIST_URL {
+            if let Some(stall) = self.0.stall(|at| at == Hang::List) {
+                stall.gate.hold()?;
+            }
             let mut list = lock(&self.0.list);
             if list.len() > 1 {
                 list.pop_front()
@@ -163,6 +225,9 @@ impl Http for FakeHttp {
                 list.front().cloned()
             }
         } else {
+            if let Some(stall) = self.0.stall(|at| at == Hang::Sums) {
+                stall.gate.hold()?;
+            }
             lock(&self.0.sums).clone()
         };
         match answer.unwrap_or(Answer::Down) {
@@ -188,6 +253,7 @@ struct Body {
     pos: usize,
     break_at: Option<usize>,
     cancel_at: Option<(usize, Arc<AtomicBool>)>,
+    stall: Option<Stall>,
 }
 
 impl Read for Body {
@@ -202,6 +268,16 @@ impl Read for Body {
             .min(self.pos + buf.len());
         if let Some(at) = self.break_at {
             end = end.min(at);
+        }
+        if let Some(stall) = &self.stall
+            && let Hang::Body(at) = stall.at
+        {
+            if self.pos < at {
+                end = end.min(at);
+            } else {
+                stall.gate.hold().map_err(io::Error::other)?;
+                self.stall = None;
+            }
         }
         let n = end - self.pos;
         buf[..n].copy_from_slice(&self.file[self.pos..end]);
@@ -351,6 +427,8 @@ struct Rig {
     world: Arc<World>,
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
+    /// The next download progress of at least this many bytes sets `cancel`, once.
+    cancel_at_progress: Arc<Mutex<Option<u64>>>,
     changes: Arc<AtomicUsize>,
     /// Every published state, in order.
     history: Arc<Mutex<Vec<State>>>,
@@ -381,6 +459,9 @@ impl Rig {
         });
         let changes = Arc::new(AtomicUsize::new(0));
         let (counter, seen) = (changes.clone(), history.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_at_progress = Arc::new(Mutex::new(None));
+        let (flag, wanted) = (cancel.clone(), cancel_at_progress.clone());
         let published: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
         let reader = published.clone();
         let shared = Arc::new(Shared {
@@ -396,9 +477,16 @@ impl Rig {
             on_change: Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
                 if let Some(shared) = reader.get().and_then(std::sync::Weak::upgrade) {
-                    lock(&seen).push(lock(&shared.status).state.clone());
+                    let state = lock(&shared.status).state.clone();
+                    if let State::Downloading { done, .. } = state
+                        && lock(&wanted).take_if(|at| done >= *at).is_some()
+                    {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    lock(&seen).push(state);
                 }
             }),
+            cancels: Mutex::new(0),
         });
         let _ = published.set(Arc::downgrade(&shared));
         Self {
@@ -406,7 +494,8 @@ impl Rig {
             net: Arc::new(Net::default()),
             world,
             shared,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel,
+            cancel_at_progress,
             changes,
             history,
             facts,
@@ -464,6 +553,10 @@ impl Rig {
 
     /// A worker core as the program starts; `start` has run.
     fn core(&self) -> Core {
+        self.core_with(Box::new(FakeSystem(self.world.clone())))
+    }
+
+    fn core_with(&self, system: Box<dyn System>) -> Core {
         let config = Config {
             facts: self.facts.clone(),
             running: self.running.clone(),
@@ -477,12 +570,24 @@ impl Rig {
         let mut core = Core::new(
             config,
             Box::new(FakeHttp(self.net.clone())),
-            Box::new(FakeSystem(self.world.clone())),
+            system,
             self.shared.clone(),
             self.cancel.clone(),
         );
         core.start();
         core
+    }
+
+    /// Runs `core` on a thread of its own, with `first` asked before its loop starts.
+    fn run(&self, core: Core, first: Request) -> (Worker, JoinHandle<()>) {
+        let (sender, messages) = mpsc::channel();
+        let worker = Worker {
+            sender,
+            cancel: self.cancel.clone(),
+            shared: self.shared.clone(),
+        };
+        worker.request(first);
+        (worker, thread::spawn(move || run(core, &messages)))
     }
 
     fn status(&self) -> Status {
@@ -1142,6 +1247,186 @@ fn cancel_mid_download_offers_again_and_the_next_install_starts_clean() {
     );
     let url = rig.asset_url("v1.1.0");
     assert_eq!(rig.net.gets(), vec![(url.clone(), None), (url, None)]);
+}
+
+/// A rig of each kind that downloads one file, and the folder and name of its finished file.
+fn file_rigs() -> [(Rig, PathBuf, String); 2] {
+    let windows = Rig::new(windows());
+    let updates = windows.world.updates.clone();
+    let appimage = Rig::appimage(b"old appimage");
+    let apps = appimage.appimage_path().parent().unwrap().to_path_buf();
+    [
+        (
+            windows,
+            updates,
+            "Toolcrab-1.1.0-windows-x64-setup.exe".into(),
+        ),
+        (appimage, apps, prepared("v1.1.0")),
+    ]
+}
+
+/// The download was cancelled: v1.1.0 is offered as before, was never ready, and nothing of it
+/// is left in `dir`. The next install starts from the first byte.
+#[track_caller]
+fn assert_cancelled_then_installs(rig: &Rig, core: &mut Core, dir: &Path, name: &str) {
+    assert_eq!(rig.state(), available("1.1.0"), "{name}");
+    assert_eq!(rig.status().error, None, "{name}");
+    assert!(!lock(&rig.history).contains(&ready("1.1.0")), "{name}");
+    assert_eq!(
+        notice(rig),
+        Some(Notice::Available(v("1.1.0"))),
+        "{name}: no other notice"
+    );
+    let left = entries(dir);
+    assert!(
+        left.is_empty() || left == ["Toolcrab.AppImage"],
+        "{left:?} is left"
+    );
+
+    core.request(Request::Cancel);
+    let before = rig.net.gets().len();
+    core.request(Request::Install);
+    assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+    assert_eq!(notice(rig), Some(Notice::Ready(v("1.1.0"))), "{name}");
+    assert_eq!(
+        rig.net.gets()[before..],
+        [(rig.asset_url("v1.1.0"), None)],
+        "{name}: a fresh download"
+    );
+    assert!(dir.join(name).exists(), "{name}");
+}
+
+#[test]
+fn a_cancel_at_the_last_progress_of_a_fresh_download_is_a_cancel() {
+    for (rig, dir, name) in file_rigs() {
+        let file = data(100_000, 6);
+        rig.serve("v1.1.0", &file, None);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        *lock(&rig.cancel_at_progress) = Some(file.len() as u64);
+        core.request(Request::Install);
+        assert!(rig.cancel.load(Ordering::SeqCst), "{name}");
+        assert_cancelled_then_installs(&rig, &mut core, &dir, &name);
+    }
+}
+
+#[test]
+fn a_cancel_while_a_finished_file_is_checked_removes_it() {
+    let step = toolcrab_fetch::PROGRESS_STEP;
+    let file = data(2 * step as usize + 10, 7);
+    let len = file.len() as u64;
+    for cancel_at in [step, len] {
+        for (rig, dir, name) in file_rigs() {
+            rig.serve("v1.1.0", &file, None);
+            let mut core = rig.core();
+            core.request(Request::CheckNow);
+            fs::create_dir_all(&dir).unwrap();
+            // An AppImage waiting from before is never taken over, only a whole `.part` is.
+            let finished = match core.install {
+                Install::AppImage(_) => part_name(&name),
+                _ => name.clone(),
+            };
+            fs::write(dir.join(finished), &file).unwrap();
+            *lock(&rig.cancel_at_progress) = Some(cancel_at);
+            core.request(Request::Install);
+            assert!(rig.cancel.load(Ordering::SeqCst), "{name} {cancel_at}");
+            assert!(rig.net.gets().is_empty(), "{name}: only checked");
+            assert_cancelled_then_installs(&rig, &mut core, &dir, &name);
+        }
+    }
+}
+
+#[test]
+fn a_finished_file_that_is_checked_without_a_cancel_is_ready() {
+    for (rig, dir, name) in file_rigs() {
+        let file = data(100_000, 8);
+        rig.serve("v1.1.0", &file, None);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        fs::create_dir_all(&dir).unwrap();
+        let (finished, gets) = match core.install {
+            Install::AppImage(_) => (
+                part_name(&name),
+                vec![(rig.asset_url("v1.1.0"), Some(file.len() as u64))],
+            ),
+            _ => (name.clone(), vec![]),
+        };
+        fs::write(dir.join(finished), &file).unwrap();
+        core.request(Request::Install);
+        assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+        assert_eq!(rig.net.gets(), gets, "{name}: nothing is downloaded again");
+        assert_eq!(fs::read(dir.join(&name)).unwrap(), file, "{name}");
+    }
+}
+
+/// Runs the steps of `Core::download` on `rig`, with a cancel between the last byte (for a Mac:
+/// the check of the unpacked app) and the last look for a cancel when `cancelled`.
+fn downloaded_then(rig: &Rig, cancelled: bool) -> Core {
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    let version = v("1.1.0");
+    core.machine = State::Downloading {
+        version: version.clone(),
+        done: 0,
+        total: 0,
+    };
+    let http = Stoppable::new(core.http.clone(), rig.cancel.clone());
+    let prepared = core.prepare(&version, &http);
+    let path = prepared.as_ref().unwrap().as_ref().unwrap().path.clone();
+    assert!(path.exists(), "the file is finished: {path:?}");
+    rig.cancel.store(cancelled, Ordering::SeqCst);
+    let event = core.settle(prepared, &http);
+    core.feed(event);
+    core
+}
+
+#[test]
+fn a_cancel_after_the_last_byte_is_a_cancel() {
+    for (rig, dir, name) in file_rigs() {
+        rig.serve("v1.1.0", &data(100_000, 9), None);
+        let mut core = downloaded_then(&rig, true);
+        assert_cancelled_then_installs(&rig, &mut core, &dir, &name);
+    }
+
+    let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    rig.serve("v1.1.0", b"zip bytes", None);
+    let _core = downloaded_then(&rig, true);
+    assert_mac_cancelled(&rig, "checked");
+}
+
+#[test]
+fn without_a_cancel_after_the_last_byte_the_file_is_ready() {
+    for (rig, dir, name) in file_rigs() {
+        rig.serve("v1.1.0", &data(100_000, 9), None);
+        let _core = downloaded_then(&rig, false);
+        assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+        assert!(dir.join(&name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_cancel_once_the_file_is_ready_is_too_late() {
+    for (rig, dir, name) in file_rigs() {
+        rig.serve("v1.1.0", &data(100_000, 10), None);
+        let mut core = downloaded_then(&rig, false);
+        rig.cancel.store(true, Ordering::SeqCst);
+        core.request(Request::Cancel);
+        assert_eq!(rig.state(), ready("1.1.0"), "{name}");
+        assert!(dir.join(&name).exists(), "{name}");
+        assert!(!rig.cancel.load(Ordering::SeqCst), "{name}: flag reset");
+    }
+}
+
+#[test]
+fn a_download_ended_by_a_cancel_that_was_taken_back_is_no_failure() {
+    let rig = Rig::new(windows());
+    let mut core = rig.core();
+    let http = Stoppable::new(core.http.clone(), rig.cancel.clone());
+    assert_eq!(core.settle(Ok(None), &http), Event::Cancel);
+    assert_eq!(core.error, None);
+    let failed = core.settle(Err(Some(Failure::Disk)), &http);
+    assert_eq!(failed, Event::DownloadFailed);
+    assert_eq!(core.error, Some(Failure::Disk));
 }
 
 #[test]
@@ -2009,8 +2294,14 @@ fn mac_stage() -> String {
 
 /// A Mac rig whose tools answer as `tools`, with v1.1.0 offered and its download asked for.
 fn mac_downloaded(tools: FakeTools) -> (Rig, Core) {
+    mac_downloaded_with(tools, |_| {})
+}
+
+/// `mac_downloaded`, with `prepare` run on the rig before the service starts.
+fn mac_downloaded_with(tools: FakeTools, prepare: impl FnOnce(&Rig)) -> (Rig, Core) {
     let rig = Rig::mac_app(tools);
     rig.serve("v1.1.0", b"zip bytes", None);
+    prepare(&rig);
     let mut core = rig.core();
     core.request(Request::CheckNow);
     assert_eq!(rig.status().page_only, None);
@@ -2282,4 +2573,157 @@ fn a_leftover_from_an_interrupted_mac_update_is_removed_at_the_start() {
     fs::write(folder.join("Other.txt"), "keep").unwrap();
     let _core = rig.core();
     assert_eq!(entries(&folder), ["Other.txt", APP_NAME]);
+}
+
+/// The download of v1.1.0 for a Mac whose tools answer as `tools`, cancelled while `program`
+/// runs.
+fn mac_cancelled_during(program: &'static str, tools: FakeTools) -> (Rig, Core) {
+    let (rig, core) = mac_downloaded_with(tools, |rig| {
+        let cancel = rig.cancel.clone();
+        *lock(&rig.world.tools.during) = Some((
+            program,
+            Box::new(move || cancel.store(true, Ordering::SeqCst)),
+        ));
+    });
+    assert!(rig.cancel.load(Ordering::SeqCst), "{program} did run");
+    (rig, core)
+}
+
+#[track_caller]
+fn assert_mac_cancelled(rig: &Rig, why: &str) {
+    assert_eq!(rig.state(), available("1.1.0"), "{why}");
+    assert_eq!(rig.status().error, None, "{why}");
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
+    assert_eq!(entries(&rig.dir.0.join("Applications")), [APP_NAME]);
+    assert!(entries(&rig.world.updates).is_empty(), "{why}");
+}
+
+#[test]
+fn a_cancel_while_the_mac_app_is_unpacked_or_checked_offers_it_again() {
+    let unpack = [bundle::DITTO, bundle::XATTR];
+    let check = [
+        bundle::PLUTIL,
+        bundle::PLUTIL,
+        bundle::CODESIGN,
+        bundle::SPCTL,
+    ];
+    for (program, checks) in [
+        (bundle::DITTO, &[][..]),
+        (bundle::XATTR, &[]),
+        (bundle::PLUTIL, &check),
+        (bundle::SPCTL, &check),
+    ] {
+        let (rig, mut core) = mac_cancelled_during(program, FakeTools::release("1.1.0"));
+        assert_mac_cancelled(&rig, program);
+        assert_eq!(rig.world.tools.programs(), [&unpack, checks].concat());
+
+        core.request(Request::Cancel);
+        core.request(Request::Install);
+        assert_eq!(rig.state(), ready("1.1.0"), "{program}");
+        assert_eq!(rig.net.gets().len(), 2, "{program}: downloaded again");
+    }
+}
+
+#[test]
+fn a_cancel_before_the_mac_app_is_unpacked_runs_no_tool() {
+    let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    let core = rig.core();
+    let zip = rig.dir.0.join("T.zip");
+    let http = Stoppable::new(core.http.clone(), rig.cancel.clone());
+    let stage = || {
+        core.stage(
+            &zip,
+            &rig.mac_app_path(),
+            "Toolcrab-1.1.0-macos-arm64.zip",
+            &v("1.1.0"),
+            &http,
+        )
+    };
+    let folder = rig.dir.0.join("Applications");
+    let staged = folder.join(mac_stage());
+    assert_eq!(stage(), Ok(Some(staged.join(APP_NAME))));
+    fs::remove_dir_all(&staged).unwrap();
+    let ran = rig.world.tools.programs().len();
+
+    rig.cancel.store(true, Ordering::SeqCst);
+    assert_eq!(stage(), Ok(None));
+    assert_eq!(rig.world.tools.programs().len(), ran);
+    assert_eq!(entries(&folder), [APP_NAME]);
+}
+
+#[test]
+fn a_mac_app_that_is_refused_after_a_cancel_is_no_failure() {
+    for (program, tools) in [
+        (
+            bundle::DITTO,
+            FakeTools {
+                ditto_ok: false,
+                ..FakeTools::release("1.1.0")
+            },
+        ),
+        (
+            bundle::CODESIGN,
+            FakeTools {
+                codesign_ok: false,
+                ..FakeTools::release("1.1.0")
+            },
+        ),
+    ] {
+        let (rig, _core) = mac_cancelled_during(program, tools);
+        assert_mac_cancelled(&rig, program);
+    }
+}
+
+#[test]
+fn a_cancel_after_the_mac_app_is_checked_is_too_late() {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    rig.cancel.store(true, Ordering::SeqCst);
+    core.request(Request::Cancel);
+    assert_eq!(rig.state(), ready("1.1.0"));
+    let staged = rig.dir.0.join("Applications").join(mac_stage());
+    assert_eq!(app_mark(&staged.join(APP_NAME)).as_deref(), Some("new"));
+    core.request(Request::Restart);
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("new"));
+}
+
+#[test]
+fn the_last_request_made_while_the_mac_app_is_unpacked_wins() {
+    use Request::{Cancel, Install};
+    for (requests, installs) in [
+        (&[Cancel][..], false),
+        (&[Cancel, Install], true),
+        (&[Cancel, Install, Cancel], false),
+    ] {
+        let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+        rig.serve("v1.1.0", b"zip bytes", None);
+        let (gate, reached, free) = Gate::new();
+        *lock(&rig.world.tools.during) = Some((
+            bundle::DITTO,
+            Box::new(move || {
+                let _ = gate.hold();
+            }),
+        ));
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        // Ends by itself once no message is left.
+        let (worker, thread) = rig.run(core, Install);
+        reached.recv_timeout(SOON).expect("ditto runs");
+        for &request in requests {
+            worker.request(request);
+        }
+        drop(free);
+        let expected = if installs {
+            ready("1.1.0")
+        } else {
+            available("1.1.0")
+        };
+        thread.join().unwrap();
+        assert_eq!(rig.state(), expected, "{requests:?}");
+        assert_eq!(lock(&rig.history).contains(&ready("1.1.0")), installs);
+        assert_eq!(
+            rig.net.gets().len(),
+            1,
+            "{requests:?}: an install takes the cancel back, nothing is downloaded twice"
+        );
+    }
 }

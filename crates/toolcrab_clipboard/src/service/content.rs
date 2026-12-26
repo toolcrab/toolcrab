@@ -244,10 +244,23 @@ pub(crate) mod tests {
 
     #[test]
     fn image_limit_at_the_boundary() {
+        assert_eq!(MAX_IMAGE_BYTES, 16 * 1024 * 1024);
         let image = |len: usize| kind_for(&PasteboardContent::Image(vec![0; len]), "id");
         assert!(image(MAX_IMAGE_BYTES - 1).is_some(), "one below");
         assert!(image(MAX_IMAGE_BYTES).is_some(), "at the limit");
         assert!(image(MAX_IMAGE_BYTES + 1).is_none(), "one above");
+    }
+
+    #[test]
+    fn the_size_is_read_from_the_first_24_bytes() {
+        let png = png_header(640, 480);
+        assert_eq!(png_size(&png[..23]), None, "the height is cut off");
+        assert_eq!(
+            png_size(&png[..24]),
+            Some((640, 480)),
+            "nothing after the size"
+        );
+        assert_eq!(png_size(&png[..25]), Some((640, 480)));
     }
 
     #[test]
