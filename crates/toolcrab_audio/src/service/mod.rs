@@ -2193,7 +2193,7 @@ impl Controller {
             let retry = next_retry(self.meter_failed.values().chain(self.failed.values()), now);
             let answer = (awaiting_answer(&self.levels)
                 || self.mic_refused_missing
-                || (!self.refused.is_empty() && self.shared.retrying_refused(now)))
+                || (self.shared.retrying_refused(now) && self.refused_pids().is_some()))
             .then_some(ANSWER_POLL);
             let lingered = self
                 .linger_end()
@@ -2339,10 +2339,7 @@ impl Controller {
                 Message::Reconcile { retry, reply } => {
                     self.start_errors.clear();
                     for app in &retry {
-                        self.failed.remove(app);
-                        self.refused.remove(app);
-                        self.route_failed.remove(app);
-                        self.route_attempts.remove(app);
+                        self.forget_failures(app);
                     }
                     // A start that ended after the caller forgot them may have shown one again.
                     self.shared.forget_overtaken_errors(&retry);
@@ -2902,23 +2899,53 @@ impl Controller {
         keep_wanted(&mut self.meter_failed, |app| wanted.get(app));
     }
 
-    /// Tries a meter on one refused target: one that starts shows audio capture is allowed
+    /// Lets the next plan try every tap of `app` again.
+    fn forget_failures(&mut self, app: &str) {
+        self.failed.remove(app);
+        self.refused.remove(app);
+        self.route_failed.remove(app);
+        self.route_attempts.remove(app);
+    }
+
+    /// The apps shown as refused, also those without an entry in `refused`: one whose change was
+    /// put back needs no tap, and a refused route ends in `route_failed`. Not one whose route is
+    /// about to get its second try, which decides whether it falls back to the default.
+    fn refused_apps(&self) -> Vec<String> {
+        lock(&self.shared.errors)
+            .iter()
+            .filter(|(_, shown)| matches!(shown.error, TapError::Refused { .. }))
+            .map(|(app, _)| app.clone())
+            .filter(|app| {
+                let failed = self.failed.get(app);
+                !failed.is_some_and(|failed| failed.target.routed)
+            })
+            .collect()
+    }
+
+    /// The processes of one of the `refused_apps` that is there now.
+    fn refused_pids(&self) -> Option<Vec<Pid>> {
+        let refused = self.refused_apps();
+        lock(&self.shared.rows)
+            .iter()
+            .find(|row| row.key().is_some_and(|key| refused.contains(&key)))
+            .map(|row| row.pids.clone())
+    }
+
+    /// Tries a meter on one refused app: one that starts shows audio capture is allowed
     /// now, so the refusals are dropped (their notice clears) and the wanted taps start. A
     /// meter leaves the app's sound alone, where a volume tap would hand it over twice.
     fn try_refused(&mut self) {
-        let Some(target) = self.refused.values().next().cloned() else {
+        let Some(pids) = self.refused_pids() else {
             return;
         };
-        if self.source.start_meter(&target.pids).is_err() {
+        if self.source.start_meter(&pids).is_err() {
             return;
         }
-        for app in std::mem::take(&mut self.refused).into_keys() {
-            let mut errors = lock(&self.shared.errors);
-            let shown = errors.get(&app).map(|shown| &shown.error);
-            if matches!(shown, Some(TapError::Refused { .. })) {
-                errors.remove(&app);
-            }
+        let refused = self.refused_apps();
+        for app in &refused {
+            self.forget_failures(app);
         }
+        self.shared.forget_errors(&refused);
         self.reconcile();
     }
 

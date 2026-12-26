@@ -1475,6 +1475,10 @@ pub(crate) mod tests {
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             state.meter_tries += 1;
+            let there = &state.snapshot.processes;
+            if !there.iter().any(|process| pids.contains(&process.pid)) {
+                return Err(TapError::ProcessesGone);
+            }
             // Audio capture is one permission for both kinds of taps.
             let refused = matches!(state.fail_with, Some(TapError::Refused { .. }));
             if state.fail_meters || refused {
@@ -6802,6 +6806,107 @@ pub(crate) mod tests {
             let reset = setup.handle.shared.reset(None, service::Apply::Async);
             assert_eq!(reset, Ok(vec![]), "{what}: back at the default, not stored");
         }
+    }
+
+    #[test]
+    fn capture_allowed_after_a_queued_change_was_refused_too_clears_the_notice() {
+        let setup = refused_after("au-undone-allowed", |setup| {
+            setup.handle.set_volume(MUSIC, 60).unwrap()
+        });
+        let tries = || setup.source.0.lock().unwrap().meter_tries;
+        assert_eq!(tries(), 0, "not before the user asks");
+        setup.handle.retry_refused_for(Duration::from_secs(30));
+        wait_until("two tries while still refused", || tries() >= 2);
+        assert_eq!(music(&setup).tap_error, refusal(), "the notice stays");
+        setup.source.fail_taps(None);
+        wait_until("allowed: the notice clears", || {
+            music(&setup).tap_error.is_none()
+        });
+        assert_eq!(shown_and_saved_volume(&setup), (100, 100));
+        assert!(setup.source.taps().is_empty(), "100 % needs no tap");
+        let answered = tries();
+        std::thread::sleep(Duration::from_millis(1300));
+        assert_eq!(tries(), answered, "nothing refused: no more tries");
+        // The next change starts its tap, also on the target refused before.
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        drained(&setup);
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
+    }
+
+    #[test]
+    fn a_change_after_a_refusal_starts_its_tap_while_the_retry_still_waits() {
+        let setup = refused_after("au-undone-changed", |setup| {
+            setup.handle.set_volume(MUSIC, 60).unwrap()
+        });
+        setup.handle.retry_refused_for(Duration::from_secs(30));
+        drained(&setup);
+        setup.source.fail_taps(None);
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        drained(&setup);
+        assert_eq!(music(&setup).tap_error, None);
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
+        assert_eq!(music(&setup).volume, 50);
+    }
+
+    #[test]
+    fn a_refused_app_that_quit_does_not_keep_the_notice_of_one_still_there() {
+        let mut setup = setup("au-refused-quit");
+        started(&mut setup);
+        setup.source.fail_taps(refusal());
+        let browser = "com.example.Browser";
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        setup.handle.set_volume(browser, 50).unwrap();
+        drained(&setup);
+        assert_eq!(tap_errors(&setup), (true, true));
+        // Music, the first in the order, quits.
+        let mut left = scene();
+        left.retain(|process| process.pid.0 != 200);
+        setup.source.emit(left, Some("speakers"));
+        drained(&setup);
+        setup.source.fail_taps(None);
+        setup.handle.retry_refused_for(Duration::from_secs(30));
+        wait_until("the notice clears", || {
+            app_named(&setup, browser).tap_error.is_none()
+        });
+    }
+
+    #[test]
+    fn capture_allowed_after_a_route_was_refused_plays_the_app_on_its_device() {
+        let setup = with_devices("au-route-refused-allowed");
+        setup.source.fail_taps(refusal());
+        setup.handle.set_app_output(MUSIC, Some("desk")).unwrap();
+        wait_until("both tries on the desk", || starts_on(&setup, &[200]) == 2);
+        drained(&setup);
+        assert_eq!(music(&setup).tap_error, refusal());
+        setup.source.fail_taps(None);
+        setup.handle.retry_refused_for(Duration::from_secs(30));
+        wait_until("on the desk", || {
+            setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
+        });
+        drained(&setup);
+        assert_eq!(music(&setup).tap_error, None);
+    }
+
+    #[test]
+    fn a_retry_with_capture_allowed_leaves_a_refused_route_its_fallback() {
+        let setup = with_devices("au-route-refused-fallback");
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        drained(&setup);
+        // The desk refuses twice for a reason of its own: a meter starts all the time.
+        let (_entered, answers) = gate_tap_starts(&setup);
+        answers.send(refusal()).unwrap();
+        answers.send(refusal()).unwrap();
+        drop(answers);
+        setup.handle.set_app_output(MUSIC, Some("desk")).unwrap();
+        drained(&setup);
+        assert_eq!(music(&setup).tap_error, refusal());
+        setup.handle.retry_refused_for(Duration::from_secs(30));
+        wait_until("a tap again", || !setup.source.taps().is_empty());
+        assert_eq!(
+            setup.source.tap_outputs(),
+            [(vec![200], "speakers".to_string())]
+        );
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
     }
 
     #[test]
