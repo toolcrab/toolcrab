@@ -10,8 +10,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
+    ParentElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -554,33 +554,37 @@ fn command_form(form: &Entity<Form>, new: bool, mic: Mic, cx: &App) -> Div {
     let locale = toolcrab_ui::i18n::locale();
     let state = form.read(cx);
     let fields = state.fields(cx);
-    let kinds = {
+    // The handlers stand on the buttons: `ButtonGroup::on_click` hears the mouse only.
+    let kinds = [
+        (
+            Kind::Insert,
+            "dictation-voice-command-insert",
+            t!("settings.dictation.voice_command_insert"),
+        ),
+        (
+            Kind::Stop,
+            "dictation-voice-command-stop",
+            t!("settings.dictation.voice_command_stop"),
+        ),
+    ]
+    .map(|(kind, id, label)| {
         let form = form.clone();
-        ButtonGroup::new("dictation-voice-command-kind")
-            .small()
-            .outline()
-            .child(
-                Button::new("dictation-voice-command-insert")
-                    .label(t!("settings.dictation.voice_command_insert"))
-                    .selected(state.kind == Kind::Insert),
-            )
-            .child(
-                Button::new("dictation-voice-command-stop")
-                    .label(t!("settings.dictation.voice_command_stop"))
-                    .selected(state.kind == Kind::Stop),
-            )
-            .on_click(move |clicked, _, cx| {
-                let kind = match clicked.contains(&1) {
-                    true => Kind::Stop,
-                    false => Kind::Insert,
-                };
+        Button::new(id)
+            .debug_selector(|| id.into())
+            .label(label)
+            .selected(state.kind == kind)
+            .on_click(move |_, _, cx| {
                 form.update(cx, |form, cx| {
                     form.kind = kind;
                     form.error = None;
                     cx.notify();
                 });
             })
-    };
+    });
+    let kinds = ButtonGroup::new("dictation-voice-command-kind")
+        .small()
+        .outline()
+        .children(kinds);
     let effect = match state.kind {
         Kind::Insert => v_flex()
             .w_full()
@@ -901,4 +905,185 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
         .children(lines)
         .child(bottom)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        Background, Focusable, KeyUpEvent, Keystroke, Modifiers, Render, TestAppContext,
+        VisualTestContext, point,
+    };
+    use toolcrab_ui::testing::quiet_host;
+
+    use super::*;
+
+    const BUTTONS: [(Kind, &str); 2] = [
+        (Kind::Insert, "dictation-voice-command-insert"),
+        (Kind::Stop, "dictation-voice-command-stop"),
+    ];
+
+    /// The form of a new command on its own.
+    struct Page(Entity<Form>);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(command_form(&self.0, true, Mic::Absent, cx))
+        }
+    }
+
+    struct Shown<'a> {
+        form: Entity<Form>,
+        cx: &'a mut VisualTestContext,
+    }
+
+    impl<'a> Shown<'a> {
+        fn new(cx: &'a mut TestAppContext) -> Self {
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                cx.set_global(quiet_host());
+            });
+            let (page, cx) = cx.add_window_view(|window, cx| {
+                let form = cx.new(|cx| Form::new(window, cx));
+                form.update(cx, |form, cx| form.show(Some(Open::New), window, cx));
+                Page(form)
+            });
+            let form = page.read_with(cx, |page, _| page.0.clone());
+            let mut shown = Self { form, cx };
+            shown.draw();
+            shown
+        }
+
+        fn draw(&mut self) {
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        /// The form at `kind` with a refusal shown, the keyboard in the name field.
+        fn start_at(&mut self, kind: Kind) {
+            let form = self.form.clone();
+            self.cx.update(|window, cx| {
+                form.update(cx, |form, cx| {
+                    form.kind = kind;
+                    form.error = Some((Field::Name, "refused".into()));
+                    form.name.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                });
+            });
+            self.draw();
+        }
+
+        fn tab(&mut self, stops: usize) {
+            for _ in 0..stops {
+                self.cx.update(|window, cx| window.focus_next(cx));
+                self.draw();
+            }
+        }
+
+        fn press(&mut self, key: &'static str) {
+            self.cx.simulate_keystrokes(key);
+            // A button is pressed when the key comes up.
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+            self.draw();
+        }
+
+        fn click(&mut self, button: &'static str) {
+            let at = self.cx.debug_bounds(button).expect("drawn").center();
+            self.cx.simulate_click(at, Modifiers::default());
+            // Off the button, so it is not drawn as hovered.
+            self.cx
+                .simulate_mouse_move(point(px(0.0), px(0.0)), None, Modifiers::default());
+            self.draw();
+        }
+
+        /// What fills the Insert and the Stop button on the screen.
+        fn fills(&mut self) -> [Option<Background>; 2] {
+            BUTTONS.map(|(_, button)| {
+                let bounds = self.cx.debug_bounds(button).expect("drawn");
+                self.cx.update(|window, _| {
+                    let bounds = bounds.scale(window.scale_factor());
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .find(|quad| quad.bounds == bounds)
+                        .map(|quad| quad.background)
+                })
+            })
+        }
+
+        fn kind(&self) -> Kind {
+            self.form.read_with(&*self.cx, |form, _| form.kind)
+        }
+
+        fn refused(&self) -> bool {
+            self.form
+                .read_with(&*self.cx, |form, _| form.error.is_some())
+        }
+    }
+
+    /// The fills with Insert chosen and with Stop chosen.
+    fn looks(shown: &mut Shown) -> [[Option<Background>; 2]; 2] {
+        let looks = BUTTONS.map(|(kind, _)| {
+            shown.start_at(kind);
+            shown.fills()
+        });
+        let [[on, off], stop] = looks;
+        assert_ne!(on, off, "the chosen button stands out");
+        assert_eq!(stop, [off, on]);
+        looks
+    }
+
+    #[gpui::test]
+    fn space_and_enter_choose_the_kind_of_the_focused_button(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let looks = looks(&mut shown);
+        for key in ["space", "enter"] {
+            for (from, _) in BUTTONS {
+                for (n, (to, _)) in BUTTONS.into_iter().enumerate() {
+                    shown.start_at(from);
+                    shown.tab(n + 1);
+                    shown.press(key);
+                    assert_eq!(shown.kind(), to, "{key} on {to:?} from {from:?}");
+                    assert_eq!(shown.fills(), looks[n], "{key} on {to:?} from {from:?}");
+                    assert!(!shown.refused(), "a choice drops the refusal");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_keyboard_goes_from_one_kind_to_the_other_and_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.start_at(Kind::Insert);
+        shown.tab(2);
+        shown.press("space");
+        assert_eq!(shown.kind(), Kind::Stop);
+        shown.cx.update(|window, cx| window.focus_prev(cx));
+        shown.draw();
+        assert_eq!(shown.kind(), Kind::Stop, "the focus alone chooses nothing");
+        shown.press("a");
+        assert_eq!(shown.kind(), Kind::Stop, "nor does another key");
+        shown.press("enter");
+        assert_eq!(shown.kind(), Kind::Insert);
+    }
+
+    #[gpui::test]
+    fn a_click_chooses_the_kind_of_its_button(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let looks = looks(&mut shown);
+        for (from, _) in BUTTONS {
+            for (n, (to, button)) in BUTTONS.into_iter().enumerate() {
+                shown.start_at(from);
+                shown.click(button);
+                assert_eq!(shown.kind(), to, "from {from:?}");
+                assert_eq!(shown.fills(), looks[n], "from {from:?} to {to:?}");
+                assert!(!shown.refused(), "a choice drops the refusal");
+            }
+        }
+    }
 }
