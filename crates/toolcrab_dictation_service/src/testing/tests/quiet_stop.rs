@@ -896,3 +896,47 @@ fn of_two_empty_dictations_in_a_row_the_last_is_reported() {
     assert_eq!(note(&handle), nothing_heard_for(&last, &rig));
     handle.shutdown();
 }
+
+/// What comes after two dictations without words whose notes were both closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Decoded,
+    /// The second is deleted, so the first is the last to be decoded and could speak.
+    SecondDeleted,
+    /// A third one, whose note is not closed.
+    Third,
+}
+
+#[test]
+fn each_note_the_user_closed_stays_closed_and_one_not_closed_is_said() {
+    for then in [Then::Decoded, Then::SecondDeleted, Then::Third] {
+        let (rig, handle) = ready(&format!("notes-closed-{then:?}"), AfterStop::Paste);
+        let settings = with_turbo(AfterStop::Paste);
+        handle.apply_settings(settings.clone()).unwrap();
+        let silence = audio(&[(2_000, None)]);
+        let [first, second] = [(); 2].map(|()| {
+            let id = stopped_quietly(&rig, &handle, &silence);
+            handle.note_close().unwrap();
+            rig.clock.advance(1_000);
+            id
+        });
+        let last = match then {
+            Then::Decoded => second,
+            Then::SecondDeleted => {
+                handle.delete(&second).unwrap();
+                first
+            }
+            Then::Third => {
+                let third = stopped_quietly(&rig, &handle, &silence);
+                tick(&rig, &handle, 4_000, &settings);
+                third
+            }
+        };
+        assert_eq!(note(&handle), None, "{then:?}");
+        decoded_empty(&rig, &handle, &last, &settings);
+        assert!(handle.snapshot().dictations.is_empty(), "{then:?}");
+        let said = nothing_heard_for(&last, &rig).filter(|_| then == Then::Third);
+        assert_eq!(note(&handle), said, "{then:?}");
+        handle.shutdown();
+    }
+}

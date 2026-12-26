@@ -1082,7 +1082,7 @@ impl DictationHandle {
             review: None,
             review_on_screen: true,
             saved_note: None,
-            note_closed: None,
+            notes_closed: HashSet::new(),
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1809,8 +1809,9 @@ struct Controller {
     review_on_screen: bool,
     /// `Snapshot::saved_note`.
     saved_note: Option<SavedNote>,
-    /// The dictation whose note the user closed: nothing more is said about it.
-    note_closed: Option<String>,
+    /// The dictations whose note the user closed, each until it is decoded or removed: nothing
+    /// more is said about them.
+    notes_closed: HashSet<String>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -2142,7 +2143,7 @@ impl Controller {
             Call::Resume(reply) => answer(reply, self.resume()),
             Call::NoteClose(reply) => {
                 if let Some(note) = &self.saved_note {
-                    self.note_closed = Some(note.id.clone());
+                    self.notes_closed.insert(note.id.clone());
                 }
                 self.note_close();
                 answer(reply, Ok(()))
@@ -3079,6 +3080,7 @@ impl Controller {
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         self.list.retain(|d| d.id != id);
         self.troubles.retain(|t| t.id != id);
+        self.notes_closed.remove(id);
         self.queue.retain(|queued| queued != id);
         self.resume.take_if(|r| r.id == id);
         if self.review.as_ref().is_some_and(|r| r.id == id) {
@@ -4127,6 +4129,7 @@ impl Controller {
             return;
         };
         if let Some(quiet) = d.quiet {
+            let closed = self.notes_closed.remove(id);
             let empty = quiet == Quiet::Stopped && !continued && d.text.trim().is_empty();
             let removed = empty
                 && self
@@ -4135,7 +4138,7 @@ impl Controller {
                         log::warn!("dictation {id}: the empty one stays: {error}");
                     })
                     .is_ok();
-            self.note_decoded(id, removed);
+            self.note_decoded(id, removed, closed);
             return;
         }
         if d.recovered {
