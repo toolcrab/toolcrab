@@ -674,8 +674,6 @@ fn old_filter_accepted_false_positives_and_misses() {
         "use the --password flag",
         "-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE3x9Q\n-----END CERTIFICATE-----",
     ]);
-    // zxcvbn's verdict on "my_variable_name_2024_final" and "gpui-pre-0.3.12-beta.4-macos"
-    // differs between runs, so they are not asserted.
     // A Windows path is a path now, also inside text: the old filter caught it.
     assert_no(&["C:\\Users\\me\\Projects2\\toolcrab"]);
     // A random key without symbols was missed; zxcvbn finds it now.
@@ -983,8 +981,6 @@ fn a_bare_variable_needs_a_letter() {
 
 // Each exempt shape against random text that comes close to it: a password must not pass for an
 // address, a path, a colour or a file name.
-// From about 20 characters on zxcvbn's guess count saturates and its split into words and random
-// parts can differ between runs, so the long values are random in more than 75% of their length.
 
 #[test]
 fn a_password_around_an_at_sign_is_no_mail_address() {
@@ -1072,5 +1068,183 @@ fn a_password_with_a_dot_is_no_domain() {
         "Xk9mP2vL5qR7tZ4wN8bQcH3xG6-.online",
         "Xk9mP2vL5q..R7tZ4wN8bQcH3xG6.online",
         "Xk9mP2.vL5q",
+    ]);
+}
+
+// One text, one verdict. A copy that is judged twice must not be hidden once and shown once.
+
+/// Ordinary names of 10 to 64 characters, on both sides of `PIECE_CHARS` and of the 20 or so
+/// characters where zxcvbn's guess count saturates.
+const ORDINARY_NAMES: &[&str] = &[
+    // Branches.
+    "feat/cart-2",
+    "fix/cart-page-v2",
+    "bugfix/cart-drawer-v2",
+    "fix/ui-v2-nav-tab-3",
+    "chore/upgrade-node-20-lts",
+    "fix/issue-204-null-pointer",
+    "feature/JIRA-4521-fix-login",
+    "hotfix/2024-11-release-notes",
+    "feature/checkout-page-2024-redesign",
+    "dependabot/npm_and_yarn/lodash-4.17.21",
+    "feature/PROJ-1234_add-new-payment-method",
+    // Releases and builds.
+    "v1.2.3-x86_64",
+    "release/2.14.0-rc.1",
+    "win32-x64-msvc-14.38",
+    "app-v1.2.3-rc.1-arm64",
+    "python-3.11.4-macos11",
+    "node-v18.17.1-linux-x64",
+    "gpui-pre-0.3.12-beta.4-macos",
+    "ubuntu-22.04.3-desktop-amd64",
+    "toolcrab_1.4.2_windows_x64_setup",
+    "toolcrab-0.2.0-beta.3-x86_64-linux-gnu",
+    "release-2024-11-15-build-77-macos-arm64",
+    // Paths with a version.
+    "src/v2/db2.rs",
+    "src/ui/v2/api/db2.rs",
+    "packages/ui-v2/src/button.tsx",
+    "docs/2024/release-notes-v1.4.md",
+    "src/components/Header2/index.tsx",
+    "templates/product.alternate-2.json",
+    "crates/toolcrab_secret/src/lib2.rs",
+    "node_modules/react-dom/18.2.0/index.js",
+    // Images with a size.
+    "logo-512x512@2x-v3",
+    "thumb-300x300-q80",
+    "hero-banner-1920x1080",
+    "product-image-800x600-white",
+    "user_profile_picture_512x512",
+    "summer-sale-banner-1200x628-final",
+    "assets/v3/images/header-logo-2x.png",
+    "my-shop-theme-v2-homepage-banner-1920x1080",
+    "my-shop-theme-v2-homepage-banner-for-black-friday-2024-1920x1080",
+    // Identifiers with a year or a number.
+    "report_2024",
+    "utf8_to_utf16_v2",
+    "sha256_checksum_2024",
+    "backup_2024_11_15_database",
+    "total_sales_2024_by_region",
+    "my_variable_name_2024_final",
+    "annual_report_2023_final_v2",
+    "section-header-2024-black-friday",
+    "getUserProfileById2FromCache",
+    "myVariableName2024FinalVersion",
+];
+
+/// Random texts of 12 to 64 characters.
+const RANDOM_TEXTS: &[&str] = &[
+    "q9WmZr4T7xKp",
+    "Ty1LlnkmkQRfT",
+    "8fRWq1NkRu9teIPxQ5c",
+    "BORiNmFt!KI=Jzl@tsP",
+    "EmQMYi7GqGWoIYpfOiqu",
+    "*DYANZi8UPGx3RFVeh5O",
+    "CCYWfcfuTAZyIFKHA2z1ostxsjv",
+    "icH*b1ZYLI5WVObYc97ivDq^B5r",
+    "l0dh0fdp7bJ9SFdl6vYtg3lhjXGW",
+    "k%@%NG66W0tRky^txq4RKDrFmNEI",
+    "DemnyNKZELvWDS3j3c7lk0mU0oaor",
+    "N8EQHEL8+KdES?LCUD$YQjkT45T58",
+    "KApcgkHb9X3XtOYI1eLQxm6TWRMnwj8hP1H4nHqN",
+    "VuJ%5KuKsWcjE9aF$!!r&DSmoRwDzRw1DG8W=h7*",
+    "xtmE1VYQVpPkI0W2a8r4RiJeGHHVNpV61CXO6uKmkaxM39XENciQkvPrB9mPhoB7",
+    "Lz9DBI3t#?D%oJobqT0s^aTx0&LrHjAm3MsPmDZEu@oemJ13%8mKU3YXusMm8bsc",
+    // One joiner inside.
+    "KY6X5-43CO4cqeQlMs6z",
+    "x4hKXLqhPwV_uWqRZPKT",
+    "wQv9jQJp9i3jUoA-A73KgBqzdt4",
+    "nyh8rimD22OukXOKbnUk_uPfRkg",
+    "4JW95LoRo-Uw7GKCpOCWp6E39sRL",
+    "6I4Zz6a_Quiim6Zz1knshtw8Equf",
+    "vdADGBDT-1u38i9J5jWscyez01yBg",
+    "pMbqr5lgRjeisbYm_FMf5Oo4VSUZ9",
+    "2kOrBrxTh-djPxskDEQjZOh8xqcvkruX4D8kMEz9",
+    "s1abSqeUDS1l_mP5SfoMYibkMXbCYfLSKKxQYLcm",
+    "haUOWeKab2zuWx91hxk1AbgOpBadqvLX2YuUIjf7lBmX2mnryXs-3yQpzKCwVMyH",
+    "F6ziw8qDY9QLlrkkzPMhGNPNS9_ve8QWICvP4jDhUOLyfPuf4FYNNBCjxfAtJs54",
+    // Base64 and base64url of 15, 20, 30 and 48 random bytes.
+    "Fus3EfYNn0tPC5i/YwGX",
+    "Fus3EfYNn0tPC5i_YwGX",
+    "npxI9GfZIsrEodqEfylJhSqLyyo=",
+    "Z5QMCg71LLrZMSoRrbuENcaagO9ONWxCLjtpUTpa",
+    "rzGVkMeZ6ZvdF/i7UDCJ8H8KZjQGTzIpJOBT5CbyzQqP7APKo8wyQUPPpRo0G1Sl",
+    "rzGVkMeZ6ZvdF_i7UDCJ8H8KZjQGTzIpJOBT5CbyzQqP7APKo8wyQUPPpRo0G1Sl",
+    // A random stem before a word.
+    "Xk9mP2vL5qR7tZ4wN8bQ-.online",
+];
+
+/// `classify(text)` is `verdict` in 400 calls for every text; the texts are shared by threads.
+fn assert_always(texts: &[&str], verdict: Verdict) {
+    std::thread::scope(|scope| {
+        for share in texts.chunks(texts.len().div_ceil(8)) {
+            scope.spawn(move || {
+                for text in share {
+                    let same = (0..400).filter(|_| classify(text) == verdict).count();
+                    assert_eq!(same, 400, "calls that say {verdict:?}: {text:?}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn an_ordinary_name_is_no_in_every_call() {
+    assert_always(ORDINARY_NAMES, Verdict::No);
+}
+
+#[test]
+fn a_random_text_is_likely_in_every_call() {
+    assert_always(RANDOM_TEXTS, Verdict::Likely(Reason::HighEntropy));
+}
+
+#[test]
+fn a_text_of_13_characters_is_cut_at_its_joiners() {
+    // Whole, a short name with three technical parts is an accepted false positive.
+    assert_entropy(&["src/v2/db.rs"]);
+    assert_no(&["src/v2/db2.rs"]);
+}
+
+#[test]
+fn a_cut_text_needs_10_random_characters() {
+    // The random part has 9 characters in the first text and 10 in the second.
+    assert_no(&["v2-1.0-Xk9mP2vL5"]);
+    assert_entropy(&["v2-1.0-Xk9mP2vL5q"]);
+}
+
+#[test]
+fn a_cut_text_needs_three_quarters_random_characters() {
+    // 12 random characters beside words of 4 and of 5.
+    assert_entropy(&["q9WmZr4T7xKp-shop"]);
+    assert_no(&["q9WmZr4T7xKp-theme"]);
+}
+
+#[test]
+fn parts_of_one_or_two_characters_do_not_count() {
+    // 12 random characters stay enough beside many short parts; short parts alone never are.
+    assert_entropy(&["v2-11-a-q9WmZr4T7xKp-x-7z"]);
+    assert_no(&["k3-X9-p2-M7-w4-Q8", "k3_X9.p2/M7-w4_Q8.r5/T6"]);
+    // Three characters count: these are five random parts.
+    assert_entropy(&["k3X-9pM-7wQ-8rT-6vZ"]);
+}
+
+#[test]
+fn a_short_group_of_digits_is_no_date_but_a_long_one_is() {
+    // Each group reads as day, month and year.
+    assert_entropy(&["8317-2946-5520-a!", "11126-21126-31126-a!"]);
+    assert_no(&["181126-191126-ab"]);
+}
+
+#[test]
+fn a_random_uuid_is_no_but_one_wrong_group_makes_it_a_random_text() {
+    assert_no(&[
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3a",
+        "3F9C7B2E-8D4A-4E6B-9A1C-B7D25E8F0C3A",
+        "see 3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3a",
+    ]);
+    assert_entropy(&[
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3", // 11 digits in the last group
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3a-7d9e", // six groups
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0k3a", // `k` is not hex
     ]);
 }

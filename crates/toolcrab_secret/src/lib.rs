@@ -80,6 +80,18 @@ pub const MIN_GUESSES: u64 = 100_000_000;
 /// identifiers made of words (`getUser2ById`) are not taken for random.
 pub const MIN_RANDOM_PERCENT: usize = 75;
 
+/// The most characters zxcvbn is asked about at once. Above it one text can be split in different
+/// ways from call to call: zxcvbn keeps competing splits in hash maps, and their order matters
+/// once four parts can beat one (13 characters) or the guess count saturates (about 20).
+const PIECE_CHARS: usize = 12;
+
+/// Shorter parts of a longer text (`v2`, `11`, `rc`) say nothing about it.
+const MIN_PART_CHARS: usize = 3;
+
+/// What `MIN_RANDOM_PERCENT` asks of the shortest text that is cut, so a name with one or two
+/// technical parts (`x86`, `arm64`) is not taken for random.
+const MIN_RANDOM_CHARS: usize = 10;
+
 /// The verdict on `text` (surrounding whitespace ignored).
 pub fn classify(text: &str) -> Verdict {
     let text = text.trim();
@@ -122,6 +134,9 @@ pub fn classify(text: &str) -> Verdict {
 }
 
 /// One word of `MIN_CHARS..=MAX_CHARS` that zxcvbn finds hard to guess and mostly unexplained.
+/// Longer than `PIECE_CHARS`, it is cut at joiners and then into runs of `PIECE_CHARS`; parts
+/// under `MIN_PART_CHARS` are ignored, and of the rest at least `MIN_RANDOM_PERCENT` and
+/// `MIN_RANDOM_CHARS` characters must belong to no word, date, sequence or keyboard run.
 fn is_random_word(text: &str) -> bool {
     let length = text.chars().count();
     if !(MIN_CHARS..=MAX_CHARS).contains(&length) || is_excluded(text) {
@@ -131,25 +146,55 @@ fn is_random_word(text: &str) -> bool {
     if !(classes >= 3 || (length >= 16 && classes >= 2)) {
         return false;
     }
-    let estimate = zxcvbn::zxcvbn(text, &[]);
-    let random: usize = estimate
-        .sequence()
-        .iter()
-        .filter(|part| matches!(part.pattern, MatchPattern::BruteForce))
-        .map(|part| part.token.chars().count())
-        .sum();
-    estimate.guesses() >= MIN_GUESSES && random * 100 >= MIN_RANDOM_PERCENT * length
+    if length <= PIECE_CHARS {
+        let estimate = zxcvbn::zxcvbn(text, &[]);
+        let random = unexplained(&estimate, |pattern| {
+            matches!(pattern, MatchPattern::BruteForce)
+        });
+        return estimate.guesses() >= MIN_GUESSES && random * 100 >= MIN_RANDOM_PERCENT * length;
+    }
+    let (mut judged, mut random) = (0, 0);
+    for part in text.split(is_joiner) {
+        let part: Vec<char> = part.chars().collect();
+        if part.len() < MIN_PART_CHARS {
+            continue;
+        }
+        judged += part.len();
+        for piece in part.chunks(PIECE_CHARS) {
+            let piece: String = piece.iter().collect();
+            random += unexplained(&zxcvbn::zxcvbn(&piece, &[]), |pattern| match pattern {
+                MatchPattern::BruteForce => true,
+                // Too short to trust: most groups of four digits read as some day, month and year.
+                MatchPattern::Date(_) => piece.len() < 6,
+                _ => false,
+            });
+        }
+    }
+    random >= MIN_RANDOM_CHARS && random * 100 >= MIN_RANDOM_PERCENT * judged
 }
 
-/// `MIX_CHARS` characters that mix letters, digits and symbols. `-`, `_`, `.` and `/` do not
-/// count as symbols, so identifiers, versions, file names and paths pass.
+/// How many characters of the judged text lie in parts whose pattern is `random`.
+fn unexplained(estimate: &zxcvbn::Entropy, random: impl Fn(&MatchPattern) -> bool) -> usize {
+    estimate
+        .sequence()
+        .iter()
+        .filter(|part| random(&part.pattern))
+        .map(|part| part.token.chars().count())
+        .sum()
+}
+
+/// What joins the parts of identifiers, versions, file names and paths.
+fn is_joiner(c: char) -> bool {
+    matches!(c, '-' | '_' | '.' | '/')
+}
+
+/// `MIX_CHARS` characters that mix letters, digits and symbols. Joiners do not count as symbols,
+/// so identifiers, versions, file names and paths pass.
 fn is_random_mix(word: &str) -> bool {
     let length = word.chars().count();
     let has_letter = word.chars().any(char::is_alphabetic);
     let has_digit = word.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = word
-        .chars()
-        .any(|c| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.' | '/'));
+    let has_symbol = word.chars().any(|c| !c.is_alphanumeric() && !is_joiner(c));
     MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol
 }
 
