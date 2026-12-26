@@ -1553,6 +1553,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_ring_goes_round_the_whole_handle(cx: &mut TestAppContext) {
+        let shown = Shown::new(cx);
+        for name in ["point-1", "point-4"] {
+            let size = shown.cx.debug_bounds(name).expect("drawn").size;
+            for across in [f32::from(size.width), f32::from(size.height)] {
+                let inside = across / 2.0 - STROKE;
+                assert!(inside > HANDLE_RADIUS, "{name}: {across} across");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn only_the_focused_point_shows_the_focus_ring(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
         shown.set(|graph, cx| graph.set_selected(Some(HIGH), cx));
