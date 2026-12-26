@@ -109,6 +109,8 @@ pub struct Playing {
     pub relative: bool,
     /// Whether a boost plays the app.
     pub boosted: bool,
+    /// Whether it has no boost only because the app plays nothing (`LastPlayed`).
+    pub resting: bool,
     /// The app's own volume (`loudest_own`).
     pub own: f32,
 }
@@ -126,16 +128,21 @@ impl Playing {
 }
 
 /// What a session that had `original` gets now; `active`: it plays. `None` gives `original`
-/// back (`held_volume`). While boosted the copy carries the balance, so the channels keep theirs.
+/// back (`held_volume`), also while the app is `resting`. While boosted the copy carries the balance, so the channels keep theirs.
 pub fn session_write(original: &Original, playing: &Playing, active: bool) -> Option<Written> {
     let &Playing {
         gain,
         balance,
         relative,
         boosted,
+        resting,
         ..
     } = playing;
+    let heard = heard_gain(gain, relative, original.volume);
     if !boosted {
+        if resting && held_volume(heard, true, false).is_none() {
+            return None;
+        }
         let (volume, channels) = if relative {
             relative_volumes(original, gain, balance)
         } else {
@@ -151,7 +158,6 @@ pub fn session_write(original: &Original, playing: &Playing, active: bool) -> Op
             volumes: Original { volume, channels },
         });
     }
-    let heard = heard_gain(gain, relative, original.volume);
     let share = if active {
         playing.share(original.volume)
     } else {
@@ -1281,6 +1287,7 @@ mod tests {
             balance: 0.0,
             relative,
             boosted: boosted(heard_gain(gain, relative, own), curve, true),
+            resting: false,
             own,
         }
     }
@@ -2770,6 +2777,7 @@ mod tests {
             balance: 0.0,
             relative: true,
             boosted: false,
+            resting: true,
             own: 0.3,
         };
         let direct = session_write(&before, &stopped, false).expect("a write");
@@ -2778,6 +2786,7 @@ mod tests {
         // The copy starts again: what the session waits at is what its blocks carry.
         let starting = Playing {
             boosted: true,
+            resting: false,
             ..stopped
         };
         let waiting = session_write(&before, &starting, false).expect("a write");
@@ -2788,6 +2797,83 @@ mod tests {
             ..direct.volumes.clone()
         };
         assert_eq!(rebased_original(&before, &direct, &moved).volume, 0.6);
+    }
+
+    /// The master volume a session at `volume` has after `session_write`.
+    fn left_at(original: &Original, playing: &Playing) -> f32 {
+        session_write(original, playing, false)
+            .map_or(original.volume, |write| write.volumes.volume)
+    }
+
+    /// An app whose boost the idle rule stopped, at `gain` in Toolcrab.
+    fn resting(gain: f32, own: f32) -> Playing {
+        Playing {
+            boosted: false,
+            resting: true,
+            ..playing(gain, false, own, &rock())
+        }
+    }
+
+    #[test]
+    fn an_app_above_100_whose_streams_stopped_rests_at_its_own_volume() {
+        let hold = IDLE_HOLD.as_millis() as u64;
+        for (gain, last) in [(1.5, 0.3), (1.01, 0.3), (1.0, 1.0), (0.4, 0.4)] {
+            let had = original(0.3, &[1.0, 0.8]);
+            let mut last_played = LastPlayed::default();
+            let start = Instant::now();
+            let mut volume = had.volume;
+            for (ms, plays) in [
+                (0, true),
+                (1_000, false),
+                (hold - 1, false),
+                (hold, false),
+                (hold + 60_000, false),
+            ] {
+                let runs = last_played.streams_run([plays], start + Duration::from_millis(ms));
+                assert_eq!(runs, ms < hold);
+                let now = Playing {
+                    boosted: runs,
+                    resting: !runs,
+                    ..playing(gain, false, 0.3, &rock())
+                };
+                volume = session_write(&had, &now, plays)
+                    .map_or(had.volume, |write| write.volumes.volume);
+                assert_eq!(volume, if plays { QUIET } else { last }, "{gain} at {ms}");
+            }
+            assert_eq!(volume, last, "what Windows saves when the app closes");
+        }
+    }
+
+    #[test]
+    fn an_app_without_a_boost_for_another_reason_plays_at_100() {
+        let had = original(0.3, &[]);
+        let failed = Playing {
+            resting: false,
+            ..resting(1.5, 0.3)
+        };
+        for active in [true, false] {
+            let write = session_write(&had, &failed, active).expect("a write");
+            assert_eq!(write.volumes.volume, 1.0);
+        }
+    }
+
+    #[test]
+    fn an_app_that_rested_at_its_own_volume_starts_without_a_burst() {
+        for (gain, own) in [(1.5, 0.3), (1.01, 0.3), (4.0, 0.05), (1.5, 1.0)] {
+            let had = original(own, &[]);
+            let rested = left_at(&had, &resting(gain, own));
+            // The restart writes nothing louder: the copy tops up what the session is seen at.
+            let starting = Playing {
+                boosted: true,
+                resting: false,
+                ..resting(gain, own)
+            };
+            assert_eq!(left_at(&had, &starting), rested);
+            assert_eq!(rested, own);
+            plays_no_louder(&[(0, QUIET), (1_000, rested)], gain, 12_000);
+            // The user moved the Windows mixer right before the app played.
+            plays_no_louder(&[(0, rested), (1_980, 0.6), (1_995, rested)], gain, 2_000);
+        }
     }
 
     #[test]

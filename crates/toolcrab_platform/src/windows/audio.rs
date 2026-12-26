@@ -8,8 +8,9 @@
 //! every COM object; the `AudioSource` methods send it jobs and wait for the answer, and the
 //! change callbacks (on COM threads) only send it a token. Every session volume changed is
 //! listed with what it had (`session_model::Ledger`), in a file while the list is not empty,
-//! and given back when its tap ends; a session boosted above 100 % also gets it back while it
-//! plays nothing, as Windows keeps that for the app's next run. What a crash or an app closed
+//! and given back when its tap ends; an app above 100 % also has it back while it plays
+//! nothing, whether its boost still runs or was stopped for that (`session_model::LastPlayed`),
+//! as Windows keeps that for the app's next run. What a crash or an app closed
 //! mid-sound left is given back when the app plays again while Toolcrab runs
 //! (`give_back_at_start` starts the worker for it). A volume above 100 % and an equalizer
 //! play through `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
@@ -1651,7 +1652,7 @@ impl State {
     /// Brings hold `id`'s sessions and boost in line with its gain, balance and equalizer (a
     /// running boost follows a new curve by itself); `force` writes the volumes even when they
     /// did not change (one may have been changed from outside). An app that plays nothing has no
-    /// boost (`streams_run`) and waits at the volume it has without one.
+    /// boost (`streams_run`) and waits at the volume it has without one, above 100 % at its own.
     fn apply(&mut self, id: u64, now: Instant, force: bool) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1698,7 +1699,8 @@ impl State {
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
-        let want = streams_run && hold.wants_boost(self.can_boost);
+        let wanted = hold.wants_boost(self.can_boost);
+        let want = streams_run && wanted;
         // The sessions or the processes changed since the boost started: it may no longer
         // capture what it should, or play where it should.
         let replan = match &hold.boost {
@@ -1752,6 +1754,7 @@ impl State {
                 balance,
                 relative,
                 boosted: true,
+                resting: false,
                 own,
             };
             for (session, claim) in self.held(id) {
@@ -1810,6 +1813,7 @@ impl State {
             balance,
             relative,
             boosted,
+            resting: wanted && !streams_run,
             own,
         };
         let mut quiet: Option<(f32, f32)> = None;
