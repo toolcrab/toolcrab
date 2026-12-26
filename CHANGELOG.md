@@ -142,6 +142,9 @@ pre-release.
   only saved.
 - Dictation: a recording started in Toolcrab’s own window no longer replaces what is on the
   clipboard when its review panel is gone, for example after a restart. It is saved in the list.
+- Dictation: when an older recording gets its text while you review a newer one, its text actions no
+  longer take the panel away from the newer text. The older text is saved in the list, and a
+  notice says so.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
   “Nothing heard”, also when it already said that the recording is saved.
 - Dictation: a recording stopped with Escape that you try again after a failure stays in the list,

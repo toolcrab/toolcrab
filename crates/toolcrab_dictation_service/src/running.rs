@@ -15,7 +15,7 @@ use super::actions::{self, Action, SavedActions};
 use super::replacements;
 use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
-use super::{ACTIONS_BUSY, Controller, Error, ID_TRIES, Msg, NOTICE, Refusal};
+use super::{ACTIONS_BUSY, Controller, Error, ID_TRIES, Msg, NOTICE, Refusal, SAVED};
 
 /// The partial answer in `Snapshot::action` changes at most this often. Ours.
 pub const PARTIAL_EVERY_MS: u64 = 100;
@@ -198,8 +198,10 @@ impl Controller {
     /// offered and `extra` is none such either, or the language model is not ready. While
     /// another action runs, nothing runs either: `ACTIONS_BUSY` is shown and the text is
     /// handled as after a failed chain, so it opens in review and is not pasted (false only
-    /// where no review can show, as a failure then delivers it).
-    pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
+    /// where no review can show, as a failure then delivers it). The open review of another
+    /// dictation is never replaced: the actions still run, the text only stays in the list and
+    /// `SAVED` says so.
+    pub(super) fn auto_actions(&mut self, id: &str, mut then: Then, extra: Option<&str>) -> bool {
         let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
         let extra = extra.filter(|a| !listed.iter().any(|l| l == a));
@@ -214,6 +216,11 @@ impl Controller {
         let Some(first) = chain.pop_front().filter(|_| ready) else {
             return false;
         };
+        if then != Then::Stay && self.review.as_ref().is_some_and(|r| r.id != id) {
+            self.glances
+                .notice(Notice::new(NOTICE, Glyph::Dictation, Label::key(SAVED)));
+            then = Then::Stay;
+        }
         if self.rewriting.is_some() {
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ACTIONS_BUSY));
             self.glances.notice(notice);

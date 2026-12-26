@@ -966,3 +966,87 @@ fn a_text_to_be_reviewed_with_no_review_open_gets_its_actions_and_stays_in_the_l
     assert_eq!(rig.glances.notices(), [SAVED]);
     handle.shutdown();
 }
+
+/// A rig under `after` with `CHAIN` whose older dictation (piece 1) is transcribed only once the
+/// newer one (piece 2) is stopped to its review; both done and the chain ended. With `busy`, an
+/// action the user started is at work the whole time. The older one's case, the newer one's id.
+fn older_after_newer(name: &str, after: AfterStop, busy: bool) -> (Case, String) {
+    let rig = rig(name);
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start_with(with(AfterStop::Review, &[]));
+    if busy {
+        lock(&rig.rewrite.answers).push_back(Answer {
+            steps: vec![Step::Until(60_000)],
+            end: Ok("Never shown.".into()),
+        });
+        let first = rig.dictate(&handle, &one(3));
+        wait_state(&handle, &first, State::Done);
+        handle.review_close(&first, None).unwrap();
+        rig.clock.advance(1_000);
+        handle
+            .action_run(&first, &[SUMMARIZE.to_string()], None, None)
+            .unwrap();
+        wait_for("the user's action", || {
+            rig.rewrite.waiting.load(Ordering::SeqCst)
+        });
+    } else {
+        lock(&rig.rewrite.answers).extend([Answer::text("Step one."), Answer::text("Step two.")]);
+    }
+    let settings = with(after, &CHAIN);
+    handle.apply_settings(settings.clone()).unwrap();
+    let older = rig.hold_decode(&handle, 1);
+    let newer = handle.start_recording().unwrap();
+    rig.record(&newer, &one(2), one(2).len());
+    handle.stop_to(Ending::Review, false).unwrap();
+    assert_eq!(
+        handle.snapshot().review.map(|r| r.id).as_ref(),
+        Some(&newer),
+        "{name}: opened at its stop"
+    );
+    rig.release_decode();
+    wait_state(&handle, &older, State::Done);
+    wait_state(&handle, &newer, State::Done);
+    if !busy {
+        wait_for("the chain", || find(&handle, &older).text == "Step two.");
+        wait_for("its end", || handle.snapshot().action.is_none());
+    }
+    let case = Case {
+        rig,
+        handle,
+        settings,
+        id: older,
+    };
+    case.tick(PASTE_DELAY_MS);
+    case.tick(SEND_PREVIEW_MS);
+    case.tick(SEND_DELAY_MS);
+    (case, newer)
+}
+
+#[test]
+fn the_actions_of_an_older_dictation_leave_the_review_of_a_newer_one_open() {
+    for after in PASTE_MODES {
+        for busy in [false, true] {
+            let name = format!("auto-older-{after:?}-{busy}");
+            let (case, newer) = older_after_newer(&name, after, busy);
+            let review = case.handle.snapshot().review.expect("still open");
+            assert_eq!(
+                (review.id.as_str(), review.state),
+                (newer.as_str(), ReviewState::Open),
+                "{name}"
+            );
+            let text = if busy { "w1." } else { "Step two." };
+            assert_eq!(case.text(), text, "{name}: in the list");
+            assert_eq!(case.rig.outlet.calls(), [], "{name}: nothing pasted unseen");
+            let notices = case.rig.glances.notices();
+            assert_eq!(
+                notices.iter().filter(|n| **n == SAVED).count(),
+                1,
+                "{name}: {notices:?}"
+            );
+            case.handle.shutdown();
+        }
+    }
+}
