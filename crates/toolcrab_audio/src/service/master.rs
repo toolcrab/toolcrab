@@ -47,19 +47,16 @@ impl Master {
 
     /// A saved preset got a new curve: it plays wherever the preset does, also in what a refused
     /// change goes back to.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn replace_preset(&mut self, saved: SavedEq) {
         self.map(|eq| eq.with_replaced_preset(saved));
     }
 
     /// The saved preset `id` was deleted: its sound stays (`EqSetting::without_preset`), also in
     /// what a refused change goes back to.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn remove_preset(&mut self, id: u32) {
         self.map(|eq| eq.without_preset(id));
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     fn map(&mut self, change: impl Fn(EqSetting) -> EqSetting) {
         self.setting = change(self.setting);
         for waiting in &mut self.waiting {
