@@ -26,7 +26,10 @@ use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{
     Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Target, Tone,
 };
-use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
+use toolcrab_platform::{
+    BlurMask, BlurOutline, BlurStep, ModifierKey, PointerEvent, PointerWatch, ScreenWatch,
+    is_unsupported,
+};
 use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
@@ -36,10 +39,10 @@ use toolcrab_ui::{
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, Sides, card_edge,
-    card_outline, closed_zone, ear_side, ears_target, expanded_width, outline, paint,
-    painted_bounds, pointer_zone, press_place, ring_arc, strip_edge, strip_marks, top_clearance,
-    window_frame,
+    EarContent, EarLayout, FrameState, Paint, PathStep, Place, Rect, Screen, Shape, Sides,
+    card_edge, card_outline, closed_zone, ear_side, ears_target, expanded_width, glass_shapes,
+    outline, paint, painted_bounds, pointer_zone, press_place, ring_arc, strip_edge, strip_marks,
+    top_clearance, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring, Time};
@@ -177,6 +180,7 @@ impl Island {
                 )
             });
             created = Some(view.downgrade());
+            glass::mask::start(window, cx);
             // gpui-component's root fills the window with the theme background (with rounded
             // corners); the island's window must stay transparent outside the shape.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
@@ -1919,6 +1923,9 @@ impl Render for IslandView {
             )
         });
         let look = glass::look(glass::Place::Shaped);
+        if glass::mask::on() {
+            glass::mask::show(blur_mask(&frame, width), window, cx);
+        }
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -1980,13 +1987,29 @@ impl Render for IslandView {
                         }
                     };
                     let black = gpui::black();
-                    // With Reduce Motion the open shape is there, unseen, while the island is closed.
+                    // With Reduce Motion the open shape is there, unseen, while the island is closed,
+                    // and fades in over the closed one.
                     let (shape, shape_alpha) = match &frame.base {
                         Some((base, alpha)) if frame.shape_alpha <= 0.0 => (base, *alpha),
                         _ => (&frame.shape, frame.shape_alpha),
                     };
                     let shape = outline(shape, width);
-                    let ears = frame.ears.filter(|(ears, _)| ears.height > 0.0);
+                    let mut ears = frame.ears.filter(|(ears, _)| ears.height > 0.0);
+                    if let Some((base, alpha)) = &frame.base
+                        && frame.shape_alpha > 0.0
+                    {
+                        let base = outline(base, width);
+                        let ears = ears.take();
+                        let whole = ears.map_or(*alpha, |(_, ears)| alpha.max(ears));
+                        let ears = ears.map(|(ears, _)| outline(&ears, width));
+                        let parts: Vec<&[PathStep]> = ears
+                            .iter()
+                            .map(Vec::as_slice)
+                            .chain([base.as_slice()])
+                            .collect();
+                        let coat = look.under(whole, shape_alpha);
+                        cover(&parts, gpui::FillRule::NonZero, coat, black);
+                    }
                     match (&card, ears) {
                         (Some((steps, colour, ..)), _) => {
                             let rule = gpui::FillRule::EvenOdd;
@@ -2242,6 +2265,44 @@ fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
     activities.chain(notice).collect()
 }
 
+/// The blur under the black shapes of `frame`, in a window `width` wide.
+fn blur_mask(frame: &Paint, width: f32) -> BlurMask {
+    let outlines: Vec<_> = glass_shapes(frame)
+        .iter()
+        .map(|(shape, alpha)| BlurOutline {
+            steps: blur_steps(&outline(shape, width)),
+            alpha: f64::from(*alpha),
+        })
+        .collect();
+    if outlines.is_empty() {
+        BlurMask::Hidden
+    } else {
+        BlurMask::Outlines(outlines)
+    }
+}
+
+/// `outline`'s steps for the blur's mask; it has no `Arc`, which would become a straight line.
+fn blur_steps(steps: &[PathStep]) -> Vec<BlurStep> {
+    let wide = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
+    let mut from = (0.0, 0.0);
+    steps
+        .iter()
+        .map(|step| {
+            let (to, step) = match *step {
+                PathStep::Move(x, y) => (wide((x, y)), BlurStep::Move(wide((x, y)))),
+                PathStep::Line(x, y) => (wide((x, y)), BlurStep::Line(wide((x, y)))),
+                PathStep::Quad(to, control) => (
+                    wide(to),
+                    glass::mask::quadratic(from, wide(to), wide(control)),
+                ),
+                PathStep::Arc(to, _) => (wide(to), BlurStep::Line(wide(to))),
+            };
+            from = to;
+            step
+        })
+        .collect()
+}
+
 /// Adds `steps` (window-local, the window at `origin`) to `path`.
 fn trace(steps: &[PathStep], origin: gpui::Point<gpui::Pixels>, path: &mut gpui::PathBuilder) {
     let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
@@ -2480,6 +2541,67 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn the_blur_mask_follows_the_outline_and_is_hidden_without_a_shape() {
+        let shape = Shape {
+            height: 0.0,
+            ..Shape::closed(&Screen {
+                frame: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1728.0,
+                    height: 1117.0,
+                },
+                menu_bar_height: 33.0,
+                notch: Some((185.0, 32.0)),
+                centre_x: None,
+                over_foreign_content: false,
+                strip_thickness: 4.0,
+            })
+        };
+        let frame = |shape, shape_alpha| Paint {
+            strip: None,
+            base: None,
+            shape,
+            shape_alpha,
+            content: None,
+            ears: None,
+            ear_content: None,
+        };
+        let tall = Shape {
+            height: 32.0,
+            ..shape
+        };
+        assert_eq!(blur_mask(&frame(shape, 1.0), 600.0), BlurMask::Hidden);
+        assert_eq!(blur_mask(&frame(tall, 0.0), 600.0), BlurMask::Hidden);
+        let BlurMask::Outlines(outlines) = blur_mask(&frame(tall, 0.25), 600.0) else {
+            panic!("a shape has an outline");
+        };
+        assert_eq!(outlines.len(), 1);
+        assert_eq!(outlines[0].alpha, 0.25);
+        let end = |step: &BlurStep| match *step {
+            BlurStep::Move(to) | BlurStep::Line(to) | BlurStep::Curve { to, .. } => to,
+        };
+        let wanted: Vec<(f64, f64)> = outline(&tall, 600.0)
+            .iter()
+            .map(|step| match *step {
+                PathStep::Move(x, y) | PathStep::Line(x, y) => (x, y),
+                PathStep::Quad(to, _) | PathStep::Arc(to, _) => to,
+            })
+            .map(|(x, y)| (f64::from(x), f64::from(y)))
+            .collect();
+        assert_eq!(
+            outlines[0].steps.iter().map(end).collect::<Vec<_>>(),
+            wanted
+        );
+        // The first curve starts where the line before it ends.
+        let (from, control) = (wanted[1], (wanted[2].0, wanted[1].1));
+        assert_eq!(
+            outlines[0].steps[2],
+            glass::mask::quadratic(from, wanted[2], control)
+        );
+    }
 
     /// A tab that notes at each drawing whether an agent asked for it and whether the island opened
     /// by hover.

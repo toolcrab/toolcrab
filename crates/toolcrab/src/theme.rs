@@ -341,6 +341,7 @@ fn show(system: WindowAppearance, cx: &mut App) {
     theme.light_theme = light;
     theme.dark_theme = dark;
     Theme::change(decision.mode, None, cx);
+    toolcrab_ui::glass::apply_theme(cx);
     toolcrab_ui::tooltip::apply_theme(cx);
 }
 

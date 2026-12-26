@@ -2396,6 +2396,56 @@ pub fn set_tip_frame(
     }
 }
 
+/// The part of a window its system blur shows in (`set_blur_mask`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlurMask {
+    /// No blur anywhere.
+    Hidden,
+    /// The whole window with corners of this radius, at any window size.
+    Rounded(f64),
+    /// Several shapes, drawn over each other, for the window's size now.
+    Outlines(Vec<BlurOutline>),
+}
+
+/// A closed shape in points from the window's top-left corner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlurOutline {
+    pub steps: Vec<BlurStep>,
+    /// How strong the blur is in it, 0–1.
+    pub alpha: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlurStep {
+    Move((f64, f64)),
+    Line((f64, f64)),
+    /// A cubic curve with its two control points.
+    Curve {
+        to: (f64, f64),
+        first: (f64, f64),
+        second: (f64, f64),
+    },
+}
+
+/// Cuts the blur under a window with a blurred background to `mask`; a window without one stays
+/// as it is. With `changed` false only a blur without a mask, or with one drawn for another
+/// window size, gets it. Main thread only;
+/// `Unsupported` off macOS.
+pub fn set_blur_mask(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    mask: &BlurMask,
+    changed: bool,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_blur_mask(window, mask, changed);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, mask, changed);
+        Err(Unsupported("cutting the blur to a shape").into())
+    }
+}
+
 /// The overlay window's drawing flags and frame as one line, for debug output.
 pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<String> {
     #[cfg(target_os = "macos")]

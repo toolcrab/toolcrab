@@ -321,7 +321,7 @@ pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedStrin
 
 /// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the
 /// theme's popover colours for its background and text.
-pub fn popup_surface<E: Styled>(element: E, radius: Pixels, cx: &App) -> E {
+pub fn popup_surface<E: Styled + ParentElement>(element: E, radius: Pixels, cx: &App) -> E {
     let theme = cx.theme();
     element
         .rounded(radius)
@@ -329,6 +329,7 @@ pub fn popup_surface<E: Styled>(element: E, radius: Pixels, cx: &App) -> E {
         .border_color(theme.border)
         .bg(glass::look(glass::Place::Shaped).tint(theme.popover))
         .text_color(theme.popover_foreground)
+        .children(glass::mask::follower(radius, px(1.0)))
 }
 
 /// How tall a section's content wants to be now.

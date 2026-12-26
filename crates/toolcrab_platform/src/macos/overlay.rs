@@ -103,7 +103,7 @@ pub(crate) fn overlay_window(window: &dyn HasWindowHandle) -> Result<Retained<NS
 }
 
 /// The `NSView` GPUI draws a window into (its layer is GPUI's Metal layer). Main thread only.
-fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
+pub(super) fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
     MainThreadMarker::new().context("windows are changed on the main thread")?;
     let handle = window
         .window_handle()

@@ -152,6 +152,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSControl",
     "NSCursor",
     "NSEvent",
+    "NSGraphics",
     "NSGraphicsContext",
     "objc2-core-graphics",
     "NSImage",
@@ -169,6 +170,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSStatusBarButton",
     "NSStatusItem",
     "NSView",
+    "NSVisualEffectView",
     "NSWindow",
     "objc2-core-foundation",
 ] }
