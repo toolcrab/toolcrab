@@ -470,6 +470,7 @@ settings:
       glass: "Cristal"
       reduce_transparency: "Desactivado ahora: «Reducir transparencia» está activado en Ajustes del Sistema → Accesibilidad → Pantalla, así que las ventanas siguen sólidas."
       increase_contrast: "Desactivado ahora: «Aumentar contraste» está activado en Ajustes del Sistema → Accesibilidad → Pantalla, así que las ventanas siguen sólidas."
+      saved: "Guardado. %{reason}"
     window_opacity:
       solid: "Desactivado ahora: un fondo sólido no tiene opacidad. Elige antes otro fondo de las ventanas."
     tray_icon:

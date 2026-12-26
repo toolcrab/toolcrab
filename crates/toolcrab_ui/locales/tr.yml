@@ -464,6 +464,7 @@ settings:
       glass: "Cam"
       reduce_transparency: "Şu anda kapalı: Sistem Ayarları → Erişilebilirlik → Ekran bölümünde “Saydamlığı azalt” açık, bu yüzden pencereler düz kalır."
       increase_contrast: "Şu anda kapalı: Sistem Ayarları → Erişilebilirlik → Ekran bölümünde “Kontrastı artır” açık, bu yüzden pencereler düz kalır."
+      saved: "Kaydedildi. %{reason}"
     window_opacity:
       solid: "Şu anda kapalı: düz arka planın opaklığı yoktur. Önce başka bir pencere arka planı seçin."
     tray_icon:

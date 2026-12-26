@@ -13,14 +13,13 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, Size, ThemeStyled, h_flex};
 use serde_json::json;
 use toolcrab_platform::Capability;
-use toolcrab_ui::glass::{
-    Backdrop, MAX_OPACITY, MIN_OPACITY, OPACITY_STEP, Solidifier, System, held_opacity,
-};
+use toolcrab_ui::glass::{Backdrop, MAX_OPACITY, MIN_OPACITY, OPACITY_STEP, System, held_opacity};
 use toolcrab_ui::settings_page::{
     Control, FIELD_MAX_W, Row, Text, capped, setting_description, setting_label,
 };
-use toolcrab_ui::{host, key, t};
+use toolcrab_ui::{host, t};
 
+use crate::backdrop::{kind_locked, opacity_locked};
 use crate::settings;
 
 const KIND: &str = "general.window_background";
@@ -58,25 +57,6 @@ fn row(setting: &'static str, control: Control) -> Row {
 fn chosen(cx: &App) -> (Backdrop, u8) {
     let (kind, opacity) = crate::backdrop::chosen(settings::get(cx));
     (System::now(cx).nearest(kind), opacity)
-}
-
-/// Why the kind changes nothing now, as a text's key; `None` while it works.
-fn kind_locked(system: System) -> Option<&'static str> {
-    system.solidifier().map(|setting| match setting {
-        Solidifier::ReduceTransparency => {
-            key!("settings.general.window_background.reduce_transparency")
-        }
-        Solidifier::IncreaseContrast => {
-            key!("settings.general.window_background.increase_contrast")
-        }
-    })
-}
-
-/// Why the opacity changes nothing now with a background of `kind`.
-fn opacity_locked(kind: Backdrop, system: System) -> Option<&'static str> {
-    kind_locked(system).or_else(|| {
-        (kind == Backdrop::Solid).then_some(key!("settings.general.window_opacity.solid"))
-    })
 }
 
 fn described(setting: &str, locked: Option<&'static str>) -> String {

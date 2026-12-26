@@ -470,6 +470,7 @@ settings:
       glass: "Vetro"
       reduce_transparency: "Ora non disponibile: «Riduci trasparenza» è attivo in Impostazioni di Sistema → Accessibilità → Schermo, quindi le finestre restano piene."
       increase_contrast: "Ora non disponibile: «Aumenta contrasto» è attivo in Impostazioni di Sistema → Accessibilità → Schermo, quindi le finestre restano piene."
+      saved: "Salvato. %{reason}"
     window_opacity:
       solid: "Ora non disponibile: uno sfondo pieno non ha opacità. Scegli prima un altro sfondo delle finestre."
     tray_icon:

@@ -470,6 +470,7 @@ settings:
       glass: "Verre"
       reduce_transparency: "Désactivé pour l’instant: « Réduire la transparence » est activé dans Réglages Système → Accessibilité → Affichage, les fenêtres restent donc unies."
       increase_contrast: "Désactivé pour l’instant: « Augmenter le contraste » est activé dans Réglages Système → Accessibilité → Affichage, les fenêtres restent donc unies."
+      saved: "Enregistré. %{reason}"
     window_opacity:
       solid: "Désactivé pour l’instant: un fond uni n’a pas d’opacité. Choisissez d’abord un autre fond des fenêtres."
     tray_icon:

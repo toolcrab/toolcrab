@@ -470,6 +470,7 @@ settings:
       glass: "Vidro"
       reduce_transparency: "Desativado agora: “Reduzir Transparência” está ativado em Ajustes do Sistema → Acessibilidade → Tela, por isso as janelas continuam sólidas."
       increase_contrast: "Desativado agora: “Aumentar Contraste” está ativado em Ajustes do Sistema → Acessibilidade → Tela, por isso as janelas continuam sólidas."
+      saved: "Salvo. %{reason}"
     window_opacity:
       solid: "Desativado agora: um fundo sólido não tem opacidade. Escolha antes outro fundo das janelas."
     tray_icon:

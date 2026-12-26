@@ -555,6 +555,12 @@ fn start(path: &Path) -> Startup {
 /// `gpui_component::init`.
 #[cfg(test)]
 pub(crate) fn store_for_test(cx: &mut App, settings: Settings) {
+    store_at_for_test(cx, settings, None);
+}
+
+/// `store_for_test` with changes saved to the config file `path`, when there is one.
+#[cfg(test)]
+pub(crate) fn store_at_for_test(cx: &mut App, settings: Settings, path: Option<PathBuf>) {
     let plan = Plan {
         loaded: true,
         problems: false,
@@ -562,7 +568,8 @@ pub(crate) fn store_for_test(cx: &mut App, settings: Settings) {
         dirty: false,
         fresh: false,
     };
-    store(cx, settings, None, plan, true);
+    store(cx, settings, path, plan, true);
+    finish_start(cx);
 }
 
 #[cfg(test)]

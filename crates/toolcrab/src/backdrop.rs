@@ -12,8 +12,10 @@ use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::{Capabilities, Capability, DisplayNeeds};
 use toolcrab_ui::glass::{
-    self, Backdrop, DEFAULT_BACKDROP, DEFAULT_OPACITY, MAX_OPACITY, MIN_OPACITY, System,
+    self, Backdrop, DEFAULT_BACKDROP, DEFAULT_OPACITY, MAX_OPACITY, MIN_OPACITY, Solidifier, System,
 };
+
+use toolcrab_ui::{key, t};
 
 use crate::{settings, theme};
 
@@ -69,6 +71,48 @@ pub(crate) fn stored(section: &str, key: &str, value: Value) -> Value {
             json!(glass::held_opacity(percent))
         }
         _ => value,
+    }
+}
+
+/// Why the kind changes nothing now, as a text's key; `None` while it works.
+pub(crate) fn kind_locked(system: System) -> Option<&'static str> {
+    system.solidifier().map(|setting| match setting {
+        Solidifier::ReduceTransparency => {
+            key!("settings.general.window_background.reduce_transparency")
+        }
+        Solidifier::IncreaseContrast => {
+            key!("settings.general.window_background.increase_contrast")
+        }
+    })
+}
+
+/// Why the opacity changes nothing now with a background of `kind`.
+pub(crate) fn opacity_locked(kind: Backdrop, system: System) -> Option<&'static str> {
+    kind_locked(system).or_else(|| {
+        (kind == Backdrop::Solid).then_some(key!("settings.general.window_opacity.solid"))
+    })
+}
+
+/// Why the windows do not show `[section] key` as it is stored, as a text's key.
+fn locked(section: &str, key: &str, cx: &App) -> Option<&'static str> {
+    let system = System::now(cx);
+    match (section, key) {
+        (SECTION, KIND_KEY) => kind_locked(system),
+        (SECTION, OPACITY_KEY) => {
+            let (kind, _) = chosen(settings::get(cx));
+            opacity_locked(system.nearest(kind), system)
+        }
+        _ => None,
+    }
+}
+
+/// The answer's `note` for a change of `[section] key`, `saved` to the config file or not, with
+/// the reason when the windows do not show the change.
+pub(crate) fn with_reason(section: &str, key: &str, note: String, saved: bool, cx: &App) -> String {
+    match locked(section, key, cx).map(|why| t!(why)) {
+        None => note,
+        Some(why) if saved => t!("settings.general.window_background.saved", reason = why),
+        Some(why) => format!("{note} {why}"),
     }
 }
 
@@ -247,6 +291,55 @@ mod tests {
                 assert!(set(OPACITY_KEY, json!(refused), cx).is_err(), "{refused}");
                 assert_eq!(chosen(settings::get(cx)).1, 100);
             }
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_answer_to_a_set_says_what_keeps_the_windows_solid(cx: &mut gpui::TestAppContext) {
+        let transparency = System {
+            reduce_transparency: true,
+            ..MAC
+        };
+        let contrast = System {
+            increase_contrast: true,
+            ..transparency
+        };
+        let dir = toolcrab_core::testing::TempDir::new("backdrop-answer");
+        cx.update(|cx| {
+            start(cx);
+            let path = dir.join("config.toml");
+            settings::store_at_for_test(cx, Settings::default(), Some(path));
+            let note = |key: &str, value: Value, cx: &mut App| {
+                let answer = set(key, value.clone(), cx).unwrap();
+                assert_eq!(answer["value"], value);
+                answer["note"].as_str().unwrap().to_owned()
+            };
+            let applied = "Saved and applied.";
+            assert_eq!(note(KIND_KEY, json!("blur"), cx), applied);
+            assert_eq!(note(OPACITY_KEY, json!(60), cx), applied);
+            for (system, name) in [
+                (transparency, "Reduce Transparency"),
+                (contrast, "Increase Contrast"),
+            ] {
+                system_changed(system, cx);
+                let why = format!(
+                    "Saved. Off now: {name} is on in System Settings → Accessibility → Display, so windows stay solid."
+                );
+                assert_eq!(note(KIND_KEY, json!("glass"), cx), why);
+                assert_eq!(note(OPACITY_KEY, json!(70), cx), why);
+                assert_eq!(note("tab_order", json!([]), cx), applied);
+            }
+            system_changed(MAC, cx);
+            assert_eq!(note(KIND_KEY, json!("solid"), cx), applied);
+            let solid = note(OPACITY_KEY, json!(80), cx);
+            assert!(solid.starts_with("Saved. Off now: a solid background"), "{solid}");
+            assert_eq!(note(KIND_KEY, json!("glass"), cx), applied);
+            assert_eq!(note(OPACITY_KEY, json!(80), cx), applied);
+
+            system_changed(transparency, cx);
+            let unsaved = with_reason(SECTION, KIND_KEY, "Not written.".into(), false, cx);
+            assert!(unsaved.starts_with("Not written. Off now: Reduce"), "{unsaved}");
         });
     }
 

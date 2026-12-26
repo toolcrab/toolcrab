@@ -464,6 +464,7 @@ settings:
       glass: "Glas"
       reduce_transparency: "Zurzeit aus: „Transparenz reduzieren“ ist in Systemeinstellungen → Bedienungshilfen → Anzeige eingeschaltet, daher bleiben die Fenster deckend."
       increase_contrast: "Zurzeit aus: „Kontrast erhöhen“ ist in Systemeinstellungen → Bedienungshilfen → Anzeige eingeschaltet, daher bleiben die Fenster deckend."
+      saved: "Gespeichert. %{reason}"
     window_opacity:
       solid: "Zurzeit aus: Ein deckender Hintergrund hat keine einstellbare Deckkraft. Wähle zuerst einen anderen Fensterhintergrund."
     tray_icon:

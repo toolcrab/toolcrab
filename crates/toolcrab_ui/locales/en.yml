@@ -472,6 +472,7 @@ settings:
       glass: "Glass"
       reduce_transparency: "Off now: Reduce Transparency is on in System Settings → Accessibility → Display, so windows stay solid."
       increase_contrast: "Off now: Increase Contrast is on in System Settings → Accessibility → Display, so windows stay solid."
+      saved: "Saved. %{reason}"
     window_opacity:
       solid: "Off now: a solid background has no opacity. Choose another window background first."
     tray_icon:

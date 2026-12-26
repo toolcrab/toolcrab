@@ -1023,7 +1023,9 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
         apply(cx);
     }
     cx.refresh_windows();
-    let note = note(spec.restart, settings::saved(cx), settings::held(cx));
+    let saved = settings::saved(cx);
+    let note = note(spec.restart, saved, settings::held(cx));
+    let note = crate::backdrop::with_reason(spec.section, spec.key, note, saved, cx);
     Ok(json!({
         "name": spec.name(),
         "value": setting::read(settings::get(cx), spec),
