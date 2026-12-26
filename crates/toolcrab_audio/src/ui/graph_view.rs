@@ -24,6 +24,7 @@ use super::graph::{
     PLOT_SIDE_ROOM, Plot, SCALE_WIDTH, WIDTH_STEP,
 };
 use super::logic::{BALANCE_ROW_HEIGHT, EQ_LABEL_HEIGHT};
+use crate::service::EqPoints;
 
 /// Line width of the curve and of a handle's edge.
 const STROKE: f32 = 2.0;
@@ -141,7 +142,7 @@ struct Held {
     plot: Plot,
     /// `Dragged` was sent.
     moved: bool,
-    /// The last curve the owner set meanwhile.
+    /// The last curve the owner set since the press or the last `Dragged`.
     outside: Option<EqCurve>,
 }
 
@@ -180,6 +181,11 @@ impl GraphView {
         let focus: [FocusHandle; BANDS] = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let width = cx.new(|_| SliderState::new().min(0.0).max(PERCENT).step(1.0));
         let heard = cx.subscribe_in(&width, window, Self::on_width);
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.release_unheard(cx);
+            }
+        });
         let subscriptions = focus
             .iter()
             .enumerate()
@@ -188,7 +194,7 @@ impl GraphView {
                     this.select(Some(slot), cx)
                 })
             })
-            .chain([heard])
+            .chain([heard, activation])
             .collect();
         Self {
             curve,
@@ -226,7 +232,8 @@ impl GraphView {
 
     /// Shows `curve`. While the mouse holds something the shown curve stays, so it does not jump
     /// under the hand: a drag that changes the curve wins and `curve` is dropped, a press that changes
-    /// nothing shows the last `curve` at its release.
+    /// nothing shows the last `curve` at its release. A drag whose release is not heard does not win
+    /// over a `curve` set after its last change.
     pub fn set_curve(&mut self, curve: EqCurve, cx: &mut Context<Self>) {
         if let Some(held) = &mut self.held {
             held.outside = Some(curve);
@@ -331,7 +338,7 @@ impl GraphView {
     /// The left button goes down on the width slider.
     fn hold_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The release of an earlier press may have been lost.
-        self.release(cx);
+        self.release_unheard(cx);
         window.focus(&self.width_focus, cx);
         self.held = self.selected().zip(self.plot).map(|(slot, plot)| Held {
             grip: Grip::Width(slot),
@@ -361,11 +368,13 @@ impl GraphView {
             Some(Held {
                 grip: Grip::Width(slot),
                 moved,
+                outside,
                 ..
             }) => {
                 let next = graph::set_width(&self.curve, *slot, share);
                 if next != self.curve {
                     *moved = true;
+                    *outside = None;
                     self.curve = next;
                     cx.emit(GraphEvent::Dragged(next));
                 }
@@ -476,7 +485,7 @@ impl GraphView {
             return false;
         }
         // The release of an earlier press may have been lost.
-        self.release(cx);
+        self.release_unheard(cx);
         let grab = graph::hit(&self.curve, plot, at, self.selected);
         let first_empty = std::mem::replace(&mut self.pressed_empty, grab.is_none());
         if grab.is_none()
@@ -524,6 +533,7 @@ impl GraphView {
         let next = graph::drag(&self.curve, &held.plot, *grab, at);
         if next != self.curve {
             held.moved = true;
+            held.outside = None;
             self.curve = next;
             cx.emit(GraphEvent::Dragged(next));
             cx.notify();
@@ -539,6 +549,22 @@ impl GraphView {
             self.curve = outside;
         }
         cx.notify();
+    }
+
+    /// Ends a drag under way whose release went elsewhere, however long ago. A curve the owner set
+    /// after the last `Dragged` is newer than the drag: it shows and nothing is reported. Without
+    /// one, or when it only repeats the drag's own, the drag ends as in `release`.
+    fn release_unheard(&mut self, cx: &mut Context<Self>) {
+        if let Some(held) = &mut self.held {
+            // Compared as stored: the service answers a drag with its curve rounded.
+            let newer = held.outside.is_some_and(|outside| {
+                EqPoints::from_curve(&outside) != EqPoints::from_curve(&self.curve)
+            });
+            if newer {
+                held.moved = false;
+            }
+        }
+        self.release(cx);
     }
 
     /// The Tab stop and the accessibility node of the point in `slot`, over its handle. The
@@ -967,7 +993,7 @@ fn listen(view: Entity<GraphView>, plot: Plot, hitbox: Hitbox, window: &mut Wind
             drag.update(cx, |view, cx| match event.pressed_button {
                 Some(_) => view.drag_to(&plot, at(event.position), cx),
                 // The button went up where the window did not hear it.
-                None => view.release(cx),
+                None => view.release_unheard(cx),
             });
         }
     });
@@ -1684,6 +1710,160 @@ mod tests {
         shown.up(at, MouseButton::Left);
         assert_eq!(shown.curve(), other_curve());
         assert_eq!(shown.events(), [], "nothing to save");
+    }
+
+    /// The ways a drag ends whose release the window did not hear.
+    #[derive(Clone, Copy, Debug)]
+    enum Unheard {
+        Background,
+        Move,
+        Press,
+    }
+
+    impl Shown<'_> {
+        fn end_unheard(&mut self, way: Unheard) {
+            // An empty place, which takes no other point.
+            let empty = (plot().x(1000.0), plot().y(12.0));
+            match way {
+                Unheard::Background => self.cx.deactivate_window(),
+                Unheard::Move => self.move_with(empty, None),
+                Unheard::Press => self.down(empty, MouseButton::Left),
+            }
+            assert!(!self.dragging(), "{way:?}");
+        }
+
+        /// The curves reported since the last call.
+        fn reported(&mut self) -> Vec<GraphEvent> {
+            let mut events = self.events();
+            events.retain(|event| !matches!(event, GraphEvent::Selected(_)));
+            events
+        }
+
+        fn activate(&mut self) {
+            self.cx.update(|window, _| window.activate_window());
+            self.cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_whose_release_is_not_heard_is_saved_when_nothing_newer_came(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let start = low_press();
+        for way in [Unheard::Background, Unheard::Move, Unheard::Press] {
+            // What came during the drag: nothing, a curve before its last change, its own echo.
+            for came in ["nothing", "older", "echo"] {
+                shown.start(curve());
+                shown.down(start, MouseButton::Left);
+                shown.drag((start.0 + 30.0, start.1));
+                if came == "older" {
+                    shown.set(|graph, cx| graph.set_curve(other_curve(), cx));
+                }
+                let at = (start.0 + 60.0, start.1);
+                shown.drag(at);
+                let last = low_dragged(start, at);
+                if came == "echo" {
+                    shown.set(|graph, cx| graph.set_curve(last, cx));
+                }
+                shown.events();
+                shown.end_unheard(way);
+                assert_eq!(
+                    shown.reported(),
+                    [GraphEvent::DragEnded(last)],
+                    "{way:?}, {came}"
+                );
+                assert_eq!(shown.curve(), last);
+
+                shown.activate();
+                shown.drag((start.0 + 90.0, start.1));
+                shown.up((start.0 + 90.0, start.1), MouseButton::Left);
+                assert_eq!(shown.reported(), [], "it ended once");
+                assert_eq!(shown.curve(), last);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_newer_curve_wins_over_a_drag_whose_release_is_not_heard(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let start = low_press();
+        for way in [Unheard::Background, Unheard::Move, Unheard::Press] {
+            for moved in [true, false] {
+                shown.start(curve());
+                shown.down(start, MouseButton::Left);
+                if moved {
+                    shown.drag((start.0 + 30.0, start.1));
+                }
+                shown.set(|graph, cx| graph.set_curve(other_curve(), cx));
+                shown.events();
+                shown.end_unheard(way);
+                assert_eq!(shown.reported(), [], "{way:?}, moved: {moved}");
+                assert_eq!(shown.curve(), other_curve(), "{way:?}, moved: {moved}");
+                shown.activate();
+                shown.up(start, MouseButton::Left);
+                assert_eq!(shown.reported(), []);
+                assert_eq!(shown.curve(), other_curve());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn only_going_to_the_background_ends_a_drag(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let start = low_press();
+        shown.cx.deactivate_window();
+        shown.down(start, MouseButton::Left);
+        shown.drag((start.0 + 30.0, start.1));
+        shown.events();
+        shown.activate();
+        assert!(shown.dragging(), "the press itself activates the window");
+        assert_eq!(shown.events(), []);
+        shown.up((start.0 + 30.0, start.1), MouseButton::Left);
+        let last = shown.curve();
+        assert_eq!(shown.events(), [GraphEvent::DragEnded(last)]);
+        shown.cx.deactivate_window();
+        assert_eq!(shown.events(), [], "no drag to end");
+    }
+
+    #[gpui::test]
+    fn a_width_drag_ends_in_the_background_as_a_points_does(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for came in ["nothing", "older", "echo", "newer"] {
+            shown.start(curve());
+            shown.select(Some(LOW));
+            shown.draw();
+            let at = shown.width_at(0.5);
+            shown.down(at, MouseButton::Left);
+            let at = shown.width_at(0.7);
+            shown.drag(at);
+            if came == "older" {
+                shown.set(|graph, cx| graph.set_curve(other_curve(), cx));
+            }
+            let at = shown.width_at(0.9);
+            shown.drag(at);
+            let last = shown.curve();
+            assert_ne!(last, curve());
+            // The service keeps the width rounded.
+            let echo = EqPoints::from_curve(&last).curve();
+            assert_ne!(echo, last);
+            match came {
+                "echo" => shown.set(|graph, cx| graph.set_curve(echo, cx)),
+                "newer" => shown.set(|graph, cx| graph.set_curve(other_curve(), cx)),
+                _ => {}
+            }
+            shown.events();
+            shown.cx.deactivate_window();
+            if came == "newer" {
+                assert_eq!(shown.events(), []);
+                assert_eq!(shown.curve(), other_curve());
+            } else {
+                assert_eq!(shown.events(), [GraphEvent::DragEnded(last)], "{came}");
+                assert_eq!(shown.curve(), last);
+            }
+            shown.activate();
+            let end = shown.width_at(0.9);
+            shown.up(end, MouseButton::Left);
+            assert_eq!(shown.events(), []);
+        }
     }
 
     #[gpui::test]
