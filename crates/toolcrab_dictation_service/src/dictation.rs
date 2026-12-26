@@ -218,9 +218,10 @@ pub struct Dictation {
     /// are in `text` or it is cancelled; `None` otherwise. Meanwhile `text` stays as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued: Option<Continuation>,
-    /// The own Stop command that ended its recording (`voice::Effect::Stop`): its action and
-    /// ending apply to its delivery instead of the settings'. The last stop's: a continuation's
-    /// replaces it.
+    /// How its recording was stopped: the action of an own Stop command (`voice::Effect::Stop`)
+    /// and the ending its delivery follows, decided at the stop, never `Ending::AsSet`. The last
+    /// stop's: a continuation's replaces it. `None` or `AsSet` in a file from before the ending
+    /// was always kept: the setting at the delivery decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StopWith>,
     /// Set when its text is never handed on once decoded; the last stop's, as `stopped_by`.

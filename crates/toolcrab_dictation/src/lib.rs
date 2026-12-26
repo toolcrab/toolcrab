@@ -1136,7 +1136,7 @@ mod feature_tests {
     }
 
     #[test]
-    fn an_agents_stop_through_the_command_is_pinned_without_enter_and_the_users_is_not() {
+    fn a_stop_through_the_command_is_pinned_for_the_user_and_for_an_agent_without_enter() {
         for agent in [false, true] {
             let rig = Arc::new(rig(&format!("feature-agent-stop-{agent}")));
             let mut registry = feature(&rig, granted, || false);
@@ -1154,7 +1154,7 @@ mod feature_tests {
                 action: None,
                 ending: service::Ending::Paste,
             };
-            assert_eq!(saved.stopped_by, agent.then_some(pinned), "agent {agent}");
+            assert_eq!(saved.stopped_by, Some(pinned), "agent {agent}");
             registry.sync(&|_| false);
         }
     }

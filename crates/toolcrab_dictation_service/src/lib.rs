@@ -2663,12 +2663,14 @@ impl Controller {
         current.inspect(|c| c.abort_draft());
         let live = current.is_some();
         let mut continued = false;
-        let after = with.ending.after(self.settings.after_stop());
+        let mut after = with.ending.after(self.settings.after_stop());
         self.step(&id, |d| {
             continued = d.continued.is_some();
+            // Where a continuation was recorded from says nothing about where its text goes.
+            after = review::ending(after, in_toolcrab && !continued);
             d.stop(duration_ms, waiting)?;
             // A continuation is delivered as its own stop says, not as the first one did.
-            d.stopped_by = (with != StopWith::default()).then_some(with);
+            d.stopped_by = Some(with.pinned(after));
             d.quiet = quiet.then_some(Quiet::Stopped);
             // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
@@ -2684,10 +2686,7 @@ impl Controller {
                 self.end_review();
             }
             self.note_stopped(&id, continued || waiting.is_some());
-        } else if !continued
-            && review::ending(after, in_toolcrab).with_panel(self.outlet.panel_offered())
-                == AfterStop::Review
-        {
+        } else if !continued && after.with_panel(self.outlet.panel_offered()) == AfterStop::Review {
             // A continuation stays in its review whatever the setting says now.
             self.open_review(&id, ReviewState::Open, false);
         }
@@ -4109,7 +4108,8 @@ impl Controller {
         }
     }
 
-    /// Hands the text of a dictation that just became Done to the outlet, or says why not;
+    /// Hands the text of a dictation that just became Done to the outlet, or says why not, as
+    /// its stop decided (`Dictation::stopped_by`), not as the setting says now;
     /// after its automatic actions unless `continued` (it had them already). A quiet one
     /// (`Dictation::quiet`) goes nowhere. One to be reviewed whose review is not open any more
     /// (a restart, a newer review, a failed decode) gets its actions and only `SAVED`.

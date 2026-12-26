@@ -1134,3 +1134,125 @@ fn a_close_before_the_text_that_cannot_be_written_keeps_the_review_open_and_says
     );
     handle.shutdown();
 }
+
+#[test]
+fn a_dictation_ends_as_set_at_its_stop_whatever_is_chosen_before_its_text_is_ready() {
+    use AfterStop::{Paste, PasteAndSend, Review};
+    for (set, later) in [
+        (Review, Paste),
+        (Review, PasteAndSend),
+        (Paste, Review),
+        (Paste, PasteAndSend),
+        (PasteAndSend, Paste),
+        (PasteAndSend, Review),
+    ] {
+        for restart in [false, true] {
+            let name = format!(
+                "ending-at-stop-{}-{}-{restart}",
+                set.as_config(),
+                later.as_config()
+            );
+            let (rig, mut handle) = started(&name, set);
+            handle.apply_settings(without_model(set)).unwrap();
+            let id = rig.dictate(&handle, &one(1));
+            rig.clock.advance(1_000);
+            if restart {
+                handle.shutdown();
+                handle = rig.start_with(without_model(later));
+            } else {
+                handle.apply_settings(without_model(later)).unwrap();
+                handle.start_recording().unwrap();
+            }
+            model_arrives(&rig, &handle, later);
+            wait_state(&handle, &id, State::Done);
+            for ms in [PASTE_DELAY_MS, SEND_DELAY_MS] {
+                rig.clock.advance(ms);
+                handle.apply_settings(without_model(later)).unwrap();
+            }
+            let mut want = vec![Out::CopyKeeping("w1.".into()), Out::Paste];
+            match set {
+                Paste => {}
+                PasteAndSend => want.push(Out::Enter),
+                Review => want.clear(),
+            }
+            assert_eq!(rig.outlet.calls(), want, "{name}");
+            let saved = rig.glances.notices().contains(&SAVED);
+            assert_eq!(saved, set == Review, "{name}: says it is only saved");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_dictation_started_in_toolcrab_whose_review_is_gone_leaves_the_clipboard_alone() {
+    for gone in ["newer", "restart", "retry"] {
+        for after in [AfterStop::Paste, AfterStop::PasteAndSend] {
+            let name = format!("review-home-{gone}-{}", after.as_config());
+            let (rig, mut handle) = in_toolcrab(&name, after);
+            let id = if gone == "retry" {
+                *lock(&rig.engines.fail) = Some(1);
+                let id = rig.dictate(&handle, &one(1));
+                wait_state(&handle, &id, State::Failed);
+                *lock(&rig.engines.fail) = None;
+                handle.retry(&id, false).unwrap();
+                id
+            } else {
+                handle.apply_settings(without_model(after)).unwrap();
+                let id = rig.dictate(&handle, &one(1));
+                assert!(review(&handle).is_some(), "{name}: opened at the stop");
+                rig.clock.advance(1_000);
+                if gone == "restart" {
+                    handle.shutdown();
+                    handle = rig.start_with(without_model(after));
+                } else {
+                    handle.start_recording().unwrap();
+                }
+                model_arrives(&rig, &handle, after);
+                id
+            };
+            assert_eq!(wait_state(&handle, &id, State::Done).text, "w1.", "{name}");
+            assert_eq!(review(&handle), None, "{name}");
+            assert_eq!(rig.outlet.calls(), [], "{name}");
+            assert_eq!(rig.glances.notices().last(), Some(&SAVED), "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_waiting_dictation_from_a_file_without_its_ending_ends_as_the_setting_says_now() {
+    for stopped_by in [None, Some(StopWith::default())] {
+        for set in AfterStop::ALL {
+            let name = format!("ending-old-{}-{}", stopped_by.is_some(), set.as_config());
+            let rig = rig(&name);
+            rig.install();
+            *lock(&rig.outlet.frontmost) = Some(term());
+            *lock(&rig.outlet.can_paste) = true;
+            let store = rig.store();
+            let id = "20261120T000000-0001";
+            let mut d = saved(&store, id, State::Pending, Some(&one(1)));
+            d.app = Some(term());
+            d.stopped_by = stopped_by.clone();
+            store.save(&d).unwrap();
+            let file = store.session_dir(id).unwrap().join("dictation.json");
+            assert_eq!(
+                fs::read_to_string(file).unwrap().contains("stopped_by"),
+                stopped_by.is_some()
+            );
+            let handle = rig.start_with(with(set));
+            wait_state(&handle, id, State::Done);
+            for ms in [PASTE_DELAY_MS, SEND_DELAY_MS] {
+                rig.clock.advance(ms);
+                handle.apply_settings(with(set)).unwrap();
+            }
+            let mut want = vec![Out::CopyKeeping("w1.".into()), Out::Paste];
+            match set {
+                AfterStop::Paste => {}
+                AfterStop::PasteAndSend => want.push(Out::Enter),
+                AfterStop::Review => want.clear(),
+            }
+            assert_eq!(rig.outlet.calls(), want, "{name}");
+            handle.shutdown();
+        }
+    }
+}

@@ -546,3 +546,33 @@ fn a_delivered_dictation_continued_from_the_list_keeps_its_app_too() {
     assert_eq!(rig.outlet.calls(), delivered, "nothing pasted by itself");
     handle.shutdown();
 }
+
+#[test]
+fn without_the_panel_a_continuation_begun_while_its_app_was_away_is_still_sent_there() {
+    let rig = rig("continue-list-app-back");
+    rig.install();
+    *lock(&rig.outlet.no_panel) = true;
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.outlet.frontmost) = Some(term());
+    let settings = with(AfterStop::PasteAndSend, &[]);
+    let handle = rig.start_with(settings.clone());
+    let id = handle.start_recording().unwrap();
+    rig.record(&id, &one(1), ONE);
+    handle.stop_quietly().unwrap();
+    wait_state(&handle, &id, State::Done);
+    *lock(&rig.outlet.gone) = true;
+    handle.review_continue(&id, None, None).unwrap();
+    *lock(&rig.outlet.gone) = false;
+    rig.record(&id, &one(2), 2 * ONE);
+    handle.stop().unwrap();
+    wait_state(&handle, &id, State::Done);
+    for ms in [PASTE_DELAY_MS, crate::review::SEND_DELAY_MS] {
+        rig.clock.advance(ms);
+        handle.apply_settings(settings.clone()).unwrap();
+    }
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1. w2.".into()), Out::Paste, Out::Enter]
+    );
+    handle.shutdown();
+}

@@ -136,6 +136,12 @@ pre-release.
   the list, and a notice says so. This happens when Toolcrab was restarted before the words were
   transcribed, when a newer dictation took the panel, or when you retry a failed one. Before, it
   was copied and could be pasted without you seeing it.
+- Dictation: “After stopping” is now decided when you stop. If you change the setting while a
+  recording is still being turned into text, the change applies to the next dictation, not to that
+  one. Before, a text you wanted to see first could be pasted, and a text to be pasted could be
+  only saved.
+- Dictation: a recording started in Toolcrab’s own window no longer replaces what is on the
+  clipboard when its review panel is gone, for example after a restart. It is saved in the list.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
   “Nothing heard”, also when it already said that the recording is saved.
 - Dictation: a recording stopped with Escape that you try again after a failure stays in the list,

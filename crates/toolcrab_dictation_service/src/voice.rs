@@ -151,9 +151,19 @@ impl StopWith {
     /// so a later change of the setting does not move it, and a paste-and-send made a plain
     /// paste, since an agent never presses Enter.
     pub fn for_agent(self, set: AfterStop) -> StopWith {
-        let ending = match self.ending.after(set) {
+        let after = match self.ending.after(set) {
+            AfterStop::Review => AfterStop::Review,
+            AfterStop::Paste | AfterStop::PasteAndSend => AfterStop::Paste,
+        };
+        self.pinned(after)
+    }
+
+    /// The same stop ending as `after`, whatever the setting says later.
+    pub fn pinned(self, after: AfterStop) -> StopWith {
+        let ending = match after {
+            AfterStop::Paste => Ending::Paste,
+            AfterStop::PasteAndSend => Ending::PasteAndSend,
             AfterStop::Review => Ending::Review,
-            AfterStop::Paste | AfterStop::PasteAndSend => Ending::Paste,
         };
         StopWith { ending, ..self }
     }

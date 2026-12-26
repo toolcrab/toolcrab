@@ -259,9 +259,9 @@ fn an_action_among_the_automatic_ones_runs_once_and_none_runs_only_those() {
     assert_eq!(steps(&d), [Some(SUMMARIZE.into())], "not twice");
     let kept = StopWith {
         action: Some(SUMMARIZE.into()),
-        ending: Ending::AsSet,
+        ending: Ending::Review,
     };
-    assert_eq!(d.stopped_by, Some(kept));
+    assert_eq!(d.stopped_by, Some(kept), "with the ending set at the stop");
     handle.review_close(&d.id, None).unwrap();
     let d = said_stop(&rig, &handle, &[3, 4, 5]);
     assert_eq!(
@@ -270,8 +270,9 @@ fn an_action_among_the_automatic_ones_runs_once_and_none_runs_only_those() {
         "the automatic one alone"
     );
     assert_eq!(
-        d.stopped_by, None,
-        "the same as the built-in Stop: nothing to keep"
+        d.stopped_by,
+        Some(StopWith::default().pinned(AfterStop::Review)),
+        "the same as the built-in Stop: only the ending is kept"
     );
     assert_eq!(lock(&rig.rewrite.calls).len(), 2);
     handle.shutdown();
@@ -791,11 +792,8 @@ fn a_stop_to_an_ending_ends_as_it_says_and_as_set_is_the_plain_stop() {
         assert_eq!(handle.stop_to(ending, false), Ok(id.clone()), "{name}");
         wait_state(&handle, &id, State::Done);
         let d = find(&handle, &id);
-        let want = (ending != Ending::AsSet).then_some(StopWith {
-            action: None,
-            ending,
-        });
-        assert_eq!(d.stopped_by, want, "{name}");
+        let want = StopWith::default().pinned(ending.after(set));
+        assert_eq!(d.stopped_by, Some(want), "{name}");
         tick(&rig, &handle, &settings, PASTE_DELAY_MS);
         if ending.after(set) == AfterStop::Review {
             assert_eq!(review_state(&handle), Some(ReviewState::Open), "{name}");
@@ -867,7 +865,7 @@ fn an_agents_stop_never_presses_enter_whatever_its_ending_or_the_setting() {
 }
 
 #[test]
-fn a_setting_changed_to_paste_and_send_after_a_stop_sends_only_the_users_dictation() {
+fn a_setting_changed_to_paste_and_send_after_a_stop_sends_neither_an_agents_nor_the_users() {
     for agent in [false, true] {
         let name = format!("agent-stop-then-set-{agent}");
         let rig = rig(&name);
@@ -885,10 +883,7 @@ fn a_setting_changed_to_paste_and_send_after_a_stop_sends_only_the_users_dictati
         let d = wait_state(&handle, &id, State::Done);
         tick(&rig, &handle, &sending, PASTE_DELAY_MS);
         tick(&rig, &handle, &sending, SEND_DELAY_MS);
-        let mut want = vec![Out::CopyKeeping(d.text.clone()), Out::Paste];
-        if !agent {
-            want.push(Out::Enter);
-        }
+        let want = [Out::CopyKeeping(d.text.clone()), Out::Paste];
         assert_eq!(rig.outlet.calls(), want, "{name}");
         handle.shutdown();
     }
@@ -949,8 +944,10 @@ fn an_agents_retry_never_presses_enter_and_the_users_ends_as_the_stop_said() {
                 };
                 assert_eq!(d.stopped_by, Some(pinned), "{name}");
             } else {
+                let kept = StopWith::default().pinned(ending.after(set));
                 assert_eq!(
-                    d.stopped_by, stopped_by,
+                    d.stopped_by,
+                    Some(kept),
                     "{name}: the user's retry keeps it"
                 );
             }

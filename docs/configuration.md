@@ -245,7 +245,8 @@ languages = ["en", "uk"]       # the languages you dictate in (default: en)
 model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"; a new
                                # install picks turbo-q5_0 on Apple silicon with 8 GB or
                                # more, small-q5_1 elsewhere
-after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
+after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first);
+                               # decided when you stop, a later change is for the next one
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
                                # deleted whole, text included, "1", "7", "30" days after
