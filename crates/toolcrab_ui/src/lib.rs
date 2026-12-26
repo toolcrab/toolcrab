@@ -320,7 +320,8 @@ pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedStrin
 }
 
 /// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the
-/// theme's popover colours for its background and text.
+/// theme's popover colours for its background, at the chosen opacity, and its text. Only for a
+/// `Place::Shaped` window: it adds an unseen child that lays the blur or glass under the surface.
 pub fn popup_surface<E: Styled + ParentElement>(element: E, radius: Pixels, cx: &App) -> E {
     let theme = cx.theme();
     element
