@@ -94,6 +94,9 @@ const TYPE_WORDS: &[&str] = &[
     "Optional[str]",
 ];
 
+/// The objects that values are read from in code: `this.token`, `process.env.TOKEN`.
+const CODE_ROOTS: &[&str] = &["this", "self", "process", "os", "env", "config", "settings"];
+
 const QUOTES: [char; 2] = ['"', '\''];
 
 /// 10^8 guesses: what zxcvbn charges for 8 random characters, and its own "score 3" boundary.
@@ -266,7 +269,11 @@ fn has_credential_assignment(line: &str) -> bool {
             let is_last_word = !last.is_empty() && !last.contains(char::is_whitespace);
             // `url_credential` judges the rest of a link.
             let value = if is_in_link {
-                last.split(['&', '#', ';']).next().unwrap_or_default()
+                // Only `;` ends a value of `jdbc:sqlserver://host;user=sa;password=…`.
+                let is_after_semicolon = key_start(name).0.ends_with(';');
+                last.split(|c| c == ';' || (!is_after_semicolon && matches!(c, '&' | '#')))
+                    .next()
+                    .unwrap_or_default()
             } else {
                 last
             };
@@ -340,8 +347,8 @@ fn is_value_before_more(separator: &str, rest: &str) -> bool {
 }
 
 /// Whether the value `rest` starts with cannot be a password. A password that is exactly `true`,
-/// `string` or the name of its own key is given up. An `argument` (a flag or a link) holds plain
-/// text, so only a constant is excluded there.
+/// `string` or the name of its own key is given up, and one that reads as code. An `argument` (a
+/// flag or a link) holds plain text, so only a constant is excluded there.
 fn is_no_password(name: &str, rest: &str, is_argument: bool) -> bool {
     let text = rest.trim_start();
     if let Some((value, _)) = quoted_value(text) {
@@ -357,19 +364,11 @@ fn is_no_password(name: &str, rest: &str, is_argument: bool) -> bool {
     is_constant || (!is_argument && is_code(name, text))
 }
 
-/// `#` or `//` with nothing, a space or a word of letters behind it. `#hunter2` may be a password.
+/// `#` or `//` with nothing or a space behind it. `#Sunshine` may be a password.
 fn is_comment(text: &str) -> bool {
     text.strip_prefix('#')
         .or_else(|| text.strip_prefix("//"))
-        .is_some_and(|comment| {
-            let word = comment
-                .split(char::is_whitespace)
-                .next()
-                .unwrap_or_default();
-            word.trim_end_matches(is_sentence_mark)
-                .chars()
-                .all(char::is_alphabetic)
-        })
+        .is_some_and(|comment| comment.is_empty() || comment.starts_with(char::is_whitespace))
 }
 
 fn is_sentence_mark(c: char) -> bool {
@@ -392,23 +391,75 @@ fn is_sentence(text: &str) -> bool {
         && (body.len() < text.len() || has_capital_start)
 }
 
-/// Whether `text` starts with a type, the name of the key itself (`token=token`), a call or a
-/// member (`config.token`).
+/// Whether `text` starts with a type, the name of the key itself (`token=token`), or a call or a
+/// member that the key or its own words show to be code.
 fn is_code(name: &str, text: &str) -> bool {
-    let key = name
-        .rsplit(|c: char| !(c.is_alphanumeric() || "_-".contains(c)))
-        .next()
-        .unwrap_or_default();
+    let (before, key) = key_start(name);
     TYPE_WORDS
         .iter()
         .chain([&key])
         .any(|word| text.strip_prefix(word).is_some_and(is_value_end))
-        || is_call_or_member(text)
+        || call_or_member(text).is_some_and(|code| is_declared(before) || reads_as_code(key, code))
 }
 
-/// `getToken(a, b)`, `env.get("X").trim()`, `this.token`, `process.env.TOKEN`. Names with a digit
-/// do not count, nor do four words joined by dots: both are likely passwords.
-fn is_call_or_member(text: &str) -> bool {
+/// `name` cut before the key it ends in: `self.` and `api_key`.
+fn key_start(name: &str) -> (&str, &str) {
+    let before = name.trim_end_matches(|c: char| c.is_alphanumeric() || "_-".contains(c));
+    (before, &name[before.len()..])
+}
+
+/// Whether only code has `before` in front of a key: `let `, `self.`.
+fn is_declared(before: &str) -> bool {
+    let word = before.trim_end();
+    let owner = if word.len() < before.len() {
+        ["const", "let", "var", "mut"]
+            .iter()
+            .find_map(|keyword| word.strip_suffix(keyword))
+    } else {
+        ["this.", "self."]
+            .iter()
+            .find_map(|object| word.strip_suffix(object))
+    };
+    owner.is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || "_-.".contains(c)))
+}
+
+/// Whether a call or a member is code by its own words. `Welcome.Home` and `Welcome(1)` have the
+/// same shape and are likely passwords, so it takes one of
+/// - a start in `CODE_ROOTS`: `config.get(key)`;
+/// - the name of the key at the end: `user.token`;
+/// - `::`, a quoted argument or a list of arguments;
+/// - empty brackets after a name of more than one word: `getToken()`, `text.trim()`.
+fn reads_as_code(key: &str, code: &str) -> bool {
+    let starts_small = code.starts_with(char::is_lowercase);
+    let (path, arguments) = match code.split_once('(') {
+        Some((path, arguments)) => (path, Some(arguments)),
+        None => (code, None),
+    };
+    let has_root = path
+        .split_once('.')
+        .is_some_and(|(root, _)| CODE_ROOTS.contains(&root));
+    has_root
+        || match arguments {
+            None => starts_small && path.rsplit('.').next() == Some(key),
+            Some(arguments) => {
+                let is_list = arguments.contains(", ")
+                    && arguments
+                        .split(", ")
+                        .all(|argument| !argument.contains(char::is_whitespace));
+                path.contains("::")
+                    || quoted_value(arguments).is_some()
+                    || is_list
+                    || (arguments.starts_with(')')
+                        && starts_small
+                        && !path.chars().all(char::is_lowercase))
+            }
+        }
+}
+
+/// The call or the member `text` starts with: `getToken(a, b)`, `env.get("X").trim()`,
+/// `this.token`, `process.env.TOKEN`. Names with a digit do not count, nor do four words joined by
+/// dots: both are likely passwords.
+fn call_or_member(text: &str) -> Option<&str> {
     let mut depth = 0_usize;
     let end = text
         .find(|c: char| {
@@ -437,7 +488,7 @@ fn is_call_or_member(text: &str) -> bool {
         }
         None => (2..=3).contains(&code.split('.').count()) && code.split('.').all(is_name),
     };
-    is_code && is_value_end(after)
+    (is_code && is_value_end(after)).then_some(code)
 }
 
 /// Whether a value is over where `after` starts: at the end of the line, a space, or closing

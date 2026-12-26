@@ -1094,6 +1094,37 @@ fn a_value_that_only_resembles_a_placeholder_is_a_password() {
 }
 
 #[test]
+fn a_variable_ends_where_its_name_ends() {
+    for text in [
+        "password=$ABC",
+        // The end of a sentence or of a bracket.
+        "password=$ABC.",
+        "password: $SUMMER)",
+        "jdbc:sqlserver://h:1433;user=sa;password=$ABC",
+        "jdbc:sqlserver://h:1433;user=sa;password=$ABC;encrypt=no",
+        "jdbc:sqlserver://h:1433;user=sa;password=",
+        // In a query `#` starts the fragment.
+        "https://example.com/?token=$ABC#9x",
+        "https://example.com/?token=#abc9",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        "password=$ABC#9x",
+        "password=$ABC.x",
+        "password=$ABC!",
+        // Only `;` ends a value of a connection string.
+        "jdbc:sqlserver://h:1433;user=sa;password=$ABC#9x",
+        "jdbc:sqlserver://h:1433;user=sa;password=$ABC&9x",
+        "jdbc:sqlserver://h:1433;user=sa;password=#abc9",
+        "jdbc:sqlserver://h:1433;user=sa;password=#abc9;encrypt=no",
+        "jdbc:sqlserver://h:1433;password_2=#abc9",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}
+
+#[test]
 fn a_bare_variable_needs_a_letter() {
     for input in [
         "password=$_",
@@ -2016,6 +2047,93 @@ fn a_value_that_is_code_is_no_password() {
 }
 
 #[test]
+fn a_call_or_a_member_is_code_only_with_a_sign_of_code() {
+    for text in [
+        // The value starts at an object that only code has.
+        "token: this.token",
+        "password = config.get(...)",
+        "password = config.get(key)",
+        "password=os.environ.get(\"X\")",
+        "password: settings.DB_PASS,",
+        // It ends in the name of the key.
+        "password: req.body.password,",
+        "accessToken: data.accessToken",
+        // A path, a quoted argument or a list of them.
+        "token = Uuid::from(raw)",
+        "password = System.getenv(\"DB\")",
+        "password = Input('Enter it: ')",
+        "password = Hash(raw, 10)",
+        // Nothing between the brackets of a name of several words.
+        "token = get_token()",
+        "token = uuid.hex()",
+        "password = password.trim()",
+        // The key is declared, or a member of the object itself.
+        "let token = data.value;",
+        "let mut token = data.value;",
+        "export const token = Data.Value;",
+        "var token = decrypt(raw)",
+        "\tself.token = data.value",
+        "(this.token = data.value)",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // Prose.
+        "Password: Welcome.Home",
+        "Login: bob\nPassword: Sunny.Day",
+        "Password: Иван.Петров",
+        "Password: Welcome(1)",
+        "password: aBcDe(9x!2)",
+        "password: _B(\\Bl9$a&_5ZN)>",
+        "token: AbCdEfGhIjKl.MnOpQrStUvWx",
+        // Lines of an env file.
+        "DB_PASSWORD=foo_bar.baz",
+        "client_secret=abc_DEF.ghi_JKL",
+        "password=correct.horse",
+        "password=hunter(two)",
+        // A connection string.
+        "User ID=sa;Password=abc.def;Database=x",
+        "User ID=sa;Password=abc(def);Database=x",
+        // No such object, or not at the start.
+        "password=thisone.token",
+        "password=Config.home",
+        "password=my.config",
+        "password=config(1)",
+        // The name of the key is not the last word, or the first is a capital.
+        "password=password.home",
+        "password=my.passwords",
+        "Password: My.Password",
+        // Brackets with one plain argument, an open quote, no space or a phrase.
+        "password=getLucky(7)",
+        "password=ab('cd)",
+        "password=ab(c,d)",
+        "password=sunshine(all lower, one word)",
+        // Nothing between the brackets of one word, or after a capital.
+        "password=welcome()",
+        "password=WelcomeHome()",
+        // Neither declared nor a member of the object itself.
+        "spring.datasource.password=foo.bar",
+        "outlet password = foo.bar",
+        "myself.password = foo.bar",
+        "let.password = foo.bar",
+        "let the password = foo.bar",
+        // A sign of code, but neither a call nor a member.
+        "this.password=hunter",
+        "this.password=ab:cd.ef",
+        "this.password=.a.b",
+        "this.password=a..b",
+        "this.password=a.b1",
+        "this.password=a.b.c.d",
+        "this.password=abc(def",
+        "this.password=abc(def)9",
+        "this.password=P(ass)word",
+        "this.password=a..b(c)",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}
+
+#[test]
 fn a_password_that_is_exactly_a_constant_a_type_or_its_own_name_is_given_up() {
     for text in [
         "password=true",
@@ -2023,8 +2141,19 @@ fn a_password_that_is_exactly_a_constant_a_type_or_its_own_name_is_given_up() {
         "password=null",
         "password=string",
         "password=password",
-        "password=correct.horse",
-        "password=hunter(two)",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn a_password_that_reads_as_code_is_given_up() {
+    for text in [
+        "Password: config.home",
+        "password=my.password",
+        "password=getLost()",
+        "password=hunter(two, three)",
+        "password=hunter('two')",
     ] {
         assert_steady(text, Verdict::No);
     }
@@ -2129,15 +2258,13 @@ fn quoted_words_that_may_be_a_passphrase_are_a_password() {
 #[test]
 fn a_comment_after_the_separator_is_no_value() {
     for text in [
-        "password= #local",
-        "password = #local",
-        "password: #todo",
-        "password:\t#todo:",
-        "password= //later",
-        "password = //later",
         "password= #",
         "password: //",
-        "'password' => #local",
+        "password = //\tlater",
+        "password: # todo",
+        "'password' => # local",
+        // Several words after `#` are no value either.
+        "password= #local only",
         "token= // later",
         "password= # local",
         "password = # hunter2",
@@ -2156,7 +2283,15 @@ fn a_comment_after_the_separator_is_no_value() {
         // Quoted.
         "password: \"#local\"",
         "password = '//local'",
-        // No plain word: rather a password than a comment.
+        // `#` with a word right behind it may start a password.
+        "Password: #Sunshine",
+        "Password: #Winter!",
+        "password = #hunter",
+        "password= #local",
+        "password: #todo",
+        "password:\t#todo:",
+        "password= //later",
+        "'password' => #local",
         "password= #hunter2",
         "password: #Xk9#mP2q",
         "password: #loc@l",
