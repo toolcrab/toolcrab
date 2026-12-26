@@ -215,8 +215,11 @@ fn opacity_track(
             .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
     }
     let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+    let pressed = focus.clone();
     track
         .track_focus(focus)
+        // The library's thumb keeps a press on it from the handlers that run after its own.
+        .capture_any_mouse_down(move |_, window, cx| window.focus(&pressed, cx))
         .on_key_down(|event: &KeyDownEvent, _, cx| {
             if !event.keystroke.modifiers.modified() && press_key(&event.keystroke.key, cx) {
                 cx.stop_propagation();
@@ -421,6 +424,22 @@ mod tests {
         assert_eq!((look.glass, look.alpha), (true, 0.4));
     }
 
+    #[gpui::test]
+    fn a_click_on_the_thumb_or_on_the_track_gives_the_slider_the_keys(cx: &mut TestAppContext) {
+        let cx = open(MAC, cx);
+        for (share, clicked, after) in [(0.0, 40, 45), (0.75, 85, 80), (0.5, 70, 75)] {
+            for place in ["the track", "the thumb"] {
+                cx.update(|window, cx| window.blur(cx));
+                press(share, cx);
+                assert_eq!(stored(cx).1, clicked, "{place}");
+                let focused = cx.update(|window, cx| window.focused(cx).is_some());
+                assert!(focused, "{place} at {clicked}");
+            }
+            cx.simulate_keystrokes(if after > clicked { "right" } else { "left" });
+            assert_eq!(stored(cx).1, after);
+        }
+    }
+
     /// The accessibility node of the box that takes the keyboard focus.
     fn opacity_node(cx: &mut VisualTestContext) -> accesskit::Node {
         cx.run_until_parked();
@@ -529,8 +548,12 @@ mod tests {
         };
         let cx = open(system, cx);
         let before = stored(cx);
-        press(0.0, cx);
-        cx.simulate_keystrokes("home");
+        for (share, place) in [(0.5, "the thumb"), (0.0, "the track")] {
+            press(share, cx);
+            let focused = cx.update(|window, cx| window.focused(cx).is_some());
+            assert!(!focused, "{place}");
+            cx.simulate_keystrokes("home");
+        }
         cx.update(|window, cx| window.focus_next(cx));
         cx.simulate_keystrokes("home enter down enter");
         let button = cx.debug_bounds("window-background").unwrap().center();
