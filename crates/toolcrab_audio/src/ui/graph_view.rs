@@ -1143,7 +1143,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{TestAppContext, VisualTestContext, accesskit};
+    use gpui::{TestAppContext, TouchEvent, TouchId, TouchPhase, VisualTestContext, accesskit};
     use toolcrab_platform::equalizer::EqPreset;
 
     use super::*;
@@ -2927,6 +2927,21 @@ mod tests {
                 .read_with(self.cx, |graph, cx| graph.width.read(cx).value().end())
                 / PERCENT
         }
+
+        fn finger(&mut self, phase: TouchPhase, at: f32) {
+            let (x, y) = self.width_at(at);
+            self.cx.simulate_event(TouchEvent {
+                id: TouchId(1),
+                phase,
+                position: point(px(x), px(y)),
+                ..Default::default()
+            });
+        }
+
+        fn width_state(&mut self) -> Entity<SliderState> {
+            self.graph
+                .read_with(self.cx, |graph, _| graph.width.clone())
+        }
     }
 
     #[gpui::test]
@@ -3056,9 +3071,7 @@ mod tests {
         shown.draw();
         for (by, wider) in [(1.0, true), (-1.0, false)] {
             let next = graph::step_width(&shown.curve(), LOW, wider, false);
-            let slider = shown
-                .graph
-                .read_with(shown.cx, |graph, _| graph.width.clone());
+            let slider = shown.width_state();
             slider.update_in(shown.cx, |slider, window, cx| {
                 slider.step_thumb(false, by, window, cx)
             });
@@ -3067,6 +3080,102 @@ mod tests {
             assert!(!shown.dragging());
             assert!((shown.slider() - shown.share(LOW)).abs() < 1e-3);
         }
+    }
+
+    #[gpui::test]
+    fn a_finger_drags_the_width_until_its_lift_or_until_disabled(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for disabled in [false, true] {
+            shown.start(graph::set_width(&curve(), LOW, 0.5));
+            shown.select(Some(LOW));
+            shown.draw();
+            shown.events();
+            shown.finger(TouchPhase::Started, 0.5);
+            assert!(shown.dragging(), "held from the first touch");
+            assert_eq!(shown.events(), [], "at the width it has");
+            for at in [0.7, 0.2] {
+                shown.finger(TouchPhase::Moved, at);
+                shown.draw();
+                let now = shown.curve();
+                assert!(shown.dragging() && shown.width_focused(), "{at}");
+                assert!((shown.share(LOW) - at).abs() < 0.006, "{at}");
+                assert_eq!(shown.events(), [GraphEvent::Dragged(now)], "{at}");
+            }
+            let last = shown.curve();
+            if disabled {
+                shown.set(|graph, cx| graph.set_disabled(true, cx));
+                assert_eq!(shown.events(), [GraphEvent::DragEnded(last)]);
+                // A change the slider sent before it was drawn disabled.
+                let slider = shown.width_state();
+                slider.update(shown.cx, |_, cx| cx.emit(SliderEvent::Change(90.0.into())));
+                assert!(!shown.dragging());
+                assert_eq!(shown.events(), []);
+            }
+            shown.finger(TouchPhase::Ended, 0.2);
+            let end = (!disabled).then_some(GraphEvent::DragEnded(last));
+            assert_eq!(shown.events(), Vec::from_iter(end));
+            assert!(!shown.dragging());
+            assert_eq!(shown.curve(), last);
+        }
+    }
+
+    #[gpui::test]
+    fn moves_after_a_width_drag_was_ended_early_change_nothing(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for background in [false, true] {
+            shown.start(graph::set_width(&curve(), LOW, 0.5));
+            shown.select(Some(LOW));
+            shown.draw();
+            let at = shown.width_at(0.5);
+            shown.down(at, MouseButton::Left);
+            for at in [0.6, 0.7] {
+                let at = shown.width_at(at);
+                shown.drag(at);
+            }
+            let last = shown.curve();
+            assert!((shown.share(LOW) - 0.7).abs() < 0.006);
+            shown.events();
+            if background {
+                shown.cx.deactivate_window();
+            } else {
+                shown.set(|graph, cx| graph.release(cx));
+            }
+            assert_eq!(shown.events(), [GraphEvent::DragEnded(last)]);
+            assert!(shown.cx.update(|_, cx| cx.has_active_drag()));
+            for at in [0.9, 0.1] {
+                let to = shown.width_at(at);
+                shown.drag(to);
+                shown.draw();
+                assert_eq!(shown.events(), [], "{at}");
+                assert_eq!(shown.curve(), last, "{at}");
+                assert!((shown.slider() - shown.share(LOW)).abs() < 1e-3, "it stays");
+            }
+            let end = shown.width_at(0.1);
+            shown.up(end, MouseButton::Left);
+            assert_eq!(shown.events(), []);
+            shown.activate();
+        }
+    }
+
+    #[gpui::test]
+    fn an_assistive_step_down_to_a_width_already_at_its_end_changes_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shown = Shown::new(cx);
+        shown.start(graph::set_width(&curve(), LOW, 0.01));
+        shown.select(Some(LOW));
+        shown.draw();
+        let narrowest = graph::set_width(&curve(), LOW, 0.0);
+        let (graph, slider) = (shown.graph.clone(), shown.width_state());
+        // In one frame: the slider still shows 1 % and steps to the 0 % the point has already.
+        shown.cx.update(|window, cx| {
+            graph.update(cx, |graph, cx| graph.set_curve(narrowest, cx));
+            slider.update(cx, |slider, cx| slider.step_thumb(false, -1.0, window, cx));
+        });
+        shown.draw();
+        assert_eq!(shown.events(), []);
+        assert_eq!(shown.curve(), narrowest);
+        assert_eq!(shown.slider(), 0.0);
     }
 
     #[gpui::test]
