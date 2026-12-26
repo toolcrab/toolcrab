@@ -691,7 +691,8 @@ pre-release.
 - Dictation: a dictation tagged Prompt is now kept for its days counting from its last paste
   into another app, also a paste from the list, instead of from when it was recorded.
 - Dictation: without the review panel, a dictation continued from the list is now sent, or not,
-  as its own stop says, not as the first stop did.
+  as its own stop says, not as the first stop did. When you added no words, nothing is pasted,
+  copied or sent.
 - Dictation (Linux, KDE and sway on Wayland): where the dictation panel cannot show, the Review
   ending, its hotkey and the live draft are hidden, and a saved Review pastes instead. Automatic
   text actions and Continue recording paste their result instead of leaving it in a review

@@ -289,9 +289,9 @@ impl Controller {
         }
     }
 
-    /// The new words of `id`, if any were heard (`added`), are in its text: nothing is
-    /// delivered, its review shows them, or `SAVED` says so when that is gone (a restart, a
-    /// newer dictation, a failed decode).
+    /// The continuation of `id` ended: nothing is delivered. The new words, if any were heard
+    /// (`added`), are in its text: its review shows them, or `SAVED` says so when that is gone
+    /// (a restart, a newer dictation, a failed decode).
     pub(super) fn merged(&mut self, id: &str, added: bool) {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.continued_done(id);

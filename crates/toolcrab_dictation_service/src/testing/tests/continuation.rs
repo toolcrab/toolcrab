@@ -738,3 +738,101 @@ fn without_the_panel_words_added_to_a_recovered_dictation_go_out_as_their_stop_s
         handle.shutdown();
     }
 }
+
+/// How a recording ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    User,
+    Agent,
+    DiskFull,
+    MicFailed,
+}
+
+const ENDS: [End; 4] = [End::User, End::Agent, End::DiskFull, End::MicFailed];
+
+/// Continues `id`, whose file holds piece 1, with 2 s of silence that end as `end` says, and
+/// lets the time of a paste and its Enter pass.
+fn go_on_without_words(rig: &Rig, handle: &DictationHandle, id: &str, end: End) {
+    handle.review_continue(id, None, None).unwrap();
+    rig.record(id, &audio(&[(2_000, None)]), ONE + 2 * S);
+    match end {
+        End::User => drop(handle.stop().unwrap()),
+        End::Agent => drop(handle.stop_to(Ending::AsSet, true).unwrap()),
+        End::DiskFull => handle.inject(RecEvent::DiskFull).unwrap(),
+        End::MicFailed => handle.inject(RecEvent::Failed("unplugged".into())).unwrap(),
+    }
+    wait_state(handle, id, State::Done);
+    pass_a_paste(rig, handle);
+}
+
+fn pass_a_paste(rig: &Rig, handle: &DictationHandle) {
+    for ms in [PASTE_DELAY_MS, crate::review::SEND_DELAY_MS] {
+        rig.clock.advance(ms);
+        handle
+            .apply_settings(with(AfterStop::PasteAndSend, &[]))
+            .unwrap();
+    }
+}
+
+#[test]
+fn without_the_panel_a_recovered_dictation_continued_without_words_goes_nowhere() {
+    let settings = with(AfterStop::PasteAndSend, &[]);
+    // With no app known in front a delivery only copies.
+    for front in [Some(term()), None] {
+        for end in ENDS {
+            let name = format!("recovered-no-words-{}-{end:?}", front.is_some());
+            let (rig, handle, id) = recovered(&name, &settings, false);
+            *lock(&rig.outlet.frontmost) = front.clone();
+            go_on_without_words(&rig, &handle, &id, end);
+            assert_eq!(rig.outlet.calls(), [], "{name}");
+            assert_eq!(rig.glances.notices(), [] as [&str; 0], "{name}");
+            let d = find(&handle, &id);
+            assert_eq!((d.text.as_str(), d.versions.len()), ("w1.", 0), "{name}");
+            assert_eq!(samples_of(&rig, &id) as usize, ONE + 2 * S, "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn without_the_panel_a_delivered_dictation_continued_without_words_is_not_handed_on_again() {
+    for front in [Some(term()), None] {
+        for end in ENDS {
+            let name = format!("delivered-no-words-{}-{end:?}", front.is_some());
+            let rig = rig(&name);
+            rig.install();
+            *lock(&rig.outlet.no_panel) = true;
+            *lock(&rig.outlet.can_paste) = true;
+            *lock(&rig.outlet.frontmost) = front.clone();
+            let handle = rig.start_with(with(AfterStop::PasteAndSend, &[]));
+            let id = rig.dictate(&handle, &one(1));
+            wait_state(&handle, &id, State::Done);
+            pass_a_paste(&rig, &handle);
+            let delivered = match front {
+                Some(_) => vec![Out::CopyKeeping("w1.".into()), Out::Paste, Out::Enter],
+                None => vec![Out::Copy("w1.".into())],
+            };
+            assert_eq!(rig.outlet.calls(), delivered, "{name}: its own stop");
+            let notices = rig.glances.notices();
+
+            go_on_without_words(&rig, &handle, &id, end);
+            assert_eq!(rig.outlet.calls(), delivered, "{name}: nothing more");
+            assert_eq!(rig.glances.notices(), notices, "{name}");
+            assert_eq!(find(&handle, &id).text, "w1.", "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_continuation_without_words_opens_its_review_again_also_when_the_panel_is_gone() {
+    let (rig, handle, id) = reviewed("no-words-panel-lost", with(AfterStop::Review, &[]));
+    handle.review_continue(&id, None, None).unwrap();
+    *lock(&rig.outlet.no_panel) = true;
+    rig.record(&id, &audio(&[(2_000, None)]), ONE + 2 * S);
+    handle.stop().unwrap();
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review_state(&handle), Some(ReviewState::Open));
+    assert_eq!(rig.outlet.calls(), []);
+    handle.shutdown();
+}

@@ -3967,7 +3967,7 @@ impl Controller {
                             self.handled(&id, true);
                         }
                         match done {
-                            Ok(()) if continued && self.outlet.panel_offered() => {
+                            Ok(()) if continued && (!added || self.outlet.panel_offered()) => {
                                 self.merged(&id, added);
                             }
                             Ok(()) => self.deliver(&id, continued),
