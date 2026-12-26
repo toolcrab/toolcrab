@@ -2295,6 +2295,86 @@ mod tests {
     }
 
     #[test]
+    fn the_equalizer_choices_are_offered_by_the_ids_commands_take() {
+        let ids = EqChoice::ids();
+        assert_eq!(ids.len(), EqPreset::ALL.len() + 2);
+        for (id, preset) in ids.iter().zip(EqPreset::ALL) {
+            assert_eq!(EqChoice::from_id(id), Some(EqChoice::Preset(preset)));
+        }
+        assert_eq!(ids[EqPreset::ALL.len()..], ["custom", "points"]);
+        for id in ids {
+            assert_eq!(EqChoice::from_id(id).unwrap().id(), id);
+        }
+        for unknown in ["", "Points", "point", "default"] {
+            assert_eq!(EqChoice::from_id(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn points_play_only_while_they_are_chosen() {
+        let points = crate::service::points::tests::points(&[(100.0, 3.0), (2500.0, -4.0)]);
+        let master = EqSetting::default().with_points(points);
+        let app = Setting::default().with_equalizer_points(points);
+        assert_eq!(master.playing_points(), points);
+        assert_eq!(app.playing_points(), points);
+        for other in [
+            EqPreset::Flat.into(),
+            EqPreset::Rock.into(),
+            EqChoice::Custom,
+        ] {
+            assert!(
+                master.with_choice(other).playing_points().is_empty(),
+                "{other:?}"
+            );
+            assert!(
+                app.with_equalizer(other).playing_points().is_empty(),
+                "{other:?}"
+            );
+        }
+        let follower = app.following();
+        assert!(follower.playing_points().is_empty());
+        assert_eq!(follower.resolved(master).playing_points(), points);
+    }
+
+    #[test]
+    fn removing_the_points_leaves_the_rest_and_what_plays() {
+        let points = crate::service::points::tests::points(&[(100.0, 3.0), (2500.0, -4.0)]);
+        let curve = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let kept_curve = curve.map(|db| db as i8);
+        let master = EqSetting::default().with_curve(curve).with_points(points);
+        let app = Setting::new(150, true)
+            .with_balance(-40)
+            .with_equalizer_curve(curve)
+            .with_equalizer_points(points);
+        for choice in [EqPreset::Rock.into(), EqChoice::Custom, EqChoice::Points] {
+            let before = master.with_choice(choice);
+            let after = before.without_points();
+            assert!(after.points.is_empty(), "{choice:?}");
+            assert_eq!((after.choice, after.custom), (choice, kept_curve));
+            assert_eq!(after.without_points(), after, "nothing left to remove");
+
+            let own = app.with_equalizer(choice).without_equalizer_points();
+            assert!(own.equalizer_points.is_empty(), "{choice:?}");
+            assert_eq!(
+                (own.equalizer, own.equalizer_custom),
+                (Some(choice), kept_curve)
+            );
+            assert_eq!((own.volume, own.muted, own.balance), (150, true, -40));
+
+            if choice == EqChoice::Points {
+                assert!(after.curve().is_flat());
+                assert!(own.equalizer_curve().is_flat());
+            } else {
+                assert_eq!(after.curve(), before.curve(), "{choice:?}");
+                assert_eq!(own.equalizer_curve(), before.curve(), "{choice:?}");
+            }
+        }
+        let follower = app.following().without_equalizer_points();
+        assert_eq!(follower.equalizer, None, "still follows");
+        assert!(follower.equalizer_points.is_empty());
+    }
+
+    #[test]
     fn points_need_a_tap_only_while_one_is_heard() {
         use crate::service::points::tests::points;
         let heard = Setting::default().with_equalizer_points(points(&[(100.0, 0.5)]));
