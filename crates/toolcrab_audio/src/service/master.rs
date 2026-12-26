@@ -1,7 +1,7 @@
 //! The master equalizer's saved value, and which value a refused command goes back to when
 //! commands overlap.
 
-use super::EqSetting;
+use super::{EqSetting, SavedEq};
 
 /// Names one waiting change for `settle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,28 @@ impl Master {
         ticket
     }
 
+    /// A saved preset got a new curve: it plays wherever the preset does, also in what a refused
+    /// change goes back to.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn replace_preset(&mut self, saved: SavedEq) {
+        self.map(|eq| eq.with_replaced_preset(saved));
+    }
+
+    /// The saved preset `id` was deleted: its sound stays (`EqSetting::without_preset`), also in
+    /// what a refused change goes back to.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn remove_preset(&mut self, id: u32) {
+        self.map(|eq| eq.without_preset(id));
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    fn map(&mut self, change: impl Fn(EqSetting) -> EqSetting) {
+        self.setting = change(self.setting);
+        for waiting in &mut self.waiting {
+            waiting.before = change(waiting.before);
+        }
+    }
+
     /// Ends the wait of a change: it holds, or it was `refused`. True when that changed
     /// `setting`.
     pub fn settle(&mut self, ticket: Ticket, refused: bool) -> bool {
@@ -70,7 +92,8 @@ impl Master {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use toolcrab_platform::equalizer::EqPreset;
+    use crate::service::SavedCurve;
+    use toolcrab_platform::equalizer::{BANDS, EqPreset};
 
     const START: EqPreset = EqPreset::Jazz;
 
@@ -146,5 +169,39 @@ mod tests {
         let (mut master, tickets) = waiting(&[START]);
         assert!(!master.settle(tickets[0], true));
         assert_eq!(master.setting(), of(START));
+    }
+
+    #[test]
+    fn a_replaced_or_deleted_preset_also_changes_what_a_refused_change_goes_back_to() {
+        let bands = |id, db| SavedEq {
+            id,
+            curve: SavedCurve::Bands([db; BANDS]),
+        };
+        let plays = |saved: SavedEq| EqSetting::default().with_choice(saved);
+        // Goes back through: 2, then 1, then the preset 1 that held.
+        let start = || {
+            let mut master = Master::default();
+            master.set(plays(bands(1, 3)));
+            let first = master.set_waiting(plays(bands(2, 4)));
+            let second = master.set_waiting(plays(bands(1, 3)));
+            (master, first, second)
+        };
+
+        let (mut master, first, second) = start();
+        master.replace_preset(bands(1, 7));
+        assert_eq!(master.setting(), plays(bands(1, 7)));
+        assert!(master.settle(second, true));
+        assert_eq!(master.setting(), plays(bands(2, 4)), "another preset stays");
+        assert!(master.settle(first, true));
+        assert_eq!(master.setting(), plays(bands(1, 7)));
+
+        let (mut master, first, second) = start();
+        master.remove_preset(1);
+        let own = EqSetting::default().with_curve([3; BANDS]);
+        assert_eq!(master.setting(), own);
+        assert!(master.settle(second, true));
+        assert_eq!(master.setting(), plays(bands(2, 4)));
+        assert!(master.settle(first, true));
+        assert_eq!(master.setting(), own);
     }
 }

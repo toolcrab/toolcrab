@@ -15,6 +15,7 @@ use super::apps::AppRow;
 use super::balance::{MAX_BALANCE, snap_balance};
 use super::duck::{Duck, duckable, ducked_gain};
 use super::points::EqPoints;
+use super::presets::{SavedCurve, SavedEq};
 
 /// Highest volume in percent (200 = twice as loud).
 pub const MAX_VOLUME: u16 = 200;
@@ -111,7 +112,7 @@ pub struct Setting {
         deserialize_with = "lenient_balance"
     )]
     pub balance: i32,
-    /// The app's own equalizer, saved as a preset id, `"custom"` or `"points"`; `None` follows the master
+    /// The app's own equalizer, saved as `stored_id`; `None` follows the master
     /// equalizer. Absent in older files, and an unknown id, follows.
     #[serde(
         default,
@@ -142,13 +143,14 @@ fn is_centre(balance: &i32) -> bool {
     *balance == 0
 }
 
-/// An app's equalizer: a named preset, the user's own curve (`Setting::equalizer_custom`) or
-/// the user's own points (`Setting::equalizer_points`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// An app's equalizer: a named preset, the user's own curve (`Setting::equalizer_custom`), the
+/// user's own points (`Setting::equalizer_points`) or a preset the user saved (`Presets`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EqChoice {
     Preset(EqPreset),
     Custom,
     Points,
+    Saved(SavedEq),
 }
 
 impl Default for EqChoice {
@@ -163,13 +165,53 @@ impl From<EqPreset> for EqChoice {
     }
 }
 
+impl From<SavedEq> for EqChoice {
+    fn from(saved: SavedEq) -> Self {
+        Self::Saved(saved)
+    }
+}
+
+/// What `volumes.json` puts before the id of a saved preset.
+const SAVED_PREFIX: &str = "saved:";
+
 impl EqChoice {
-    /// The id for settings and commands: the preset's id, `"custom"` or `"points"`.
+    /// The id for commands: the preset's id, `"custom"`, `"points"`, or `"saved"` for every
+    /// saved preset (`from_id` does not take that one).
     pub fn id(self) -> &'static str {
         match self {
             Self::Preset(preset) => preset.id(),
             Self::Custom => "custom",
             Self::Points => "points",
+            Self::Saved(_) => "saved",
+        }
+    }
+
+    /// The id in `volumes.json`: `id`, and `"saved:<id>"` for a saved preset.
+    fn stored_id(self) -> String {
+        match self {
+            Self::Saved(saved) => format!("{SAVED_PREFIX}{}", saved.id),
+            choice => choice.id().to_string(),
+        }
+    }
+
+    /// The choice `stored_id` names. A saved preset comes with a flat curve:
+    /// `Presets::resolve` fills in the one it has.
+    fn from_stored_id(id: &str) -> Option<Self> {
+        match id.strip_prefix(SAVED_PREFIX) {
+            Some(id) => Some(Self::Saved(SavedEq {
+                id: id.parse().ok()?,
+                curve: SavedCurve::Bands([0; BANDS]),
+            })),
+            None => Self::from_id(id),
+        }
+    }
+
+    /// True when points play: the user's own or a saved preset's.
+    fn plays_points(self) -> bool {
+        match self {
+            Self::Points => true,
+            Self::Saved(saved) => matches!(saved.curve, SavedCurve::Points(_)),
+            Self::Preset(_) | Self::Custom => false,
         }
     }
 
@@ -218,11 +260,12 @@ impl EqSetting {
 
     /// This equalizer playing its custom curve with `band` (below `BANDS`) at `db` (clamped to
     /// ±12). From a preset, the curve first becomes that preset's, so only one band moves;
-    /// from points, the kept custom curve plays again.
+    /// from points, a saved preset's too, the kept custom curve plays again.
     pub fn with_band(self, band: usize, db: i64) -> Self {
-        let mut curve = match self.choice {
-            EqChoice::Points => self.custom,
-            _ => self.bands(),
+        let mut curve = if self.choice.plays_points() {
+            self.custom
+        } else {
+            self.bands()
         };
         curve[band] = band_db(db);
         self.with_curve(curve.map(i64::from))
@@ -246,6 +289,27 @@ impl EqSetting {
         }
     }
 
+    /// This equalizer after the saved preset `saved.id` got `saved`'s curve: it plays that one
+    /// if it plays the preset, else nothing changes.
+    pub fn with_replaced_preset(self, saved: SavedEq) -> Self {
+        match self.choice {
+            EqChoice::Saved(playing) if playing.id == saved.id => self.with_choice(saved),
+            _ => self,
+        }
+    }
+
+    /// This equalizer after the saved preset `id` was deleted: if it plays the preset, the sound
+    /// stays as its own custom curve or points, over the ones it kept; else nothing changes.
+    pub fn without_preset(self, id: u32) -> Self {
+        match self.choice {
+            EqChoice::Saved(playing) if playing.id == id => match playing.curve {
+                SavedCurve::Bands(bands) => self.with_curve(bands.map(i64::from)),
+                SavedCurve::Points(points) => self.with_points(points),
+            },
+            _ => self,
+        }
+    }
+
     /// This equalizer without its points; what plays stays, flat if it was the points.
     pub fn without_points(self) -> Self {
         Self {
@@ -255,29 +319,33 @@ impl EqSetting {
     }
 
     /// The ten sliders' curve that plays, in whole dB: the preset's gains rounded, or the
-    /// custom curve; all zeros while points play (`playing_points`).
+    /// custom or the saved curve; all zeros while points play (`playing_points`).
     pub fn bands(&self) -> [i8; BANDS] {
         match self.choice {
             EqChoice::Preset(preset) => preset.gains().0.map(|db| band_db(db.round() as i64)),
             EqChoice::Custom => self.custom,
             EqChoice::Points => [0; BANDS],
+            EqChoice::Saved(saved) => saved.curve.bands(),
         }
     }
 
-    /// The points that play; none under a preset or the custom curve.
+    /// The points that play, the user's own or a saved preset's; none under ten sliders.
     pub fn playing_points(&self) -> EqPoints {
         match self.choice {
             EqChoice::Points => self.points,
+            EqChoice::Saved(saved) => saved.curve.points(),
             EqChoice::Preset(_) | EqChoice::Custom => EqPoints::default(),
         }
     }
 
-    /// What the tap plays: the preset's or the custom gains as ten peaks, or the points.
+    /// What the tap plays: the preset's, the custom or the saved gains as ten peaks, or the
+    /// points.
     pub fn curve(&self) -> EqCurve {
         match self.choice {
             EqChoice::Preset(preset) => preset.gains().into(),
             EqChoice::Custom => EqGains(self.custom.map(f32::from)).into(),
             EqChoice::Points => self.points.curve(),
+            EqChoice::Saved(saved) => saved.curve.curve(),
         }
     }
 }
@@ -294,7 +362,7 @@ pub(super) fn choice_id<S: serde::Serializer>(
     choice: &EqChoice,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(choice.id())
+    serializer.serialize_str(&choice.stored_id())
 }
 
 fn own_choice_id<S: serde::Serializer>(
@@ -310,8 +378,8 @@ fn own_choice_id<S: serde::Serializer>(
 pub(super) fn lenient_value<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Value, D::Error> {
-    // The deepest stored value: a number in a point in a list.
-    const DEPTH: u8 = 2;
+    // The deepest stored value: a number in a point in the list of a preset in a list.
+    const DEPTH: u8 = 4;
     Ok(saturated(
         &Box::<RawValue>::deserialize(deserializer)?,
         DEPTH,
@@ -347,7 +415,7 @@ fn lenient_own_choice<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<EqChoice>, D::Error> {
     let value = lenient_value(deserializer)?;
-    Ok(value.as_str().and_then(EqChoice::from_id))
+    Ok(value.as_str().and_then(EqChoice::from_stored_id))
 }
 
 /// A stored master choice: a known id is that choice; anything else is the flat preset.
@@ -361,19 +429,18 @@ pub(super) fn lenient_choice<'de, D: serde::Deserializer<'de>>(
 pub(super) fn lenient_curve<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<[i8; BANDS], D::Error> {
-    let value = lenient_value(deserializer)?;
-    let curve = value
-        .as_array()
-        .filter(|bands| bands.len() == BANDS)
-        .and_then(|bands| {
-            // `as` saturates, and `band_db` clamps.
-            let dbs: Option<Vec<i8>> = bands
-                .iter()
-                .map(|db| db.as_f64().map(|db| band_db(db.round() as i64)))
-                .collect();
-            dbs?.try_into().ok()
-        });
-    Ok(curve.unwrap_or_default())
+    Ok(curve_of_json(&lenient_value(deserializer)?).unwrap_or_default())
+}
+
+/// The curve of `BANDS` numbers in `value`, each rounded and clamped; `None` for anything else.
+pub(super) fn curve_of_json(value: &Value) -> Option<[i8; BANDS]> {
+    // `as` saturates, and `band_db` clamps.
+    let dbs: Option<Vec<i8>> = value
+        .as_array()?
+        .iter()
+        .map(|db| db.as_f64().map(|db| band_db(db.round() as i64)))
+        .collect();
+    dbs?.try_into().ok()
 }
 
 /// A stored balance: a number is rounded, clamped and snapped; anything else is the centre.
@@ -478,7 +545,7 @@ impl Setting {
     /// its own custom curve while points play; its own points stay.
     pub fn with_equalizer_band(self, band: usize, db: i64, master: EqSetting) -> Self {
         let mut eq = self.equalizer_with(master);
-        if eq.choice == EqChoice::Points {
+        if eq.choice.plays_points() {
             eq.custom = self.equalizer_custom;
         }
         eq.points = self.equalizer_points;
@@ -500,6 +567,24 @@ impl Setting {
         Self {
             equalizer_points: EqPoints::default(),
             ..self
+        }
+    }
+
+    /// This setting after a saved preset got a new curve (`EqSetting::with_replaced_preset`).
+    pub fn with_replaced_preset(self, saved: SavedEq) -> Self {
+        self.with_own_eq(|eq| eq.with_replaced_preset(saved))
+    }
+
+    /// This setting after the saved preset `id` was deleted (`EqSetting::without_preset`).
+    pub fn without_preset(self, id: u32) -> Self {
+        self.with_own_eq(|eq| eq.without_preset(id))
+    }
+
+    /// This setting with its own equalizer changed; one that follows the master stays as it is.
+    fn with_own_eq(self, change: impl FnOnce(EqSetting) -> EqSetting) -> Self {
+        match self.equalizer {
+            Some(_) => self.with_eq(change(self.own_eq())),
+            None => self,
         }
     }
 
@@ -3758,6 +3843,152 @@ mod tests {
             );
             assert!(equalizer.contains(words), "{equalizer}");
             assert!(!equalizer.contains('%'), "{equalizer}");
+        }
+    }
+
+    fn saved_bands() -> SavedEq {
+        SavedEq {
+            id: 3,
+            curve: SavedCurve::Bands([1, 2, 3, 4, 5, -6, -7, -8, -9, -10]),
+        }
+    }
+
+    fn saved_points() -> SavedEq {
+        SavedEq {
+            id: 4,
+            curve: SavedCurve::Points(crate::service::points::tests::points(&[
+                (100.0, 3.0),
+                (2500.0, -4.0),
+            ])),
+        }
+    }
+
+    #[test]
+    fn a_saved_preset_plays_its_curve_and_the_own_ones_are_kept() {
+        let points = crate::service::points::tests::points(&[(50.0, 9.0)]);
+        let own = Setting::default()
+            .with_equalizer_points(points)
+            .with_equalizer_curve([2; BANDS]);
+        let bands = own.with_equalizer(saved_bands());
+        assert_eq!(bands.equalizer_bands(), saved_bands().curve.bands());
+        assert_eq!(bands.playing_points(), EqPoints::default());
+        let gains = [1.0, 2.0, 3.0, 4.0, 5.0, -6.0, -7.0, -8.0, -9.0, -10.0];
+        assert_eq!(bands.equalizer_curve(), EqGains(gains).into());
+        let drawn = own.with_equalizer(saved_points());
+        assert_eq!(drawn.equalizer_bands(), [0; BANDS]);
+        assert_eq!(drawn.playing_points(), saved_points().curve.points());
+        assert_eq!(
+            drawn.equalizer_curve(),
+            saved_points().curve.points().curve()
+        );
+        for setting in [bands, drawn] {
+            assert_eq!(setting.equalizer_custom, [2; BANDS]);
+            assert_eq!(setting.equalizer_points, points);
+            assert!(!setting.plays_default());
+            assert_eq!(setting.equalizer.unwrap().id(), "saved");
+            assert_eq!(setting.with_equalizer(EqChoice::Custom), own);
+        }
+    }
+
+    #[test]
+    fn an_edit_of_a_saved_preset_becomes_the_own_curve_of_that_kind() {
+        let points = crate::service::points::tests::points(&[(50.0, 9.0)]);
+        let own = Setting::default()
+            .with_equalizer_points(points)
+            .with_equalizer_curve([2; BANDS]);
+        let flat = EqSetting::default();
+        let bands = own.with_equalizer(saved_bands());
+        let moved = bands.with_equalizer_band(9, 7, flat);
+        assert_eq!(moved.equalizer, Some(EqChoice::Custom));
+        assert_eq!(moved.equalizer_custom, [1, 2, 3, 4, 5, -6, -7, -8, -9, 7]);
+        assert_eq!(moved.equalizer_points, points, "the own points stay");
+
+        let drawn = own.with_equalizer(saved_points());
+        let mut edited = drawn.playing_points();
+        edited.0[1] = points.0[0];
+        let edited = drawn.with_equalizer_points(edited);
+        assert_eq!(edited.equalizer, Some(EqChoice::Points));
+        assert_eq!(
+            edited.equalizer_points,
+            crate::service::points::tests::points(&[(100.0, 3.0), (50.0, 9.0)])
+        );
+        assert_eq!(edited.equalizer_custom, [2; BANDS]);
+
+        let mut from_points = [2; BANDS];
+        from_points[0] = -1;
+        let master = |saved: SavedEq| flat.with_curve([8; BANDS]).with_choice(saved);
+        for setting in [
+            drawn.with_equalizer_band(0, -1, flat),
+            own.following()
+                .with_equalizer_band(0, -1, master(saved_points())),
+        ] {
+            assert_eq!(setting.equalizer, Some(EqChoice::Custom));
+            assert_eq!(setting.equalizer_custom, from_points, "the kept sliders");
+            assert_eq!(setting.equalizer_points, points);
+        }
+        let follower = own
+            .following()
+            .with_equalizer_band(0, -1, master(saved_bands()));
+        assert_eq!(
+            follower.equalizer_custom,
+            [-1, 2, 3, 4, 5, -6, -7, -8, -9, -10],
+            "a follower starts from the preset the master plays"
+        );
+        assert_eq!(master(saved_points()).with_band(1, 0).custom[..2], [8, 0]);
+    }
+
+    #[test]
+    fn a_replaced_preset_changes_only_who_plays_it() {
+        let changed = SavedEq {
+            id: 3,
+            ..saved_points()
+        };
+        let user = Setting::new(40, true)
+            .with_equalizer_curve([2; BANDS])
+            .with_equalizer(saved_bands());
+        assert_eq!(
+            user.with_replaced_preset(changed),
+            user.with_equalizer(changed)
+        );
+        for other in [
+            user.with_equalizer(saved_points()),
+            user.with_equalizer(EqChoice::Custom),
+            user.with_equalizer(EqPreset::Rock),
+            user.following(),
+        ] {
+            assert_eq!(other.with_replaced_preset(changed), other);
+        }
+    }
+
+    #[test]
+    fn a_deleted_preset_leaves_its_sound_as_the_own_curve_of_that_kind() {
+        let points = crate::service::points::tests::points(&[(50.0, 9.0)]);
+        let own = Setting::new(40, true)
+            .with_equalizer_points(points)
+            .with_equalizer_curve([2; BANDS]);
+        let bands = own.with_equalizer(saved_bands());
+        let kept = bands.without_preset(3);
+        assert_eq!(kept.equalizer, Some(EqChoice::Custom));
+        assert_eq!(kept.equalizer_custom, saved_bands().curve.bands());
+        assert_eq!(kept.equalizer_points, points);
+        assert_eq!(kept.equalizer_curve(), bands.equalizer_curve());
+
+        let drawn = own.with_equalizer(saved_points());
+        let kept = drawn.without_preset(4);
+        assert_eq!(kept.equalizer, Some(EqChoice::Points));
+        assert_eq!(kept.equalizer_points, saved_points().curve.points());
+        assert_eq!(kept.equalizer_custom, [2; BANDS]);
+        assert_eq!(kept.equalizer_curve(), drawn.equalizer_curve());
+        assert_eq!((kept.volume, kept.muted), (40, true));
+
+        for other in [
+            drawn,
+            own,
+            own.with_equalizer(EqChoice::Points),
+            own.with_equalizer(EqPreset::Rock),
+            own.following(),
+        ] {
+            assert_eq!(other.without_preset(3), other);
         }
     }
 }

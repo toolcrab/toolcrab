@@ -2751,7 +2751,12 @@ pub(crate) mod tests {
         )]
         .into();
         store
-            .save_all(&Default::default(), &saved, Default::default())
+            .save_all(
+                &Default::default(),
+                &saved,
+                Default::default(),
+                &Default::default(),
+            )
             .unwrap();
         setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
         started(&mut setup);

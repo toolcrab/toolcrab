@@ -1053,7 +1053,7 @@ pub fn preset_label(choice: EqChoice) -> String {
         EqChoice::Preset(EqPreset::BassBoost) => t!("audio.equalizer.bass_boost"),
         EqChoice::Preset(EqPreset::TrebleBoost) => t!("audio.equalizer.treble_boost"),
         EqChoice::Preset(EqPreset::Vocal) => t!("audio.equalizer.vocal"),
-        EqChoice::Custom => t!("audio.equalizer.custom"),
+        EqChoice::Custom | EqChoice::Saved(_) => t!("audio.equalizer.custom"),
         EqChoice::Points => t!("audio.equalizer.points"),
     }
 }

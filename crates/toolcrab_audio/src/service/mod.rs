@@ -14,6 +14,7 @@ mod master;
 mod meters;
 mod players;
 pub mod points;
+mod presets;
 pub mod spectrum;
 mod store;
 mod system;
@@ -37,6 +38,7 @@ pub use meters::{
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use points::{EqPoint, EqPoints};
+pub use presets::{MAX_NAME_CHARS, MAX_PRESETS, Preset, PresetError, Presets, SavedCurve, SavedEq};
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
@@ -1855,6 +1857,7 @@ impl Shared {
                 &lock(&self.settings),
                 &lock(&self.routes),
                 lock(&self.master_equalizer).setting(),
+                &Presets::default(),
             )
         {
             log::error!("cannot save the app volumes: {error:#}");
