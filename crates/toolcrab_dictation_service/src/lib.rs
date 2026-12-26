@@ -2695,11 +2695,15 @@ impl Controller {
     }
 
     /// Queues failed dictation `id` again; for an `agent` with its delivery pinned
-    /// (`StopWith::for_agent`).
+    /// (`StopWith::for_agent`). A quiet one stays quiet but is kept from now on, also without
+    /// words: it was asked for.
     fn retry(&mut self, id: &str, agent: bool) -> Result<(), Error> {
         let set = self.settings.after_stop();
         self.change(id, |d| {
             d.retry()?;
+            if d.quiet.is_some() {
+                d.quiet = Some(Quiet::ReviewClosed);
+            }
             if agent {
                 let with = d.stopped_by.take().unwrap_or_default().for_agent(set);
                 d.stopped_by = Some(with);

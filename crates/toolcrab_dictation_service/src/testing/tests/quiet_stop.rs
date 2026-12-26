@@ -640,3 +640,49 @@ fn an_empty_decode_leaves_the_note_of_another_dictation_alone() {
     assert_eq!(note(&handle), saved);
     handle.shutdown();
 }
+
+#[test]
+fn a_quiet_dictation_without_words_is_kept_once_retried() {
+    // Alone, and with the others that failed: both retries are asked for.
+    for all in [false, true] {
+        let what = format!("all: {all}");
+        let (rig, handle) = ready(&format!("quiet-retried-empty-{all}"), AfterStop::Paste);
+        *lock(&rig.engines.fail) = Some(1);
+        let id = stopped_quietly(&rig, &handle, &one(1));
+        wait_state(&handle, &id, State::Failed);
+        *lock(&rig.engines.fail) = None;
+        lock(&rig.engines.words).push((1, " "));
+        if all {
+            assert_eq!(handle.retry_failed(false), Ok(1));
+        } else {
+            handle.retry(&id, false).unwrap();
+        }
+        wait_for("the decode", || {
+            handle
+                .snapshot()
+                .dictations
+                .iter()
+                .all(|d| d.id != id || d.state == State::Done)
+        });
+        assert_eq!(find(&handle, &id).text, "", "{what}: kept");
+        assert!(rig.store().audio_path(&id).unwrap().exists(), "{what}");
+        assert_eq!(rig.outlet.calls(), [], "{what}");
+        assert_eq!(rig.glances.notices(), [FAILED], "{what}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_retry_leaves_a_dictation_that_was_not_quiet_to_be_handed_on() {
+    let (rig, handle) = ready("plain-retried", AfterStop::Paste);
+    *lock(&rig.engines.fail) = Some(1);
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Failed);
+    *lock(&rig.engines.fail) = None;
+    handle.retry(&id, false).unwrap();
+    wait_for("the action and the copy", || {
+        rig.outlet.calls().first() == Some(&Out::CopyKeeping("Clean.".into()))
+    });
+    assert_eq!(find(&handle, &id).quiet, None);
+    handle.shutdown();
+}

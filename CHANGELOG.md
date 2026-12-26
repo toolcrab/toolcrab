@@ -138,6 +138,8 @@ pre-release.
   was copied and could be pasted without you seeing it.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
   “Nothing heard”, also when it already said that the recording is saved.
+- Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
+  also when no words are found. Before, it was deleted without a word.
 - Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
   or “Stop the recording”. Before, only a click did.
 

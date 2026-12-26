@@ -243,7 +243,8 @@ pub enum Quiet {
     /// Stopped quietly (`DictationHandle::stop_quietly`): a new one without words is deleted
     /// once decoded.
     Stopped,
-    /// Its review was closed before its text was done: kept, also without words.
+    /// Its review was closed before its text was done, or it was retried after a quiet stop:
+    /// kept, also without words.
     ReviewClosed,
 }
 
