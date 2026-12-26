@@ -30,10 +30,9 @@ pub fn settings() -> [SettingSpec; 2] {
             "Window background",
             Kind::Enum(Backdrop::ALL.map(Backdrop::as_config).to_vec()),
             json!(DEFAULT_BACKDROP.as_config()),
-            "What is behind the content of Toolcrab's windows: solid (a plain colour), \
-             transparent (you see through, sharp), blur (you see through, blurred) or glass \
-             (the glass of macOS 26 and later; blur before it).",
-        ),
+            "What is behind the content of Toolcrab's windows. Solid: a plain colour. Transparent: you see what is behind the window. Blur: the same, but blurred. Glass: frosted glass, on macOS 26 and later (blur before that).",
+        )
+        .page("General"),
         SettingSpec::new(
             SECTION,
             OPACITY_KEY,
@@ -43,10 +42,9 @@ pub fn settings() -> [SettingSpec; 2] {
                 max: MAX_OPACITY.into(),
             },
             json!(DEFAULT_OPACITY),
-            "How dense the window background is, in percent, in steps of 5. A lower number shows \
-             more of what is behind the window and makes text harder to read. Does nothing with \
-             a solid background.",
-        ),
+            "How dense the window background is, from 40 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it.",
+        )
+        .page("General"),
     ]
 }
 

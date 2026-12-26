@@ -102,6 +102,14 @@ impl System {
         }
     }
 
+    /// `kind`, or the nearest plainer one this system can show.
+    pub fn nearest(self, mut kind: Backdrop) -> Backdrop {
+        while !self.offers(kind) {
+            kind = kind.plainer();
+        }
+        kind
+    }
+
     /// The setting that makes every window solid now. macOS turns Reduce Transparency on with
     /// Increase Contrast, so the latter is named first: it is the one to turn off.
     pub fn solidifier(self) -> Option<Solidifier> {
@@ -116,14 +124,10 @@ impl System {
 
 /// The one decision: the kind `system` shows when the user chose `chosen`.
 pub fn shown(chosen: Backdrop, system: System) -> Backdrop {
-    if system.solidifier().is_some() {
-        return Backdrop::Solid;
+    match system.solidifier() {
+        Some(_) => Backdrop::Solid,
+        None => system.nearest(chosen),
     }
-    let mut kind = chosen;
-    while !system.offers(kind) {
-        kind = kind.plainer();
-    }
-    kind
 }
 
 /// `percent` held to the opacities there are: the nearest step in the range.

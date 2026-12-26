@@ -135,6 +135,12 @@ settings:
       theme_dark:
         label: "Koyu tema"
         description: "Koyu modda kullanılan renk teması, adıyla; varsayılan tema için boş bırakın. Bilinmeyen bir ad varsayılan temayı gösterir."
+      window_background:
+        label: "Pencere arka planı"
+        description: "Toolcrab pencerelerindeki içeriğin arkasında ne olduğu. Düz: sade bir renk. Saydam: pencerenin arkasını görürsünüz. Bulanık: aynısı, ama bulanık. Cam: buzlu cam, macOS 26 ve sonrasında (öncesinde bulanık)."
+      window_opacity:
+        label: "Arka plan opaklığı"
+        description: "Pencere arka planının ne kadar yoğun olduğu: yüzde 40 ile 100 arası, 5'lik adımlarla. Ne kadar düşükse arkası o kadar çok görünür ve metni okumak o kadar zorlaşır. Düz arka planda etkisi yoktur."
       hotkey:
         label: "Kısayol tuşu"
       launch_at_login:
@@ -451,6 +457,15 @@ settings:
       description: "Buraya koyulan tema dosyaları (.json, gpui-component biçiminde) yukarıdaki listelerde hemen görünür."
       show: "Tema klasörünü göster"
       unknown: "Bilinmiyor"
+    window_background:
+      solid: "Düz"
+      transparent: "Saydam"
+      blur: "Bulanık"
+      glass: "Cam"
+      reduce_transparency: "Şu anda kapalı: Sistem Ayarları → Erişilebilirlik → Ekran bölümünde “Saydamlığı azalt” açık, bu yüzden pencereler düz kalır."
+      increase_contrast: "Şu anda kapalı: Sistem Ayarları → Erişilebilirlik → Ekran bölümünde “Kontrastı artır” açık, bu yüzden pencereler düz kalır."
+    window_opacity:
+      solid: "Şu anda kapalı: düz arka planın opaklığı yoktur. Önce başka bir pencere arka planı seçin."
     tray_icon:
       label: "Tepsi simgesi"
       description: "Windows yeni simgeleri okun altına gizler. Toolcrab simgesinin her zaman görünmesi için görev çubuğu ayarlarında Toolcrab'ı açın."

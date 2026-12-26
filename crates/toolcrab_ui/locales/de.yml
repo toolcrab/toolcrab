@@ -135,6 +135,12 @@ settings:
       theme_dark:
         label: "Dunkles Farbschema"
         description: "Das Farbschema im dunklen Modus, nach Namen; leer für das Standardschema. Ein unbekannter Name zeigt das Standardschema."
+      window_background:
+        label: "Fensterhintergrund"
+        description: "Was hinter dem Inhalt der Toolcrab-Fenster liegt. Deckend: eine einfache Farbe. Transparent: Du siehst, was hinter dem Fenster ist. Unschärfe: dasselbe, aber unscharf. Glas: Milchglas, ab macOS 26 (davor Unschärfe)."
+      window_opacity:
+        label: "Deckkraft des Hintergrunds"
+        description: "Wie dicht der Fensterhintergrund ist, von 40 bis 100 Prozent in Schritten von 5. Je niedriger, desto mehr scheint durch und desto schwerer ist Text zu lesen. Bei deckendem Hintergrund ohne Wirkung."
       hotkey:
         label: "Tastaturkurzbefehl"
       launch_at_login:
@@ -451,6 +457,15 @@ settings:
       description: "Farbschema-Dateien (.json im Format von gpui-component) in diesem Ordner erscheinen sofort in den Listen oben."
       show: "Ordner für Farbschemata zeigen"
       unknown: "Unbekannt"
+    window_background:
+      solid: "Deckend"
+      transparent: "Transparent"
+      blur: "Unschärfe"
+      glass: "Glas"
+      reduce_transparency: "Zurzeit aus: „Transparenz reduzieren“ ist in Systemeinstellungen → Bedienungshilfen → Anzeige eingeschaltet, daher bleiben die Fenster deckend."
+      increase_contrast: "Zurzeit aus: „Kontrast erhöhen“ ist in Systemeinstellungen → Bedienungshilfen → Anzeige eingeschaltet, daher bleiben die Fenster deckend."
+    window_opacity:
+      solid: "Zurzeit aus: Ein deckender Hintergrund hat keine einstellbare Deckkraft. Wähle zuerst einen anderen Fensterhintergrund."
     tray_icon:
       label: "Infobereichssymbol"
       description: "Windows blendet neue Symbole unter dem Pfeil aus. Damit das Toolcrab-Symbol immer sichtbar bleibt, Toolcrab in den Taskleisteneinstellungen einschalten."

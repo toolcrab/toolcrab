@@ -1,0 +1,419 @@
+//! The General page's rows for what windows have behind their content (`crate::backdrop`): the
+//! kind, and its opacity with the value beside the slider. While a control can change nothing it
+//! is disabled and its row says why.
+
+use gpui::prelude::*;
+use gpui::{
+    Anchor, AnyElement, App, Axis, Entity, FocusHandle, KeyDownEvent, SharedString, Subscription,
+    Window, div, px,
+};
+use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use gpui_component::{ActiveTheme, Disableable, Sizable, Size, ThemeStyled, h_flex};
+use serde_json::json;
+use toolcrab_platform::Capability;
+use toolcrab_ui::glass::{
+    Backdrop, MAX_OPACITY, MIN_OPACITY, OPACITY_STEP, Solidifier, System, held_opacity,
+};
+use toolcrab_ui::settings_page::{
+    Control, FIELD_MAX_W, Row, Text, capped, setting_description, setting_label,
+};
+use toolcrab_ui::{host, key, t};
+
+use crate::settings;
+
+const KIND: &str = "general.window_background";
+const OPACITY: &str = "general.window_opacity";
+
+pub(super) fn rows() -> [Row; 2] {
+    [
+        row(
+            KIND,
+            Control::custom("window_background", |options, _, cx| {
+                kind_field(options.layout(), options.size(), cx)
+            })
+            .live_description(|cx| described(KIND, kind_locked(System::now(cx)))),
+        ),
+        row(
+            OPACITY,
+            Control::custom("window_opacity", |options, window, cx| {
+                opacity_field(options.layout(), window, cx)
+            })
+            .live_description(|cx| {
+                let (kind, _) = chosen(cx);
+                described(OPACITY, opacity_locked(kind, System::now(cx)))
+            }),
+        ),
+    ]
+}
+
+fn row(setting: &'static str, control: Control) -> Row {
+    Row::new(Text::SettingLabel(setting), control)
+        .description(Text::SettingDescription(setting))
+        .needs(Some(Capability::Translucency))
+}
+
+/// The kind the list shows as chosen (the nearest this system has) and the opacity.
+fn chosen(cx: &App) -> (Backdrop, u8) {
+    let (kind, opacity) = crate::backdrop::chosen(settings::get(cx));
+    (System::now(cx).nearest(kind), opacity)
+}
+
+/// Why the kind changes nothing now, as a text's key; `None` while it works.
+fn kind_locked(system: System) -> Option<&'static str> {
+    system.solidifier().map(|setting| match setting {
+        Solidifier::ReduceTransparency => {
+            key!("settings.general.window_background.reduce_transparency")
+        }
+        Solidifier::IncreaseContrast => {
+            key!("settings.general.window_background.increase_contrast")
+        }
+    })
+}
+
+/// Why the opacity changes nothing now with a background of `kind`.
+fn opacity_locked(kind: Backdrop, system: System) -> Option<&'static str> {
+    kind_locked(system).or_else(|| {
+        (kind == Backdrop::Solid).then_some(key!("settings.general.window_opacity.solid"))
+    })
+}
+
+fn described(setting: &str, locked: Option<&'static str>) -> String {
+    let description = setting_description(setting);
+    match locked {
+        Some(why) => format!("{description}\n{}", t!(why)),
+        None => description,
+    }
+}
+
+fn kind_label(kind: Backdrop) -> String {
+    match kind {
+        Backdrop::Solid => t!("settings.general.window_background.solid"),
+        Backdrop::Transparent => t!("settings.general.window_background.transparent"),
+        Backdrop::Blur => t!("settings.general.window_background.blur"),
+        Backdrop::Glass => t!("settings.general.window_background.glass"),
+    }
+}
+
+fn kind_field(layout: Axis, size: Size, cx: &App) -> AnyElement {
+    let system = System::now(cx);
+    let (current, _) = chosen(cx);
+    let label = kind_label(current);
+    capped(Button::new("window-background"), layout)
+        .debug_selector(|| "window-background".into())
+        .accessibility_label(format!("{}: {label}", setting_label(KIND)))
+        .label(label)
+        .dropdown_caret(true)
+        .outline()
+        .with_size(size)
+        .disabled(kind_locked(system).is_some())
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            Backdrop::ALL
+                .into_iter()
+                .filter(|kind| system.offers(*kind))
+                .fold(menu, |menu, kind| {
+                    menu.item(
+                        PopupMenuItem::new(kind_label(kind))
+                            .checked(kind == current)
+                            .on_click(move |_, _, cx| {
+                                host::store(KIND, json!(kind.as_config()), cx);
+                            }),
+                    )
+                })
+        })
+        .into_any_element()
+}
+
+/// What the slider keeps between draws.
+struct OpacitySlider {
+    slider: Entity<SliderState>,
+    focus: FocusHandle,
+    _changes: Subscription,
+}
+
+impl OpacitySlider {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let (_, opacity) = chosen(cx);
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_OPACITY.into())
+                .max(MAX_OPACITY.into())
+                .step(OPACITY_STEP.into())
+                .default_value(f32::from(opacity))
+        });
+        let changes = cx.subscribe(&slider, |_, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                store_opacity(held_opacity(value.end().round() as i64), cx);
+            }
+        });
+        Self {
+            slider,
+            focus: cx.focus_handle().tab_stop(true),
+            _changes: changes,
+        }
+    }
+}
+
+/// Stores a new opacity; the same one again writes no file.
+fn store_opacity(opacity: u8, cx: &mut App) {
+    if chosen(cx).1 != opacity {
+        host::store(OPACITY, json!(opacity), cx);
+    }
+}
+
+/// The opacity the key `key` gives from `opacity`; `None` for a key that is not the slider's.
+fn moved(opacity: u8, key: &str) -> Option<u8> {
+    let (now, step) = (i64::from(opacity), i64::from(OPACITY_STEP));
+    let wanted = match key {
+        "left" | "down" => now - step,
+        "right" | "up" => now + step,
+        "home" => MIN_OPACITY.into(),
+        "end" => MAX_OPACITY.into(),
+        _ => return None,
+    };
+    Some(held_opacity(wanted))
+}
+
+fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (kind, opacity) = chosen(cx);
+    let locked = opacity_locked(kind, System::now(cx)).is_some();
+    let state = window.use_keyed_state("window-opacity-state", cx, |_, cx| OpacitySlider::new(cx));
+    let (slider, focus) = {
+        let state = state.read(cx);
+        (state.slider.clone(), state.focus.clone())
+    };
+    // Changed elsewhere: a key, a command, another window.
+    if slider.read(cx).value().end() != f32::from(opacity) {
+        slider.update(cx, |slider, cx| {
+            slider.set_value(f32::from(opacity), window, cx);
+        });
+    }
+    let ring = !locked && focus.is_focused(window) && window.last_input_was_keyboard();
+    let track = div()
+        .id("window-opacity")
+        .debug_selector(|| "window-opacity".into())
+        .flex_1()
+        .min_w_0()
+        .px_2()
+        .rounded(cx.theme().radius)
+        .when(!locked, |this| {
+            this.track_focus(&focus)
+                .on_key_down(|event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    if let Some(opacity) = moved(chosen(cx).1, &event.keystroke.key) {
+                        store_opacity(opacity, cx);
+                        cx.stop_propagation();
+                    }
+                })
+        })
+        .when(ring, |this| this.focus_ring_style(window, cx))
+        .child(
+            Slider::new(&slider)
+                .disabled(locked)
+                .accessibility_label(SharedString::from(setting_label(OPACITY))),
+        );
+    h_flex()
+        .map(|this| match layout {
+            Axis::Horizontal => this.w(FIELD_MAX_W),
+            Axis::Vertical => this.w_full(),
+        })
+        .gap_2()
+        .items_center()
+        .child(track)
+        .child(
+            div()
+                .flex_none()
+                .min_w(px(40.0))
+                .text_right()
+                .text_sm()
+                .when(locked, |this| this.text_color(cx.theme().muted_foreground))
+                .child(t!("format.percent", value = opacity)),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
+    use toolcrab_core::{Registry, Settings};
+    use toolcrab_platform::Capabilities;
+
+    const MAC: System = System {
+        translucent: true,
+        glass: true,
+        reduce_transparency: false,
+        increase_contrast: false,
+    };
+
+    #[test]
+    fn each_control_says_what_locks_it() {
+        let transparency = System {
+            reduce_transparency: true,
+            ..MAC
+        };
+        let contrast = System {
+            increase_contrast: true,
+            ..transparency
+        };
+        let reason = |key: &str| Some(format!("settings.general.window_{key}"));
+        let own = |key: Option<&'static str>| key.map(String::from);
+        for (system, why) in [
+            (MAC, None),
+            (transparency, reason("background.reduce_transparency")),
+            (contrast, reason("background.increase_contrast")),
+        ] {
+            assert_eq!(own(kind_locked(system)), why);
+            for kind in [Backdrop::Transparent, Backdrop::Blur, Backdrop::Glass] {
+                assert_eq!(own(opacity_locked(kind, system)), why, "{kind:?}");
+            }
+            let solid = why.or(reason("opacity.solid"));
+            assert_eq!(own(opacity_locked(Backdrop::Solid, system)), solid);
+        }
+        let free = described(KIND, None);
+        assert_eq!(free, setting_description(KIND));
+        let locked = described(KIND, kind_locked(transparency));
+        assert!(locked.starts_with(&free) && locked.contains("Reduce Transparency"));
+    }
+
+    #[test]
+    fn the_keys_move_one_step_and_stop_at_the_ends() {
+        for (opacity, key, to) in [
+            (70, "left", 65),
+            (70, "down", 65),
+            (70, "right", 75),
+            (70, "up", 75),
+            (45, "left", 40),
+            (40, "left", 40),
+            (95, "right", 100),
+            (100, "up", 100),
+            (70, "home", 40),
+            (70, "end", 100),
+        ] {
+            assert_eq!(moved(opacity, key), Some(to), "{opacity} {key}");
+        }
+        for key in ["tab", "enter", "space", "a"] {
+            assert_eq!(moved(70, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_rows_are_on_the_general_page_only_where_windows_can_be_translucent() {
+        let page = super::super::app_pages::general_page(None);
+        let shown = |capabilities: &Capabilities| -> Vec<&'static str> {
+            page.offered(&Settings::default(), capabilities)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .filter_map(Row::setting)
+                .filter(|setting| [KIND, OPACITY].contains(setting))
+                .collect()
+        };
+        assert_eq!(shown(&Capabilities::ALL), [KIND, OPACITY]);
+        let without =
+            Capabilities::ALL.with(Capability::Translucency, toolcrab_platform::Support::Absent);
+        assert!(shown(&without).is_empty());
+        for (setting, label) in [(KIND, "Window background"), (OPACITY, "Background opacity")] {
+            assert_eq!(setting_label(setting), label);
+        }
+    }
+
+    struct Fields;
+
+    impl Render for Fields {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(kind_field(Axis::Horizontal, Size::Small, cx))
+                .child(opacity_field(Axis::Horizontal, window, cx))
+        }
+    }
+
+    fn open(system: System, cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::store_for_test(cx, Settings::default());
+            cx.set_global(crate::Features(Registry::default()));
+            crate::features::install_host(cx);
+            crate::backdrop::system_changed(system, cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| Fields);
+        window.simulate_resize(size(px(500.0), px(400.0)));
+        window.run_until_parked();
+        window
+    }
+
+    fn stored(cx: &mut VisualTestContext) -> (Backdrop, u8) {
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::backdrop::chosen(settings::get(cx)))
+    }
+
+    /// Presses the slider at `share` of its width.
+    fn press(share: f32, cx: &mut VisualTestContext) {
+        let track = cx.debug_bounds("window-opacity").unwrap();
+        let inside = track.size.width - px(16.0);
+        let at = point(track.left() + px(8.0) + inside * share, track.center().y);
+        cx.simulate_click(at, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn the_mouse_and_the_keys_change_the_opacity_and_the_window_at_once(cx: &mut TestAppContext) {
+        let cx = open(MAC, cx);
+        press(0.0, cx);
+        assert_eq!(stored(cx).1, 40);
+        press(0.5, cx);
+        assert_eq!(stored(cx).1, 70);
+        cx.simulate_keystrokes("right right");
+        assert_eq!(stored(cx).1, 80);
+        cx.simulate_keystrokes("shift-right");
+        assert_eq!(stored(cx).1, 80, "another shortcut");
+        cx.simulate_keystrokes("end");
+        assert_eq!(stored(cx).1, 100);
+        cx.simulate_keystrokes("home");
+        assert_eq!(stored(cx).1, 40);
+        let look = cx.update(|_, cx| toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Main, cx));
+        assert_eq!((look.glass, look.alpha), (true, 0.4));
+    }
+
+    #[gpui::test]
+    fn the_list_is_opened_and_chosen_from_with_the_keyboard(cx: &mut TestAppContext) {
+        let cx = open(
+            System {
+                glass: false,
+                ..MAC
+            },
+            cx,
+        );
+        assert_eq!(
+            cx.update(|_, cx| chosen(cx).0),
+            Backdrop::Blur,
+            "no glass here"
+        );
+        assert_eq!(stored(cx).0, Backdrop::Glass, "the word stays");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(stored(cx).0, Backdrop::Solid, "the first of the list");
+    }
+
+    #[gpui::test]
+    fn locked_controls_take_neither_the_mouse_nor_the_keyboard(cx: &mut TestAppContext) {
+        let system = System {
+            increase_contrast: true,
+            ..MAC
+        };
+        let cx = open(system, cx);
+        let before = stored(cx);
+        press(0.0, cx);
+        cx.simulate_keystrokes("home");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("home enter down enter");
+        let button = cx.debug_bounds("window-background").unwrap().center();
+        cx.simulate_click(button, Modifiers::default());
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(stored(cx), before);
+    }
+}

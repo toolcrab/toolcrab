@@ -141,6 +141,12 @@ settings:
       theme_dark:
         label: "Tema scuro"
         description: "Il tema di colori in modalità scura, per nome; vuoto per il tema predefinito. Un nome sconosciuto mostra il tema predefinito."
+      window_background:
+        label: "Sfondo delle finestre"
+        description: "Cosa c'è dietro il contenuto delle finestre di Toolcrab. Pieno: un colore semplice. Trasparente: si vede ciò che sta dietro la finestra. Sfocatura: lo stesso, ma sfocato. Vetro: vetro satinato, da macOS 26 in poi (prima, sfocatura)."
+      window_opacity:
+        label: "Opacità dello sfondo"
+        description: "Quanto è denso lo sfondo delle finestre, dal 40 al 100 per cento, a passi di 5. Più è bassa, più si vede attraverso e più il testo è difficile da leggere. Uno sfondo pieno la ignora."
       hotkey:
         label: "Abbreviazione"
       launch_at_login:
@@ -457,6 +463,15 @@ settings:
       description: "I file di tema (.json, nel formato di gpui-component) messi qui compaiono subito negli elenchi sopra."
       show: "Mostra cartella dei temi"
       unknown: "Sconosciuta"
+    window_background:
+      solid: "Pieno"
+      transparent: "Trasparente"
+      blur: "Sfocatura"
+      glass: "Vetro"
+      reduce_transparency: "Ora non disponibile: «Riduci trasparenza» è attivo in Impostazioni di Sistema → Accessibilità → Schermo, quindi le finestre restano piene."
+      increase_contrast: "Ora non disponibile: «Aumenta contrasto» è attivo in Impostazioni di Sistema → Accessibilità → Schermo, quindi le finestre restano piene."
+    window_opacity:
+      solid: "Ora non disponibile: uno sfondo pieno non ha opacità. Scegli prima un altro sfondo delle finestre."
     tray_icon:
       label: "Icona nell'area di notifica"
       description: "Windows nasconde le nuove icone sotto la freccia. Per tenere sempre visibile l'icona di Toolcrab, attiva Toolcrab nelle impostazioni della barra delle applicazioni."

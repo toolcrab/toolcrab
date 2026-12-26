@@ -11,6 +11,7 @@ mod about_page;
 pub(crate) mod agent_rows;
 pub(crate) mod agents_page;
 mod app_pages;
+mod backdrop_rows;
 mod modules_page;
 #[cfg(test)]
 mod tests;

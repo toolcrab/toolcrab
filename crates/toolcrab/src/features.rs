@@ -253,7 +253,7 @@ pub struct Features(pub Registry);
 impl Global for Features {}
 
 /// Gives the feature UIs the app's side.
-fn install_host(cx: &mut App) {
+pub(crate) fn install_host(cx: &mut App) {
     cx.set_global(Host {
         settings: settings::get,
         log_problems: settings::log_problems,
