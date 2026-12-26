@@ -1601,10 +1601,12 @@ pub(crate) mod tests {
         ]
     }
 
+    /// Starts the module on `scene` and returns once its first plan is done: the rows show before it.
     pub(crate) fn started(setup: &mut Setup) {
         start(setup);
         setup.source.emit(scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
+        drained(setup);
     }
 
     /// A microphone at 50 % is plugged in and becomes the default input.
@@ -1718,6 +1720,8 @@ pub(crate) mod tests {
     fn meters_stop_about_a_second_after_the_requests_stop() {
         let mut setup = setup("au-meter-lease");
         metered(&mut setup);
+        // The lease runs from the last request, and the meters may have taken a while to start.
+        setup.handle.keep_metering();
         let started = Instant::now();
         wait_until_within("meters stopped", Duration::from_secs(3), || {
             setup.source.meters().is_empty()
