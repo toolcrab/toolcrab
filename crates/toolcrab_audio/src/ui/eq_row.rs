@@ -808,6 +808,7 @@ mod tests {
             .set_master_equalizer_points(points(&[(300.0, 4.0)]))
             .unwrap();
         for (on, wanted) in [(false, None), (true, Some(EqChoice::Custom))] {
+            shown.set_points(EqPoints::default());
             handle.follow_master_equalizer(MUSIC).unwrap();
             handle.set_master_equalizer_on(false);
             shown.sync();
@@ -984,6 +985,56 @@ mod tests {
         assert_eq!(own.0[0], master.0[0], "from the master's curve");
         assert_eq!(own.0.iter().flatten().count(), 2);
         assert_eq!(handle.master_equalizer().points, master);
+    }
+
+    #[gpui::test]
+    fn a_followers_points_come_back_when_the_graph_is_opened_again(cx: &mut TestAppContext) {
+        for (name, master_on) in [("au-eq-back-off", false), ("au-eq-back-on", true)] {
+            let mut shown = Shown::new(name, WIDE, cx);
+            let handle = shown.setup.handle.clone();
+            let source = shown.setup.source.clone();
+            handle.set_master_equalizer_on(true);
+            handle.set_master_equalizer_band(4, 6).unwrap();
+            handle.set_master_equalizer_on(master_on);
+            shown.sync();
+
+            shown.click(TO_POINTS);
+            assert_eq!(shown.own(), None, "{name}: nothing is kept yet");
+            shown.click(ADD);
+            let (x, y) = shown.handle(0);
+            shown.down((x, y));
+            shown.drag((x, y - 30.0));
+            shown.up((x, y - 30.0));
+            let kept = music(&shown.setup).equalizer_points;
+            assert!(!kept.curve().is_flat(), "{name}");
+            assert_eq!(shown.own(), Some(EqChoice::Points), "{name}");
+
+            shown.click(TO_SLIDERS);
+            assert_eq!(shown.own(), None, "{name}: it follows again");
+            assert_eq!(shown.graph(), None, "{name}");
+
+            shown.click(TO_POINTS);
+            assert_eq!(shown.own(), Some(EqChoice::Points), "{name}");
+            assert_eq!(shown.graph(), Some(kept.curve()), "{name}: shown");
+            wait_until("the kept points play", || {
+                let taps = source.tap_equalizers();
+                taps.iter().any(|tap| tap.2 == kept.curve())
+            });
+            shown.wait_saved(kept);
+
+            shown.click(ADD);
+            let more = music(&shown.setup).equalizer_points;
+            let count = |points: EqPoints| points.0.iter().flatten().count();
+            assert_eq!(count(more), count(kept) + 1, "{name}");
+            for slot in 0..BANDS {
+                if kept.0[slot].is_some() {
+                    assert_eq!(more.0[slot], kept.0[slot], "{name}: point {slot} stays");
+                }
+            }
+
+            shown.click(TO_SLIDERS);
+            assert_eq!(shown.own(), None, "{name}: back to following once more");
+        }
     }
 
     #[gpui::test]

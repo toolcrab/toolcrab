@@ -91,7 +91,7 @@ pub enum EqStep {
 /// A press of the switch to `to` in a row that shows the other mode.
 ///
 /// To the points: the `kept` ones play, or without any the sliders' curve becomes points. An app
-/// that follows the master goes on following, as it does until one of its sliders is moved.
+/// that follows the master and has none goes on following until a point is changed.
 /// Back to the sliders: from own points to what the sliders showed before (`EqView::sliders`),
 /// or the own custom curve where that is not known or would be points again (`master` is the
 /// choice "Default" plays now). Nothing is converted.
@@ -103,7 +103,7 @@ pub fn switch_step(
     master: EqChoice,
 ) -> EqStep {
     match to {
-        EqMode::Points if shown.own.is_none() => EqStep::Stay,
+        EqMode::Points if shown.own.is_none() && kept.is_empty() => EqStep::Stay,
         EqMode::Points => own_points(shown, kept),
         EqMode::Sliders if shown.playing != EqChoice::Points => EqStep::Stay,
         EqMode::Sliders => {
@@ -251,14 +251,28 @@ mod tests {
     }
 
     #[test]
-    fn a_follower_goes_on_following_when_it_switches_to_the_graph() {
-        let shown = follows(plays(ROCK));
-        for kept in [EqPoints::default(), two_points()] {
-            let step = switch_step(EqMode::Points, &shown, kept, None, ROCK);
-            assert_eq!(step, EqStep::Stay);
+    fn a_follower_without_kept_points_goes_on_following_in_the_graph() {
+        for master in [FLAT, ROCK, EqChoice::Custom] {
+            let shown = follows(plays(master));
+            let step = switch_step(EqMode::Points, &shown, EqPoints::default(), None, master);
+            assert_eq!(step, EqStep::Stay, "{master:?}");
         }
+        let shown = follows(plays(ROCK));
         assert_eq!(graph_points(&shown), graph_points(&own(plays(ROCK))));
         assert!(!graph_points(&shown).is_empty());
+    }
+
+    #[test]
+    fn a_follower_with_kept_points_gets_them_back_in_the_graph() {
+        let mut last_slot = EqPoints::default();
+        last_slot.0[BANDS - 1] = two_points().0[0];
+        for master in [FLAT, ROCK, EqChoice::Custom] {
+            for kept in [two_points(), last_slot] {
+                let step = switch_step(EqMode::Points, &follows(plays(master)), kept, None, master);
+                let wanted = EqStep::Pick(EqChip::Choice(EqChoice::Points));
+                assert_eq!(step, wanted, "{master:?} {kept:?}");
+            }
+        }
     }
 
     #[test]
