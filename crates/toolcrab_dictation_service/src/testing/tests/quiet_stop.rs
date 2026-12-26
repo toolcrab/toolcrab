@@ -520,3 +520,66 @@ fn a_continuation_is_never_deleted_and_its_plain_stop_ends_the_quiet() {
     });
     handle.shutdown();
 }
+
+#[test]
+fn the_note_is_saved_for_the_set_time_once_the_dictation_waits_for_the_model() {
+    let (rig, handle) = ready("note-live-model-gone", AfterStop::PasteAndSend);
+    let settings = with_turbo(AfterStop::PasteAndSend);
+    let id = rig.hold_live_job(&handle);
+    handle.stop_quietly().unwrap();
+    handle.apply_settings(settings.clone()).unwrap();
+    tick(&rig, &handle, 60_000, &settings);
+    assert_eq!(
+        note_state(&handle),
+        Some(NoteState::Saving),
+        "the live job still runs"
+    );
+    rig.release_decode();
+    rig.live_job_ends(&handle);
+    assert_waits(&handle, &id);
+    decided(&handle);
+    assert_eq!(note(&handle), saved_for(&id, &rig, 4_000));
+    tick(&rig, &handle, 3_999, &settings);
+    assert!(note(&handle).is_some(), "still there 1 ms before");
+    tick(&rig, &handle, 1, &settings);
+    assert_eq!(note(&handle), None, "gone on the dot");
+    model_arrives(&rig, &handle);
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(note(&handle), None, "the late decode brings no note back");
+    handle.shutdown();
+}
+
+#[test]
+fn the_note_of_one_queued_behind_another_is_saved_when_the_model_goes_missing() {
+    let (rig, handle) = ready("note-queued-model-gone", AfterStop::Paste);
+    let settings = with_turbo(AfterStop::Paste);
+    let running = rig.hold_decode(&handle, 1);
+    let id = stopped_quietly(&rig, &handle, &one(2));
+    tick(&rig, &handle, 60_000, &with(AfterStop::Paste));
+    assert_eq!(
+        note_state(&handle),
+        Some(NoteState::Saving),
+        "queued with the model there"
+    );
+    handle.apply_settings(settings.clone()).unwrap();
+    assert_waits(&handle, &id);
+    decided(&handle);
+    assert_eq!(note(&handle), saved_for(&id, &rig, 4_000));
+    assert_eq!(find(&handle, &running).state, State::Transcribing);
+    tick(&rig, &handle, 4_000, &settings);
+    assert_eq!(note(&handle), None);
+    rig.release_decode();
+    handle.shutdown();
+}
+
+#[test]
+fn the_note_goes_with_its_dictation_deleted_while_it_was_decoded() {
+    let (rig, handle) = ready("note-deleted", AfterStop::Paste);
+    *lock(&rig.engines.hold) = Some(1);
+    let id = stopped_quietly(&rig, &handle, &one(1));
+    assert_eq!(note_state(&handle), Some(NoteState::Saving));
+    handle.delete(&id).unwrap();
+    wait_for("the end of the note", || note(&handle).is_none());
+    rig.release_decode();
+    handle.shutdown();
+}

@@ -67,15 +67,18 @@ impl Controller {
         }
     }
 
-    /// Ends the note: its time is up at `now`, its dictation failed (kept: saved) or went.
+    /// Moves the note on: gone when its time is up at `now` or its dictation went, saved when
+    /// that failed or waits for the speech model.
     pub(super) fn note_due(&mut self, now: u64) {
         let Some(note) = &self.saved_note else {
             return;
         };
-        let state = self.index(&note.id).map(|i| self.list[i].state);
+        let dictation = self.index(&note.id).map(|i| &self.list[i]);
         match note.state {
-            NoteState::Saving if state.is_none() => self.note_close(),
-            NoteState::Saving if state == Some(State::Failed) => {
+            NoteState::Saving if dictation.is_none() => self.note_close(),
+            NoteState::Saving
+                if dictation.is_some_and(|d| d.state == State::Failed || d.waiting.is_some()) =>
+            {
                 let id = note.id.clone();
                 self.note_decoded(&id, false);
             }
