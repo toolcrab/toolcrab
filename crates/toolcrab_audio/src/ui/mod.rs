@@ -454,11 +454,7 @@ impl AudioModel {
         let EqTarget::App(key) = target else {
             return None;
         };
-        let app = self
-            .apps
-            .iter()
-            .find(|app| is_listed(app) && row_key(app) == *key)?;
-        logic::problem_label(app)
+        logic::problem_label(self.eq_app(key)?)
     }
 
     /// What says which sound passes through an equalizer now.
@@ -476,11 +472,7 @@ impl AudioModel {
         let subject = match target {
             EqTarget::Master => processing::Subject::Master,
             EqTarget::App(key) => {
-                let app = self
-                    .apps
-                    .iter()
-                    .find(|app| is_listed(app) && row_key(app) == *key)?;
-                processing::Subject::App(processing::AppCurve::of(app))
+                processing::Subject::App(processing::AppCurve::of(self.eq_app(key)?))
             }
         };
         self.processing().line(subject)

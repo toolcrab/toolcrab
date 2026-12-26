@@ -74,7 +74,8 @@ impl AudioModel {
         }
     }
 
-    fn eq_app(&self, key: &str) -> Option<&AudioApp> {
+    /// The listed app whose row has `key`.
+    pub(super) fn eq_app(&self, key: &str) -> Option<&AudioApp> {
         self.apps
             .iter()
             .find(|app| is_listed(app) && row_key(app) == key)
