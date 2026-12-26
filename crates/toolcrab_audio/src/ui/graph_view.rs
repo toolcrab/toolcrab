@@ -630,16 +630,23 @@ impl GraphView {
             .px_2()
             .rounded(cx.theme().radius)
             .role(Role::Slider)
-            .aria_label(name.clone())
+            .aria_label(name)
             .aria_numeric_value(f64::from(self.width.read(cx).value().end()))
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(f64::from(PERCENT))
             .aria_numeric_value_step(f64::from(WIDTH_STEP * PERCENT))
             .aria_orientation(Orientation::Horizontal)
             .child(
-                Slider::new(&self.width)
-                    .disabled(!enabled)
-                    .accessibility_label(name),
+                // The library's slider has a node of its own; this box is the named one.
+                div()
+                    .id("eq-width-pointer")
+                    .role(Role::Group)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Slider::new(&self.width).disabled(!enabled)),
             );
         if selected.is_none() {
             let reason = toolcrab_ui::tooltip::text(t!("audio.equalizer.select_point"));
@@ -2577,6 +2584,41 @@ mod tests {
             assert!(name.contains(number) && !name.contains('%'), "{name}");
         }
         assert_eq!(width_name(&curve(), 0), None);
+    }
+
+    #[gpui::test]
+    fn the_width_box_is_the_named_slider(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let curve = graph::set_width(&curve(), HIGH, 0.25);
+        shown.start(curve);
+        let node = |shown: &mut Shown, slot| {
+            shown.select(slot);
+            shown.draw();
+            let graph = shown.graph.clone();
+            shown.cx.update(|window, cx| {
+                graph.update(cx, |graph, cx| {
+                    let element = graph.width_slider(window, cx);
+                    let mut node = accesskit::Node::new(element.a11y_role().expect("a role"));
+                    element.write_a11y_info(&mut node);
+                    node
+                })
+            })
+        };
+        for slot in [LOW, HIGH] {
+            let share = f64::from(PERCENT * shown.share(slot));
+            let slider = node(&mut shown, Some(slot));
+            assert_eq!(slider.role(), Role::Slider);
+            assert!(!slider.is_hidden());
+            assert_eq!(slider.label(), width_name(&curve, slot).as_deref());
+            let value = slider.numeric_value().expect("a value");
+            assert!((value - share).abs() < 0.1, "{value} for {share}");
+            assert_eq!(slider.min_numeric_value(), Some(0.0));
+            assert_eq!(slider.max_numeric_value(), Some(100.0));
+        }
+        let none = node(&mut shown, None);
+        let name = t!("audio.equalizer.width");
+        assert_eq!(none.label(), Some(name.as_str()));
+        assert_eq!(none.numeric_value(), Some(0.0));
     }
 
     #[gpui::test]
