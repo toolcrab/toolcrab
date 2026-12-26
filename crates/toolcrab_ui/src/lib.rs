@@ -327,9 +327,14 @@ pub fn popup_surface<E: Styled + ParentElement>(element: E, radius: Pixels, cx: 
         .rounded(radius)
         .border_1()
         .border_color(theme.border)
-        .bg(glass::look(glass::Place::Shaped).tint(theme.popover))
+        .bg(glass::look(glass::Place::Shaped).paint(theme.popover))
         .text_color(theme.popover_foreground)
-        .children(glass::mask::follower(radius, px(1.0)))
+        .children(glass::layers(
+            glass::Place::Shaped,
+            Some(radius),
+            px(1.0),
+            cx,
+        ))
 }
 
 /// How tall a section's content wants to be now.

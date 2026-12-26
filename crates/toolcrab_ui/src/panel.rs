@@ -597,7 +597,7 @@ fn open_window(
         capture: crate::capture::Flag::default(),
     });
     let window = cx.open_window(options, |window, cx| {
-        crate::glass::mask::start(window, cx);
+        crate::glass::mask::start(crate::glass::Place::Shaped, window, cx);
         // The root paints the theme background over the whole window; the corners stay clear.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);

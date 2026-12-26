@@ -160,7 +160,7 @@ impl Island {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: glass::look(glass::Place::Shaped).window,
+            window_background: glass::look(glass::Place::Island).window,
             // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
             // make the motion stutter.
             inactive_frame_interval: None,
@@ -180,7 +180,7 @@ impl Island {
                 )
             });
             created = Some(view.downgrade());
-            glass::mask::start(window, cx);
+            glass::mask::start(glass::Place::Island, window, cx);
             // gpui-component's root fills the window with the theme background (with rounded
             // corners); the island's window must stay transparent outside the shape.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
@@ -1922,10 +1922,12 @@ impl Render for IslandView {
                 cx.theme().border.opacity(opacity),
             )
         });
-        let look = glass::look(glass::Place::Shaped);
-        if glass::mask::on() {
+        let look = glass::look(glass::Place::Island);
+        if glass::mask::on(glass::Place::Island) {
             glass::mask::show(blur_mask(&frame, width), window, cx);
         }
+        // The island is black in every theme.
+        let rim = look.rim(frame.shape_alpha, true);
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -1971,21 +1973,22 @@ impl Render for IslandView {
                 };
                 if look.glass {
                     // Each point is painted once, or the coats add up and hide the glass.
-                    let mut cover = |parts: &[&[PathStep]], rule, alpha: f32, colour| {
-                        if alpha <= 0.0 {
-                            return;
-                        }
-                        let options = gpui::FillOptions::default().with_fill_rule(rule);
-                        let mut path =
-                            gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(options));
-                        for part in parts {
-                            trace(part, origin, &mut path);
-                            path.close();
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, look.tint(colour).opacity(alpha));
-                        }
-                    };
+                    let mut cover =
+                        |parts: &[&[PathStep]], rule, alpha: f32, colour: gpui::Hsla| {
+                            if alpha <= 0.0 {
+                                return;
+                            }
+                            let options = gpui::FillOptions::default().with_fill_rule(rule);
+                            let mut path = gpui::PathBuilder::fill()
+                                .with_style(gpui::PathStyle::Fill(options));
+                            for part in parts {
+                                trace(part, origin, &mut path);
+                                path.close();
+                            }
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, look.paint(colour.opacity(alpha)));
+                            }
+                        };
                     let black = gpui::black();
                     // With Reduce Motion the open shape is there, unseen, while the island is closed,
                     // and fades in over the closed one.
@@ -2028,6 +2031,15 @@ impl Render for IslandView {
                     }
                     if let Some((_, _, edge, border)) = &card {
                         draw(edge, *border, Some(CARD_EDGE), window);
+                    }
+                    if let Some(rim) = rim
+                        && shape_alpha > 0.0
+                    {
+                        let mut path = gpui::PathBuilder::stroke(px(1.0));
+                        trace(&shape, origin, &mut path);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, rim);
+                        }
                     }
                     return;
                 }

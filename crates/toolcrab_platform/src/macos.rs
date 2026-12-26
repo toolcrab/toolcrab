@@ -39,6 +39,7 @@ mod caret;
 mod color;
 mod devices;
 mod downloads;
+mod glass;
 mod hotkey;
 mod icon;
 mod item_runs;
@@ -74,6 +75,7 @@ pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
 pub(crate) use devices::headset_call_mode;
 pub(crate) use downloads::forbid_downloads_on_this_thread;
+pub(crate) use glass::{glass_available, set_glass};
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,

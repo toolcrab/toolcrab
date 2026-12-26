@@ -805,11 +805,12 @@ fn glass_panes(look: glass::Look, cx: &App) -> gpui::Div {
                 .flex_none()
                 .h_full()
                 .w(px(tokens::WINDOW_SIDEBAR))
-                .bg(look.tint(theme.sidebar))
+                .bg(look.paint(theme.sidebar))
                 .border_r_1()
                 .border_color(theme.sidebar_border),
         )
-        .child(div().flex_1().h_full().bg(look.tint(theme.background)))
+        .child(div().flex_1().h_full().bg(look.paint(theme.background)))
+        .children(glass::layers(Place::Main, None, px(0.0), cx))
 }
 
 /// The app icon and name at the top of the sidebar, like the account at the top of System

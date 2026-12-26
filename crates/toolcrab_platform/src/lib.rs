@@ -2446,6 +2446,55 @@ pub fn set_blur_mask(
     }
 }
 
+/// A rounded rectangle of glass, in points from the window's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassPane {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Of all four corners: the system's glass has one.
+    pub radius: f64,
+}
+
+/// How the system draws its glass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassLook {
+    /// The more see-through of the system's two styles.
+    pub clear: bool,
+    /// The glass for a dark theme, whatever the system's own appearance is.
+    pub dark: bool,
+    /// sRGB and alpha, 0–1. macOS leaves the hue out while the window is not active.
+    pub tint: Option<[f64; 4]>,
+}
+
+/// Whether this system has a glass material for `set_glass` (macOS 26 and later).
+pub fn glass_available() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::glass_available();
+
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Puts `panes` of the system's glass under the window's content and removes those of an
+/// earlier call. The window needs a transparent background. Main thread only; `Unsupported`
+/// where `glass_available` is false.
+pub fn set_glass(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    panes: &[GlassPane],
+    look: &GlassLook,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_glass(window, panes, look);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, panes, look);
+        Err(Unsupported("the system's glass").into())
+    }
+}
+
 /// The overlay window's drawing flags and frame as one line, for debug output.
 pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<String> {
     #[cfg(target_os = "macos")]
