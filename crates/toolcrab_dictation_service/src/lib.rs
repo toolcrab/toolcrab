@@ -1082,6 +1082,7 @@ impl DictationHandle {
             review: None,
             review_on_screen: true,
             saved_note: None,
+            note_closed: None,
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1808,6 +1809,8 @@ struct Controller {
     review_on_screen: bool,
     /// `Snapshot::saved_note`.
     saved_note: Option<SavedNote>,
+    /// The dictation whose note the user closed: nothing more is said about it.
+    note_closed: Option<String>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -2138,6 +2141,9 @@ impl Controller {
             Call::Pause(reply) => answer(reply, self.pause()),
             Call::Resume(reply) => answer(reply, self.resume()),
             Call::NoteClose(reply) => {
+                if let Some(note) = &self.saved_note {
+                    self.note_closed = Some(note.id.clone());
+                }
                 self.note_close();
                 answer(reply, Ok(()))
             }

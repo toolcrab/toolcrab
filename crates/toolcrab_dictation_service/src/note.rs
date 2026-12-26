@@ -52,9 +52,14 @@ impl Controller {
     }
 
     /// The decoding of `id` ended: kept, or deleted as `empty`, which also takes back a note
-    /// that says saved.
+    /// that says saved, or that said so until its time was up. A note the user closed does not
+    /// come back, nor does one while the next recording runs or in place of another's.
     pub(super) fn note_decoded(&mut self, id: &str, empty: bool) {
         let until_ms = self.clock.now_ms() + self.settings.saved_note_ms();
+        let closed = self.note_closed.as_deref() == Some(id);
+        if empty && !closed && self.saved_note.is_none() && self.recording.is_none() {
+            self.note_stopped(id, true);
+        }
         if let Some(note) = self
             .saved_note
             .as_mut()

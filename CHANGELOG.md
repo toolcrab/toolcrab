@@ -146,7 +146,8 @@ pre-release.
   longer take the panel away from the newer text. The older text is saved in the list, and a
   notice says so.
 - Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
-  “Nothing heard”, also when it already said that the recording is saved.
+  “Nothing heard”, also when it already said that the recording is saved, even minutes ago. It says
+  nothing if you closed that message yourself or are already recording again.
 - Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
   also when no words are found. Before, it was deleted without a word.
 - Dictation: when you close the review panel before the text is ready and that cannot be saved, for

@@ -725,3 +725,71 @@ fn a_retry_leaves_a_dictation_that_was_not_quiet_to_be_handed_on() {
     assert_eq!(find(&handle, &id).quiet, None);
     handle.shutdown();
 }
+
+/// What happens between the note that says saved and the empty decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meanwhile {
+    Expired,
+    Restarted,
+    Closed,
+    /// Closed, but that was the note of another dictation.
+    OtherClosed,
+    Recording,
+    Off,
+}
+
+#[test]
+fn nothing_heard_is_said_after_the_saved_note_expired_unless_closed_recording_or_off() {
+    use Meanwhile::*;
+    for (what, said) in [
+        (Expired, true),
+        (Restarted, true),
+        (OtherClosed, true),
+        (Closed, false),
+        (Recording, false),
+        (Off, false),
+    ] {
+        let (rig, mut handle) = ready(&format!("note-gone-{what:?}"), AfterStop::Paste);
+        let mut settings = with_turbo(AfterStop::Paste);
+        handle.apply_settings(settings.clone()).unwrap();
+        let id = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
+        assert_waits(&handle, &id);
+        assert_eq!(note(&handle), saved_for(&id, &rig, 4_000), "{what:?}");
+        if what == Closed {
+            handle.note_close().unwrap();
+        }
+        tick(&rig, &handle, 4_000, &settings);
+        assert_eq!(note(&handle), None, "{what:?}: gone");
+        match what {
+            Expired | Closed => {}
+            Restarted => {
+                handle.shutdown();
+                handle = rig.start_with(settings.clone());
+            }
+            OtherClosed => {
+                stopped_quietly(&rig, &handle, &one(1));
+                handle.note_close().unwrap();
+            }
+            Recording => drop(handle.start_recording().unwrap()),
+            Off => settings.saved_note_seconds = 0,
+        }
+        rig.clock.advance(60_000);
+        install(&rig.models(), settings.model());
+        handle.apply_settings(settings.clone()).unwrap();
+        wait_for("the removal", || {
+            handle.snapshot().dictations.iter().all(|d| d.id != id)
+        });
+        let until_ms = rig.clock.now_ms() + 4_000;
+        let state = NoteState::NothingHeard { until_ms };
+        assert_eq!(
+            note(&handle),
+            said.then_some(SavedNote { id, state }),
+            "{what:?}"
+        );
+        tick(&rig, &handle, 3_999, &settings);
+        assert_eq!(note(&handle).is_some(), said, "{what:?}: 1 ms before");
+        tick(&rig, &handle, 1, &settings);
+        assert_eq!(note(&handle), None, "{what:?}: gone on the dot");
+        handle.shutdown();
+    }
+}
