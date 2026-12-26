@@ -1240,9 +1240,10 @@ impl DictationHandle {
     }
 
     /// Ends the review without pasting, also one whose paste is under way; `text`, when given
-    /// and not the same, is saved first. A text, or a close before the text is done, that cannot
-    /// be written (`Error::Failed`, with `SAVE_FAILED` shown) keeps the review open. The
-    /// dictation stays; automatic actions at work on it are cancelled and it is not delivered.
+    /// and not the same, is saved first; one that cannot be written (`Error::Failed`, with
+    /// `SAVE_FAILED` shown) keeps the review open. A close before the text is done that cannot be
+    /// written says the same but ends the review; a restart may forget it. The dictation stays;
+    /// automatic actions at work on it are cancelled and it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
@@ -2218,17 +2219,20 @@ impl Controller {
                         Ok(()) => {}
                     }
                 }
-                let done = self
+                let closed = result.is_ok();
+                let waiting = self
                     .index(&id)
-                    .is_some_and(|i| self.list[i].state == State::Done);
-                if result.is_ok() && !done {
+                    .filter(|&i| closed && self.list[i].state != State::Done);
+                if let Some(i) = waiting {
                     result = self.change(&id, |d| {
                         d.quiet = Some(Quiet::ReviewClosed);
                         Ok(())
                     });
                     self.not_saved(&result);
+                    // Also when the write failed: a full disk must not hold the panel open.
+                    self.list[i].quiet = Some(Quiet::ReviewClosed);
                 }
-                if result.is_ok() {
+                if closed {
                     self.end_review();
                     if self.rewriting.as_ref().is_some_and(|r| r.is_on(&id)) {
                         self.cancel_auto_actions();

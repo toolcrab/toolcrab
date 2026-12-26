@@ -1109,30 +1109,60 @@ fn a_failed_dictation_that_was_to_be_reviewed_is_saved_once_retried() {
 }
 
 #[test]
-fn a_close_before_the_text_that_cannot_be_written_keeps_the_review_open_and_says_so() {
-    let (rig, handle) = started("review-close-unsaved", AfterStop::Review);
-    handle
-        .apply_settings(without_model(AfterStop::Review))
-        .unwrap();
-    let id = rig.dictate(&handle, &one(1));
-    let file = unwritable(&rig, &id);
-    let refused = handle.review_close(&id, None);
-    assert!(
-        matches!(&refused, Err(Error::Failed(why)) if why.contains(&id)),
-        "{refused:?}"
-    );
-    assert_eq!(state(&handle), Some(ReviewState::Open));
-    assert_eq!(find(&handle, &id).quiet, None, "nothing unsaved is taken");
-    assert_eq!(rig.glances.notices(), [SAVE_FAILED]);
+fn a_close_before_the_text_that_cannot_be_written_ends_the_review_and_says_so_once() {
+    for (restart, set) in [
+        (false, AfterStop::Review),
+        (false, AfterStop::Paste),
+        (true, AfterStop::Review),
+    ] {
+        let name = format!("review-close-unsaved-{restart}-{}", set.as_config());
+        let (rig, mut handle) = started(&name, set);
+        handle.apply_settings(without_model(set)).unwrap();
+        let id = handle.start_recording().unwrap();
+        rig.record(&id, &one(1), one(1).len());
+        handle.stop_to(Ending::Review, false).unwrap();
+        let file = unwritable(&rig, &id);
+        let failed = handle.review_close(&id, None);
+        assert!(
+            matches!(&failed, Err(Error::Failed(why)) if why.contains(&id)),
+            "{name}: {failed:?}"
+        );
+        assert_eq!(review(&handle), None, "{name}: closed all the same");
+        assert_eq!(find(&handle, &id).quiet, Some(Quiet::ReviewClosed));
+        assert_eq!(
+            handle.review_close(&id, None),
+            Err(Error::NoReview(id.clone())),
+            "{name}: nothing left to close"
+        );
+        assert_eq!(rig.glances.notices(), [SAVE_FAILED], "{name}: once");
 
-    fs::remove_dir_all(&file).unwrap();
-    handle.review_close(&id, None).unwrap();
-    assert_eq!(review(&handle), None, "once writable, the close goes");
-    assert_eq!(
-        rig.store().load(&id).unwrap().unwrap().quiet,
-        Some(Quiet::ReviewClosed)
-    );
-    handle.shutdown();
+        if restart {
+            handle.shutdown();
+        }
+        fs::remove_dir_all(&file).unwrap();
+        if restart {
+            // The file as it was before the close.
+            let mut d = in_state(State::Pending);
+            d.id = id.clone();
+            d.app = Some(term());
+            d.duration_ms = 1_000;
+            d.stopped_by = Some(StopWith::default().pinned(AfterStop::Review));
+            rig.store().save(&d).unwrap();
+            handle = rig.start_with(without_model(set));
+        }
+        model_arrives(&rig, &handle, set);
+        wait_state(&handle, &id, State::Done);
+        rig.clock.advance(PASTE_DELAY_MS);
+        handle.apply_settings(without_model(set)).unwrap();
+        assert_eq!(rig.outlet.calls(), [], "{name}: not handed on");
+        let mut said = vec![SAVE_FAILED];
+        said.extend(restart.then_some(SAVED));
+        assert_eq!(rig.glances.notices(), said, "{name}");
+        let saved = rig.store().load(&id).unwrap().unwrap();
+        assert_eq!(saved.text, "w1.", "{name}: it stays in the list");
+        assert_eq!(saved.quiet, (!restart).then_some(Quiet::ReviewClosed));
+        handle.shutdown();
+    }
 }
 
 #[test]

@@ -149,9 +149,9 @@ pre-release.
   “Nothing heard”, also when it already said that the recording is saved.
 - Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
   also when no words are found. Before, it was deleted without a word.
-- Dictation: when closing the review panel before the text is ready cannot be saved, for example
-  because the disk is full, the panel stays open and a notice says why. Before, the text could be
-  pasted after a restart.
+- Dictation: when you close the review panel before the text is ready and that cannot be saved, for
+  example because the disk is full, the panel closes and a notice says why. The text is not pasted
+  or copied; it stays in the list.
 - Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
   or “Stop the recording”. Before, only a click did.
 
