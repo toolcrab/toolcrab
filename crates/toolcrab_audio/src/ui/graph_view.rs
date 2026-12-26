@@ -35,6 +35,9 @@ const POINT_CONTEXT: &str = "EqGraphPoint";
 const WIDTH_CONTEXT: &str = "EqGraphWidth";
 /// The key context around the controls under the graph.
 const CONTROLS_CONTEXT: &str = "EqGraphControls";
+/// How far the mouse may slip, in px, before a press on a point becomes a drag; as gpui's own
+/// `DRAG_THRESHOLD`, which is private.
+const DRAG_THRESHOLD: f32 = 2.0;
 /// The width slider's values are a `graph::width_share` in percent.
 const PERCENT: f32 = 100.0;
 
@@ -122,7 +125,11 @@ pub enum GraphEvent {
 
 /// What the mouse holds.
 enum Grip {
-    Point(Grab),
+    Point {
+        grab: Grab,
+        /// Where the press went down, until the mouse leaves its `DRAG_THRESHOLD`.
+        pressed: Option<(f32, f32)>,
+    },
     /// The width slider, for the point in this slot.
     Width(usize),
 }
@@ -466,7 +473,10 @@ impl GraphView {
             window.focus(&self.focus[grab.slot], cx);
         }
         self.held = grab.map(|grab| Held {
-            grip: Grip::Point(grab),
+            grip: Grip::Point {
+                grab,
+                pressed: Some(at),
+            },
             plot: *plot,
             moved: false,
             outside: None,
@@ -475,10 +485,11 @@ impl GraphView {
         grab.is_some()
     }
 
-    /// The mouse moves to `at` while it holds something; the graph's plot is `plot` now.
+    /// The mouse moves to `at` while it holds something; the graph's plot is `plot` now. A point
+    /// stays where it is until the mouse has moved more than `DRAG_THRESHOLD` from its press.
     fn drag_to(&mut self, plot: &Plot, at: (f32, f32), cx: &mut Context<Self>) {
         let Some(held) = &mut self.held else { return };
-        let Grip::Point(grab) = held.grip else {
+        let Grip::Point { grab, pressed } = &mut held.grip else {
             // The library reads the width from the slider's box, which is as wide as the graph:
             // elsewhere, the same mouse would mean another width.
             if (plot.left, plot.width) != (held.plot.left, held.plot.width) {
@@ -486,7 +497,11 @@ impl GraphView {
             }
             return;
         };
-        let next = graph::drag(&self.curve, &held.plot, grab, at);
+        if pressed.is_some_and(|(x, y)| (at.0 - x).hypot(at.1 - y) <= DRAG_THRESHOLD) {
+            return;
+        }
+        *pressed = None;
+        let next = graph::drag(&self.curve, &held.plot, *grab, at);
         if next != self.curve {
             held.moved = true;
             self.curve = next;
@@ -1064,6 +1079,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, accesskit};
+    use toolcrab_platform::equalizer::EqPreset;
 
     use super::*;
     use crate::ui::graph::HIT_RADIUS;
@@ -1290,6 +1306,118 @@ mod tests {
         shown.up(at, MouseButton::Left);
         assert_eq!(shown.events(), [], "it was selected already");
         assert_eq!(shown.curve(), curve());
+    }
+
+    /// The curve after the point in `LOW`, pressed at `start`, is dragged to `at`.
+    fn low_dragged(start: (f32, f32), at: (f32, f32)) -> EqCurve {
+        let (x, y) = handle(&curve(), LOW);
+        let grab = Grab {
+            slot: LOW,
+            offset: (x - start.0, y - start.1),
+        };
+        graph::drag(&curve(), &plot(), grab, at)
+    }
+
+    /// A place on the handle in `LOW` in whole pixels, so distances from it are exact.
+    fn low_press() -> (f32, f32) {
+        let (x, y) = handle(&curve(), LOW);
+        (x.round() + 3.0, y.round() - 2.0)
+    }
+
+    #[gpui::test]
+    fn a_click_that_slips_up_to_the_threshold_moves_no_point(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let start = low_press();
+        for (dx, dy) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (2.0, 0.0),
+            (-2.0, 0.0),
+            (0.0, 1.0),
+            (0.0, 2.0),
+            (0.0, -2.0),
+            (1.0, 1.0),
+            (-1.25, 1.5),
+        ] {
+            shown.select(None);
+            shown.down(start, MouseButton::Left);
+            let at = (start.0 + dx, start.1 + dy);
+            shown.drag(at);
+            assert!(shown.dragging(), "still a press");
+            shown.up(at, MouseButton::Left);
+            assert_eq!(
+                shown.events(),
+                [GraphEvent::Selected(Some(LOW))],
+                "{dx}, {dy}"
+            );
+            assert_eq!(shown.curve(), curve(), "{dx}, {dy}");
+            assert!(!shown.dragging());
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_that_slips_on_a_presets_curve_reports_no_curve(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let preset = graph::points_of_sliders(EqPreset::Rock.gains());
+        shown.start(preset);
+        for slot in graph::by_frequency(&preset) {
+            let (x, y) = handle(&preset, slot);
+            let start = (x.round(), y.round());
+            shown.down(start, MouseButton::Left);
+            shown.drag((start.0 + 1.0, start.1 + 1.0));
+            shown.up((start.0 + 1.0, start.1 + 1.0), MouseButton::Left);
+            assert_eq!(shown.events(), [GraphEvent::Selected(Some(slot))]);
+            assert_eq!(shown.curve(), preset);
+        }
+    }
+
+    #[gpui::test]
+    fn just_over_the_threshold_the_point_goes_to_the_mouse(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let start = low_press();
+        for (dx, dy) in [
+            (2.25, 0.0),
+            (-2.25, 0.0),
+            (0.0, 2.25),
+            (0.0, -2.25),
+            // Neither axis alone is over it.
+            (1.5, 1.5),
+            (-1.5, -1.5),
+        ] {
+            shown.start(curve());
+            shown.down(start, MouseButton::Left);
+            shown.events();
+            let at = (start.0 + dx, start.1 + dy);
+            let first = low_dragged(start, at);
+            assert_ne!(first, curve(), "{dx}, {dy}");
+            shown.drag(at);
+            assert_eq!(shown.events(), [GraphEvent::Dragged(first)], "{dx}, {dy}");
+            shown.up(at, MouseButton::Left);
+            assert_eq!(shown.events(), [GraphEvent::DragEnded(first)]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_begun_follows_the_mouse_back_near_its_press(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let start = low_press();
+        shown.down(start, MouseButton::Left);
+        shown.drag((start.0 + 30.0, start.1));
+        shown.events();
+        let near = (start.0 + 1.0, start.1);
+        shown.drag(near);
+        let last = low_dragged(start, near);
+        assert_ne!(last, curve());
+        assert_eq!(shown.events(), [GraphEvent::Dragged(last)]);
+
+        // The next press has a threshold of its own.
+        shown.up(near, MouseButton::Left);
+        shown.down(near, MouseButton::Left);
+        shown.events();
+        shown.drag((near.0 + 1.0, near.1));
+        assert_eq!(shown.events(), []);
+        assert_eq!(shown.curve(), last);
     }
 
     #[gpui::test]
