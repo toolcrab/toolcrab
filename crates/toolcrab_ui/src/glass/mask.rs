@@ -107,13 +107,21 @@ fn mask_of(surfaces: &[Surface], window: Size<Pixels>) -> BlurMask {
     }
 }
 
-/// Per window: the surfaces of the frame being drawn, and the mask or the glass (its panes and
-/// whether it is dark) it has.
+/// The glass a window has, and the size the window had when it was laid: the panes are placed
+/// for that size.
+#[derive(Debug, Clone, PartialEq)]
+struct Laid {
+    panes: Vec<GlassPane>,
+    dark: bool,
+    window: Size<Pixels>,
+}
+
+/// Per window: the surfaces of the frame being drawn, and the mask or the glass it has.
 #[derive(Default)]
 struct Masks {
     drawn: HashMap<WindowId, Vec<Surface>>,
     set: HashMap<WindowId, BlurMask>,
-    glass: HashMap<WindowId, (Vec<GlassPane>, bool)>,
+    glass: HashMap<WindowId, Laid>,
 }
 
 impl Global for Masks {}
@@ -135,19 +143,23 @@ fn set(mask: BlurMask, window: &Window, cx: &mut App) {
     shown.insert(id, mask);
 }
 
-fn set_glass(panes: Vec<GlassPane>, dark: bool, window: &Window, cx: &mut App) {
+/// Returns whether the panes had to be laid: the window did not have them, or had another size.
+fn set_glass(panes: Vec<GlassPane>, dark: bool, window: &Window, cx: &mut App) -> bool {
     let shown = &mut cx.default_global::<Masks>().glass;
     let id = window.window_handle().window_id();
-    if shown
-        .get(&id)
-        .is_some_and(|had| *had == (panes.clone(), dark))
-    {
-        return;
+    let wanted = Laid {
+        panes,
+        dark,
+        window: window.viewport_size(),
+    };
+    if shown.get(&id) == Some(&wanted) {
+        return false;
     }
-    if let Err(error) = toolcrab_platform::set_glass(window, &panes, dark) {
+    if let Err(error) = toolcrab_platform::set_glass(window, &wanted.panes, dark) {
         log::warn!("cannot lay the glass: {error:#}");
     }
-    shown.insert(id, (panes, dark));
+    shown.insert(id, wanted);
+    true
 }
 
 /// Takes the panes of glass away from under a window that has some.
@@ -390,7 +402,9 @@ mod tests {
             );
             cx.run_until_parked();
             seen.push(cx.update(|window, cx| {
-                cx.global::<Masks>().glass[&window.window_handle().window_id()].clone()
+                let id = window.window_handle().window_id();
+                let Laid { panes, dark, .. } = cx.global::<Masks>().glass[&id].clone();
+                (panes, dark)
             }));
         }
         let pane = |x| GlassPane {
@@ -406,6 +420,31 @@ mod tests {
             (vec![pane(10.0)], true),
             "the closed menu's is gone"
         );
+    }
+
+    #[gpui::test]
+    fn the_same_panes_are_laid_again_only_in_a_window_of_another_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let row = surface(0.0, 0.0, 300.0, 40.0, 8.0).pane();
+        let menu = surface(0.0, 50.0, 300.0, 90.0, 8.0).pane();
+        cx.simulate_resize(size(px(300.0), px(140.0)));
+        let mut lay = |window: Option<(f32, f32)>, panes: &[GlassPane], dark| {
+            if let Some((width, height)) = window {
+                cx.simulate_resize(size(px(width), px(height)));
+            }
+            cx.update(|window, cx| set_glass(panes.to_vec(), dark, window, cx))
+        };
+        assert!(lay(None, &[row, menu], true), "the first");
+        assert!(!lay(None, &[row, menu], true), "nothing changed");
+        assert!(lay(None, &[row], true), "drawn before the window shrinks");
+        assert!(lay(Some((300.0, 40.0)), &[row], true), "shrunk");
+        assert!(!lay(Some((300.0, 40.0)), &[row], true), "the same size");
+        assert!(lay(Some((300.0, 41.0)), &[row], true), "a little taller");
+        assert!(lay(Some((301.0, 41.0)), &[row], true), "wider");
+        assert!(lay(None, &[row], false), "another theme");
+        assert!(!lay(None, &[row], false), "nothing changed again");
     }
 
     #[gpui::test]

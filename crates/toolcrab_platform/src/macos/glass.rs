@@ -48,13 +48,9 @@ fn lay(view: &NSView, panes: &[GlassPane], dark: bool) -> Result<()> {
             glass
         });
         let size = parent.bounds().size;
-        glass.setFrame(frame(pane, size, parent.isFlipped()));
-        glass.setAutoresizingMask(if fills(pane, size) {
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable
-        } else {
-            NSAutoresizingMaskOptions::ViewNotSizable
-        });
+        let flipped = parent.isFlipped();
+        glass.setFrame(frame(pane, size, flipped));
+        glass.setAutoresizingMask(resizing(pane, size, flipped));
         glass.setCornerRadius(pane.radius);
         // The clear style changes much in a window that is not active.
         glass.setStyle(NSGlassEffectViewStyle::Regular);
@@ -92,6 +88,19 @@ fn frame(pane: &GlassPane, parent: NSSize, flipped: bool) -> NSRect {
         NSPoint::new(pane.x, y),
         NSSize::new(pane.width, pane.height),
     )
+}
+
+/// How the pane follows its parent's size until it is laid again: one that fills it grows with
+/// it, any other keeps its size and its distance from the top.
+fn resizing(pane: &GlassPane, parent: NSSize, flipped: bool) -> NSAutoresizingMaskOptions {
+    if fills(pane, parent) {
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable
+    } else if flipped {
+        NSAutoresizingMaskOptions::ViewNotSizable
+    } else {
+        // The margin at the smallest y, here the one below the pane, takes the change.
+        NSAutoresizingMaskOptions::ViewMinYMargin
+    }
 }
 
 /// Whether the pane covers its whole parent, and so follows it when the window is resized.
@@ -137,5 +146,26 @@ mod tests {
             assert!(!fills(&whole, NSSize::new(size.0, size.1)), "{size:?}");
         }
         assert!(!fills(&PANE, NSSize::new(100.0, 40.0)), "moved");
+    }
+
+    #[test]
+    fn a_pane_that_does_not_fill_its_view_keeps_its_distance_from_the_top() {
+        type Mask = NSAutoresizingMaskOptions;
+        let row = GlassPane {
+            x: 0.0,
+            y: 0.0,
+            ..PANE
+        };
+        let tall = NSSize::new(100.0, 200.0);
+        for pane in [&PANE, &row] {
+            assert_eq!(resizing(pane, tall, false), Mask::ViewMinYMargin);
+            assert_eq!(resizing(pane, tall, true), Mask::ViewNotSizable);
+        }
+        for flipped in [false, true] {
+            assert_eq!(
+                resizing(&row, NSSize::new(100.0, 40.0), flipped),
+                Mask::ViewWidthSizable | Mask::ViewHeightSizable
+            );
+        }
     }
 }
