@@ -1197,6 +1197,14 @@ pub fn never_held<'a>(
         .collect()
 }
 
+/// The `ended` items of the apps that have no `held` session (by identifier) left: their entry
+/// may go now, so the open sessions no tap took yet need their volume first (`never_held`). The
+/// others wait, as a tap may still take them with the listed volume.
+pub fn last_closed(ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> Vec<(String, bool)> {
+    let last = ended.iter().filter(|(id, _)| !held(id));
+    last.cloned().collect()
+}
+
 /// The sessions Toolcrab changed, by session identifier (`GetSessionIdentifier`: the app and
 /// the device, the same across runs and for two instances of an app), with what each had first
 /// (`quietest`), and the apps it sent to
@@ -1435,8 +1443,19 @@ impl Ledger {
         (id.to_owned(), own || gone)
     }
 
+    /// A tap's session of `id` closed by itself, with its `own` volume (`LeftWith::is`) or not;
+    /// returns its item for `forget_ended`, as `given_back` does.
+    pub fn closed(&mut self, id: &str, own: bool) -> (String, bool) {
+        let gone = Restored {
+            own,
+            wrote: false,
+            open: false,
+        };
+        self.given_back(id, Some(gone))
+    }
+
     /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
-    /// whether it ended with its own volume, `LeftWith::is`). One stays while a tap holds
+    /// false when it needs its entry still, `given_back`). One stays while a tap holds
     /// another session of it (`held`), or when any of its sessions ended without its own
     /// volume and no open one got its own written since (`given_back`). True when the list changed.
     pub fn forget_ended(&mut self, ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> bool {
@@ -4401,6 +4420,82 @@ mod tests {
         claimed(&mut ledger, &[0.3]);
         ledger.given_back("player", None);
         assert!(ledger.must_write("player"), "one that is not known is gone");
+    }
+
+    /// A look at the sessions (`read_sessions`) that finds sessions of "player" closed, each with
+    /// its own volume or not, while a tap holds another one or not (`held`), and one no tap took
+    /// yet open at `open`; Windows takes its volume or not. Returns the volume that one has then.
+    fn looked(
+        ledger: &mut Ledger,
+        closed: &[bool],
+        held: bool,
+        open: Option<f32>,
+        taken: bool,
+    ) -> Option<f32> {
+        let mut ended: Vec<_> = closed
+            .iter()
+            .map(|&own| ledger.closed("player", own))
+            .collect();
+        let last = last_closed(&ended, |_| held);
+        let sessions = open.map(|_| ("player#3", "player"));
+        let mut volume = open;
+        for (_, id) in never_held(sessions, &last, |_| false) {
+            let found = open.map(|volume| original(volume, &[]));
+            let Some(given) = ledger.give_back(&id, found.as_ref()) else {
+                continue;
+            };
+            if taken {
+                volume = Some(given.volume);
+            }
+            let back = restored(ledger, taken, true);
+            ended.push(ledger.given_back(&id, back));
+        }
+        ledger.forget_ended(&ended, |_| held);
+        volume
+    }
+
+    #[test]
+    fn a_session_no_tap_took_has_its_volume_before_the_last_held_one_is_forgotten() {
+        // #1 closes at its own volume or lowered; #3 opened at the volume #1 was lowered to.
+        for own in [true, false] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3]);
+            let volume = looked(&mut ledger, &[own], false, Some(QUIET), true);
+            assert_eq!(volume, Some(0.3), "own: {own}");
+            assert!(ledger.is_empty(), "own: {own}");
+            // The rebuilt tap takes it at that, so that is what it gives back.
+            assert_eq!(claimed(&mut ledger, &[0.3]), [0.3]);
+
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3]);
+            let volume = looked(&mut ledger, &[own], false, Some(QUIET), false);
+            assert_eq!(volume, Some(QUIET), "Windows did not take it");
+            assert_eq!(claimed(&mut ledger, &[QUIET]), [0.3], "own: {own}");
+        }
+        // The ordinary close: nothing else is open.
+        for (closed, done) in [
+            (&[true][..], true),
+            (&[true, true], true),
+            (&[false], false),
+            (&[true, false], false),
+        ] {
+            let mut ledger = Ledger::default();
+            claimed(&mut ledger, &[0.3]);
+            looked(&mut ledger, closed, false, None, true);
+            assert_eq!(ledger.is_empty(), done, "{closed:?}");
+            assert_eq!(ledger.must_write("player"), !done, "{closed:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_no_tap_took_waits_while_a_sibling_is_held() {
+        let mut ledger = Ledger::default();
+        claimed(&mut ledger, &[0.3, 0.3]);
+        let volume = looked(&mut ledger, &[true], true, Some(QUIET), true);
+        assert_eq!(volume, Some(QUIET), "the tap takes it next");
+        assert_eq!(claimed(&mut ledger, &[QUIET]), [0.3]);
+        let ended = [("player".to_string(), true), ("music".to_string(), false)];
+        assert_eq!(last_closed(&ended, |id| id == "player"), ended[1..]);
     }
 
     /// The volumes a tap takes sessions of "player" with, found at `volumes`.

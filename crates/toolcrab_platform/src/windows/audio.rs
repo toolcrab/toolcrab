@@ -1276,7 +1276,9 @@ impl State {
     }
 
     /// Reads the sessions of every active render endpoint again: new ones are added (with
-    /// their notifications), gone and expired ones dropped, the others keep their objects.
+    /// their notifications), gone and expired ones dropped, the others keep their objects. When
+    /// the last session of an app that a tap holds is gone, the app's open ones that no tap took
+    /// yet get their volume (`give_back_never_held`) before its entry goes.
     fn read_sessions(&mut self) -> Result<()> {
         let mut found = BTreeMap::new();
         let mut endpoints = BTreeMap::new();
@@ -1341,7 +1343,7 @@ impl State {
             }
             endpoints.insert(id, endpoint);
         }
-        let ended: Vec<(String, bool)> = self
+        let gone: Vec<(String, bool)> = self
             .sessions
             .iter()
             .filter_map(|(instance, gone)| {
@@ -1354,6 +1356,12 @@ impl State {
         self.endpoints = endpoints;
         self.claims
             .retain(|instance, _| self.sessions.contains_key(instance));
+        let mut ended: Vec<(String, bool)> = gone
+            .into_iter()
+            .map(|(identifier, own)| self.ledger.closed(&identifier, own))
+            .collect();
+        let last = sessions::last_closed(&ended, |id| self.holds_app(id));
+        ended.extend(self.give_back_never_held(&last));
         self.forget_ended(&ended);
         Ok(())
     }
@@ -2310,7 +2318,7 @@ impl State {
 
     /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
     /// they had or were set to from outside, as do those of its apps that no tap took yet
-    /// (`session_model::never_held`), and its routes are released (`release_routes`).
+    /// (`give_back_never_held`), and its routes are released (`release_routes`).
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
         // A change in the Windows mixer may not be handled yet.
@@ -2348,12 +2356,22 @@ impl State {
             // Another session of the app may have opened since the last look.
             let _ = self.read_sessions();
         }
+        ended.extend(self.give_back_never_held(&ended));
+        self.claims.retain(|_, claim| claim.owner != id);
+        self.release_routes(id, false);
+        self.forget_ended(&ended);
+    }
+
+    /// Gives the open sessions no tap holds of the apps in `ended` what they had
+    /// (`session_model::never_held`), and returns their items for `forget_ended`.
+    fn give_back_never_held(&mut self, ended: &[(String, bool)]) -> Vec<(String, bool)> {
         let open = self
             .sessions
             .iter()
             .map(|(instance, session)| (instance.as_str(), session.identifier.as_str()));
         let held = |instance: &str| self.claims.contains_key(instance);
-        for (instance, identifier) in sessions::never_held(open, &ended, held) {
+        let mut given = Vec::new();
+        for (instance, identifier) in sessions::never_held(open, ended, held) {
             let Some(session) = self.sessions.get(&instance) else {
                 continue;
             };
@@ -2362,11 +2380,16 @@ impl State {
                 continue;
             };
             let restored = session.restore(&volumes, self.ledger.must_write(&identifier));
-            ended.push(self.ledger.given_back(&identifier, Some(restored)));
+            given.push(self.ledger.given_back(&identifier, Some(restored)));
         }
-        self.claims.retain(|_, claim| claim.owner != id);
-        self.release_routes(id, false);
-        self.forget_ended(&ended);
+        given
+    }
+
+    /// Whether a tap holds a session with `identifier`.
+    fn holds_app(&self, identifier: &str) -> bool {
+        self.claims
+            .values()
+            .any(|claim| claim.identifier == identifier)
     }
 
     /// Forgets the entries `ended` sessions no longer need (`Ledger::forget_ended`).
