@@ -1656,6 +1656,8 @@ impl Shared {
                             stored.ok_or(error)?
                         }
                     };
+                    // Also without a stored setting: a change back to the default may wait too.
+                    lock(&self.previous).remove(&key);
                     settings.remove(&key).map(|_| key).into_iter().collect()
                 }
             };
@@ -1689,6 +1691,10 @@ impl Shared {
                 } else {
                     settings.insert(key.clone(), kept);
                 }
+            }
+            // What a refused tap puts back is reset too, also for an app that waits at 100 %.
+            for setting in lock(&self.previous).values_mut() {
+                *setting = volume_reset(*setting);
             }
             self.sync_taps(&settings);
             changed

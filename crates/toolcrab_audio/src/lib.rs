@@ -6739,6 +6739,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reset_during_a_start_that_is_refused_holds_and_is_what_is_saved() {
+        type Step = fn(&AudioHandle);
+        type Kept = (u16, Option<EqChoice>);
+        let to_60: Step = |handle| handle.set_volume(MUSIC, 60).unwrap();
+        let to_100: Step = |handle| handle.set_volume(MUSIC, 100).unwrap();
+        let to_jazz: Step = |handle| handle.set_equalizer(MUSIC, EqPreset::Jazz.into()).unwrap();
+        let one: Step = |handle| handle.reset(Some(MUSIC)).unwrap();
+        let all: Step = |handle| handle.reset(None).unwrap();
+        let volumes: Step = |handle| handle.reset_volumes();
+        let plain = r#"{"volume":50,"muted":false}"#;
+        let pop = r#"{"volume":50,"muted":false,"equalizer":"pop"}"#;
+        let followed: Kept = (100, None);
+        let kept: Kept = (100, Some(EqPreset::Pop.into()));
+        for (index, (what, stored, change, reset, left, still_refused)) in [
+            ("one app at 60 %", plain, to_60, one, followed, true),
+            ("one app at 100 %", plain, to_100, one, followed, true),
+            ("all apps", plain, to_60, all, followed, false),
+            ("volumes, a follower", plain, to_60, volumes, followed, true),
+            ("volumes at 60 %", pop, to_60, volumes, kept, true),
+            ("volumes at 100 %", pop, to_100, volumes, kept, true),
+            ("volumes, a new preset", pop, to_jazz, volumes, kept, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let file = format!(
+                r#"{{"version":1,"apps":{{"{MUSIC}":{stored}}},"master_equalizer":"rock"}}"#
+            );
+            let name = format!("au-reset-in-start-{index}");
+            let mut setup = saved_setup(&name, &file, native_boost());
+            setup.source.fail_taps(refusal());
+            setup.handle.set_master_equalizer_on(true);
+            started(&mut setup);
+            assert_eq!(music(&setup).volume, 50, "{what}: as saved");
+            let (entered, answers) = gate_tap_starts(&setup);
+            change(&setup.handle);
+            let limit = Duration::from_secs(10);
+            assert_eq!(entered.recv_timeout(limit).unwrap(), [200], "{what}");
+            reset(&setup.handle);
+            answers.send(refusal()).unwrap();
+            drop(answers);
+            drained(&setup);
+            let app = music(&setup);
+            assert_eq!((app.volume, app.equalizer_own), left, "{what}");
+            assert_eq!(app.tap_error.is_some(), still_refused, "{what}");
+            let store = VolumeStore::new(setup.dir.path().to_path_buf());
+            let saved = store.load_all().unwrap().apps;
+            let saved = saved.get(MUSIC).copied().unwrap_or_default();
+            assert_eq!((saved.volume, saved.equalizer), left, "{what}: saved");
+        }
+    }
+
+    #[test]
     fn a_command_that_waited_for_an_overtaken_start_answers_without_its_error() {
         let mut setup = setup("au-overtaken-answer");
         started(&mut setup);
