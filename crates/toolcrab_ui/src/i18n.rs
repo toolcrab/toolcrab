@@ -1396,6 +1396,18 @@ mod tests {
     }
 
     #[test]
+    fn each_spanish_names_the_macos_settings_app_its_own_way() {
+        for (language, other) in [
+            ("es-419", "Ajustes del Sistema"),
+            ("es-ES", "Configuración del Sistema"),
+        ] {
+            for (key, text) in messages(language) {
+                assert!(!text.contains(other), "{language}: {key}");
+            }
+        }
+    }
+
+    #[test]
     fn the_other_systems_read_their_own_words_and_no_word_of_macos() {
         let before = macos_texts_before();
         for os in [LINUX, WINDOWS] {
