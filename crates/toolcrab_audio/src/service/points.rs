@@ -537,6 +537,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_kinds_are_offered_by_the_ids_commands_take() {
+        assert_eq!(kind_ids(), ["peak", "low_shelf", "high_shelf"]);
+        assert_eq!(
+            band_of_text("100:3:1:notch"),
+            Err("unknown `kind` \"notch\"; use one of: peak, low_shelf, high_shelf".into())
+        );
+    }
+
+    #[test]
+    fn a_curve_becomes_points_in_the_same_slots() {
+        let mut curve = EqCurve::flat();
+        assert_eq!(EqPoints::from_curve(&curve), EqPoints::default());
+        curve.bands[0] = Some(peak(99.5, 3.3, 1.236));
+        curve.bands[4] = Some(peak(100.0, f32::NAN, 1.0));
+        curve.bands[BANDS - 1] = Some(shelf(6.0));
+        let mut expected = [None; BANDS];
+        expected[0] = Some(peak(100.0, 3.5, 1.24));
+        expected[BANDS - 1] = Some(shelf(0.71));
+        let points = EqPoints::from_curve(&curve);
+        assert_eq!(points.0.map(|point| point.map(EqPoint::band)), expected);
+    }
+
+    #[test]
+    fn points_are_empty_only_without_any_in_every_slot() {
+        assert!(EqPoints::default().is_empty());
+        for slot in [0, 4, BANDS - 1] {
+            let mut points = EqPoints::default();
+            // At 0 dB: a point that changes nothing is still one.
+            points.0[slot] = EqPoint::new(peak(100.0, 0.0, 1.0));
+            assert!(!points.is_empty(), "slot {slot}");
+        }
+        assert!(!points(&[(100.0, 3.0); BANDS]).is_empty());
+    }
+
+    #[test]
     fn each_point_keeps_its_slot_in_the_curve_and_through_the_file() {
         let point = |hz| EqPoint::new(peak(hz, 3.0, 1.0));
         let mut points = EqPoints::default();
