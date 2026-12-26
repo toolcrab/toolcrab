@@ -402,9 +402,6 @@ fn probe() -> Capabilities {
         app_output: crate::windows::audio::app_output_support(),
         output_level: crate::windows::audio::support(),
         input_level: crate::windows::audio::support(),
-        app_boost: crate::windows::audio::boost_support(),
-        delayed_boost: crate::windows::audio::boost_support(),
-        app_equalizer: crate::windows::audio::boost_support(),
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
@@ -427,11 +424,23 @@ fn probe() -> Capabilities {
         system_sound: crate::windows::sound_support(),
         selection_copy: crate::windows::selection::support(),
         drag_out: Support::Absent,
-        ..Capabilities::NONE
+        ..windows_boost(crate::windows::audio::boost_support())
     };
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Capabilities::NONE
+}
+
+/// The functions a Windows app gets only through its boost, each offered as far as `boost`
+/// itself, and nothing else.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_boost(boost: Support) -> Capabilities {
+    Capabilities {
+        app_boost: boost,
+        delayed_boost: boost,
+        app_equalizer: boost,
+        ..Capabilities::NONE
+    }
 }
 
 impl Capabilities {
@@ -870,10 +879,22 @@ mod tests {
     }
 
     #[test]
-    fn an_app_equalizer_needs_per_app_volume_and_comes_with_the_boost_on_windows() {
-        // A Windows test build has no sound; its rule is `session_model::boost_support`.
-        #[cfg(target_os = "windows")]
-        assert_eq!(capabilities().app_equalizer, capabilities().app_boost);
+    fn on_windows_the_app_equalizer_comes_with_the_boost_and_nothing_else_does() {
+        for boost in [Support::Available, Support::Absent] {
+            let found = windows_boost(boost);
+            assert_eq!(found.app_equalizer, boost);
+            assert_eq!(found.app_boost, boost);
+            assert_eq!(found.delayed_boost, boost);
+            let rest = found
+                .with(Capability::AppEqualizer, Support::Absent)
+                .with(Capability::AppBoost, Support::Absent)
+                .with(Capability::DelayedBoost, Support::Absent);
+            assert_eq!(rest, Capabilities::NONE);
+        }
+    }
+
+    #[test]
+    fn an_app_equalizer_needs_per_app_volume_and_is_absent_in_a_windows_test_build() {
         assert_eq!(
             capabilities().offers(Some(Capability::AppEqualizer)),
             cfg!(target_os = "macos")
