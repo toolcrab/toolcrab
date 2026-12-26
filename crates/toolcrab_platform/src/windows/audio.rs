@@ -2298,9 +2298,11 @@ impl State {
     }
 
     /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
-    /// they had, and its routes are released (`release_routes`).
+    /// they had or were set to from outside, and its routes are released (`release_routes`).
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
+        // A change in the Windows mixer may not be handled yet.
+        self.rebase(id);
         let Some(hold) = self.holds.remove(&id) else {
             return;
         };

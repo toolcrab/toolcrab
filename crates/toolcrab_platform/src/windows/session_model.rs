@@ -3348,6 +3348,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_that_ends_gives_back_what_the_mixer_was_moved_to_just_before() {
+        // The write `end` makes from what `rebase` finds: the own volume, as nothing plays it.
+        let had = original(0.6, &[]);
+        let ducked = playing(0.5, true, 0.6, &EqCurve::flat());
+        let paused = playing(1.5, false, 0.6, &EqCurve::flat());
+        let set = playing(0.5, false, 0.6, &EqCurve::flat());
+        let ends_at = |now: &Playing, active: bool, observed: f32| {
+            own_after(&had, now, active, &original(observed, &[])).volume
+        };
+        // A relative tap wrote 0.3: moved to 0.4 is 0.8 without it.
+        assert_eq!(ends_at(&ducked, true, 0.3), 0.6, "not moved");
+        assert_eq!(ends_at(&ducked, true, 0.304), 0.6, "within half a percent");
+        assert!((ends_at(&ducked, true, 0.306) - 0.612).abs() < 1e-6);
+        assert!((ends_at(&ducked, true, 0.4) - 0.8).abs() < 1e-6);
+        // A boost that waits gave the app its own volume.
+        assert_eq!(ends_at(&paused, false, 0.6), 0.6, "not moved");
+        assert_eq!(ends_at(&paused, false, 0.604), 0.6, "within half a percent");
+        assert_eq!(ends_at(&paused, false, 0.606), 0.606);
+        assert_eq!(ends_at(&paused, false, 0.2), 0.2);
+        // Over a volume Toolcrab set in place of the app's own, the own one comes back.
+        assert_eq!(ends_at(&paused, true, 0.2), 0.6, "it plays");
+        assert_eq!(ends_at(&set, true, 0.2), 0.6);
+        assert_eq!(ends_at(&set, false, 0.2), 0.6);
+    }
+
+    #[test]
     fn a_change_kept_at_rest_is_what_the_app_gets_back_after_it_played_again() {
         let had = original(0.3, &[]);
         let mut ledger = Ledger::default();
