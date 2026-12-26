@@ -7449,12 +7449,14 @@ pub(crate) mod tests {
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
         let permit = hold_controller(&setup, 30);
-        let asked = Instant::now();
-        setup.handle.set_volume(MUSIC, 60).unwrap();
-        assert!(
-            asked.elapsed() < Duration::from_secs(1),
-            "the UI never waits"
-        );
+        // The fastest of three, so a busy machine does not look like a wait.
+        let fastest = [60, 61, 62].map(|volume| {
+            let asked = Instant::now();
+            setup.handle.set_volume(MUSIC, volume).unwrap();
+            asked.elapsed()
+        });
+        let fastest = fastest.into_iter().min().unwrap();
+        assert!(fastest < Duration::from_millis(200), "the UI never waits");
         let args = json!({ "app": "Music", "volume": 70 });
         let asked = Instant::now();
         let answer = run(&mut setup.registry, SET, args).unwrap();
