@@ -421,7 +421,8 @@ fn chip(n: usize, phrase: String, remove: Option<Command>, cx: &App) -> AnyEleme
 /// The microphone button of a phrase field; none without a model to hear with.
 fn mic_view(form: &Entity<Form>, mic: Mic) -> Option<Button> {
     let hearing = form.clone();
-    (!matches!(mic, Mic::Absent | Mic::NeedsSetup)).then(|| {
+    let hears = !matches!(mic, Mic::Absent | Mic::NeedsSetup | Mic::SettingUp);
+    hears.then(|| {
         let (icon, tip) = match mic {
             Mic::Listening => (
                 Lucide::CircleStop,

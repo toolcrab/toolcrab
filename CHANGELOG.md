@@ -60,7 +60,10 @@ pre-release.
   you opened in the launcher, not from the system's list of recent files. The crossed-out eye beside
   Continue turns this off, and so does Files to continue with in Settings → Launcher.
 - Launcher: a microphone button in the search field takes one spoken phrase as the search text,
-  when Dictation is on and its speech model is downloaded. It opens nothing by itself.
+  when Dictation is on. It opens nothing by itself.
+- Launcher: while the speech model is not downloaded, a click on the microphone says so under the
+  search field, with the size of the download and a Download button. The line then shows how far
+  the download is, with Cancel, and Try again after a failure.
 - Launcher: a button with a magnifying glass opens the launcher window in the centre of the screen.
   It is the first one above the tabs, also when you chose your own buttons there, and it stands on
   the Launcher page of the main window; the tray icon's menu has a Launcher entry. Each shows the

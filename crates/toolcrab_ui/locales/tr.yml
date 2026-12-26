@@ -33,6 +33,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Konuşma modeli indirilmedi"
+    downloading_label: "Konuşma modeli indiriliyor"
+    missing: "Konuşmak için konuşma modelini indirin (%{size})."
+    downloading: "Konuşma modeli indiriliyor… %{percent}"
+    ready: "Konuşma modeli hazır."
   toggle:
     "on": "Açık"
     "off": "Kapalı"
@@ -1862,7 +1868,6 @@ launcher:
     search_files: "Dosya ara"
     mic_say: "Aranacak şeyi söyle"
     mic_stop: "Dinlemeyi durdur"
-    mic_set_up: "Dikteyi ayarla"
     filter_all: "Tümü"
     filter_apps: "Uygulamalar"
     filter_actions: "Eylemler"

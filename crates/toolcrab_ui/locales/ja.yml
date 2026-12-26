@@ -27,6 +27,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "音声モデルがダウンロードされていません"
+    downloading_label: "音声モデルをダウンロード中"
+    missing: "話して入力するには、音声モデルをダウンロードしてください（%{size}）。"
+    downloading: "音声モデルをダウンロード中… %{percent}"
+    ready: "音声モデルの準備ができました。"
   toggle:
     "on": "オン"
     "off": "オフ"
@@ -1816,7 +1822,6 @@ launcher:
     search_files: "ファイルを検索"
     mic_say: "探すものを話す"
     mic_stop: "聞き取りを停止"
-    mic_set_up: "音声入力を設定"
     filter_all: "すべて"
     filter_apps: "アプリ"
     filter_actions: "操作"

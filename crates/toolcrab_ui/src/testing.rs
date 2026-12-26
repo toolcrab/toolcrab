@@ -175,7 +175,7 @@ impl Pasteboard for SharedBoard {
 
 /// A phrase source that hears what the test says, with one slot as the real one has.
 pub struct FakePhrases {
-    pub offer: Cell<Offer>,
+    pub offer: RefCell<Offer>,
     /// Whether the next starts are refused at once, with "blocked".
     pub refuse: Cell<bool>,
     next: Cell<u64>,
@@ -189,7 +189,7 @@ impl FakePhrases {
     /// Installs one that is ready to hear.
     pub fn install(cx: &mut App) -> Rc<Self> {
         let fake = Rc::new(Self {
-            offer: Cell::new(Offer::Ready),
+            offer: RefCell::new(Offer::Ready),
             refuse: Cell::new(false),
             next: Cell::new(0),
             slot: RefCell::new(None),
@@ -221,11 +221,15 @@ impl FakePhrases {
 
 impl PhraseSource for FakePhrases {
     fn offer(&self, _: &App) -> Offer {
-        self.offer.get()
+        self.offer.borrow().clone()
     }
 
     fn set_up(&self, _: &mut App) {
         self.calls.borrow_mut().push("set up".into());
+    }
+
+    fn cancel_set_up(&self, _: &mut App) {
+        self.calls.borrow_mut().push("cancel set up".into());
     }
 
     fn start(&self, _: &mut App) -> Result<u64, String> {

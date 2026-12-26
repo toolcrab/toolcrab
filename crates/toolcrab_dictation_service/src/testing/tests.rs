@@ -339,6 +339,72 @@ fn a_failed_or_cancelled_download_leaves_the_dictations_waiting_for_the_model() 
 }
 
 #[test]
+fn the_bytes_to_fetch_are_those_of_the_detector_and_the_chosen_model_not_on_the_disk() {
+    let small = settings().model();
+    let cases: [(&str, &[&Model], u64); 4] = [
+        ("nothing", &[], VAD.bytes + small.bytes),
+        ("the detector", &[&VAD], small.bytes),
+        ("the model", &[small], VAD.bytes),
+        ("both", &[&VAD, small], 0),
+    ];
+    for (there, files, to_fetch) in cases {
+        let rig = rig("to-fetch");
+        for file in files {
+            install(&rig.models(), file);
+        }
+        let handle = rig.start();
+        let snapshot = handle.snapshot();
+        assert_eq!(snapshot.to_fetch, to_fetch, "{there} is there");
+        assert_eq!(
+            snapshot.model == ModelState::Ready,
+            to_fetch == 0,
+            "{there} is there"
+        );
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn after_a_cancel_a_whole_file_is_not_fetched_again_and_a_half_written_one_counts_whole() {
+    let rig = rig("to-fetch-cancel");
+    let small = settings().model();
+    let handle = rig.start();
+    rig.hold_downloads(true);
+    let start = || {
+        handle.model_download().unwrap();
+        wait_for("the download", || {
+            matches!(handle.snapshot().model, ModelState::Downloading { .. })
+        });
+    };
+    let after_cancel = || {
+        handle.model_cancel().unwrap();
+        let snapshot = handle.snapshot();
+        assert_eq!(snapshot.model, ModelState::Missing);
+        snapshot.to_fetch
+    };
+    let part = |model: &Model| format!("{}.part", model.file);
+
+    start();
+    install_file(&rig.models(), &part(&VAD), VAD.bytes / 2);
+    assert_eq!(
+        after_cancel(),
+        VAD.bytes + small.bytes,
+        "in the first file: its part is not taken off"
+    );
+
+    start();
+    install(&rig.models(), &VAD);
+    install_file(&rig.models(), &part(small), small.bytes - 1);
+    assert_eq!(after_cancel(), small.bytes, "in the second file");
+
+    rig.hold_downloads(false);
+    handle.model_download().unwrap();
+    wait_for("the model", || handle.snapshot().model == ModelState::Ready);
+    assert_eq!(handle.snapshot().to_fetch, 0);
+    handle.shutdown();
+}
+
+#[test]
 fn a_model_that_arrives_by_other_means_is_taken_at_the_next_settings() {
     let rig = rig("arrives");
     let handle = rig.start();

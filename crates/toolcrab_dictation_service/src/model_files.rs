@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 
 use toolcrab_fetch::File;
 use toolcrab_fetch::set::{self, Report};
-use toolcrab_speech::models::{MODELS, Model};
+use toolcrab_speech::models::{MODELS, Model, VAD};
 
 use super::{Error, Msg};
 
@@ -39,6 +39,16 @@ pub fn downloaded(installed: &[&'static Model]) -> Vec<&'static str> {
         .iter()
         .filter(|model| installed.iter().any(|i| i.id == model.id))
         .map(|model| model.id)
+        .collect()
+}
+
+/// The files dictation with `chosen` still needs, in the order they are fetched: the speech
+/// detector's and its own, each unless `installed`.
+pub(super) fn missing(chosen: &Model, installed: &[&'static Model]) -> Vec<File<'static>> {
+    [VAD, *chosen]
+        .iter()
+        .filter(|model| !installed.iter().any(|i| i.id == model.id))
+        .map(Model::fetch_file)
         .collect()
 }
 
@@ -89,7 +99,7 @@ mod tests {
     use super::*;
     use crate::DictationHandle;
     use crate::testing::{install as put, rig, settings, wait_for};
-    use toolcrab_speech::models::{SMALL_Q5, TURBO_Q5, VAD, installed};
+    use toolcrab_speech::models::{SMALL_Q5, TURBO_Q5, installed};
 
     fn model(id: &str) -> &'static Model {
         MODELS.iter().find(|m| m.id == id).unwrap()
@@ -112,6 +122,25 @@ mod tests {
             downloaded(&[model(SMALL_Q5), &VAD, model(TURBO_Q5)]),
             [TURBO_Q5, SMALL_Q5]
         );
+    }
+
+    #[test]
+    fn the_missing_files_are_the_detector_then_the_chosen_model_each_unless_installed() {
+        let small = model(SMALL_Q5);
+        let turbo = model(TURBO_Q5);
+        let names = |installed: &[&'static Model]| -> Vec<&str> {
+            missing(small, installed).iter().map(|f| f.name).collect()
+        };
+        assert_eq!(names(&[]), [VAD.file, small.file], "the detector first");
+        assert_eq!(names(&[&VAD]), [small.file]);
+        assert_eq!(names(&[small]), [VAD.file]);
+        assert_eq!(names(&[small, &VAD]), Vec::<&str>::new());
+        assert_eq!(
+            names(&[turbo]),
+            [VAD.file, small.file],
+            "another model stands in for neither"
+        );
+        assert_eq!(missing(turbo, &[small, &VAD]), [turbo.fetch_file()]);
     }
 
     #[test]

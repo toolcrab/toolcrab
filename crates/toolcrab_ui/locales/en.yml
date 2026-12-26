@@ -37,6 +37,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Speech model is not downloaded"
+    downloading_label: "Downloading the speech model"
+    missing: "To speak, download the speech model (%{size})."
+    downloading: "Downloading the speech model… %{percent}"
+    ready: "The speech model is ready."
   toggle:
     "on": "On"
     "off": "Off"
@@ -1889,7 +1895,6 @@ launcher:
     search_files: "Search files"
     mic_say: "Say what to find"
     mic_stop: "Stop listening"
-    mic_set_up: "Set up dictation"
     filter_all: "All"
     filter_apps: "Apps"
     filter_actions: "Actions"

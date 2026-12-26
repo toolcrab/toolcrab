@@ -2082,7 +2082,7 @@ fn the_strip_has_its_room_above_the_list_only_under_files_with_a_text_and_the_se
                 view.chip_rows,
                 false,
                 false,
-                0,
+                PhraseSize::default(),
             )
         })
     };
@@ -5076,7 +5076,14 @@ fn the_pane_stands_right_of_the_list_under_the_strip(cx: &mut TestAppContext) {
     assert_eq!(rig.view(|view| view.width.get()), f32::from(CENTRE.width));
     let (height, plain, chip_rows) = rig.view(|view| {
         let (rows, layout) = (view.rows.keys(), view.layout);
-        let plain = logic::section_height(rows, layout, view.chip_rows, false, true, 0);
+        let plain = logic::section_height(
+            rows,
+            layout,
+            view.chip_rows,
+            false,
+            true,
+            PhraseSize::default(),
+        );
         (view.height(), plain, view.chip_rows)
     });
     assert_eq!((height, chip_rows), (plain, 1));
@@ -5820,7 +5827,8 @@ fn under_all_a_phrase_lists_the_files_and_the_bars_of_files_alone(cx: &mut TestA
         let (height, plain) = rig.view(|view| {
             let rows = view.rows.keys();
             let (layout, chip_rows) = (view.layout, view.chip_rows);
-            let plain = logic::section_height(rows, layout, chip_rows, false, false, 0);
+            let plain =
+                logic::section_height(rows, layout, chip_rows, false, false, PhraseSize::default());
             (view.height(), plain)
         });
         assert_eq!(height, plain, "no room above the list");
@@ -6165,7 +6173,7 @@ fn nothing_understood_has_no_row(cx: &mut TestAppContext) {
                 view.chip_rows,
                 false,
                 false,
-                0,
+                PhraseSize::default(),
             );
             (view.height(), plain)
         })

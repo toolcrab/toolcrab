@@ -33,6 +33,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Sprachmodell ist nicht heruntergeladen"
+    downloading_label: "Sprachmodell wird heruntergeladen"
+    missing: "Laden Sie zum Sprechen das Sprachmodell herunter (%{size})."
+    downloading: "Sprachmodell wird heruntergeladen … %{percent}"
+    ready: "Das Sprachmodell ist bereit."
   toggle:
     "on": "Ein"
     "off": "Aus"
@@ -1862,7 +1868,6 @@ launcher:
     search_files: "Dateien durchsuchen"
     mic_say: "Suchbegriff sprechen"
     mic_stop: "Zuhören beenden"
-    mic_set_up: "Diktat einrichten"
     filter_all: "Alle"
     filter_apps: "Apps"
     filter_actions: "Aktionen"

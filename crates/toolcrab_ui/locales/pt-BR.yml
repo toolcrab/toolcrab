@@ -39,6 +39,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "O modelo de voz não foi baixado"
+    downloading_label: "Baixando o modelo de voz"
+    missing: "Para falar, baixe o modelo de voz (%{size})."
+    downloading: "Baixando o modelo de voz… %{percent}"
+    ready: "O modelo de voz está pronto."
   toggle:
     "on": "Ativado"
     "off": "Desativado"
@@ -1908,7 +1914,6 @@ launcher:
     search_files: "Buscar arquivos"
     mic_say: "Dizer o que buscar"
     mic_stop: "Parar de ouvir"
-    mic_set_up: "Configurar o ditado"
     filter_all: "Tudo"
     filter_apps: "Apps"
     filter_actions: "Ações"

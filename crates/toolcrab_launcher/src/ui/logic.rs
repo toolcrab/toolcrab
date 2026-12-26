@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use toolcrab_ui::feature::Action;
-use toolcrab_ui::phrase::Mic;
+use toolcrab_ui::phrase::{Line, Mic};
 use toolcrab_ui::{Lucide, Presentation, calendar, i18n, key, t, tokens};
 
 use super::card;
@@ -58,8 +58,10 @@ pub const BAR_NAME_LINE: f32 = 14.0;
 pub const BAR_PADDING: f32 = 5.0;
 /// The height of one line of the text under the search field that tells of a spoken phrase.
 pub const PHRASE_LINE_HEIGHT: f32 = 18.0;
-/// The most lines of that text; the tooltip has all of a longer one.
+/// The most lines of that text beside no button; the tooltip has all of a longer one.
 pub const PHRASE_LINES: usize = 2;
+/// The button beside that text.
+pub const PHRASE_BUTTON_HEIGHT: f32 = 28.0;
 /// How long a [`Guard`] holds a tile.
 pub const OPEN_GUARD: Duration = Duration::from_millis(600);
 /// How long the selection stays on a file before its picture is asked for.
@@ -1164,19 +1166,18 @@ pub fn chip_rows(widths: &[f32], gap: f32, available: f32) -> usize {
 
 /// The section's height with these `rows` of `layout` under the search field and `chip_rows` rows
 /// of chips, with the row of what was understood if it `has_understood`, with the strip of times if
-/// it `has_strip`, and with `phrase_lines` lines of the text of a spoken phrase (0: it does not
-/// show).
+/// it `has_strip`, and with the line of the microphone as `phrase` tells.
 pub fn section_height(
     rows: &[Row],
     layout: Layout,
     chip_rows: usize,
     has_understood: bool,
     has_strip: bool,
-    phrase_lines: usize,
+    phrase: PhraseSize,
 ) -> f32 {
-    let phrase = match phrase_lines {
+    let phrase = match phrase.lines {
         0 => 0.0,
-        lines => phrase_height(lines) + tokens::GAP,
+        _ => phrase_height(phrase) + tokens::GAP,
     };
     let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
     let understood = match has_understood {
@@ -1191,9 +1192,34 @@ pub fn section_height(
     above + rows_height(rows, layout)
 }
 
-/// The height of `lines` lines of the text of a spoken phrase.
-pub fn phrase_height(lines: usize) -> f32 {
-    lines as f32 * PHRASE_LINE_HEIGHT
+/// What gives the line of the microphone under the search field its height.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhraseSize {
+    /// The lines of its text; 0 while it does not show.
+    pub lines: usize,
+    pub has_button: bool,
+}
+
+impl PhraseSize {
+    /// That of a text which `wrapped` lines hold (`usize::MAX`: it cannot be shaped). Beside a
+    /// button none of it is cut: it says what the button is for.
+    pub fn new(wrapped: usize, has_button: bool) -> Self {
+        let lines = match (wrapped, has_button) {
+            (usize::MAX, true) => 1,
+            (lines, true) => lines.max(1),
+            (lines, false) => lines.clamp(1, PHRASE_LINES),
+        };
+        Self { lines, has_button }
+    }
+}
+
+/// The height of the line of the microphone, without the gap under it.
+pub fn phrase_height(size: PhraseSize) -> f32 {
+    let text = size.lines as f32 * PHRASE_LINE_HEIGHT;
+    match size.has_button {
+        true => text.max(PHRASE_BUTTON_HEIGHT),
+        false => text,
+    }
 }
 
 /// What the row of a file shows beside the path of its folder, or what the pane beside the list
@@ -1335,22 +1361,28 @@ pub fn drag_offer(tile: &Tile, is_held: bool) -> Option<(PathBuf, bool)> {
 pub fn mic_button(mic: Mic) -> Option<(Lucide, String)> {
     Some(match mic {
         Mic::Absent => return None,
-        Mic::NeedsSetup => (Lucide::Mic, t!("launcher.section.mic_set_up")),
+        Mic::NeedsSetup | Mic::SettingUp => (Lucide::Mic, mic.setup_label()?),
         Mic::Idle => (Lucide::Mic, t!("launcher.section.mic_say")),
         Mic::Listening => (Lucide::CircleStop, t!("launcher.section.mic_stop")),
         Mic::Decoding => (Lucide::Mic, t!("settings.dictation.voice_phrase_decoding")),
     })
 }
 
-/// The text under the search field: what the microphone does, else the `reason` why the last
-/// phrase gave no text.
-pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<String> {
-    match mic {
-        Mic::Absent => None,
-        Mic::Listening => Some(t!("settings.dictation.voice_phrase_listening")),
-        Mic::Decoding => Some(t!("settings.dictation.voice_phrase_decoding")),
-        Mic::NeedsSetup | Mic::Idle => reason.map(str::to_string),
-    }
+/// The line under the search field about a phrase: what the microphone does, else the `reason` why
+/// the last phrase gave no text.
+pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<Line> {
+    let (text, is_failure) = match mic {
+        Mic::Absent => return None,
+        Mic::Listening => (t!("settings.dictation.voice_phrase_listening"), false),
+        Mic::Decoding => (t!("settings.dictation.voice_phrase_decoding"), false),
+        Mic::NeedsSetup | Mic::SettingUp | Mic::Idle => (reason?.to_string(), true),
+    };
+    Some(Line {
+        text,
+        detail: None,
+        is_failure,
+        button: None,
+    })
 }
 
 /// The index in `rows` of the row that holds tile `tile`.
@@ -2046,12 +2078,19 @@ mod tests {
                     chip_rows,
                     false,
                     false,
-                    0
+                    PhraseSize::default()
                 ),
                 head + tokens::EMPTY_STATE_HEIGHT
             );
             assert_eq!(
-                section_height(&home, Layout::Grid, chip_rows, false, false, 0),
+                section_height(
+                    &home,
+                    Layout::Grid,
+                    chip_rows,
+                    false,
+                    false,
+                    PhraseSize::default()
+                ),
                 head + rows_height(&home, Layout::Grid)
             );
         }
@@ -2426,7 +2465,13 @@ mod tests {
             (Mic::Absent, None, None, None),
             (
                 Mic::NeedsSetup,
-                Some((Lucide::Mic, "Set up dictation")),
+                Some((Lucide::Mic, "Speech model is not downloaded")),
+                None,
+                Some("why"),
+            ),
+            (
+                Mic::SettingUp,
+                Some((Lucide::Mic, "Downloading the speech model")),
                 None,
                 Some("why"),
             ),
@@ -2451,19 +2496,22 @@ mod tests {
         ] {
             let button = button.map(|(icon, label)| (icon, label.to_string()));
             assert_eq!(mic_button(mic), button, "{mic:?}");
-            assert_eq!(phrase_line(mic, None).as_deref(), line, "{mic:?}");
+            let text = |line: Option<Line>| line.map(|line| line.text);
+            assert_eq!(text(phrase_line(mic, None)).as_deref(), line, "{mic:?}");
             let after = phrase_line(mic, Some("why"));
-            assert_eq!(after.as_deref(), line_after_failure, "{mic:?}");
+            let is_failure = after.as_ref().is_some_and(|line| line.is_failure);
+            assert_eq!(is_failure, line_after_failure == Some("why"), "{mic:?}");
+            assert_eq!(text(after).as_deref(), line_after_failure, "{mic:?}");
         }
     }
 
     #[test]
     fn the_strip_and_what_was_understood_add_their_heights_and_one_gap_each() {
         for rows in [vec![], vec![Row::Heading(Group::Files), Row::File(0)]] {
-            for phrase_lines in [0, PHRASE_LINES] {
+            for phrase in [PhraseSize::default(), PhraseSize::new(2, true)] {
                 let height = |has_understood, has_strip| {
                     let layout = Layout::List;
-                    section_height(&rows, layout, 1, has_understood, has_strip, phrase_lines)
+                    section_height(&rows, layout, 1, has_understood, has_strip, phrase)
                 };
                 for other in [false, true] {
                     let strip = height(other, true) - height(other, false);
@@ -2478,11 +2526,36 @@ mod tests {
     #[test]
     fn the_phrases_text_adds_its_lines_and_one_gap() {
         for rows in [vec![], vec![Row::Heading(Group::All), Row::Tiles(0..1)]] {
-            let height = |lines| section_height(&rows, Layout::Grid, 1, false, false, lines);
-            for lines in [1, PHRASE_LINES] {
-                let more = height(lines) - height(0);
-                assert_eq!(more, lines as f32 * PHRASE_LINE_HEIGHT + tokens::GAP);
+            let height = |size| section_height(&rows, Layout::Grid, 1, false, false, size);
+            for (lines, has_button, expected) in [
+                (1, false, PHRASE_LINE_HEIGHT),
+                (2, false, 2.0 * PHRASE_LINE_HEIGHT),
+                (1, true, PHRASE_BUTTON_HEIGHT),
+                (2, true, 2.0 * PHRASE_LINE_HEIGHT),
+                (5, true, 5.0 * PHRASE_LINE_HEIGHT),
+            ] {
+                let size = PhraseSize { lines, has_button };
+                let more = height(size) - height(PhraseSize::default());
+                assert_eq!(more, expected + tokens::GAP, "{size:?}");
             }
+        }
+    }
+
+    #[test]
+    fn only_a_text_without_a_button_is_cut() {
+        for (wrapped, alone, beside_button) in [
+            (0, 1, 1),
+            (1, 1, 1),
+            (2, 2, 2),
+            (3, 2, 3),
+            (usize::MAX, 2, 1),
+        ] {
+            assert_eq!(PhraseSize::new(wrapped, false).lines, alone, "{wrapped}");
+            assert_eq!(
+                PhraseSize::new(wrapped, true).lines,
+                beside_button,
+                "{wrapped}"
+            );
         }
     }
 
@@ -3263,8 +3336,8 @@ mod tests {
         for layout in [Layout::Grid, Layout::List] {
             let height = 2.0 * FILE_HEIGHT + TILE_GAP;
             assert_eq!(rows_height(&files, layout), height, "no gap at the end");
-            let more = section_height(&files, layout, 1, false, false, 0)
-                - section_height(&[], layout, 1, false, false, 0);
+            let more = section_height(&files, layout, 1, false, false, PhraseSize::default())
+                - section_height(&[], layout, 1, false, false, PhraseSize::default());
             assert_eq!(more, height);
         }
     }

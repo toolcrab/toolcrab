@@ -13,7 +13,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::Permission;
 use toolcrab_ui::action_row::Line;
 use toolcrab_ui::calendar::{self, Day};
-use toolcrab_ui::phrase::{Hearing, Offer};
+use toolcrab_ui::phrase::{Hearing, Offer, Setup};
 use toolcrab_ui::{key, t, tokens};
 
 use super::language_picker::static_code;
@@ -398,12 +398,12 @@ pub fn phrase_mic_refusal(access: MicAccess) -> Option<String> {
 
 const PHRASE_MIC_BLOCKED: &str = key!("settings.dictation.voice_phrase_mic_blocked");
 
-/// Whether a phrase can be heard with the service's `model` (`None`: it does not run).
-pub fn phrase_offer(model: Option<&ModelState>) -> Offer {
+/// Whether a phrase can be heard with the service's `model` (`None`: it does not run), whose
+/// download would fetch `to_fetch` bytes.
+pub fn phrase_offer(model: Option<&ModelState>, to_fetch: u64) -> Offer {
     match model {
         None => Offer::Absent,
-        Some(ModelState::Ready) => Offer::Ready,
-        Some(_) => Offer::NeedsSetup,
+        Some(model) => Setup::of(model, to_fetch).map_or(Offer::Ready, Offer::NeedsSetup),
     }
 }
 
@@ -1895,11 +1895,19 @@ mod tests {
             detail: "offline".into(),
         });
         let downloading = ModelState::Downloading { done: 1, total: 2 };
-        assert_eq!(phrase_offer(None), Offer::Absent);
-        for model in [&MISSING, &failed, &downloading] {
-            assert_eq!(phrase_offer(Some(model)), Offer::NeedsSetup, "{model:?}");
+        assert_eq!(phrase_offer(None, 9), Offer::Absent);
+        let ModelState::Failed(why) = failed.clone() else {
+            unreachable!()
+        };
+        for (model, setup) in [
+            (&MISSING, Setup::Missing { bytes: 9 }),
+            (&downloading, Setup::Downloading { percent: 50 }),
+            (&failed, Setup::Failed(why)),
+        ] {
+            let offer = phrase_offer(Some(model), 9);
+            assert_eq!(offer, Offer::NeedsSetup(setup), "{model:?}");
         }
-        assert_eq!(phrase_offer(Some(&READY)), Offer::Ready);
+        assert_eq!(phrase_offer(Some(&READY), 0), Offer::Ready);
     }
 
     #[test]

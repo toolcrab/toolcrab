@@ -57,11 +57,7 @@ pub fn model_view(
         },
         ModelState::Downloading { done, total } => {
             let done = (*done).min(*total);
-            let fraction = if *total == 0 {
-                0.0
-            } else {
-                done as f64 / *total as f64
-            };
+            let fraction = share(done, *total);
             let progress = t!(
                 "settings.model.progress",
                 done = bytes(done),
@@ -92,6 +88,15 @@ pub fn model_view(
             shortens: true,
             detail: Some(why.detail.clone()),
         },
+    }
+}
+
+/// The part of `total` that `done` is, `0.0..=1.0`: past the total it is all, of a total of 0
+/// nothing.
+pub fn share(done: u64, total: u64) -> f64 {
+    match total {
+        0 => 0.0,
+        _ => done.min(total) as f64 / total as f64,
     }
 }
 
@@ -252,6 +257,19 @@ mod tests {
 
     fn downloading(done: u64, total: u64) -> ModelView {
         view(&ModelState::Downloading { done, total }, 574 * MB)
+    }
+
+    #[test]
+    fn a_share_runs_from_none_to_all_and_never_past_it() {
+        assert_eq!(share(0, 1000), 0.0);
+        assert_eq!(share(1, 1000), 0.001);
+        assert_eq!(share(250, 1000), 0.25);
+        assert_eq!(share(999, 1000), 0.999);
+        assert_eq!(share(1000, 1000), 1.0);
+        assert_eq!(share(1001, 1000), 1.0, "past the total");
+        assert_eq!(share(u64::MAX, 1), 1.0, "far past the total");
+        assert_eq!(share(0, 0), 0.0, "nothing of nothing");
+        assert_eq!(share(5, 0), 0.0, "something of nothing");
     }
 
     fn button(text: &str, command: &'static str) -> Option<(String, &'static str)> {

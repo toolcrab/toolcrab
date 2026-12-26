@@ -39,6 +39,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Il modello vocale non è scaricato"
+    downloading_label: "Download del modello vocale in corso"
+    missing: "Per parlare, scarica il modello vocale (%{size})."
+    downloading: "Download del modello vocale… %{percent}"
+    ready: "Il modello vocale è pronto."
   toggle:
     "on": "Attivato"
     "off": "Disattivato"
@@ -1911,7 +1917,6 @@ launcher:
     search_files: "Cerca file"
     mic_say: "Di’ cosa cercare"
     mic_stop: "Interrompi l’ascolto"
-    mic_set_up: "Configura la dettatura"
     filter_all: "Tutto"
     filter_apps: "App"
     filter_actions: "Azioni"

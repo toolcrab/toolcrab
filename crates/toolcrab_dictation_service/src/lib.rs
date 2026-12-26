@@ -95,7 +95,7 @@ use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;
 use toolcrab_speech::languages::{self, Tier};
-use toolcrab_speech::models::{self, Model, SMALL_Q5, VAD};
+use toolcrab_speech::models::{self, SMALL_Q5, VAD};
 use toolcrab_speech::pipeline::{Carry, ChunkText, Draft, Policy};
 use toolcrab_speech::playback::{Output, PlayEnd, Player, Position};
 use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
@@ -498,6 +498,10 @@ pub struct Snapshot {
     /// The id of the chosen model.
     pub model_id: &'static str,
     pub model: ModelState,
+    /// The full size of every file not yet complete, of the chosen model and the speech detector;
+    /// 0 when both are there. A half-written file counts whole, though the next
+    /// `DictationHandle::model_download` goes on from its part.
+    pub to_fetch: u64,
     /// The catalog models whose file is on the disk, the chosen one too, in catalog order.
     pub downloaded: Vec<&'static str>,
     pub mic: Option<MicProblem>,
@@ -1051,6 +1055,7 @@ impl DictationHandle {
             current: None,
             resume: None,
             model: ModelState::Missing,
+            to_fetch: 0,
             downloaded: Vec::new(),
             downloads: Downloads::default(),
             text: text.clone(),
@@ -1760,6 +1765,8 @@ struct Controller {
     current: Option<Current>,
     resume: Option<Resume>,
     model: ModelState,
+    /// `Snapshot::to_fetch`.
+    to_fetch: u64,
     /// `Snapshot::downloaded`.
     downloaded: Vec<&'static str>,
     /// Of the speech model.
@@ -1880,6 +1887,7 @@ impl Controller {
             language_hint: self.language_hint.clone(),
             model_id: self.settings.model().id,
             model: self.model.clone(),
+            to_fetch: self.to_fetch,
             downloaded: self.downloaded.clone(),
             mic: self.mic.clone(),
             playing: self.playback.as_ref().map(|p| Playing {
@@ -3610,9 +3618,10 @@ impl Controller {
     fn refresh_model(&mut self) {
         let installed = models::installed(&self.models);
         self.downloaded = model_files::downloaded(&installed);
-        let has = |model: &Model| installed.iter().any(|m| m.id == model.id);
         let chosen = self.settings.model();
-        self.model = self.downloads.state(chosen.id, has(chosen) && has(&VAD));
+        let missing = model_files::missing(chosen, &installed);
+        self.to_fetch = missing.iter().map(|file| file.bytes).sum();
+        self.model = self.downloads.state(chosen.id, missing.is_empty());
         self.dirty = true;
     }
 
@@ -4326,15 +4335,9 @@ impl Controller {
             return;
         }
         let model = self.settings.model();
-        let installed = models::installed(&self.models);
-        let missing = [VAD, *model]
-            .iter()
-            .filter(|m| !installed.iter().any(|i| i.id == m.id))
-            .map(Model::fetch_file)
-            .collect();
         self.downloads.start(
             model.id,
-            missing,
+            model_files::missing(model, &models::installed(&self.models)),
             self.models.clone(),
             self.fetch.clone(),
             reporter(self.tx.clone()),

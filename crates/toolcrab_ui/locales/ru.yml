@@ -45,6 +45,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Модель распознавания речи не загружена"
+    downloading_label: "Загружается модель распознавания речи"
+    missing: "Чтобы говорить, загрузите модель распознавания речи (%{size})."
+    downloading: "Загружается модель распознавания речи… %{percent}"
+    ready: "Модель распознавания речи готова."
   toggle:
     "on": "Вкл."
     "off": "Выкл."
@@ -1954,7 +1960,6 @@ launcher:
     search_files: "Поиск файлов"
     mic_say: "Сказать, что найти"
     mic_stop: "Остановить прослушивание"
-    mic_set_up: "Настроить диктовку"
     filter_all: "Всё"
     filter_apps: "Приложения"
     filter_actions: "Действия"

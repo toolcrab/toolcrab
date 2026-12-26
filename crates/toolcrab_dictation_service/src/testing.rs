@@ -13,7 +13,7 @@ use toolcrab_fetch::testing::install as install_file;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
 use toolcrab_speech::engine::{Detected, Detection, Segment};
-use toolcrab_speech::models::SMALL_Q5;
+use toolcrab_speech::models::{Model, SMALL_Q5};
 use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
@@ -425,6 +425,8 @@ struct FetchState {
     fetched: Mutex<Vec<&'static str>>,
     /// Fetches wait while set, until cancelled.
     hold: AtomicBool,
+    /// Fetches that a cancel ended.
+    stopped: AtomicUsize,
     fail: Mutex<Option<DownloadError>>,
 }
 
@@ -458,6 +460,7 @@ impl Fetch for FakeFetch {
         progress(0, file.bytes);
         while self.0.hold.load(Ordering::SeqCst) {
             if cancel.load(Ordering::Relaxed) {
+                self.0.stopped.fetch_add(1, Ordering::SeqCst);
                 return Err(DownloadError::Cancelled);
             }
             thread::sleep(Duration::from_millis(1));
@@ -651,6 +654,21 @@ impl Rig {
     pub fn install(&self) {
         install(&self.models(), settings().model());
         install(&self.models(), &VAD);
+    }
+
+    /// Downloads started now wait at their first byte until this is called with `false`.
+    pub fn hold_downloads(&self, hold: bool) {
+        self.fetch.hold.store(hold, Ordering::SeqCst);
+    }
+
+    /// The held downloads that a cancel has ended so far; such a one writes nothing any more.
+    pub fn stopped_downloads(&self) -> usize {
+        self.fetch.stopped.load(Ordering::SeqCst)
+    }
+
+    /// The next file fetched, or the one held, fails with `error`.
+    pub fn fail_download(&self, error: DownloadError) {
+        *lock(&self.fetch.fail) = Some(error);
     }
 
     fn start_with(&self, settings: DictationSettings) -> DictationHandle {
