@@ -598,7 +598,7 @@ fn open_window(
     });
     let window = cx.open_window(options, |window, cx| {
         crate::glass::follow(crate::glass::Place::Shaped, window, cx);
-        // The root paints the theme background over the whole window; the corners stay clear.
+        // The root's default, the theme background, would fill the window's clear corners too.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);
             Root::new(shell.clone(), window, cx).bg(gpui::transparent_black())
