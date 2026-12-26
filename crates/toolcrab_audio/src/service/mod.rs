@@ -157,6 +157,18 @@ impl AudioApp {
     pub fn key(&self) -> Option<String> {
         self.app_id.as_ref().map(AppId::to_string)
     }
+
+    /// No equalizer shapes its sound now, whatever is chosen: it cannot be controlled, its tap
+    /// failed, its equalizer is lost (`Lost::Equalizer`), or it follows a master that leaves it
+    /// out. A lost boost alone does not count.
+    pub fn equalizer_untouched(&self) -> bool {
+        !self.controllable
+            || self.tap_error.is_some()
+            || self
+                .boost_problem
+                .is_some_and(|problem| problem.lost == Lost::Equalizer)
+            || (self.equalizer_own.is_none() && self.master_left_out)
+    }
 }
 
 /// An app's chosen output device as the mixer shows it.

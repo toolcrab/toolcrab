@@ -16,21 +16,16 @@ pub enum AppCurve {
     OwnFlat,
     /// Its own curve, not flat.
     OwnShaped,
-    /// Untouched sound whatever is chosen: the app cannot be controlled, its tap failed, or it
-    /// follows a master that leaves it out (`AudioApp::master_left_out`).
+    /// Untouched sound whatever is chosen (`AudioApp::equalizer_untouched`).
     Untouched,
 }
 
 impl AppCurve {
     pub fn of(app: &AudioApp) -> Self {
-        if !app.controllable || app.tap_error.is_some() {
+        if app.equalizer_untouched() {
             Self::Untouched
         } else if app.equalizer_own.is_none() {
-            if app.master_left_out {
-                Self::Untouched
-            } else {
-                Self::Follows
-            }
+            Self::Follows
         } else if EqShown::of_app(app).on() {
             Self::OwnShaped
         } else {
@@ -144,9 +139,9 @@ pub fn line_space(line: Option<Line>) -> f32 {
 mod tests {
     use super::*;
     use crate::service::points::tests::points;
-    use crate::service::{Denial, EqChoice, EqPoints, EqSetting};
+    use crate::service::{Denial, EqChoice, EqPoints, EqSetting, Lost, ReplayProblem};
     use toolcrab_platform::equalizer::{BANDS, EqPreset};
-    use toolcrab_platform::{AppId, Pid, TapError};
+    use toolcrab_platform::{AppId, BoostProblem, Pid, TapError};
 
     const CURVES: [AppCurve; 4] = [
         AppCurve::Follows,
@@ -305,6 +300,48 @@ mod tests {
             ]),
             3
         );
+    }
+
+    #[test]
+    fn a_lost_equalizer_is_untouched_sound_and_a_lost_boost_alone_is_not() {
+        let rock = EqSetting::default().with_choice(EqPreset::Rock).bands();
+        let processing = |apps: &[AudioApp]| Processing {
+            offered: true,
+            master_on: true,
+            master_flat: false,
+            apps: following(apps),
+        };
+        let mut own = app("Own", Some(EqPreset::Rock.into()), rock);
+        let mut follower = app("Follower", None, rock);
+        for volume in [80, 100, 150] {
+            for why in [BoostProblem::Helper, BoostProblem::CaptureFailed] {
+                for lost in [None, Some(Lost::Boost), Some(Lost::Equalizer)] {
+                    for app in [&mut own, &mut follower] {
+                        app.volume = volume;
+                        app.boost_problem = lost.map(|lost| ReplayProblem { lost, why });
+                    }
+                    let at = format!("{volume} %, {lost:?}, {why:?}");
+                    let plays = lost != Some(Lost::Equalizer);
+                    let state = processing(std::slice::from_ref(&follower));
+                    for (app, curve, line) in [
+                        (&own, AppCurve::OwnShaped, Line::OwnCurve),
+                        (&follower, AppCurve::Follows, Line::FollowsMaster),
+                    ] {
+                        let shown = if plays { curve } else { AppCurve::Untouched };
+                        assert_eq!(AppCurve::of(app), shown, "{at}");
+                        let subject = Subject::App(shown);
+                        assert_eq!(state.marks(subject), plays, "{at}");
+                        assert_eq!(state.line(subject), plays.then_some(line), "{at}");
+                    }
+                    let apps = usize::from(plays);
+                    assert_eq!(
+                        state.line(Subject::Master),
+                        Some(Line::MasterPlays { apps }),
+                        "{at}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
