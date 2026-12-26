@@ -1817,6 +1817,32 @@ fn an_empty_value_does_not_take_the_next_word() {
 }
 
 #[test]
+fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
+    // By shape `hunter=2` is as good a pair as `port=5432`; hiding every such line is worse.
+    for text in [
+        "password= hunter=2",
+        "password= port=5432",
+        "password= sslmode=require",
+        "password= x=1",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // Only a space right after the `=` of the key leaves the value empty.
+        "password=hunter=2",
+        "password = hunter=2",
+        "password: hunter=2",
+        "password= \"hunter=2\"",
+        // No name stands before the inner `=`.
+        "password= hunt&er=2",
+        "password= =hunter2",
+        "password= hunter==2",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}
+
+#[test]
 fn a_value_that_is_code_is_no_password() {
     for text in [
         // Constants.
