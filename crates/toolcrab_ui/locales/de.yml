@@ -1333,6 +1333,9 @@ audio:
     # Read by a screen reader, e.g. "Point 2: High shelf".
     kind_of: "Punkt %{number}: %{kind}"
     select_point: "Füge zuerst einen Punkt hinzu oder wähle einen aus."
+    width: "Breite"
+    # Read by a screen reader.
+    width_of: "Breite von Punkt %{number}"
     default: "Standard"
     default_tooltip: "Dem Equalizer für alle Apps folgen"
     reset: "Zurücksetzen"

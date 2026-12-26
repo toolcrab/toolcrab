@@ -620,7 +620,13 @@ mod tests {
                     "at the right edge"
                 );
                 if mode == EqMode::Points {
-                    for id in [ADD, REMOVE, "eq-kind-peak", "eq-kind-high-shelf"] {
+                    for id in [
+                        ADD,
+                        REMOVE,
+                        "eq-kind-peak",
+                        "eq-kind-high-shelf",
+                        "eq-width",
+                    ] {
                         let button = shown.cx.debug_bounds(id).expect(id);
                         assert!(button.bottom() <= row.bottom() && button.right() <= row.right());
                     }
@@ -1109,5 +1115,76 @@ mod tests {
         shown.sync();
         assert_eq!(shown.graph(), Some(shelf.curve()));
         assert_eq!(music(&shown.setup).equalizer_points, shelf);
+    }
+
+    #[gpui::test]
+    fn a_new_width_is_heard_during_the_drag_and_saved_at_its_end(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-width", NARROW, cx);
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        shown.set_points(before);
+        shown.wait_saved(before);
+        let source = shown.setup.source.clone();
+        wait_until("tap", || !source.tap_equalizers().is_empty());
+        shown.pick(1);
+        let slider = shown.cx.debug_bounds("eq-width").expect("the slider");
+        let y = f32::from(slider.center().y);
+        let (left, right) = (f32::from(slider.left()), f32::from(slider.right()));
+        shown.down((left + 30.0, y));
+        let mut seen = vec![before];
+        for x in [left + 60.0, (left + right) / 2.0, right - 20.0] {
+            shown.drag((x, y));
+            let set = music(&shown.setup).equalizer_points;
+            assert_eq!(source.tap_equalizers()[0].2, set.curve(), "heard at once");
+            assert_ne!(Some(&set), seen.last());
+            seen.push(set);
+        }
+        shown.up((right - 20.0, y));
+        let last = music(&shown.setup).equalizer_points;
+        assert_eq!(Some(&last), seen.last());
+        assert_eq!(last.0[0], before.0[0], "the other point stays");
+        shown.wait_saved(last);
+        shown.sync();
+        assert_eq!(shown.graph(), Some(last.curve()));
+        shown.press("left");
+        assert_ne!(
+            music(&shown.setup).equalizer_points,
+            last,
+            "it has the focus"
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_tap_puts_the_width_set_before_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-width-fail", WIDE, cx);
+        let flat = points(&[(500.0, 0.0)]);
+        shown.set_points(flat);
+        shown.setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        shown.pick(0);
+        shown.click("eq-width");
+        let wide = music(&shown.setup).equalizer_points;
+        assert_ne!(wide, flat);
+        shown.pick(0);
+        shown.press("up");
+        wait_until("failure", || music(&shown.setup).tap_error.is_some());
+        shown.sync();
+        assert_eq!(shown.graph(), Some(wide.curve()));
+    }
+
+    #[gpui::test]
+    fn a_follower_that_sets_a_width_gets_its_own_points(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-width-follow", WIDE, cx);
+        let handle = shown.setup.handle.clone();
+        let master = points(&[(300.0, 4.0)]);
+        handle.set_master_equalizer_on(true);
+        handle.set_master_equalizer_points(master).unwrap();
+        shown.sync();
+        shown.pick(0);
+        shown.click("eq-width");
+        assert_eq!(shown.own(), Some(EqChoice::Points));
+        assert_ne!(music(&shown.setup).equalizer_points, master);
+        assert_eq!(handle.master_equalizer().points, master);
     }
 }

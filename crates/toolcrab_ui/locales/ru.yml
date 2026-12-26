@@ -1405,6 +1405,9 @@ audio:
     # Read by a screen reader, e.g. "Point 2: High shelf".
     kind_of: "Точка %{number}: %{kind}"
     select_point: "Сначала добавьте или выберите точку."
+    width: "Ширина"
+    # Read by a screen reader.
+    width_of: "Ширина точки %{number}"
     default: "Общий"
     default_tooltip: "Следовать эквалайзеру для всех приложений"
     reset: "Сбросить"

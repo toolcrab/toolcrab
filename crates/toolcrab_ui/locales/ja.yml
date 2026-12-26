@@ -1297,6 +1297,9 @@ audio:
     # Read by a screen reader, e.g. "Point 2: High shelf".
     kind_of: "ポイント %{number}：%{kind}"
     select_point: "先にポイントを追加するか選択してください。"
+    width: "幅"
+    # Read by a screen reader.
+    width_of: "ポイント %{number} の幅"
     default: "デフォルト"
     default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"

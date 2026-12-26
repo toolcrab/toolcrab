@@ -26,6 +26,9 @@ pub const DB_STEP: f32 = 0.5;
 pub const STEPS_PER_OCTAVE: f32 = 12.0;
 /// The small keyboard steps in a large one: 2 dB, a third of an octave.
 pub const LARGE_STEP: f32 = 4.0;
+/// The keyboard's step of the Width control, as a share of it. Not less: a shelf's width is
+/// stored in steps that a smaller one could round back to.
+pub const WIDTH_STEP: f32 = 0.05;
 /// The width of a new point: one octave, as a slider's band.
 pub const NEW_POINT_Q: f32 = std::f32::consts::SQRT_2;
 
@@ -38,8 +41,9 @@ pub const HIT_RADIUS: f32 = 16.0;
 pub const PLOT_HEIGHT: f32 = 160.0;
 /// Height of the whole graph: the plot and the frequencies under it.
 pub const GRAPH_HEIGHT: f32 = PLOT_HEIGHT + EQ_LABEL_HEIGHT;
-/// The lines of controls under the graph: the points, the kind of the selected one.
-pub const CONTROL_LINES: f32 = 2.0;
+/// The lines of controls under the graph: the points, then the kind and the width of the
+/// selected one.
+pub const CONTROL_LINES: f32 = 3.0;
 /// Height of the graph with the lines of controls under it.
 pub const GRAPH_BODY_HEIGHT: f32 =
     GRAPH_HEIGHT + CONTROL_LINES * (ROW_PART_GAP + BALANCE_ROW_HEIGHT);
@@ -276,6 +280,17 @@ pub fn set_width(curve: &EqCurve, slot: usize, share: f32) -> EqCurve {
     })
 }
 
+/// The point in `slot` one keyboard step (`LARGE_STEP` of them when `large`) wider or narrower,
+/// within the range of its kind.
+pub fn step_width(curve: &EqCurve, slot: usize, wider: bool, large: bool) -> EqCurve {
+    let Some(Some(band)) = curve.bands.get(slot) else {
+        return *curve;
+    };
+    let step = WIDTH_STEP * if large { LARGE_STEP } else { 1.0 };
+    let step = if wider { step } else { -step };
+    set_width(curve, slot, width_share(band) + step)
+}
+
 /// An arrow key on the selected point.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Nudge {
@@ -392,6 +407,7 @@ fn q_limits(kind: BandKind) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::EqPoints;
     use crate::ui::logic::ROW_PADDING;
     use toolcrab_platform::equalizer::{BAND_HZ, BANDS, MAX_Q, MAX_SHELF_Q, MIN_Q};
     use toolcrab_platform::sizes::PANEL_WIDTHS;
@@ -988,6 +1004,40 @@ mod tests {
                 response_db(&points_of_sliders(some), hz, CURVE_RATE),
                 response_db(&some.into(), hz, CURVE_RATE)
             );
+        }
+    }
+
+    #[test]
+    fn a_keyboard_step_of_the_width_goes_to_both_ends_and_never_sticks() {
+        for kind in [BandKind::Peak, BandKind::LowShelf, BandKind::HighShelf] {
+            let share = |curve: &EqCurve| width_share(&curve.bands[2].unwrap());
+            let start = set_width(&curve(&[(2, band(kind, 80.0, 3.0, 0.5))]), 2, 0.5);
+            for (wider, large, wanted) in [
+                (true, false, 0.55),
+                (false, false, 0.45),
+                (true, true, 0.7),
+                (false, true, 0.3),
+            ] {
+                close(share(&step_width(&start, 2, wider, large)), wanted, 1e-3);
+            }
+            for (wider, end) in [(true, 1.0), (false, 0.0)] {
+                let mut now = start;
+                for step in 0.. {
+                    assert!(step <= 20, "{kind:?} sticks at {}", share(&now));
+                    // As it comes back from the service.
+                    let next = EqPoints::from_curve(&step_width(&now, 2, wider, false)).curve();
+                    if next == now {
+                        break;
+                    }
+                    assert_eq!(share(&next) > share(&now), wider);
+                    now = next;
+                }
+                assert_eq!(share(&now), end, "{kind:?}");
+                assert_eq!(step_width(&now, 2, wider, true), now);
+                assert_ne!(step_width(&now, 2, !wider, false), now);
+            }
+            assert_eq!(step_width(&start, 3, true, false), start, "an empty slot");
+            assert_eq!(step_width(&start, BANDS, true, false), start);
         }
     }
 }

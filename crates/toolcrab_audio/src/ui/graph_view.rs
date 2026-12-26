@@ -10,13 +10,15 @@ use gpui::{
     Subscription, TextAlign, TextRun, Window, canvas, div, fill, point, px, quad, relative, size,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
+use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, ThemeStyled, h_flex, v_flex};
 use toolcrab_platform::equalizer::{BANDS, BandKind, EqBand, EqCurve, MAX_BAND_DB};
 use toolcrab_ui::{t, tokens};
 
 use super::graph::{
     self, DB_STEP, GRAPH_BODY_HEIGHT, GRAPH_HEIGHT, Grab, HANDLE_RADIUS, Nudge, PLOT_HEIGHT,
-    PLOT_SIDE_ROOM, Plot, SCALE_WIDTH,
+    PLOT_SIDE_ROOM, Plot, SCALE_WIDTH, WIDTH_STEP,
 };
 use super::logic::{BALANCE_ROW_HEIGHT, EQ_LABEL_HEIGHT};
 
@@ -29,6 +31,10 @@ const _: () = assert!(RING_RADIUS <= PLOT_SIDE_ROOM);
 const KINDS: [BandKind; 3] = [BandKind::Peak, BandKind::LowShelf, BandKind::HighShelf];
 /// The key context of a focused point.
 const POINT_CONTEXT: &str = "EqGraphPoint";
+/// The key context of the focused width slider.
+const WIDTH_CONTEXT: &str = "EqGraphWidth";
+/// The width slider's values are a `graph::width_share` in percent.
+const PERCENT: f32 = 100.0;
 
 /// An arrow key on the focused point; `large` with Shift.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
@@ -43,7 +49,15 @@ struct MovePoint {
 #[action(namespace = audio, no_json)]
 struct RemovePoint;
 
-/// The keys of a focused point. They win over the mixer's keys around the graph.
+/// An arrow key on the focused width slider; `large` with Shift.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = audio, no_json)]
+struct StepWidth {
+    wider: bool,
+    large: bool,
+}
+
+/// The keys of a focused point and of the width slider. They win over the mixer's keys around the graph.
 pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     [
         ("left", Nudge::Left, false),
@@ -60,6 +74,21 @@ pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     .chain(
         ["delete", "backspace"].map(|key| KeyBinding::new(key, RemovePoint, Some(POINT_CONTEXT))),
     )
+    .chain(
+        [
+            ("left", false, false),
+            ("down", false, false),
+            ("right", true, false),
+            ("up", true, false),
+            ("shift-left", false, true),
+            ("shift-down", false, true),
+            ("shift-right", true, true),
+            ("shift-up", true, true),
+        ]
+        .map(|(keys, wider, large)| {
+            KeyBinding::new(keys, StepWidth { wider, large }, Some(WIDTH_CONTEXT))
+        }),
+    )
 }
 
 /// What the user did in the graph. What the owner sets itself is not reported.
@@ -75,9 +104,16 @@ pub enum GraphEvent {
     DragEnded(EqCurve),
 }
 
-/// A point held by the mouse.
+/// What the mouse holds.
+enum Grip {
+    Point(Grab),
+    /// The width slider, for the point in this slot.
+    Width(usize),
+}
+
+/// A drag, or a press that may become one.
 struct Held {
-    grab: Grab,
+    grip: Grip,
     /// `Dragged` was sent.
     moved: bool,
     /// The last curve the owner set meanwhile.
@@ -96,9 +132,11 @@ pub struct GraphView {
     focus: [FocusHandle; BANDS],
     /// The focus of "Add point".
     add_focus: FocusHandle,
+    width: Entity<SliderState>,
+    width_focus: FocusHandle,
     /// The last press took no handle.
     pressed_empty: bool,
-    _focused: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<GraphEvent> for GraphView {}
@@ -107,7 +145,9 @@ impl GraphView {
     /// The graph of `curve`, enabled, with no point selected.
     pub fn new(curve: EqCurve, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus: [FocusHandle; BANDS] = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
-        let focused = focus
+        let width = cx.new(|_| SliderState::new().min(0.0).max(PERCENT).step(1.0));
+        let heard = cx.subscribe_in(&width, window, Self::on_width);
+        let subscriptions = focus
             .iter()
             .enumerate()
             .map(|(slot, handle)| {
@@ -115,6 +155,7 @@ impl GraphView {
                     this.select(Some(slot), cx)
                 })
             })
+            .chain([heard])
             .collect();
         Self {
             curve,
@@ -123,8 +164,10 @@ impl GraphView {
             held: None,
             focus,
             add_focus: cx.focus_handle(),
+            width,
+            width_focus: cx.focus_handle().tab_stop(true),
             pressed_empty: false,
-            _focused: focused,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -139,14 +182,14 @@ impl GraphView {
             .filter(|&slot| matches!(self.curve.bands.get(slot), Some(Some(_))))
     }
 
-    /// Whether the mouse holds a point.
+    /// Whether the mouse holds a point or the width slider.
     pub fn dragging(&self) -> bool {
         self.held.is_some()
     }
 
-    /// Shows `curve`. While the mouse holds a point the shown curve stays, so the handle does not
-    /// jump: a drag that moves the point wins and `curve` is dropped, a press that moves nothing
-    /// shows the last `curve` at its release.
+    /// Shows `curve`. While the mouse holds something the shown curve stays, so it does not jump
+    /// under the hand: a drag that changes the curve wins and `curve` is dropped, a press that changes
+    /// nothing shows the last `curve` at its release.
     pub fn set_curve(&mut self, curve: EqCurve, cx: &mut Context<Self>) {
         if let Some(held) = &mut self.held {
             held.outside = Some(curve);
@@ -202,6 +245,72 @@ impl GraphView {
         if !self.disabled && !self.dragging() {
             self.change(graph::set_kind(&self.curve, slot, kind), cx);
         }
+    }
+
+    /// Makes the selected point one key step `wider` or narrower; nothing while the mouse holds
+    /// something.
+    fn step_width(&mut self, wider: bool, large: bool, cx: &mut Context<Self>) {
+        if let Some(slot) = self.selected()
+            && !self.disabled
+            && !self.dragging()
+        {
+            self.change(graph::step_width(&self.curve, slot, wider, large), cx);
+        }
+    }
+
+    /// The left button goes down on the width slider.
+    fn hold_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The release of an earlier press may have been lost.
+        self.release(cx);
+        window.focus(&self.width_focus, cx);
+        self.held = self.selected().map(|slot| Held {
+            grip: Grip::Width(slot),
+            moved: false,
+            outside: None,
+        });
+    }
+
+    fn on_width(
+        &mut self,
+        state: &Entity<SliderState>,
+        event: &SliderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SliderEvent::Change(value) = event else {
+            // A finger's lift; the mouse's was heard already.
+            return self.release(cx);
+        };
+        // A finger sends no press of its own.
+        if !self.dragging() && !self.disabled && window.last_input_was_touch() {
+            self.hold_width(window, cx);
+        }
+        let share = value.end() / PERCENT;
+        match &mut self.held {
+            Some(Held {
+                grip: Grip::Width(slot),
+                moved,
+                ..
+            }) => {
+                let next = graph::set_width(&self.curve, *slot, share);
+                if next != self.curve {
+                    *moved = true;
+                    self.curve = next;
+                    cx.emit(GraphEvent::Dragged(next));
+                }
+            }
+            Some(_) => {}
+            // A step of assistive technology on the slider itself: as an arrow key.
+            None => {
+                let band = self.selected().and_then(|slot| self.curve.bands[slot]);
+                if let Some(band) = band {
+                    self.step_width(share > graph::width_share(&band), false, cx);
+                }
+            }
+        }
+        // The next frame puts the slider where the curve is.
+        state.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
 
     /// Shows and reports `next` as a finished change, unless it is the curve shown already.
@@ -284,7 +393,7 @@ impl GraphView {
             window.focus(&self.focus[grab.slot], cx);
         }
         self.held = grab.map(|grab| Held {
-            grab,
+            grip: Grip::Point(grab),
             moved: false,
             outside: None,
         });
@@ -294,7 +403,8 @@ impl GraphView {
 
     fn drag_to(&mut self, plot: &Plot, at: (f32, f32), cx: &mut Context<Self>) {
         let Some(held) = &mut self.held else { return };
-        let next = graph::drag(&self.curve, plot, held.grab, at);
+        let Grip::Point(grab) = held.grip else { return };
+        let next = graph::drag(&self.curve, plot, grab, at);
         if next != self.curve {
             held.moved = true;
             self.curve = next;
@@ -442,9 +552,74 @@ impl GraphView {
         ButtonGroup::new("eq-kind").xsmall().children(buttons)
     }
 
+    /// The width slider of the selected point: the library's slider in a box that takes the focus
+    /// and the keys, which the slider itself does not.
+    fn width_slider(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let selected = self.selected();
+        let enabled = selected.is_some() && !self.disabled;
+        let name = selected
+            .and_then(|slot| width_name(&self.curve, slot))
+            .unwrap_or_else(|| t!("audio.equalizer.width"));
+        let element = div()
+            .id("eq-width")
+            .debug_selector(|| "eq-width".into())
+            .relative()
+            .flex()
+            .items_center()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            // Half a thumb overhangs each end.
+            .px_2()
+            .rounded(cx.theme().radius)
+            .role(Role::Slider)
+            .aria_label(name.clone())
+            .aria_numeric_value(f64::from(self.width.read(cx).value().end()))
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(f64::from(PERCENT))
+            .aria_numeric_value_step(f64::from(WIDTH_STEP * PERCENT))
+            .aria_orientation(Orientation::Horizontal)
+            .child(
+                Slider::new(&self.width)
+                    .disabled(!enabled)
+                    .accessibility_label(name),
+            );
+        if selected.is_none() {
+            let reason = toolcrab_ui::tooltip::text(t!("audio.equalizer.select_point"));
+            return element
+                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx));
+        }
+        if !enabled {
+            return element;
+        }
+        let assisted = |wider| {
+            let view = cx.weak_entity();
+            move |_: Option<&_>, _: &mut Window, cx: &mut App| {
+                // Fails only when the graph is gone.
+                let _ = view.update(cx, |view, cx| view.step_width(wider, false, cx));
+            }
+        };
+        element
+            .on_a11y_action(AccessibleAction::Increment, assisted(true))
+            .on_a11y_action(AccessibleAction::Decrement, assisted(false))
+            .key_context(WIDTH_CONTEXT)
+            .track_focus(&self.width_focus)
+            .on_action(cx.listener(|this, step: &StepWidth, _, cx| {
+                this.step_width(step.wider, step.large, cx)
+            }))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left {
+                    this.hold_width(window, cx);
+                }
+            }))
+            .when(self.width_focus.is_focused(window), |this| {
+                this.focus_ring_style(window, cx)
+            })
+    }
+
     /// The controls under the graph, `CONTROL_LINES` lines; on each, those that are always there
     /// come first.
-    fn controls(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let empty = self.curve.bands.iter().all(Option::is_none);
         let line = || h_flex().h(px(BALANCE_ROW_HEIGHT)).flex_none().gap_1();
         v_flex()
@@ -461,6 +636,12 @@ impl GraphView {
                     .child(self.remove_button(cx)),
             )
             .child(line().child(self.kind_buttons(cx)))
+            .child(
+                line()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .child(div().flex_none().child(t!("audio.equalizer.width")))
+                    .child(self.width_slider(window, cx)),
+            )
     }
 }
 
@@ -488,6 +669,12 @@ fn kind_name(curve: &EqCurve, slot: usize, kind: BandKind) -> Option<String> {
     let number = graph::point_label(curve, slot)?.number;
     let kind = kind_label(kind);
     Some(t!("audio.equalizer.kind_of", number = number, kind = kind))
+}
+
+/// The name of the width slider for the point in `slot`: "Width of point 2".
+fn width_name(curve: &EqCurve, slot: usize) -> Option<String> {
+    let number = graph::point_label(curve, slot)?.number;
+    Some(t!("audio.equalizer.width_of", number = number))
 }
 
 /// Why no point can be added to `curve`; `None` while there is room.
@@ -518,8 +705,15 @@ impl Render for GraphView {
             band.is_none() && focus.is_focused(window)
         };
         // The owner took the focused point away, e.g. after a failed change.
-        if !self.disabled && self.focus.iter().zip(&self.curve.bands).any(gone) {
+        let width_gone = self.selected().is_none() && self.width_focus.is_focused(window);
+        if !self.disabled && (width_gone || self.focus.iter().zip(&self.curve.bands).any(gone)) {
             window.focus(&self.add_focus, cx);
+        }
+        let band = self.selected().and_then(|slot| self.curve.bands[slot]);
+        let width = band.map_or(0.0, |band| PERCENT * graph::width_share(&band));
+        if self.width.read(cx).value().end() != width {
+            self.width
+                .update(cx, |state, cx| state.set_value(width, window, cx));
         }
         let view = cx.entity();
         let points: Vec<_> = graph::by_frequency(&self.curve)
@@ -569,7 +763,7 @@ impl Render for GraphView {
             .h(px(GRAPH_BODY_HEIGHT))
             .gap_1()
             .child(graph)
-            .child(self.controls(cx))
+            .child(self.controls(window, cx))
     }
 }
 
@@ -1221,15 +1415,15 @@ mod tests {
         shown.tab(true);
         assert!(shown.add_focused(), "then the buttons");
         assert_eq!(shown.selected(), Some(HIGH), "still, for the buttons");
-        // "Remove point" and the kinds.
-        for _ in 0..1 + KINDS.len() {
+        // "Remove point", the kinds and the width.
+        for _ in 0..2 + KINDS.len() {
             shown.tab(true);
             assert!(!shown.add_focused() && shown.focused().is_none());
         }
         shown.tab(true);
         assert_eq!(shown.focused(), Some(9), "round again");
-        // Over the kinds, the two buttons and the last point.
-        for _ in 0..KINDS.len() + 4 {
+        // Over the width, the kinds, the two buttons and the last point.
+        for _ in 0..KINDS.len() + 5 {
             shown.tab(false);
         }
         assert_eq!(shown.focused(), Some(0), "backwards over the buttons");
@@ -1913,5 +2107,225 @@ mod tests {
             }
         }
         assert_eq!(kind_name(&curve(), 0, BandKind::Peak), None);
+    }
+
+    const WIDTH_ID: &str = "eq-width";
+
+    impl Shown<'_> {
+        /// The place on the width slider's track at `share` of it.
+        fn width_at(&mut self, share: f32) -> (f32, f32) {
+            let slider = self.cx.debug_bounds(WIDTH_ID).expect("shown");
+            // The box has room for half a thumb, 8 pixels, at each end.
+            let (left, width) = (slider.left() + px(8.0), slider.size.width - px(16.0));
+            let at = point(left + width * share, slider.center().y);
+            (f32::from(at.x), f32::from(at.y))
+        }
+
+        fn draw(&mut self) {
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        fn width_focused(&mut self) -> bool {
+            let focus = self
+                .graph
+                .read_with(self.cx, |graph, _| graph.width_focus.clone());
+            self.cx.update(|window, _| focus.is_focused(window))
+        }
+
+        fn share(&mut self, slot: usize) -> f32 {
+            graph::width_share(&self.curve().bands[slot].expect("a point"))
+        }
+
+        /// What the slider shows, 0 to 1.
+        fn slider(&mut self) -> f32 {
+            self.graph
+                .read_with(self.cx, |graph, cx| graph.width.read(cx).value().end())
+                / PERCENT
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_of_the_width_reports_each_curve_and_the_release_the_last_one_once(
+        cx: &mut TestAppContext,
+    ) {
+        for kind in KINDS {
+            let mut shown = Shown::new(cx);
+            shown.start(graph::set_kind(&curve(), LOW, kind));
+            shown.select(Some(LOW));
+            shown.draw();
+            let before = shown.curve();
+            let from = shown.width_at(0.8);
+            shown.down(from, MouseButton::Left);
+            assert!(shown.dragging());
+            let mut last = shown.curve();
+            assert_eq!(shown.events(), [GraphEvent::Dragged(last)], "{kind:?}");
+            // The first move only starts the drag.
+            shown.drag((from.0 - 5.0, from.1));
+            // The middle and, beyond both ends of the track, the ends.
+            for (at, share) in [(0.5, 0.5), (-0.3, 0.0), (1.3, 1.0), (0.25, 0.25)] {
+                let to = shown.width_at(at);
+                shown.drag(to);
+                shown.draw();
+                let now = shown.curve();
+                assert!((shown.share(LOW) - share).abs() < 0.006, "{kind:?} {at}");
+                assert!((shown.slider() - share).abs() < 0.006, "it follows");
+                let events = shown.events();
+                assert!(events.contains(&GraphEvent::Dragged(now)));
+                assert!(events.iter().all(|e| matches!(e, GraphEvent::Dragged(_))));
+                last = now;
+            }
+            // Nothing from outside or from the keys gets under the hand.
+            shown.set(|graph, cx| graph.set_curve(other_curve(), cx));
+            shown.cx.simulate_keystrokes("right");
+            assert_eq!(shown.curve(), last);
+            let to = shown.width_at(0.25);
+            shown.up(to, MouseButton::Left);
+            shown.draw();
+            assert_eq!(shown.events(), [GraphEvent::DragEnded(last)], "{kind:?}");
+            assert!(!shown.dragging());
+            assert_eq!(shown.curve(), last);
+            assert_eq!(last.bands[HIGH], before.bands[HIGH]);
+            assert_eq!(shown.selected(), Some(LOW));
+            assert!(shown.width_focused());
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_on_the_width_without_a_change_reports_nothing(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.select(Some(LOW));
+        shown.start(graph::set_width(&curve(), LOW, 0.5));
+        let at = shown.width_at(0.5);
+        shown.down(at, MouseButton::Left);
+        shown.set(|graph, cx| graph.set_curve(other_curve(), cx));
+        shown.up(at, MouseButton::Left);
+        shown.draw();
+        assert_eq!(shown.events(), []);
+        assert_eq!(shown.curve(), other_curve(), "shown at the release");
+        assert!(shown.width_focused(), "a press on the thumb");
+    }
+
+    #[gpui::test]
+    fn the_width_shows_the_selected_point_and_its_kinds_range(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let mut two = graph::set_width(&curve(), LOW, 0.2);
+        two = graph::set_width(&two, HIGH, 0.9);
+        shown.start(two);
+        for (selected, share) in [(Some(LOW), 0.2), (Some(HIGH), 0.9), (None, 0.0)] {
+            shown.select(selected);
+            shown.draw();
+            assert!((shown.slider() - share).abs() < 1e-3, "{selected:?}");
+        }
+        assert_eq!(shown.events(), [], "showing is no change");
+        // Narrower than any shelf: the steepest one.
+        shown.select(Some(LOW));
+        shown.click("eq-kind-low-shelf");
+        shown.draw();
+        assert_eq!(shown.slider(), 0.0);
+    }
+
+    #[gpui::test]
+    fn arrows_step_the_focused_width_and_stop_at_its_ends(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.start(graph::set_width(&curve(), HIGH, 0.5));
+        // The last point by frequency, two buttons, the kinds, the width.
+        shown.focus(HIGH);
+        for _ in 0..KINDS.len() + 3 {
+            shown.tab(true);
+        }
+        assert!(shown.width_focused());
+        for (key, wider, large) in [
+            ("right", true, false),
+            ("up", true, false),
+            ("left", false, false),
+            ("down", false, false),
+            ("shift-right", true, true),
+            ("shift-up", true, true),
+            ("shift-left", false, true),
+            ("shift-down", false, true),
+        ] {
+            let next = graph::step_width(&shown.curve(), HIGH, wider, large);
+            shown.cx.simulate_keystrokes(key);
+            assert_eq!(shown.curve(), next, "{key}");
+            assert_eq!(shown.events(), [GraphEvent::DragEnded(next)], "{key}");
+        }
+        for (key, end) in [("shift-right", 1.0), ("shift-left", 0.0)] {
+            for _ in 0..6 {
+                shown.cx.simulate_keystrokes(key);
+            }
+            assert_eq!(shown.share(HIGH), end);
+            shown.events();
+            shown.cx.simulate_keystrokes(key);
+            assert_eq!(shown.events(), [], "at the end");
+        }
+        assert!(shown.width_focused() && shown.selected() == Some(HIGH));
+        let mixer = shown.page.read_with(shown.cx, |page, _| page.mixer_keys);
+        assert_eq!(mixer, 0);
+    }
+
+    #[gpui::test]
+    fn a_step_of_assistive_technology_on_the_slider_is_a_finished_change(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.start(graph::set_width(&curve(), LOW, 0.5));
+        shown.select(Some(LOW));
+        shown.draw();
+        for (by, wider) in [(1.0, true), (-1.0, false)] {
+            let next = graph::step_width(&shown.curve(), LOW, wider, false);
+            let slider = shown
+                .graph
+                .read_with(shown.cx, |graph, _| graph.width.clone());
+            slider.update_in(shown.cx, |slider, window, cx| {
+                slider.step_thumb(false, by, window, cx)
+            });
+            shown.draw();
+            assert_eq!(shown.events(), [GraphEvent::DragEnded(next)]);
+            assert!(!shown.dragging());
+            assert!((shown.slider() - shown.share(LOW)).abs() < 1e-3);
+        }
+    }
+
+    #[gpui::test]
+    fn without_a_selected_point_there_is_no_width_to_set(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let place = shown.cx.debug_bounds(WIDTH_ID);
+        for (selected, disabled) in [(None, false), (Some(LOW), true)] {
+            shown.select(selected);
+            shown.set(|graph, cx| graph.set_disabled(disabled, cx));
+            shown.draw();
+            for share in [0.1, 0.9] {
+                let at = shown.width_at(share);
+                shown.down(at, MouseButton::Left);
+                assert!(!shown.dragging());
+                shown.up(at, MouseButton::Left);
+            }
+            assert_eq!((shown.curve(), shown.events()), (curve(), vec![]));
+            assert!(!shown.width_focused());
+        }
+        assert_eq!(shown.cx.debug_bounds(WIDTH_ID), place, "in place");
+    }
+
+    #[gpui::test]
+    fn a_point_the_owner_takes_away_leaves_the_focus_of_its_width_on_add_point(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shown = Shown::new(cx);
+        shown.select(Some(LOW));
+        shown.draw();
+        let at = shown.width_at(0.5);
+        shown.down(at, MouseButton::Left);
+        shown.up(at, MouseButton::Left);
+        assert!(shown.width_focused());
+        shown.start(graph::remove(&curve(), LOW));
+        assert!(!shown.width_focused() && shown.add_focused());
+    }
+
+    #[test]
+    fn the_width_tells_its_point() {
+        for (slot, number) in [(LOW, "1"), (HIGH, "2")] {
+            let name = width_name(&curve(), slot).expect("a point");
+            assert!(name.contains(number) && !name.contains('%'), "{name}");
+        }
+        assert_eq!(width_name(&curve(), 0), None);
     }
 }
