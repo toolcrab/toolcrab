@@ -64,8 +64,8 @@ use super::audio_model::{
 };
 use super::imaging::Com;
 use super::session_model::{
-    self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, LastPlayed, Ledger, Original,
-    Playing, Written,
+    self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, LastPlayed, Ledger, LeftWith,
+    Original, Playing, Written,
 };
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
@@ -739,9 +739,8 @@ struct Session {
     events: Option<IAudioSessionEvents>,
     /// Whether a boosted tap holds it, shared with its notifications.
     boosted: Arc<AtomicBool>,
-    /// Whether Toolcrab last left it lowered for a boost (or could not tell that it got its
-    /// volume back before it ended).
-    lowered: Cell<bool>,
+    /// The volumes the app starts with next time, as far as Toolcrab knows.
+    left: RefCell<LeftWith>,
     /// What a relative tap last wrote on it (`None` after any other write).
     written: RefCell<Option<Written>>,
     /// The master volume it holds and since when, noted by `observe`.
@@ -788,7 +787,7 @@ impl Session {
             simple,
             events: registered.then_some(callback),
             boosted,
-            lowered: Cell::new(false),
+            left: RefCell::default(),
             written: RefCell::new(None),
             level: Cell::new(HeldLevel::new(volume, audio_boost::clock())),
             control,
@@ -851,13 +850,21 @@ impl Session {
                 }
             }
         }
+        // SAFETY: a live session control.
+        let expired = unsafe { self.control.GetState() }
+            .map_or(true, |state| state.0 == model::SESSION_EXPIRED);
+        self.left
+            .borrow_mut()
+            .wrote(volume, channel_levels, done && !expired);
         done
     }
 
+    /// Gives `original` back; false when the app may not start with it next time.
     fn restore(&self, original: &Original) -> bool {
         self.written.replace(None);
         let channels = (!original.channels.is_empty()).then_some(original.channels.as_slice());
-        self.set(original.volume, channels)
+        self.set(original.volume, channels);
+        self.left.borrow().is(original)
     }
 
     /// Writes `write`; a `relative` tap's is kept, to tell a later change from outside.
@@ -1302,30 +1309,20 @@ impl State {
             }
             endpoints.insert(id, endpoint);
         }
-        // A boosted session that ended with its own volume back needs nothing at the next run.
-        let settled: Vec<String> = self
+        let ended: Vec<(String, bool)> = self
             .sessions
             .iter()
-            .filter(|(_, gone)| gone.boosted.load(Ordering::SeqCst) && !gone.lowered.get())
-            .filter_map(|(instance, _)| Some(self.claims.get(instance)?.identifier.clone()))
+            .filter_map(|(instance, gone)| {
+                let claim = self.claims.get(instance)?;
+                let own = gone.left.borrow().is(&claim.original);
+                Some((claim.identifier.clone(), own))
+            })
             .collect();
         self.sessions = found;
         self.endpoints = endpoints;
         self.claims
             .retain(|instance, _| self.sessions.contains_key(instance));
-        let mut forgotten = false;
-        for identifier in settled {
-            if !self
-                .claims
-                .values()
-                .any(|claim| claim.identifier == identifier)
-            {
-                forgotten |= self.ledger.remove(&identifier);
-            }
-        }
-        if forgotten {
-            self.save_ledger();
-        }
+        self.forget_ended(&ended);
         Ok(())
     }
 
@@ -1543,11 +1540,11 @@ impl State {
                 }
                 Some(_) => {}
                 None => {
-                    let Some(original) = self
-                        .ledger
-                        .get(&session.identifier)
-                        .cloned()
-                        .or_else(|| session.read())
+                    let found = session.read();
+                    if let Some(found) = &found {
+                        session.left.borrow_mut().found(found.clone());
+                    }
+                    let Some(original) = self.ledger.get(&session.identifier).cloned().or(found)
                     else {
                         continue;
                     };
@@ -1826,16 +1823,10 @@ impl State {
                 continue;
             }
             let Some(write) = sessions::session_write(&claim.original, &playing, active) else {
-                // Only a write before the session expired is kept for the app's next run.
-                // SAFETY: a live session control.
-                let kept = session.restore(&claim.original)
-                    && unsafe { session.control.GetState() }
-                        .is_ok_and(|state| state.0 != model::SESSION_EXPIRED);
-                session.lowered.set(!kept);
+                session.restore(&claim.original);
                 continue;
             };
             let written = session.write(write, relative);
-            session.lowered.set(boosted);
             if boosted {
                 lowering.push((active, written));
                 // The loudest one tells the most exactly what a share of 1 is captured at.
@@ -1903,6 +1894,7 @@ impl State {
             if original != claim.original {
                 noted |= self.ledger.replace(&claim.identifier, original.clone());
                 claim.original = original;
+                session.left.borrow_mut().found(observed);
             }
         }
         if noted {
@@ -2187,31 +2179,27 @@ impl State {
             .filter(|(_, claim)| claim.owner == id)
             .map(|(instance, _)| instance.clone())
             .collect();
-        let mut given = BTreeSet::new();
+        let mut ended = Vec::new();
         for instance in mine {
             let Some(claim) = self.claims.remove(&instance) else {
                 continue;
             };
             // A session that is gone keeps its entry, for when the app plays again.
-            if let Some(session) = self.sessions.get(&instance) {
+            let restored = self.sessions.get(&instance).is_some_and(|session| {
                 session.boosted.store(false, Ordering::SeqCst);
-                if session.restore(&claim.original) {
-                    given.insert(claim.identifier);
-                }
-            }
+                session.restore(&claim.original)
+            });
+            ended.push((claim.identifier, restored));
         }
         self.release_routes(id, false);
-        let mut changed = false;
-        for identifier in given {
-            if !self
-                .claims
-                .values()
-                .any(|claim| claim.identifier == identifier)
-            {
-                changed |= self.ledger.remove(&identifier);
-            }
-        }
-        if changed {
+        self.forget_ended(&ended);
+    }
+
+    /// Forgets the entries `ended` sessions no longer need (`Ledger::forget_ended`).
+    fn forget_ended(&mut self, ended: &[(String, bool)]) {
+        let claims = &self.claims;
+        let held = |id: &str| claims.values().any(|claim| claim.identifier == id);
+        if self.ledger.forget_ended(ended, held) {
             self.save_ledger();
         }
     }

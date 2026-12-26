@@ -12,7 +12,7 @@
 //! played again × gain, and × the volume the user gave it in the Windows mixer when it has none
 //! in Toolcrab (`heard_gain`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -516,6 +516,39 @@ pub fn rebased_original(original: &Original, written: &Written, observed: &Origi
     Original { volume, channels }
 }
 
+/// The volumes Windows has of a session for the app's next run, as far as known (`None`: not).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LeftWith(Option<Original>);
+
+impl LeftWith {
+    /// The session was read at `volumes`.
+    pub fn found(&mut self, volumes: Original) {
+        self.0 = Some(volumes);
+    }
+
+    /// Toolcrab set the session to `volume` and `channels` (`None`: left as they were). `kept`:
+    /// that worked and the session had not expired by then, as a later write is not kept for
+    /// the next run.
+    pub fn wrote(&mut self, volume: f32, channels: Option<&[f32]>, kept: bool) {
+        let before = self.0.take();
+        let channels = match (channels, &before) {
+            (Some(channels), _) => channels.to_vec(),
+            (None, Some(before)) => before.channels.clone(),
+            (None, None) => Vec::new(),
+        };
+        let now = Original { volume, channels };
+        self.0 = (kept || before.as_ref() == Some(&now)).then_some(now);
+    }
+
+    /// Whether that is exactly `original`; one without channels tells only the volume.
+    pub fn is(&self, original: &Original) -> bool {
+        self.0.as_ref().is_some_and(|left| {
+            left.volume == original.volume
+                && (original.channels.is_empty() || left.channels == original.channels)
+        })
+    }
+}
+
 /// The factor a captured block is played back with: `gain` over the session volume it was
 /// captured at. 0 (silence) when that volume is not above 0, or when the block's `peak` is too
 /// loud for it (see `GUARD`).
@@ -993,6 +1026,9 @@ pub fn route_give_back_at(released: Instant, unrouted_tap: bool, taps_left: bool
 pub struct Ledger {
     sessions: BTreeMap<String, Original>,
     routes: BTreeMap<String, AppDevice>,
+    /// The listed sessions of which one ended without its own volume, so the next one of the
+    /// app may start lowered; not in the file, as every entry read from it counts as such.
+    owed: BTreeSet<String>,
 }
 
 impl Ledger {
@@ -1023,6 +1059,7 @@ impl Ledger {
         }
         Self {
             routes,
+            owed: BTreeSet::new(),
             sessions: entries
                 .iter()
                 .filter_map(|entry| {
@@ -1066,8 +1103,9 @@ impl Ledger {
     }
 
     /// Lists `id` with `original` unless it is listed already (the first original stays);
-    /// true when the list changed.
+    /// true when the list changed. A tap takes a session of `id`, which is then no longer owed.
     pub fn note(&mut self, id: &str, original: Original) -> bool {
+        self.owed.remove(id);
         if self.sessions.contains_key(id) {
             return false;
         }
@@ -1083,7 +1121,25 @@ impl Ledger {
 
     /// True when `id` was listed.
     pub fn remove(&mut self, id: &str) -> bool {
+        self.owed.remove(id);
         self.sessions.remove(id).is_some()
+    }
+
+    /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
+    /// whether it ended with its own volume, `LeftWith::is`). One stays while a tap holds
+    /// another session of it (`held`), or when any of its sessions ended without its own
+    /// volume. True when the list changed.
+    pub fn forget_ended(&mut self, ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> bool {
+        for (id, _) in ended.iter().filter(|(_, own)| !own) {
+            self.owed.insert(id.clone());
+        }
+        let mut changed = false;
+        for (id, _) in ended {
+            if !held(id) && !self.owed.contains(id) {
+                changed |= self.remove(id);
+            }
+        }
+        changed
     }
 
     pub fn is_empty(&self) -> bool {
@@ -3033,6 +3089,138 @@ mod tests {
         assert!(ledger.remove("a"));
         assert!(!ledger.remove("a"));
         assert_eq!(ledger.ids(), ["b|{x}"]);
+    }
+
+    /// A session that had `had` before its tap wrote `writes` on it.
+    fn left_with(had: &Original, writes: &[Option<Written>]) -> LeftWith {
+        let mut left = LeftWith::default();
+        left.found(had.clone());
+        for write in writes {
+            let volumes = write.as_ref().map_or(had, |write| &write.volumes);
+            left.wrote(volumes.volume, Some(&volumes.channels), true);
+        }
+        left
+    }
+
+    /// Whether the entry of an app that had `had` stays once its only session ended `left`.
+    fn stays(had: &Original, left: &LeftWith) -> bool {
+        let mut ledger = Ledger::default();
+        ledger.note("music", had.clone());
+        let changed = ledger.forget_ended(&[("music".into(), left.is(had))], |_| false);
+        assert_eq!(changed, ledger.is_empty());
+        !Ledger::decode(&ledger.encode()).is_empty()
+    }
+
+    #[test]
+    fn an_app_closed_at_its_own_volume_leaves_no_entry() {
+        let had = original(0.3, &[1.0, 0.8]);
+        let boost = playing(1.0, true, 0.3, &rock());
+        let direct = Playing {
+            boosted: false,
+            resting: true,
+            ..boost
+        };
+        let lowered = session_write(&had, &boost, true);
+        let paused = session_write(&had, &boost, false);
+        let stopped = session_write(&had, &direct, false);
+        let flat = session_write(&had, &playing(1.0, true, 0.3, &EqCurve::flat()), true);
+        let above = session_write(&had, &playing(1.5, false, 0.3, &rock()), false);
+        let rested = session_write(&had, &resting(1.5, 0.3), false);
+        assert_eq!((&above, &rested), (&None, &None));
+        for last in [&paused, &stopped, &flat, &above, &rested] {
+            let left = left_with(&had, &[lowered.clone(), last.clone()]);
+            assert!(!stays(&had, &left), "{last:?}");
+        }
+        assert!(!stays(&had, &left_with(&had, &[])), "never written");
+        let same = playing(0.3, false, 0.3, &EqCurve::flat());
+        let had = original(0.3, &[1.0, 1.0]);
+        let left = left_with(&had, &[session_write(&had, &same, true)]);
+        assert!(!stays(&had, &left), "Toolcrab's volume is its own");
+    }
+
+    #[test]
+    fn an_app_closed_at_another_volume_keeps_its_entry() {
+        let had = original(0.3, &[1.0, 0.8]);
+        let boost = playing(1.0, true, 0.3, &rock());
+        let own = session_write(&had, &boost, false);
+        let lowered = session_write(&had, &boost, true);
+        assert!(stays(
+            &had,
+            &left_with(&had, std::slice::from_ref(&lowered))
+        ));
+        assert!(stays(&had, &left_with(&had, &[own, lowered])));
+        let half = session_write(&had, &playing(0.5, false, 0.3, &EqCurve::flat()), false);
+        assert!(stays(&had, &left_with(&had, &[half])));
+        for off in [0.3f32.next_down(), 0.3f32.next_up(), 0.29, 0.31, 0.0] {
+            let mut left = left_with(&had, &[]);
+            left.wrote(off, None, true);
+            assert!(stays(&had, &left), "{off}");
+        }
+        let mut left = left_with(&had, &[]);
+        left.wrote(0.3, Some(&[1.0, 0.79]), true);
+        assert!(stays(&had, &left), "a channel is off");
+        left.wrote(0.3, None, true);
+        assert!(stays(&had, &left), "and was not put back");
+        assert!(stays(&had, &LeftWith::default()), "nothing known");
+    }
+
+    #[test]
+    fn a_write_that_windows_does_not_keep_does_not_count() {
+        let had = original(0.3, &[1.0]);
+        let mut left = left_with(&had, &[]);
+        left.wrote(QUIET, None, true);
+        left.wrote(0.3, Some(&[1.0]), false);
+        assert!(stays(&had, &left), "given back after it expired");
+        let mut left = left_with(&had, &[]);
+        left.wrote(0.3, Some(&[1.0]), false);
+        assert!(!stays(&had, &left), "it had that before it expired");
+        left.wrote(QUIET, None, false);
+        assert!(stays(&had, &left), "the lowering may have been kept");
+        let no_channels = original(0.3, &[]);
+        assert!(!stays(&no_channels, &left_with(&had, &[])));
+    }
+
+    #[test]
+    fn a_mixer_volume_set_after_the_app_closed_is_not_overwritten() {
+        let had = original(0.3, &[]);
+        let mut ledger = Ledger::default();
+        ledger.note("music", had.clone());
+        // Closed while lowered: the next session starts at that and needs the entry.
+        ledger.forget_ended(&[("music".into(), false)], |_| false);
+        let mut next_run = Ledger::decode(&ledger.encode());
+        assert_eq!(next_run.get("music"), Some(&had));
+        assert!(!next_run.note("music", original(QUIET, &[])));
+        // Closed at its own volume then: nothing is left to write over a newer one.
+        assert!(next_run.forget_ended(&[("music".into(), true)], |_| false));
+        let mut later = Ledger::decode(&next_run.encode());
+        assert_eq!(later.get("music"), None);
+        assert!(later.note("music", original(0.8, &[])));
+        assert_eq!(later.get("music"), Some(&original(0.8, &[])));
+    }
+
+    #[test]
+    fn an_entry_of_two_sessions_goes_with_the_last_one_unless_one_ended_lowered() {
+        let ended = |own: bool| [("player".to_string(), own)];
+        let listed = || {
+            let mut ledger = Ledger::default();
+            ledger.note("player", original(0.3, &[]));
+            ledger
+        };
+        let mut ledger = listed();
+        assert!(!ledger.forget_ended(&ended(true), |id| id == "player"));
+        assert!(ledger.forget_ended(&ended(true), |_| false));
+
+        let mut ledger = listed();
+        let both = [ended(true), ended(false)].concat();
+        assert!(!ledger.forget_ended(&both, |_| false), "in one look");
+
+        let mut ledger = listed();
+        ledger.forget_ended(&ended(false), |id| id == "player");
+        assert!(!ledger.forget_ended(&ended(true), |_| false), "one by one");
+        assert!(ledger.get("player").is_some());
+        // The app runs again and its session ends with the volume back.
+        ledger.note("player", original(QUIET, &[]));
+        assert!(ledger.forget_ended(&ended(true), |_| false));
     }
 
     #[test]
