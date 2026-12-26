@@ -1,6 +1,6 @@
-//! The equalizer's "Points" graph on screen: paints the numbers of `graph` and turns the mouse
-//! and the arrow keys into its calls. It keeps the curve it shows and tells its owner what the
-//! user did (`GraphEvent`); it saves nothing.
+//! The equalizer's "Points" graph on screen: paints the numbers of `graph` and turns the mouse,
+//! the keys and the buttons under it into its calls. It keeps the curve it shows and tells its
+//! owner what the user did (`GraphEvent`); it saves nothing.
 
 use gpui::prelude::*;
 use gpui::{
@@ -9,15 +9,16 @@ use gpui::{
     MouseUpEvent, Orientation, PathBuilder, Pixels, Point, Role, SharedString, Stateful,
     Subscription, TextAlign, TextRun, Window, canvas, div, fill, point, px, quad, relative, size,
 };
-use gpui_component::{ActiveTheme, ThemeStyled};
+use gpui_component::button::Button;
+use gpui_component::{ActiveTheme, Disableable, Sizable, ThemeStyled, h_flex, v_flex};
 use toolcrab_platform::equalizer::{BANDS, BandKind, EqBand, EqCurve, MAX_BAND_DB};
 use toolcrab_ui::{t, tokens};
 
 use super::graph::{
-    self, DB_STEP, GRAPH_HEIGHT, Grab, HANDLE_RADIUS, Nudge, PLOT_HEIGHT, PLOT_SIDE_ROOM, Plot,
-    SCALE_WIDTH,
+    self, DB_STEP, GRAPH_BODY_HEIGHT, GRAPH_HEIGHT, Grab, HANDLE_RADIUS, Nudge, PLOT_HEIGHT,
+    PLOT_SIDE_ROOM, Plot, SCALE_WIDTH,
 };
-use super::logic::EQ_LABEL_HEIGHT;
+use super::logic::{BALANCE_ROW_HEIGHT, EQ_LABEL_HEIGHT};
 
 /// Line width of the curve and of a handle's edge.
 const STROKE: f32 = 2.0;
@@ -35,7 +36,12 @@ struct MovePoint {
     large: bool,
 }
 
-/// The keys of a focused point. They win over the mixer's arrows around the graph.
+/// Delete or Backspace on the focused point.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = audio, no_json)]
+struct RemovePoint;
+
+/// The keys of a focused point. They win over the mixer's keys around the graph.
 pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     [
         ("left", Nudge::Left, false),
@@ -49,6 +55,9 @@ pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     ]
     .into_iter()
     .map(|(keys, way, large)| KeyBinding::new(keys, MovePoint { way, large }, Some(POINT_CONTEXT)))
+    .chain(
+        ["delete", "backspace"].map(|key| KeyBinding::new(key, RemovePoint, Some(POINT_CONTEXT))),
+    )
 }
 
 /// What the user did in the graph. What the owner sets itself is not reported.
@@ -59,7 +68,8 @@ pub enum GraphEvent {
     /// The curve changed under a drag that goes on: play it, do not save it yet.
     Dragged(EqCurve),
     /// A finished change: play this curve and save it. Once at the end of a drag that sent
-    /// `Dragged`, and once per key step that moved a point (no `Dragged` comes before it).
+    /// `Dragged`; once per key step that moved a point and per point added or removed, with no
+    /// `Dragged` before it.
     DragEnded(EqCurve),
 }
 
@@ -72,8 +82,9 @@ struct Held {
     outside: Option<EqCurve>,
 }
 
-/// The graph of one equalizer, `GRAPH_HEIGHT` high and as wide as its parent. Make a new view
-/// for another equalizer: a drag under way would end with the old one's curve.
+/// The graph of one equalizer over its controls, `GRAPH_BODY_HEIGHT` high and as wide as its
+/// parent. Make a new view for another equalizer: a drag under way would end with
+/// the old one's curve.
 pub struct GraphView {
     curve: EqCurve,
     selected: Option<usize>,
@@ -81,6 +92,10 @@ pub struct GraphView {
     held: Option<Held>,
     /// The focus of the point in each slot; it goes with the point when points cross.
     focus: [FocusHandle; BANDS],
+    /// The focus of "Add point".
+    add_focus: FocusHandle,
+    /// The last press took no handle.
+    pressed_empty: bool,
     _focused: Vec<Subscription>,
 }
 
@@ -105,6 +120,8 @@ impl GraphView {
             disabled: false,
             held: None,
             focus,
+            add_focus: cx.focus_handle(),
+            pressed_empty: false,
             _focused: focused,
         }
     }
@@ -182,11 +199,53 @@ impl GraphView {
         }
     }
 
-    /// The left button goes down at `at`; returns whether it took a handle, which gets the focus.
+    /// Adds a point at 0 dB in the widest free stretch; nothing when the curve is full.
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hz = graph::free_hz(&self.curve);
+        if !self.disabled
+            && !self.dragging()
+            && let Some((next, slot)) = graph::add(&self.curve, hz, 0.0)
+        {
+            self.finish(next, Some(slot), window, cx);
+        }
+    }
+
+    /// Removes the point in `slot`. The next one up in frequency takes over the selection and the
+    /// focus, after the last one the one below; "Add point" gets the focus when none is left.
+    fn remove(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let next = graph::remove(&self.curve, slot);
+        if self.disabled || self.dragging() || next == self.curve {
+            return;
+        }
+        let neighbour = [true, false]
+            .into_iter()
+            .find_map(|forward| graph::neighbour(&self.curve, slot, forward));
+        self.finish(next, neighbour, window, cx);
+    }
+
+    /// Shows and reports `next`, with the point in `slot` selected and focused.
+    fn finish(
+        &mut self,
+        next: EqCurve,
+        slot: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.curve = next;
+        self.select(slot, cx);
+        window.focus(slot.map_or(&self.add_focus, |slot| &self.focus[slot]), cx);
+        cx.emit(GraphEvent::DragEnded(next));
+        cx.notify();
+    }
+
+    /// The left button goes down at `at`, for the `clicks`th time in a row. Returns whether it
+    /// took a handle or, as the second click on an empty place of the plot, added a point; that
+    /// point gets the focus.
     fn press(
         &mut self,
         plot: &Plot,
         at: (f32, f32),
+        clicks: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -196,6 +255,16 @@ impl GraphView {
         // The release of an earlier press may have been lost.
         self.release(cx);
         let grab = graph::hit(&self.curve, plot, at, self.selected);
+        let first_empty = std::mem::replace(&mut self.pressed_empty, grab.is_none());
+        if grab.is_none()
+            && first_empty
+            && clicks == 2
+            && plot.contains(at)
+            && let Some((next, slot)) = graph::add_at(&self.curve, plot, at)
+        {
+            self.finish(next, Some(slot), window, cx);
+            return true;
+        }
         self.select(grab.map(|grab| grab.slot), cx);
         if let Some(grab) = grab {
             window.focus(&self.focus[grab.slot], cx);
@@ -286,12 +355,65 @@ impl GraphView {
             .on_action(cx.listener(move |this, step: &MovePoint, _, cx| {
                 this.step(slot, step.way, step.large, cx)
             }))
+            .on_action(
+                cx.listener(move |this, _: &RemovePoint, window, cx| this.remove(slot, window, cx)),
+            )
             // Else any mouse button would focus this point, also where `press` takes another.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(focus.is_focused(window), |this| {
                 this.focus_ring_style(window, cx)
             })
     }
+
+    fn add_button(&self, cx: &Context<Self>) -> Button {
+        let full = no_room(&self.curve);
+        Button::new("eq-add-point")
+            .debug_selector(|| "eq-add-point".into())
+            .label(t!("audio.equalizer.add_point"))
+            .outline()
+            .xsmall()
+            .track_focus(&self.add_focus)
+            .disabled(self.disabled || full.is_some())
+            // Also the button's description for a screen reader.
+            .when_some(full, |this, reason| {
+                this.tooltip(toolcrab_ui::tooltip::text(reason))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
+    }
+
+    fn remove_button(&self, cx: &Context<Self>) -> Button {
+        let selected = self.selected();
+        Button::new("eq-remove-point")
+            .debug_selector(|| "eq-remove-point".into())
+            .label(t!("audio.equalizer.remove_point"))
+            .outline()
+            .xsmall()
+            .disabled(self.disabled || selected.is_none())
+            .when_some(selected, |this, slot| {
+                this.on_click(cx.listener(move |this, _, window, cx| this.remove(slot, window, cx)))
+            })
+    }
+
+    /// The controls under the graph; those that are always there come first.
+    fn controls(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let empty = self.curve.bands.iter().all(Option::is_none);
+        h_flex()
+            .h(px(BALANCE_ROW_HEIGHT))
+            .gap_1()
+            // Backspace held until the last point is gone must not go on to reset the volume.
+            .when(empty, |this| {
+                this.key_context(POINT_CONTEXT)
+                    .on_action(|_: &RemovePoint, _, _| {})
+            })
+            .child(self.add_button(cx))
+            .child(self.remove_button(cx))
+    }
+}
+
+/// Why no point can be added to `curve`; `None` while there is room.
+fn no_room(curve: &EqCurve) -> Option<String> {
+    let full = curve.bands.iter().all(Option::is_some);
+    full.then(|| t!("audio.equalizer.points_full", count = BANDS))
 }
 
 /// The name of the point in `slot` for assistive technology: "Point 2, High shelf, 1.2 kHz,
@@ -317,12 +439,19 @@ fn point_name(curve: &EqCurve, slot: usize) -> Option<String> {
 
 impl Render for GraphView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let gone = |(focus, band): (&FocusHandle, &Option<EqBand>)| {
+            band.is_none() && focus.is_focused(window)
+        };
+        // The owner took the focused point away, e.g. after a failed change.
+        if !self.disabled && self.focus.iter().zip(&self.curve.bands).any(gone) {
+            window.focus(&self.add_focus, cx);
+        }
         let view = cx.entity();
         let points: Vec<_> = graph::by_frequency(&self.curve)
             .into_iter()
             .filter_map(|slot| Some(self.point(slot, &self.curve.bands[slot]?, window, cx)))
             .collect();
-        div()
+        let graph = div()
             .relative()
             .flex_none()
             .w_full()
@@ -358,7 +487,14 @@ impl Render for GraphView {
                     .right(px(PLOT_SIDE_ROOM))
                     .h(px(PLOT_HEIGHT))
                     .children(points),
-            )
+            );
+        v_flex()
+            .flex_none()
+            .w_full()
+            .h(px(GRAPH_BODY_HEIGHT))
+            .gap_1()
+            .child(graph)
+            .child(self.controls(cx))
     }
 }
 
@@ -372,7 +508,7 @@ fn listen(view: Entity<GraphView>, plot: Plot, hitbox: Hitbox, window: &mut Wind
             && event.button == MouseButton::Left
             && hitbox.is_hovered(window)
             && press.update(cx, |view, cx| {
-                view.press(&plot, at(event.position), window, cx)
+                view.press(&plot, at(event.position), event.click_count, window, cx)
             })
         {
             cx.stop_propagation();
@@ -532,7 +668,7 @@ mod tests {
 
     use super::*;
     use crate::ui::graph::HIT_RADIUS;
-    use crate::ui::{VolumeDown, VolumeDownFine};
+    use crate::ui::{ResetVolume, VolumeDown, VolumeDownFine};
 
     const LEFT: f32 = 40.0;
     const TOP: f32 = 30.0;
@@ -542,11 +678,12 @@ mod tests {
     const LOW: usize = 4;
 
     /// The graph `WIDTH` wide with its corner at (`LEFT`, `TOP`), in a column too low for it, over
-    /// a mark; inside a mixer, whose arrow keys it counts.
+    /// a mark; inside a mixer, whose keys it counts.
     struct Page {
         graph: Entity<GraphView>,
         focus: FocusHandle,
         mixer_keys: usize,
+        resets: usize,
     }
 
     impl Render for Page {
@@ -556,6 +693,7 @@ mod tests {
                 .track_focus(&self.focus)
                 .on_action(cx.listener(|this, _: &VolumeDown, _, _| this.mixer_keys += 1))
                 .on_action(cx.listener(|this, _: &VolumeDownFine, _, _| this.mixer_keys += 1))
+                .on_action(cx.listener(|this, _: &ResetVolume, _, _| this.resets += 1))
                 .size_full()
                 .pl(px(LEFT))
                 .pt(px(TOP))
@@ -617,6 +755,7 @@ mod tests {
                 graph: cx.new(|cx| GraphView::new(curve(), window, cx)),
                 focus: cx.focus_handle(),
                 mixer_keys: 0,
+                resets: 0,
             });
             let graph = page.read_with(cx, |page, _| page.graph.clone());
             let events: Rc<RefCell<Vec<GraphEvent>>> = Rc::default();
@@ -719,7 +858,7 @@ mod tests {
     fn it_keeps_its_height_in_a_column_that_is_too_low(cx: &mut TestAppContext) {
         let shown = Shown::new(cx);
         let under = shown.cx.debug_bounds("under").expect("the mark is drawn");
-        assert_eq!(f32::from(under.origin.y), TOP + GRAPH_HEIGHT);
+        assert_eq!(f32::from(under.origin.y), TOP + GRAPH_BODY_HEIGHT);
     }
 
     #[gpui::test]
@@ -997,14 +1136,26 @@ mod tests {
         let mut shown = Shown::new(cx);
         shown.set(|graph, cx| graph.set_curve(four_points(), cx));
         assert_eq!(shown.focused(), None);
-        for slot in [9, LOW, 0, HIGH, 9] {
+        let order = [9, LOW, 0, HIGH];
+        for slot in order {
             shown.tab(true);
             assert_eq!(shown.focused(), Some(slot));
             assert_eq!(shown.events(), [GraphEvent::Selected(Some(slot))]);
             assert_eq!(shown.selected(), Some(slot));
         }
-        shown.tab(false);
-        assert_eq!(shown.focused(), Some(HIGH), "backwards from the first");
+        shown.tab(true);
+        assert!(shown.add_focused(), "then the buttons");
+        assert_eq!(shown.selected(), Some(HIGH), "still, for the buttons");
+        shown.tab(true);
+        assert!(!shown.add_focused() && shown.focused().is_none());
+        shown.tab(true);
+        assert_eq!(shown.focused(), Some(9), "round again");
+        for _ in order {
+            shown.tab(false);
+        }
+        assert_eq!(shown.focused(), Some(0), "backwards over the buttons");
+        shown.tab(true);
+        assert_eq!(shown.focused(), Some(HIGH));
         shown.tab(false);
         assert_eq!(shown.focused(), Some(0));
         assert_eq!(shown.curve(), four_points(), "Tab moves no point");
@@ -1287,5 +1438,277 @@ mod tests {
             assert!(y - RING_RADIUS >= plot.top, "{db} dB");
             assert!(y + RING_RADIUS <= plot.top + PLOT_HEIGHT, "{db} dB");
         }
+    }
+
+    /// A curve with points in the first `count` slots, 100 Hz apart.
+    fn filled(count: usize) -> EqCurve {
+        let mut curve = EqCurve::default();
+        for (slot, band) in curve.bands.iter_mut().take(count).enumerate() {
+            *band = peak(100.0 * (slot + 1) as f32, 3.0);
+        }
+        curve
+    }
+
+    impl Shown<'_> {
+        /// The curve set by the owner, with nothing reported yet.
+        fn start(&mut self, curve: EqCurve) {
+            self.set(|graph, cx| graph.set_curve(curve, cx));
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.events();
+        }
+
+        fn click(&mut self, id: &'static str) {
+            let bounds = self.cx.debug_bounds(id).expect(id);
+            self.cx.simulate_click(bounds.center(), Modifiers::none());
+        }
+
+        /// The `clicks`th press in a row at (`x`, `y`), and its release.
+        fn click_at(&mut self, (x, y): (f32, f32), clicks: usize) {
+            let position = point(px(x), px(y));
+            self.cx.simulate_event(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: clicks,
+                first_mouse: false,
+            });
+            self.up((x, y), MouseButton::Left);
+        }
+
+        fn double_click(&mut self, at: (f32, f32)) {
+            self.click_at(at, 1);
+            self.click_at(at, 2);
+        }
+
+        fn add_focused(&mut self) -> bool {
+            let focus = self
+                .graph
+                .read_with(self.cx, |graph, _| graph.add_focus.clone());
+            self.cx.update(|window, _| focus.is_focused(window))
+        }
+
+        fn focus(&mut self, slot: usize) {
+            let focus = self
+                .graph
+                .read_with(self.cx, |graph, _| graph.focus[slot].clone());
+            self.cx.update(|window, cx| window.focus(&focus, cx));
+            self.cx.run_until_parked();
+            self.events();
+        }
+
+        fn mixer_resets(&mut self) -> usize {
+            self.page.read_with(self.cx, |page, _| page.resets)
+        }
+    }
+
+    #[gpui::test]
+    fn add_point_selects_and_focuses_a_flat_point_until_the_curve_is_full(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for count in [0, 5, BANDS - 1] {
+            let before = filled(count);
+            shown.start(before);
+            shown.set(|graph, cx| graph.set_selected(None, cx));
+            shown.click("eq-add-point");
+            let (next, slot) = graph::add(&before, graph::free_hz(&before), 0.0).expect("room");
+            assert_eq!(slot, count);
+            assert_eq!(next.bands[slot].map(|band| band.db), Some(0.0));
+            assert_eq!(shown.curve(), next, "{count} points before");
+            assert_eq!(
+                shown.events(),
+                [
+                    GraphEvent::Selected(Some(slot)),
+                    GraphEvent::DragEnded(next)
+                ]
+            );
+            assert_eq!(shown.selected(), Some(slot));
+            assert_eq!(shown.focused(), Some(slot));
+        }
+        let full = shown.curve();
+        assert!(full.bands.iter().all(Option::is_some));
+        shown.click("eq-add-point");
+        shown.double_click((plot().x(8000.0), plot().y(-12.0)));
+        shown
+            .graph
+            .update_in(shown.cx, |graph, window, cx| graph.add(window, cx));
+        assert_eq!(shown.curve(), full, "no eleventh point");
+        let last = *graph::by_frequency(&full).last().expect("points");
+        shown.focus(last);
+        // The focus selects the point after its frame is drawn.
+        shown.cx.update(|window, cx| window.draw(cx).clear(cx));
+        shown.tab(true);
+        assert!(shown.focused().is_none() && !shown.add_focused(), "off");
+        assert_eq!(no_room(&filled(BANDS - 1)), None);
+        let reason = no_room(&full).expect("a reason");
+        assert!(reason.contains("10") && !reason.contains('%'), "{reason}");
+        assert!(
+            !shown
+                .events()
+                .iter()
+                .any(|event| matches!(event, GraphEvent::DragEnded(_)))
+        );
+    }
+
+    #[gpui::test]
+    fn remove_point_hands_over_to_the_neighbour(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        // By frequency: slots 0, 1, 2.
+        for (slot, wanted) in [(0, 1), (1, 2), (2, 1)] {
+            let before = filled(3);
+            shown.start(before);
+            shown.set(|graph, cx| graph.set_selected(Some(slot), cx));
+            shown.click("eq-remove-point");
+            let next = graph::remove(&before, slot);
+            assert_eq!(shown.curve(), next);
+            assert_eq!(
+                shown.events(),
+                [
+                    GraphEvent::Selected(Some(wanted)),
+                    GraphEvent::DragEnded(next)
+                ],
+                "slot {slot}"
+            );
+            assert_eq!(shown.selected(), Some(wanted));
+            assert_eq!(shown.focused(), Some(wanted));
+        }
+        shown.start(filled(1));
+        shown.set(|graph, cx| graph.set_selected(Some(0), cx));
+        shown.click("eq-remove-point");
+        assert_eq!(shown.curve(), EqCurve::default());
+        assert_eq!(shown.selected(), None);
+        assert_eq!(shown.focused(), None);
+        assert!(shown.add_focused(), "none is left");
+    }
+
+    #[gpui::test]
+    fn without_a_selected_point_there_is_nothing_to_remove(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        // Off, it is no Tab stop: from the point above, over "Add point", round to the first.
+        shown.focus(HIGH);
+        shown.set(|graph, cx| graph.set_selected(None, cx));
+        shown.tab(true);
+        assert!(shown.add_focused());
+        shown.tab(true);
+        assert_eq!(shown.focused(), Some(LOW));
+        shown.set(|graph, cx| graph.set_selected(None, cx));
+        shown.events();
+        let place = shown.cx.debug_bounds("eq-remove-point").expect("shown");
+        shown.click("eq-remove-point");
+        assert_eq!(shown.curve(), curve());
+        assert_eq!(shown.events(), []);
+        shown.set(|graph, cx| graph.set_selected(Some(LOW), cx));
+        assert_eq!(shown.cx.debug_bounds("eq-remove-point"), Some(place));
+        shown.set(|graph, cx| graph.set_disabled(true, cx));
+        shown.click("eq-remove-point");
+        shown.click("eq-add-point");
+        assert_eq!(shown.curve(), curve(), "disabled");
+        assert_eq!(shown.events(), []);
+    }
+
+    #[gpui::test]
+    fn a_double_click_adds_on_an_empty_place_of_the_plot_only(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let empty = (plot().x(1000.0), plot().y(6.0));
+        shown.click_at(empty, 1);
+        assert_eq!(shown.events(), [], "one click");
+        shown.click_at(empty, 2);
+        let (next, slot) = graph::add_at(&curve(), &plot(), empty).expect("room");
+        assert_eq!(
+            shown.events(),
+            [
+                GraphEvent::Selected(Some(slot)),
+                GraphEvent::DragEnded(next)
+            ]
+        );
+        assert_eq!(shown.focused(), Some(slot));
+        assert!(!shown.dragging());
+        shown.click_at(empty, 3);
+        assert_eq!(shown.curve(), next, "a third click takes the new point");
+
+        shown.start(curve());
+        shown.double_click(handle(&curve(), HIGH));
+        assert_eq!(shown.curve(), curve(), "on a point");
+        assert_eq!(shown.events(), [GraphEvent::Selected(Some(HIGH))]);
+
+        // On the scale and on the frequency labels.
+        shown.double_click((LEFT + 5.0, empty.1));
+        shown.double_click((empty.0, TOP + PLOT_HEIGHT + 5.0));
+        assert_eq!(shown.curve(), curve());
+        let edge = (plot().left, plot().top + PLOT_HEIGHT);
+        shown.double_click(edge);
+        let corner = graph::add_at(&curve(), &plot(), edge).expect("room").0;
+        assert_eq!(shown.curve(), corner, "the plot's corner");
+    }
+
+    #[gpui::test]
+    fn a_press_after_a_drag_is_no_double_click(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        let from = handle(&curve(), LOW);
+        shown.down(from, MouseButton::Left);
+        shown.drag((from.0 + 80.0, from.1));
+        shown.up((from.0 + 80.0, from.1), MouseButton::Left);
+        let dragged = shown.curve();
+        shown.events();
+        shown.click_at(from, 2);
+        assert_eq!(shown.curve(), dragged, "the first click was the drag");
+        shown.click_at(from, 1);
+        shown.click_at(from, 2);
+        assert_ne!(shown.curve(), dragged);
+    }
+
+    #[gpui::test]
+    fn delete_and_backspace_remove_the_focused_point_only(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for key in ["delete", "backspace"] {
+            shown.start(filled(2));
+            shown.focus(0);
+            shown.cx.simulate_keystrokes(key);
+            assert_eq!(shown.curve(), graph::remove(&filled(2), 0), "{key}");
+            assert_eq!(shown.focused(), Some(1));
+            assert_eq!(shown.mixer_resets(), 0);
+            // The key is held on.
+            shown.cx.simulate_keystrokes(key);
+            assert!(shown.add_focused());
+            shown.cx.simulate_keystrokes(key);
+            assert_eq!(shown.mixer_resets(), 0, "{key} on an empty graph");
+            assert_eq!(shown.curve(), EqCurve::default());
+        }
+
+        // The mouse holds a point.
+        shown.start(curve());
+        let at = handle(&curve(), LOW);
+        shown.down(at, MouseButton::Left);
+        shown.cx.simulate_keystrokes("backspace");
+        assert_eq!(shown.curve(), curve());
+        shown.up(at, MouseButton::Left);
+
+        // On a button beside points, and outside the graph.
+        let add = shown
+            .graph
+            .read_with(shown.cx, |graph, _| graph.add_focus.clone());
+        let page = shown.page.read_with(shown.cx, |page, _| page.focus.clone());
+        for (resets, focus) in [(1, add), (2, page)] {
+            shown.cx.update(|window, cx| window.focus(&focus, cx));
+            shown.cx.simulate_keystrokes("delete backspace");
+            assert_eq!(shown.mixer_resets(), resets);
+            assert_eq!(shown.curve(), curve());
+        }
+    }
+
+    #[gpui::test]
+    fn a_focused_point_the_owner_takes_away_leaves_the_focus_on_add_point(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.focus(LOW);
+        let mut moved = curve();
+        moved.bands[LOW] = peak(300.0, 1.0);
+        shown.start(moved);
+        assert_eq!(shown.focused(), Some(LOW), "the point is still there");
+        shown.start(graph::remove(&curve(), LOW));
+        assert_eq!(shown.focused(), None);
+        assert!(shown.add_focused());
+
+        let page = shown.page.read_with(shown.cx, |page, _| page.focus.clone());
+        shown.cx.update(|window, cx| window.focus(&page, cx));
+        shown.start(EqCurve::default());
+        assert!(!shown.add_focused(), "the focus was elsewhere");
     }
 }

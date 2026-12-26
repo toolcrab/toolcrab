@@ -247,7 +247,7 @@ mod tests {
     use crate::MixerLayout;
     use crate::service::points::tests::points;
     use crate::tests::{Setup, music, saved_file, scene, setup, started, wait_until};
-    use crate::ui::graph::{self, GRAPH_HEIGHT, Plot};
+    use crate::ui::graph::{self, GRAPH_BODY_HEIGHT, Plot};
     use crate::ui::logic::{self, APP_EQ_CELLS, AppExtra, ExtraRow};
     use crate::ui::processing::LINE_HEIGHT;
 
@@ -383,7 +383,7 @@ mod tests {
             let line = self.line_space();
             let plot = Plot::in_graph(
                 f32::from(row.left()) + logic::ROW_PADDING,
-                f32::from(row.bottom()) - line - GRAPH_HEIGHT,
+                f32::from(row.bottom()) - line - GRAPH_BODY_HEIGHT,
                 f32::from(row.size.width) - 2.0 * logic::ROW_PADDING,
             );
             let curve = self.graph().expect("the graph");
@@ -619,6 +619,12 @@ mod tests {
                     logic::ROW_PADDING,
                     "at the right edge"
                 );
+                if mode == EqMode::Points {
+                    for id in [ADD, REMOVE] {
+                        let button = shown.cx.debug_bounds(id).expect(id);
+                        assert!(button.bottom() <= row.bottom() && button.right() <= row.right());
+                    }
+                }
                 wanted.push(
                     shown
                         .section
@@ -849,5 +855,186 @@ mod tests {
         shown.cx.update(|window, cx| window.focus_next(cx));
         press(&mut shown, "enter");
         assert_eq!(shown.graph(), Some(moved.curve()), "Points");
+    }
+
+    const ADD: &str = "eq-add-point";
+    const REMOVE: &str = "eq-remove-point";
+
+    impl Shown<'_> {
+        fn press(&mut self, key: &'static str) {
+            self.cx.simulate_keystrokes(key);
+            // A button is pressed when the key comes up.
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+            self.draw();
+        }
+
+        fn double_click(&mut self, (x, y): (f32, f32)) {
+            for click_count in [1, 2] {
+                self.cx.simulate_event(gpui::MouseDownEvent {
+                    position: point(px(x), px(y)),
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::none(),
+                    click_count,
+                    first_mouse: false,
+                });
+                self.up((x, y));
+            }
+        }
+
+        fn wait_saved(&mut self, wanted: EqPoints) {
+            wait_until("saved", || {
+                let saved = self.saved();
+                saved["equalizer"] == "points"
+                    && serde_json::from_value::<EqPoints>(saved["equalizer_points"].clone())
+                        .is_ok_and(|saved| saved == wanted)
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_flat_app_gets_its_first_point_from_the_button(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-add-first", WIDE, cx);
+        let handle = shown.setup.handle.clone();
+        handle.set_equalizer(MUSIC, EqPreset::Flat.into()).unwrap();
+        shown.sync();
+        shown.click(TO_POINTS);
+        assert_eq!(shown.graph(), Some(EqCurve::default()));
+        let old_apps = handle.apps();
+
+        shown.click(ADD);
+        let added = music(&shown.setup).equalizer_points;
+        assert_eq!(shown.own(), Some(EqChoice::Points));
+        assert_eq!(shown.graph(), Some(added.curve()));
+        let gains: Vec<_> = added
+            .curve()
+            .bands
+            .iter()
+            .flatten()
+            .map(|band| band.db)
+            .collect();
+        assert_eq!(gains, [0.0]);
+        shown.model.update(shown.cx, |model, cx| {
+            model.apps = old_apps;
+            cx.notify();
+        });
+        shown.draw();
+        assert_eq!(shown.graph(), Some(added.curve()), "an older state waits");
+        shown.wait_saved(added);
+
+        // It has the focus: an arrow moves it.
+        shown.sync();
+        shown.press("up");
+        let moved = music(&shown.setup).equalizer_points;
+        assert_eq!(moved.curve().bands[0].map(|band| band.db), Some(0.5));
+
+        shown.press("backspace");
+        assert_eq!(shown.graph(), Some(EqCurve::default()));
+        assert_eq!(shown.own(), Some(EqChoice::Points), "the graph stays");
+        shown.wait_saved(EqPoints::default());
+    }
+
+    #[gpui::test]
+    fn a_point_added_or_removed_is_heard_at_once_and_saved(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-add-heard", WIDE, cx);
+        let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
+        shown.set_points(before);
+        let source = shown.setup.source.clone();
+        wait_until("tap", || !source.tap_equalizers().is_empty());
+        let (x, y) = shown.handle(0);
+        shown.double_click((x + 100.0, y - 20.0));
+        let added = music(&shown.setup).equalizer_points;
+        assert_eq!(added.0.iter().flatten().count(), 3);
+        assert_eq!(source.tap_equalizers()[0].2, added.curve());
+        shown.wait_saved(added);
+
+        shown.click(REMOVE);
+        let left = music(&shown.setup).equalizer_points;
+        assert_eq!(left, before, "the added one was selected");
+        assert_eq!(source.tap_equalizers()[0].2, before.curve());
+        shown.wait_saved(before);
+    }
+
+    #[gpui::test]
+    fn a_follower_that_adds_a_point_gets_its_own(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-add-follow", WIDE, cx);
+        let handle = shown.setup.handle.clone();
+        let master = points(&[(300.0, 4.0)]);
+        handle.set_master_equalizer_on(true);
+        handle.set_master_equalizer_points(master).unwrap();
+        shown.sync();
+        assert_eq!(shown.own(), None);
+        shown.click(ADD);
+        assert_eq!(shown.own(), Some(EqChoice::Points));
+        let own = music(&shown.setup).equalizer_points;
+        assert_eq!(own.0[0], master.0[0], "from the master's curve");
+        assert_eq!(own.0.iter().flatten().count(), 2);
+        assert_eq!(handle.master_equalizer().points, master);
+    }
+
+    #[gpui::test]
+    fn a_failed_tap_takes_the_added_point_back(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-add-fail", WIDE, cx);
+        let before = points(&[(500.0, 0.0)]);
+        shown.set_points(before);
+        shown.setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        let (x, y) = shown.handle(0);
+        shown.double_click((x + 100.0, y - 30.0));
+        // Only the added point needs a tap.
+        wait_until("failure", || music(&shown.setup).tap_error.is_some());
+        shown.sync();
+        assert_eq!(shown.graph(), Some(before.curve()));
+    }
+
+    #[gpui::test]
+    fn the_keyboard_presses_the_buttons_and_the_mixer_keeps_its_backspace(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-add-keys", NARROW, cx);
+        shown.set_points(points(&[(1000.0, 3.0)]));
+        let handle = shown.setup.handle.clone();
+        handle.set_volume(MUSIC, 40).unwrap();
+        shown.sync();
+        let count = |shown: &Shown| {
+            let points = music(&shown.setup).equalizer_points;
+            points.0.iter().flatten().count()
+        };
+        // Selected and focused, then on to "Add point".
+        let at = shown.handle(0);
+        shown.down(at);
+        shown.up(at);
+        for (key, more) in [("space", 2), ("enter", 3)] {
+            // The points after the focused one come first.
+            let mut stops = 0;
+            while count(&shown) < more {
+                stops += 1;
+                assert!(stops < 5, "no Tab stop");
+                shown.cx.update(|window, cx| window.focus_next(cx));
+                shown.press(key);
+            }
+        }
+        shown.press("delete");
+        assert_eq!(count(&shown), 2);
+        shown.press("backspace");
+        assert_eq!(count(&shown), 1);
+        assert_eq!(music(&shown.setup).volume, 40);
+
+        // Over "Add point" to "Remove point".
+        for _ in 0..2 {
+            shown.cx.update(|window, cx| window.focus_next(cx));
+        }
+        shown.press("enter");
+        assert_eq!(count(&shown), 0);
+        shown.press("backspace");
+        assert_eq!(music(&shown.setup).volume, 40, "held until none was left");
+
+        shown.section.update_in(shown.cx, |section, window, cx| {
+            section.selected = Some(MUSIC.into());
+            window.focus(&section.focus, cx);
+        });
+        shown.draw();
+        shown.press("backspace");
+        assert_eq!(music(&shown.setup).volume, 100, "the mixer's own key");
     }
 }

@@ -10,7 +10,10 @@ use toolcrab_platform::equalizer::{
     BandKind, EqBand, EqCurve, EqGains, MAX_BAND_DB, MAX_HZ, MIN_HZ, response_db,
 };
 
-use super::logic::{EQ_LABEL_HEIGHT, EQ_VALUE_WIDTH, PANEL_MAX_WIDTH, band_label, band_value_text};
+use super::logic::{
+    BALANCE_ROW_HEIGHT, EQ_LABEL_HEIGHT, EQ_VALUE_WIDTH, PANEL_MAX_WIDTH, ROW_PART_GAP, band_label,
+    band_value_text,
+};
 
 /// The sample rate the curve is drawn for, in Hz.
 pub const CURVE_RATE: f32 = 48_000.0;
@@ -35,6 +38,8 @@ pub const HIT_RADIUS: f32 = 16.0;
 pub const PLOT_HEIGHT: f32 = 160.0;
 /// Height of the whole graph: the plot and the frequencies under it.
 pub const GRAPH_HEIGHT: f32 = PLOT_HEIGHT + EQ_LABEL_HEIGHT;
+/// Height of the graph with the line of controls under it.
+pub const GRAPH_BODY_HEIGHT: f32 = GRAPH_HEIGHT + ROW_PART_GAP + BALANCE_ROW_HEIGHT;
 /// Room at each side of the plot for the half of a handle that overhangs its end.
 pub const PLOT_SIDE_ROOM: f32 = 12.0;
 /// Room for the gain labels, left of the plot and its side room.
@@ -98,6 +103,12 @@ impl Plot {
         let top_db = MAX_BAND_DB + HEADROOM_DB;
         let share = ((y - self.top) / self.height).clamp(0.0, 1.0);
         top_db - 2.0 * top_db * share
+    }
+
+    /// Whether the plot is under (`x`, `y`), its edges included.
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        (self.left..=self.left + self.width).contains(&x)
+            && (self.top..=self.top + self.height).contains(&y)
     }
 
     /// The centre of `band`'s handle.

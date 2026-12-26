@@ -6,7 +6,7 @@ use std::time::Duration;
 use toolcrab_platform::equalizer::EqGains;
 use toolcrab_ui::t;
 
-use super::graph::{self, GRAPH_HEIGHT};
+use super::graph::{self, GRAPH_BODY_HEIGHT};
 use super::logic::{EQ_SLIDERS_HEIGHT, EqChip, EqShown};
 use crate::service::{EqChoice, EqPoints};
 
@@ -47,11 +47,11 @@ impl EqMode {
         }
     }
 
-    /// Height of the sliders or the graph, without the switch and the chips.
+    /// Height of the sliders or the graph with its controls, without the switch and the chips.
     pub fn body_height(self) -> f32 {
         match self {
             Self::Sliders => EQ_SLIDERS_HEIGHT,
-            Self::Points => GRAPH_HEIGHT,
+            Self::Points => GRAPH_BODY_HEIGHT,
         }
     }
 }

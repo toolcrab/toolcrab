@@ -3209,7 +3209,7 @@ mod tests {
 
     #[test]
     fn the_graph_makes_the_row_higher_by_the_difference_to_the_sliders() {
-        use crate::ui::graph::GRAPH_HEIGHT;
+        use crate::ui::graph::{GRAPH_BODY_HEIGHT, GRAPH_HEIGHT};
         for width in [0.0, 332.0, 548.0, 1200.0] {
             for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
                 let row = |mode| switched_equalizer_row_height(mode, cells, width);
@@ -3220,7 +3220,7 @@ mod tests {
                 );
                 assert_eq!(
                     row(EqMode::Points) - row(EqMode::Sliders),
-                    GRAPH_HEIGHT - EQ_SLIDERS_HEIGHT
+                    GRAPH_BODY_HEIGHT - EQ_SLIDERS_HEIGHT
                 );
             }
             for layout in [RowLayout::Narrow, RowLayout::Wide] {
@@ -3233,7 +3233,7 @@ mod tests {
         }
         assert_eq!(
             app_equalizer_row_space(Some(EqMode::Points), RowLayout::Wide, 548.0),
-            4.0 * 26.0 + 176.0 + 2.0
+            4.0 * 26.0 + GRAPH_HEIGHT + 26.0 + 2.0
         );
     }
 

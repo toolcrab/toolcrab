@@ -1359,6 +1359,9 @@ audio:
     points: "Puntos"
     # Read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
     point: "Punto %{number}, %{kind}, %{hz}, %{db}"
+    add_point: "Añadir punto"
+    remove_point: "Quitar punto"
+    points_full: "Ya hay %{count} puntos, que es el máximo. Quita uno para añadir otro."
     kind:
       peak: "Campana"
       low_shelf: "Estante de graves"
