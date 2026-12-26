@@ -4,8 +4,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Axis, Entity, FocusHandle, KeyDownEvent, SharedString, Subscription,
-    Window, div, px,
+    AccessibleAction, Anchor, AnyElement, App, Axis, Div, Entity, FocusHandle, KeyDownEvent,
+    Orientation, Role, Stateful, Subscription, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -175,12 +175,80 @@ fn moved(opacity: u8, key: &str) -> Option<u8> {
     Some(held_opacity(wanted))
 }
 
+/// Does what `key` does to the stored opacity; whether it is one of the slider's keys.
+fn press_key(key: &str, cx: &mut App) -> bool {
+    let wanted = moved(chosen(cx).1, key);
+    if let Some(opacity) = wanted {
+        store_opacity(opacity, cx);
+    }
+    wanted.is_some()
+}
+
 /// Moves the thumb to `opacity`, changed elsewhere: by a key, a command or another window.
 fn show_opacity(opacity: u8, slider: &Entity<SliderState>, window: &mut Window, cx: &mut App) {
     let opacity = f32::from(opacity);
     if slider.read(cx).value().end() != opacity {
         slider.update(cx, |slider, cx| slider.set_value(opacity, window, cx));
     }
+}
+
+fn percent(opacity: u8) -> String {
+    t!("format.percent", value = opacity)
+}
+
+/// The library's slider in a box that takes the focus and the keys, which the slider itself does
+/// not; so the box is what a screen reader names.
+fn opacity_track(
+    slider: &Entity<SliderState>,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let (kind, opacity) = chosen(cx);
+    let why = opacity_locked(kind, System::now(cx));
+    let track = div()
+        .id("window-opacity")
+        .debug_selector(|| "window-opacity".into())
+        .flex_1()
+        .min_w_0()
+        .px_2()
+        .rounded(cx.theme().radius)
+        .role(Role::Slider)
+        .aria_label(setting_label(OPACITY))
+        .aria_value(percent(opacity))
+        .aria_numeric_value(opacity.into())
+        .aria_min_numeric_value(MIN_OPACITY.into())
+        .aria_max_numeric_value(MAX_OPACITY.into())
+        .aria_numeric_value_step(OPACITY_STEP.into())
+        .aria_orientation(Orientation::Horizontal)
+        .child(
+            // The library's slider has a node of its own; this box is the named one.
+            div()
+                .id("window-opacity-pointer")
+                .role(Role::Group)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+                .child(Slider::new(slider).disabled(why.is_some())),
+        );
+    if let Some(why) = why {
+        return track
+            .aria_description(t!(why))
+            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+    }
+    let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+    track
+        .track_focus(focus)
+        .on_key_down(|event: &KeyDownEvent, _, cx| {
+            if !event.keystroke.modifiers.modified() && press_key(&event.keystroke.key, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .on_a11y_action(AccessibleAction::Increment, |_, _, cx| {
+            press_key("right", cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, |_, _, cx| {
+            press_key("left", cx);
+        })
+        .when(ring, |this| this.focus_ring_style(window, cx))
 }
 
 fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -192,32 +260,7 @@ fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement 
         (state.slider.clone(), state.focus.clone())
     };
     show_opacity(opacity, &slider, window, cx);
-    let ring = !locked && focus.is_focused(window) && window.last_input_was_keyboard();
-    let track = div()
-        .id("window-opacity")
-        .debug_selector(|| "window-opacity".into())
-        .flex_1()
-        .min_w_0()
-        .px_2()
-        .rounded(cx.theme().radius)
-        .when(!locked, |this| {
-            this.track_focus(&focus)
-                .on_key_down(|event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    if let Some(opacity) = moved(chosen(cx).1, &event.keystroke.key) {
-                        store_opacity(opacity, cx);
-                        cx.stop_propagation();
-                    }
-                })
-        })
-        .when(ring, |this| this.focus_ring_style(window, cx))
-        .child(
-            Slider::new(&slider)
-                .disabled(locked)
-                .accessibility_label(SharedString::from(setting_label(OPACITY))),
-        );
+    let track = opacity_track(&slider, &focus, window, cx);
     h_flex()
         .map(|this| match layout {
             Axis::Horizontal => this.w(FIELD_MAX_W),
@@ -233,7 +276,7 @@ fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement 
                 .text_right()
                 .text_sm()
                 .when(locked, |this| this.text_color(cx.theme().muted_foreground))
-                .child(t!("format.percent", value = opacity)),
+                .child(percent(opacity)),
         )
         .into_any_element()
 }
@@ -241,7 +284,7 @@ fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
+    use gpui::{Element, Modifiers, TestAppContext, VisualTestContext, accesskit, point, size};
     use toolcrab_core::{Registry, Settings};
     use toolcrab_platform::Capabilities;
 
@@ -396,6 +439,84 @@ mod tests {
         assert_eq!(stored(cx).1, 40);
         let look = cx.update(|_, cx| toolcrab_ui::glass::look(toolcrab_ui::glass::Place::Main, cx));
         assert_eq!((look.glass, look.alpha), (true, 0.4));
+    }
+
+    /// The accessibility node of the box that takes the keyboard focus.
+    fn opacity_node(cx: &mut VisualTestContext) -> accesskit::Node {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let state = cx.new(OpacitySlider::new);
+            let (slider, focus) = {
+                let state = state.read(cx);
+                (state.slider.clone(), state.focus.clone())
+            };
+            let track = opacity_track(&slider, &focus, window, cx);
+            let mut node = accesskit::Node::new(track.a11y_role().expect("a role"));
+            track.write_a11y_info(&mut node);
+            node
+        })
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_hears_the_name_and_the_value_of_the_focused_slider(cx: &mut TestAppContext) {
+        let cx = open(MAC, cx);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        for (key, value, number) in [
+            ("", "70%", 70.0),
+            ("right", "75%", 75.0),
+            ("home", "40%", 40.0),
+        ] {
+            if !key.is_empty() {
+                cx.simulate_keystrokes(key);
+            }
+            let node = opacity_node(cx);
+            assert_eq!(node.role(), Role::Slider);
+            assert_eq!(node.label(), Some("Background opacity"));
+            assert_eq!(node.value(), Some(value), "after {key:?}");
+            assert_eq!(node.numeric_value(), Some(number));
+            assert_eq!(node.min_numeric_value(), Some(40.0));
+            assert_eq!(node.max_numeric_value(), Some(100.0));
+            assert_eq!(node.numeric_value_step(), Some(5.0));
+            assert_eq!(node.description(), None);
+            for action in [
+                AccessibleAction::Focus,
+                AccessibleAction::Increment,
+                AccessibleAction::Decrement,
+            ] {
+                assert!(node.supports_action(action), "{action:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_locked_slider_keeps_its_name_and_value_and_says_why(cx: &mut TestAppContext) {
+        let system = System {
+            reduce_transparency: true,
+            ..MAC
+        };
+        let cx = open(system, cx);
+        let locked = |cx: &mut VisualTestContext| {
+            let node = opacity_node(cx);
+            assert_eq!(node.role(), Role::Slider);
+            assert_eq!(node.label(), Some("Background opacity"));
+            assert_eq!(node.value(), Some("70%"));
+            for action in [
+                AccessibleAction::Focus,
+                AccessibleAction::Increment,
+                AccessibleAction::Decrement,
+            ] {
+                assert!(!node.supports_action(action), "{action:?}");
+            }
+            node.description().expect("a reason").to_owned()
+        };
+        assert!(locked(cx).contains("Reduce Transparency"));
+        cx.update(|_, cx| {
+            crate::backdrop::system_changed(MAC, cx);
+            host::store(KIND, json!("solid"), cx);
+        });
+        assert!(locked(cx).contains("solid background"));
     }
 
     #[gpui::test]
