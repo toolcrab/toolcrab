@@ -5,6 +5,7 @@
 //! through the handle's change notification.
 
 pub mod contract;
+pub mod graph;
 pub mod logic;
 mod master;
 mod strips;
