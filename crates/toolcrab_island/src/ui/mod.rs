@@ -1970,61 +1970,19 @@ impl Render for IslandView {
                     }
                 };
                 if look.glass {
-                    // Each point is painted once, or the coats add up and hide the glass.
-                    let mut cover =
-                        |parts: &[&[PathStep]], rule, alpha: f32, colour: gpui::Hsla| {
-                            if alpha <= 0.0 {
-                                return;
-                            }
-                            let options = gpui::FillOptions::default().with_fill_rule(rule);
-                            let mut path = gpui::PathBuilder::fill()
-                                .with_style(gpui::PathStyle::Fill(options));
-                            for part in parts {
-                                trace(part, origin, &mut path);
-                                path.close();
-                            }
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, look.paint(colour.opacity(alpha)));
-                            }
-                        };
-                    let black = gpui::black();
-                    // With Reduce Motion the open shape is there, unseen, while the island is closed,
-                    // and fades in over the closed one.
-                    let (shape, shape_alpha) = match &frame.base {
-                        Some((base, alpha)) if frame.shape_alpha <= 0.0 => (base, *alpha),
-                        _ => (&frame.shape, frame.shape_alpha),
-                    };
-                    let shape = outline(shape, width);
-                    let mut ears = frame.ears.filter(|(ears, _)| ears.height > 0.0);
-                    if let Some((base, alpha)) = &frame.base
-                        && frame.shape_alpha > 0.0
-                    {
-                        let base = outline(base, width);
-                        let ears = ears.take();
-                        let whole = ears.map_or(*alpha, |(_, ears)| alpha.max(ears));
-                        let ears = ears.map(|(ears, _)| outline(&ears, width));
-                        let parts: Vec<&[PathStep]> = ears
-                            .iter()
-                            .map(Vec::as_slice)
-                            .chain([base.as_slice()])
-                            .collect();
-                        let coat = look.under(whole, shape_alpha);
-                        cover(&parts, gpui::FillRule::NonZero, coat, black);
-                    }
-                    match (&card, ears) {
-                        (Some((steps, colour, ..)), _) => {
-                            let rule = gpui::FillRule::EvenOdd;
-                            cover(&[&shape, steps], rule, shape_alpha, black);
-                            cover(&[steps], rule, shape_alpha, black.blend(*colour));
+                    let card = card
+                        .as_ref()
+                        .map(|(steps, colour, ..)| (&steps[..], *colour));
+                    for coat in coats(&frame, width, card, look) {
+                        let options = gpui::FillOptions::default().with_fill_rule(coat.rule);
+                        let mut path =
+                            gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(options));
+                        for part in &coat.parts {
+                            trace(part, origin, &mut path);
+                            path.close();
                         }
-                        (None, Some((ears, alpha))) => cover(
-                            &[&outline(&ears, width), &shape],
-                            gpui::FillRule::NonZero,
-                            alpha.max(shape_alpha),
-                            black,
-                        ),
-                        (None, None) => {
-                            cover(&[&shape], gpui::FillRule::NonZero, shape_alpha, black);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, coat.colour);
                         }
                     }
                     // No card border: it starts at the card's corner, so beside the band above,
@@ -2263,6 +2221,58 @@ fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
         })
     });
     activities.chain(notice).collect()
+}
+
+/// One fill of the translucent look: closed outlines, filled together by `rule`.
+struct Coat {
+    parts: Vec<Vec<PathStep>>,
+    rule: gpui::FillRule,
+    /// With the look's opacity in it.
+    colour: gpui::Hsla,
+}
+
+/// What the translucent look paints for `frame` in a window `width` wide, lowest first; `card`
+/// is the content card's outline and colour. Where coats lie over each other they are thinned,
+/// or they would add up and hide what is behind the island.
+fn coats(
+    frame: &Paint,
+    width: f32,
+    card: Option<(&[PathStep], gpui::Hsla)>,
+    look: glass::Look,
+) -> Vec<Coat> {
+    use gpui::FillRule::{EvenOdd, NonZero};
+    let coat = |parts, rule, alpha: f32, colour: gpui::Hsla| Coat {
+        parts,
+        rule,
+        colour: look.paint(colour.opacity(alpha)),
+    };
+    let black = gpui::black();
+    let mut shapes = glass_shapes(frame);
+    let over = if frame.shape_alpha > 0.0 && (card.is_some() || frame.base.is_some()) {
+        shapes.pop()
+    } else {
+        None
+    };
+    let over_alpha = over.map_or(0.0, |(_, alpha)| alpha);
+    let whole = shapes.iter().map(|(_, alpha)| *alpha).fold(0.0, f32::max);
+    let lower = look.under(whole, over_alpha);
+    let mut coats = Vec::new();
+    if lower > 0.0 {
+        let parts = shapes.iter().map(|(shape, _)| outline(shape, width));
+        coats.push(coat(parts.collect(), NonZero, lower, black));
+    }
+    if let Some((shape, alpha)) = over {
+        let shape = outline(&shape, width);
+        match card {
+            Some((steps, colour)) => {
+                let steps = steps.to_vec();
+                coats.push(coat(vec![shape, steps.clone()], EvenOdd, alpha, black));
+                coats.push(coat(vec![steps], EvenOdd, alpha, black.blend(colour)));
+            }
+            None => coats.push(coat(vec![shape], NonZero, alpha, black)),
+        }
+    }
+    coats
 }
 
 /// The blur under the black shapes of `frame`, in a window `width` wide.
@@ -2603,10 +2613,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_blur_is_as_large_as_the_open_shape_and_its_card_all_through_the_motion() {
-        const WINDOW: f32 = 684.0;
-        let screen = |notch| Screen {
+    const WINDOW: f32 = 684.0;
+
+    fn mac_screen(notch: Option<(f32, f32)>) -> Screen {
+        Screen {
             frame: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -2618,26 +2628,177 @@ mod tests {
             centre_x: None,
             over_foreign_content: notch.is_none(),
             strip_thickness: 4.0,
-        };
-        for screen in [screen(Some((185.0, 32.0))), screen(None)] {
+        }
+    }
+
+    const NOTCH: Option<(f32, f32)> = Some((185.0, 32.0));
+
+    fn frame_state(progress: f32, target: f32, reduce_motion: bool) -> FrameState {
+        FrameState {
+            progress,
+            target,
+            peek: 0.0,
+            content_width: 572.0,
+            content_height: 300.0,
+            reduce_motion,
+            has_content: true,
+            ears: Sides::default(),
+            ears_out: 0.0,
+            ears_alpha: 0.0,
+        }
+    }
+
+    /// `state` with an item fully out, as opaque as `alpha`.
+    fn with_item(state: FrameState, alpha: f32) -> FrameState {
+        FrameState {
+            ears: Sides {
+                left: 40.0,
+                right: 40.0,
+            },
+            ears_out: 1.0,
+            ears_alpha: alpha,
+            ..state
+        }
+    }
+
+    fn see_through(alpha: f32) -> glass::Look {
+        glass::Look {
+            window: gpui::WindowBackgroundAppearance::Transparent,
+            alpha,
+            glass: true,
+        }
+    }
+
+    /// Whether `at` is in the closed outlines `parts`, filled together by `rule`.
+    fn filled(parts: &[Vec<PathStep>], rule: gpui::FillRule, at: (f32, f32)) -> bool {
+        let mut winding = 0;
+        for part in parts {
+            let mut corners: Vec<(f32, f32)> = Vec::new();
+            for step in part {
+                match *step {
+                    PathStep::Move(x, y) | PathStep::Line(x, y) | PathStep::Arc((x, y), _) => {
+                        corners.push((x, y));
+                    }
+                    PathStep::Quad(to, control) => {
+                        let from = *corners.last().expect("a curve has a start");
+                        corners.extend((1..=16).map(|step| {
+                            let t = step as f32 / 16.0;
+                            let mix = |a: f32, b: f32, c: f32| {
+                                (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c
+                            };
+                            (mix(from.0, control.0, to.0), mix(from.1, control.1, to.1))
+                        }));
+                    }
+                }
+            }
+            for (index, a) in corners.iter().enumerate() {
+                let b = corners[(index + 1) % corners.len()];
+                if (a.1 <= at.1) != (b.1 <= at.1)
+                    && a.0 + (at.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) > at.0
+                {
+                    winding += if b.1 > a.1 { 1 } else { -1 };
+                }
+            }
+        }
+        match rule {
+            gpui::FillRule::EvenOdd => winding % 2 != 0,
+            gpui::FillRule::NonZero => winding != 0,
+        }
+    }
+
+    /// How much of what is behind the island all coats of `state` together hide, by point.
+    fn cover(screen: &Screen, state: FrameState, look: glass::Look) -> impl Fn((f32, f32)) -> f32 {
+        let frame = paint(screen, WINDOW, state);
+        let card = frame
+            .content
+            .map(|(rect, _)| card_outline(rect, &frame.shape, 0.0));
+        let card = card.as_ref().map(|steps| (&steps[..], gpui::white()));
+        let coats = coats(&frame, WINDOW, card, look);
+        move |at| {
+            let clear = coats
+                .iter()
+                .filter(|coat| filled(&coat.parts, coat.rule, at))
+                .fold(1.0, |clear, coat| clear * (1.0 - coat.colour.a));
+            1.0 - clear
+        }
+    }
+
+    #[track_caller]
+    fn assert_near(is: f32, wanted: f32, what: &str) {
+        assert!((is - wanted).abs() < 0.001, "{what}: {is}, not {wanted}");
+    }
+
+    #[test]
+    fn a_notice_beside_a_closed_strip_leaves_the_strip_uncovered() {
+        let screen = mac_screen(None);
+        assert!(screen.strip());
+        let line = Shape::closed(&screen).body(WINDOW);
+        let capsule = Shape::capsule(&screen).body(WINDOW);
+        let on_strip = [0.05, 0.25, 0.5, 0.75, 0.95]
+            .map(|share| (line.x + line.width * share, line.height / 2.0));
+        let in_capsule = (WINDOW / 2.0, capsule.y + capsule.height / 2.0);
+        assert!(line.height / 2.0 < capsule.y, "the capsule is below it");
+        for opacity in [0.4, 0.7, 1.0] {
+            let look = see_through(opacity);
+            for reduce_motion in [false, true] {
+                let closed = frame_state(0.0, 0.0, reduce_motion);
+                let item = with_item(closed, 1.0);
+                for at in on_strip {
+                    assert_eq!(cover(&screen, closed, look)(at), 0.0, "without an item");
+                    assert_eq!(cover(&screen, item, look)(at), 0.0, "{at:?}");
+                }
+                assert_near(cover(&screen, item, look)(in_capsule), opacity, "notice");
+                let peeked = FrameState { peek: 1.0, ..item };
+                assert_near(cover(&screen, peeked, look)(on_strip[2]), opacity, "peek");
+            }
+        }
+    }
+
+    #[test]
+    fn the_painter_covers_exactly_the_shapes_the_blur_lies_under() {
+        for screen in [mac_screen(NOTCH), mac_screen(None)] {
+            for reduce_motion in [false, true] {
+                for (progress, target) in [(0.0, 0.0), (0.5, 1.0), (0.9, 1.0), (1.0, 1.0)] {
+                    let state = frame_state(progress, target, reduce_motion);
+                    let empty = FrameState {
+                        has_content: false,
+                        ..state
+                    };
+                    for state in [
+                        state,
+                        with_item(state, 1.0),
+                        empty,
+                        with_item(empty, 1.0),
+                        FrameState { peek: 0.5, ..state },
+                    ] {
+                        let shapes = glass_shapes(&paint(&screen, WINDOW, state));
+                        let outlines: Vec<_> = shapes
+                            .iter()
+                            .map(|(shape, _)| outline(shape, WINDOW))
+                            .collect();
+                        let cover = cover(&screen, state, see_through(0.7));
+                        for x in (0..WINDOW as u32).step_by(11) {
+                            for y in (0..360).step_by(9) {
+                                let at = (x as f32 + 0.3, y as f32 + 0.4);
+                                assert_eq!(
+                                    cover(at) > 0.0,
+                                    filled(&outlines, gpui::FillRule::NonZero, at),
+                                    "{at:?} in {state:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_blur_is_as_large_as_the_open_shape_and_its_card_all_through_the_motion() {
+        for screen in [mac_screen(NOTCH), mac_screen(None)] {
             for (target, progress) in [(1.0, 0.1), (1.0, 0.7), (1.0, 1.0), (1.0, 1.05), (0.0, 0.8)]
             {
-                let frame = paint(
-                    &screen,
-                    WINDOW,
-                    FrameState {
-                        progress,
-                        target,
-                        peek: 0.0,
-                        content_width: 572.0,
-                        content_height: 300.0,
-                        reduce_motion: false,
-                        has_content: true,
-                        ears: Sides::default(),
-                        ears_out: 0.0,
-                        ears_alpha: 0.0,
-                    },
-                );
+                let frame = paint(&screen, WINDOW, frame_state(progress, target, false));
                 let BlurMask::Outlines(outlines) = blur_mask(&frame, WINDOW) else {
                     panic!("no blur at {progress}");
                 };
