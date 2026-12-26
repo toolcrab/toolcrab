@@ -211,18 +211,38 @@ fn has_credential_assignment(line: &str) -> bool {
             let Some(rest) = after_separator(after_key) else {
                 return false;
             };
+            let separator = &after_key[..after_key.len() - rest.len()];
+            let argument = line[..start]
+                .rsplit(|c: char| QUOTES.contains(&c) || c.is_whitespace())
+                .next()
+                .unwrap_or_default();
+            let is_in_link = argument.contains("://");
+            if is_empty_before_space(separator, rest, is_in_link || argument.starts_with("--")) {
+                return false;
+            }
             let last = rest.trim().trim_matches(|c: char| "\"',;".contains(c));
             let is_last_word = !last.is_empty() && !last.contains(char::is_whitespace);
             // `url_credential` judges the query of a link.
-            let is_in_link = line[..start]
-                .rsplit(|c: char| QUOTES.contains(&c) || c.is_whitespace())
-                .next()
-                .is_some_and(|word| word.contains("://"));
             (is_last_word && !is_placeholder(last))
-                || (!is_in_link
-                    && is_value_before_more(&after_key[..after_key.len() - rest.len()], rest))
+                || (!is_in_link && is_value_before_more(separator, rest))
         })
     })
+}
+
+/// Whether the space after `key=` leaves the value empty. It always does in an `argument` (a flag
+/// or a link). Elsewhere config files drop that space, so `password= hunter2` has a value, but
+/// `password= host=db` goes on with the next pair.
+fn is_empty_before_space(separator: &str, rest: &str, is_argument: bool) -> bool {
+    let next = rest.trim_start();
+    let word = next.split(char::is_whitespace).next().unwrap_or_default();
+    // Base64 ends in `=` too.
+    let is_pair =
+        starts_with_pair(word, false) && !word.trim_end_matches([',', ';']).ends_with('=');
+    separator.ends_with('=')
+        && !separator.contains(char::is_whitespace)
+        && rest.starts_with(char::is_whitespace)
+        && !next.starts_with(QUOTES)
+        && (is_argument || is_pair)
 }
 
 /// Whether `rest` starts with a value although it is more than one word. `separator` is all that
@@ -241,10 +261,6 @@ fn is_value_before_more(separator: &str, rest: &str) -> bool {
     let is_spaced = rest.starts_with(char::is_whitespace);
     let start = rest.trim_start();
     let quoted = quoted_value(start);
-    // `password= host=db` has an empty value.
-    if quoted.is_none() && is_attached && is_spaced && !is_colon {
-        return false;
-    }
     let (value, after) = quoted.unwrap_or_else(|| first_value(start));
     // A template, a tag or a command: `${{ secrets.X }}`, `<your password>`, `$(cat file)`.
     let is_expression = value.contains(char::is_whitespace)

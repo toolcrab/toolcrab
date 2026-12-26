@@ -1707,3 +1707,51 @@ fn a_stripe_like_word_in_a_sentence_is_no() {
         );
     }
 }
+
+#[test]
+fn an_empty_value_does_not_take_the_next_word() {
+    for text in [
+        // The next pair on the line.
+        "password= host=db",
+        "password= host=db;",
+        "password=\tdb.host=x",
+        "\"password\"= host=db",
+        "password:= host=db",
+        "password= host=\"db\"",
+        "password= host=db # local",
+        // A space ends the argument of a flag.
+        "tool --password= --verbose",
+        "tool --password= build",
+        "tool --db-password= hunter2 # local",
+        // A space ends a link.
+        "see https://example.com/?token= now",
+        "see https://example.com/?a=1&token= now",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    for text in [
+        // Config files drop the space before a value.
+        "password= hunter2",
+        "password=\thunter2",
+        "password= hunter2 # local",
+        "password= hunter2 // local",
+        "password= hunter2, host=db",
+        "- password= hunter2",
+        // No pair: a key in quotes has none after it, and base64 ends in `=`.
+        "password= \"a=b\"",
+        "password= aGVsbG8=",
+        "password= aGVsbG9vbw==",
+        // Quoted, so not empty, wherever it stands.
+        "tool --password= \"hunter2\"",
+        // A space before the separator is there on purpose.
+        "password = hunter2",
+        "password: hunter2",
+        "password = host=db",
+        "password: host=db",
+        "tool --password = hunter2",
+        "tool --password=hunter2",
+        "see https://example.com/?token=abc",
+    ] {
+        assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
+    }
+}
