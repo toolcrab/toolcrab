@@ -55,22 +55,19 @@ pub const MAX_CHARS: usize = 64;
 /// The length range of a `RandomMix` word, in characters.
 pub const MIX_CHARS: std::ops::RangeInclusive<usize> = 20..=160;
 
-/// Key names that, followed by a separator and a value, mark a credential.
-const CREDENTIAL_KEYS: &[&str] = &[
+/// Words that make a name a credential when they end it: `password`, `DB_PASSWORD`, `myToken`.
+const CREDENTIAL_WORDS: &[&str] = &[
     "password",
     "passwd",
     "pwd",
+    "passphrase",
     "secret",
     "token",
-    "api_key",
-    "api-key",
     "apikey",
-    "access_key",
-    "private_key",
 ];
 
-/// Command-line flags whose next word is a credential.
-const CREDENTIAL_FLAGS: &[&str] = &["--password", "--passwd", "--token", "--api-key", "--secret"];
+/// What a `key` must be to count: `api_key` or `privateKey`, but not `sort_key` or `public_key`.
+const SECRET_KEY_KINDS: &[&str] = &["api", "access", "secret", "private", "client", "auth"];
 
 const QUOTES: [char; 2] = ['"', '\''];
 
@@ -204,13 +201,12 @@ fn is_random_mix(word: &str) -> bool {
 fn has_credential_assignment(line: &str) -> bool {
     // ASCII lowercase keeps byte offsets equal to the original line.
     let lower = line.to_ascii_lowercase();
-    CREDENTIAL_KEYS.iter().any(|key| {
-        lower.match_indices(key).any(|(start, _)| {
-            let before = lower[..start].chars().next_back();
-            if before.is_some_and(|c| c.is_alphanumeric()) {
+    CREDENTIAL_WORDS.iter().chain(&["key"]).any(|word| {
+        lower.match_indices(word).any(|(start, _)| {
+            let (name, after_key) = line.split_at(start + word.len());
+            if !is_credential_name(name) {
                 return false;
             }
-            let after_key = &line[start + key.len()..];
             let Some(rest) = after_separator(after_key) else {
                 return false;
             };
@@ -337,14 +333,28 @@ fn after_separator(after_key: &str) -> Option<&str> {
         .or_else(|| separator.strip_prefix(['=', ':']))
 }
 
-/// A query key that ends in one of `CREDENTIAL_KEYS` after a non-alphanumeric character:
-/// `token`, `access_token`, `X-Api-Key`, but not `mytoken`.
-fn is_credential_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    CREDENTIAL_KEYS.iter().any(|credential| {
-        key.strip_suffix(credential)
-            .is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric()))
-    })
+/// Whether the last word of `name` is one of `CREDENTIAL_WORDS`, or its last two are one of
+/// `SECRET_KEY_KINDS` and `key`: `access_token`, `X-Api-Key`, `clientSecret`, but not `mytoken`.
+fn is_credential_name(name: &str) -> bool {
+    let ends_with_one_of = |name: &str, words: &[&str]| {
+        words
+            .iter()
+            .any(|word| strip_last_word(name, word).is_some())
+    };
+    ends_with_one_of(name, CREDENTIAL_WORDS)
+        || strip_last_word(name, "key").is_some_and(|kind| {
+            let kind = kind.strip_suffix(['_', '-', '.']).unwrap_or(kind);
+            ends_with_one_of(kind, SECRET_KEY_KINDS)
+        })
+}
+
+/// What stands before `word` (ASCII, any case) at the end of `name`. A word starts after a
+/// character that is no letter or digit, or with a capital after a small letter.
+fn strip_last_word<'a>(name: &'a str, word: &str) -> Option<&'a str> {
+    let (before, last) = name.split_at_checked(name.len().checked_sub(word.len())?)?;
+    let is_start = !before.ends_with(char::is_alphanumeric)
+        || (before.ends_with(char::is_lowercase) && last.starts_with(char::is_uppercase));
+    (is_start && last.eq_ignore_ascii_case(word)).then_some(before)
 }
 
 /// A template stand-in rather than a value: `<password>`, `{{token}}`, `{password}`, `${VAR}`,
@@ -424,7 +434,7 @@ fn url_credential(word: &str) -> Option<Reason> {
         let (key, value) = part.split_once('=').unwrap_or(("", part));
         if let Some(kind) = token_in_prose(value) {
             Some(Reason::EmbeddedToken(kind))
-        } else if is_credential_key(key) && !value.is_empty() && !is_placeholder(value) {
+        } else if is_credential_name(key) && !value.is_empty() && !is_placeholder(value) {
             Some(Reason::CredentialAssignment)
         } else {
             None
@@ -435,10 +445,17 @@ fn url_credential(word: &str) -> Option<Reason> {
 /// `--password VALUE` on one line.
 fn has_credential_flag(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
-    words.windows(2).any(|pair| {
-        CREDENTIAL_FLAGS
-            .iter()
-            .any(|flag| pair[0].eq_ignore_ascii_case(flag))
+    words.windows(2).any(|pair| is_credential_flag(pair[0]))
+}
+
+/// `--password`, `--client-secret`; not `--type=password`, nor `--no-password`, which takes no
+/// value.
+fn is_credential_flag(word: &str) -> bool {
+    word.strip_prefix("--").is_some_and(|name| {
+        name.chars()
+            .all(|c| c.is_alphanumeric() || "_-.".contains(c))
+            && !name.to_ascii_lowercase().starts_with("no-")
+            && is_credential_name(name)
     })
 }
 

@@ -836,10 +836,10 @@ fn credential_keys_end_the_query_key() {
         "client_secret",
         "pwd",
     ] {
-        assert!(is_credential_key(key), "{key}");
+        assert!(is_credential_name(key), "{key}");
     }
     for key in ["mytoken", "token_type", "id", "", "keys"] {
-        assert!(!is_credential_key(key), "{key}");
+        assert!(!is_credential_name(key), "{key}");
     }
 }
 
@@ -1509,4 +1509,129 @@ fn a_line_that_only_looks_like_a_credential_with_more_after_it_is_no() {
     ] {
         assert_steady(text, Verdict::No);
     }
+}
+
+/// Spellings whose last words name a credential.
+const CREDENTIAL_NAMES: &[&str] = &[
+    "password",
+    "Password",
+    "PassWord",
+    "passwd",
+    "pwd",
+    "passphrase",
+    "secret",
+    "token",
+    "apikey",
+    "APIKey",
+    "ApiKey",
+    "api_key",
+    "api-key",
+    "api.key",
+    "SECRET_KEY",
+    "secret_key",
+    "secretKey",
+    "private-key",
+    "privateKey",
+    "access-key",
+    "aws_secret_access_key",
+    "client_key",
+    "auth-key",
+    "client_secret",
+    "clientSecret",
+    "accessToken",
+    "my_token",
+    "myToken",
+    "spring.datasource.password",
+    "éToken",
+];
+
+/// Look-alikes: another last word, no border before it, or a `key` of no secret kind.
+const OTHER_NAMES: &[&str] = &[
+    "mytoken",
+    "mypassword",
+    "étoken",
+    "MYTOKEN",
+    "tokenizer",
+    "tokens",
+    "token_",
+    "keyboard",
+    "secretary",
+    "key-file",
+    "keyFile",
+    "monkey",
+    "key",
+    "Key",
+    "sort_key",
+    "primary_key",
+    "primaryKey",
+    "public_key",
+    "publicKey",
+    "myapi_key",
+    "myapiKey",
+    "api__key",
+    "secret_monkey",
+    "token_count",
+    "tokenCount",
+    "password_hint",
+    "passwordHint",
+    "secret_santa",
+];
+
+#[test]
+fn a_key_is_judged_by_its_last_words() {
+    for name in CREDENTIAL_NAMES {
+        for text in [
+            format!("{name}=abc123"),
+            format!("{name}: abc123"),
+            format!("\"{name}\": \"abc123\", \"host\": \"db\""),
+            format!("tool --{name}=abc123 --verbose"),
+            format!("see https://example.com/?a=1&{name}=abc123&b=2 here"),
+        ] {
+            assert_steady(&text, Verdict::Likely(Reason::CredentialAssignment));
+        }
+    }
+    for name in OTHER_NAMES {
+        for text in [
+            format!("set {name}=abc"),
+            format!("set {name}: abc"),
+            format!("\"{name}\": \"abc\", \"host\": \"db\""),
+            format!("tool --{name}=abc --verbose"),
+            format!("see https://example.com/?a=1&{name}=abc&b=2 here"),
+        ] {
+            assert_steady(&text, Verdict::No);
+        }
+    }
+    for text in ["secretary: Ann", "--key-file=/etc/x", "api key: abc"] {
+        assert_steady(text, Verdict::No);
+    }
+}
+
+#[test]
+fn a_flag_is_judged_by_its_last_words() {
+    for name in CREDENTIAL_NAMES {
+        assert_steady(
+            &format!("tool --{name} abc --verbose"),
+            Verdict::Likely(Reason::CredentialFlag),
+        );
+    }
+    for name in OTHER_NAMES {
+        assert_steady(&format!("tool --{name} abc --verbose"), Verdict::No);
+    }
+    for text in [
+        "tool --client-secret",
+        "tool -token abc",
+        "tool -- token abc",
+        // The credential word is the value of the flag.
+        "curl --header=token abc",
+        "tool --type=password abc",
+        // "Never ask for a password".
+        "psql --no-password mydb",
+        "psql --NO-PASSWORD mydb",
+    ] {
+        assert_steady(text, Verdict::No);
+    }
+    assert_steady(
+        "tool --nopal-password abc",
+        Verdict::Likely(Reason::CredentialFlag),
+    );
 }
