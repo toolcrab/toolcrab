@@ -6,6 +6,7 @@
 
 pub mod contract;
 pub mod eq_mode;
+mod eq_presets;
 mod eq_row;
 pub mod graph;
 pub mod graph_view;
@@ -39,7 +40,7 @@ use toolcrab_ui::{
     t, tokens,
 };
 
-use crate::service::{AudioApp, EqPoints, EqSetting, Level, MAX_BALANCE};
+use crate::service::{AudioApp, EqPoints, EqSetting, Level, MAX_BALANCE, Presets};
 use crate::{AudioHandle, MixerLayout, SortMode};
 use eq_mode::{EqMode, EqView};
 use gpui::Role;
@@ -104,7 +105,12 @@ actions!(
 
 /// Registers the mixer's key bindings. Call once, after `gpui_component::init`.
 pub fn init(cx: &mut App) {
-    cx.bind_keys(key_bindings().into_iter().chain(graph_view::key_bindings()));
+    cx.bind_keys(
+        key_bindings()
+            .into_iter()
+            .chain(graph_view::key_bindings())
+            .chain(eq_presets::key_bindings()),
+    );
 }
 
 /// The mixer's keys. Rows go up and down and their volume left and right; strips the other way.
@@ -163,6 +169,8 @@ pub struct AudioModel {
     output_balance: Option<i32>,
     /// The master equalizer, as last read from the service.
     master_equalizer: EqSetting,
+    /// The user's own equalizer presets, as last read from the service.
+    presets: Presets,
     /// The one extra row open in the mixer (in every view): the device balance, the master
     /// equalizer or an app's balance or equalizer.
     extra_open: Option<ExtraRow>,
@@ -224,6 +232,7 @@ impl AudioModel {
                 input_muted: handle.input_muted(),
                 output_balance: handle.output_balance(),
                 master_equalizer: handle.master_equalizer(),
+                presets: handle.presets(),
                 extra_open: None,
                 eq_views: HashMap::new(),
                 handle,
@@ -385,7 +394,7 @@ impl AudioModel {
         logic::strips_height(
             permission_refused(&self.apps),
             self.mic_notice(self.master_rows(true)),
-            &logic::strip_panel(self.panel_subject(&order)),
+            &logic::strip_panel(self.panel_subject(&order), self.presets.list().len()),
             width,
         ) + target.map_or(0.0, |target| self.state_space(&target, content, cx))
     }
@@ -421,6 +430,7 @@ impl AudioModel {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
         let master = self.master_rows(false);
+        let presets = self.presets.list().len();
         let equalizer = if self.master_equalizer_shown(master) {
             Some(EqTarget::Master)
         } else {
@@ -432,8 +442,8 @@ impl AudioModel {
             + logic::mic_notice_space(self.mic_notice(master))
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
-            + logic::app_equalizer_row_space(self.app_equalizer_mode(), layout, width)
-            + logic::master_equalizer_row_space(self.master_equalizer_mode(master), width)
+            + logic::app_equalizer_row_space(self.app_equalizer_mode(), presets, layout, width)
+            + logic::master_equalizer_row_space(self.master_equalizer_mode(master), presets, width)
             + equalizer.map_or(0.0, |target| self.state_space(&target, width, cx))
     }
 
@@ -582,6 +592,7 @@ impl AudioModel {
         self.input_muted = self.handle.input_muted();
         self.output_balance = self.handle.output_balance();
         self.master_equalizer = self.handle.master_equalizer();
+        self.presets = self.handle.presets();
         self.load_icons(cx);
         cx.notify();
     }
@@ -673,6 +684,8 @@ struct KeyGuard {
     until: Option<Instant>,
     /// The key that went down last is late.
     blocks: bool,
+    /// The held key that has done its work; its repeats must not press what has the focus now.
+    spent: Option<String>,
 }
 
 impl KeyGuard {
@@ -686,6 +699,18 @@ impl KeyGuard {
             self.late.remove(key);
         }
         self.blocks = self.late.contains(key);
+        if !repeats {
+            self.spent = None;
+        }
+    }
+
+    /// `key`, if it is held, has done its work.
+    fn spend(&mut self, key: &str) {
+        self.spent = self.down.contains_key(key).then(|| key.to_string());
+    }
+
+    fn is_spent(&self, key: &str) -> bool {
+        self.spent.as_deref() == Some(key)
     }
 
     fn key_up(&mut self, key: &str) {
@@ -735,6 +760,7 @@ pub struct MixerSection {
     _eq_events: Vec<Subscription>,
     /// The graph of the open equalizer row, while that shows points.
     eq_graph: Option<eq_row::EqGraph>,
+    eq_presets: eq_presets::EqPresets,
     selected: Option<String>,
     focus: FocusHandle,
     _focus_lost: Subscription,
@@ -820,7 +846,11 @@ impl MixerSection {
             let _ = section.update(cx, |this, cx| {
                 if this.focus.contains_focused(window, cx) {
                     let now = cx.background_executor().now();
-                    this.key_guard.key_down(&event.keystroke.key, now);
+                    let key = &event.keystroke.key;
+                    this.key_guard.key_down(key, now);
+                    if this.key_guard.is_spent(key) {
+                        cx.stop_propagation();
+                    }
                 }
             });
         });
@@ -830,6 +860,7 @@ impl MixerSection {
             eq_dragging: None,
             _eq_events: eq_events,
             eq_graph: None,
+            eq_presets: eq_presets::EqPresets::new(window, cx),
             master,
             device_levels: BTreeMap::new(),
             balance_slider,
@@ -1274,6 +1305,10 @@ impl MixerSection {
         if !matches!(change, EqChange::Points(_)) {
             self.forget_sent_points();
         }
+        if !matches!(change, EqChange::Pick(_)) {
+            self.model
+                .update(cx, |model, _| model.note_eq_origin(target));
+        }
         let handle = self.model.read(cx).handle.clone();
         let result = match target {
             EqTarget::Master => match change {
@@ -1334,8 +1369,11 @@ impl MixerSection {
         Some(tracking_press(
             equalizer_row(
                 (id, model.equalizer_name(target)?),
-                (&shown, mode),
-                self.render_eq_switch(target, mode, cx),
+                (&shown, mode, &model.presets),
+                (
+                    self.render_eq_switch(target, mode, cx),
+                    self.render_preset_cells(target, &shown, cx),
+                ),
                 body,
                 width,
                 move |chip, cx| {
@@ -1426,15 +1464,20 @@ impl MixerSection {
 
     /// The focused control left the window. The mixer takes the focus when the control was inside
     /// it, or its keys would do nothing until the next Tab or click. Keys still meant for the
-    /// control change no sound and no order (`KeyGuard`).
+    /// control change no sound and no order (`KeyGuard`). The open list of the user's presets
+    /// keeps the focus of its own controls.
     fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let inside = window
+        let Some(around) = window
             .focus_lost_restore_target(cx)
-            .is_some_and(|left| self.focus.contains(&left, window));
-        if inside {
-            window.focus(&self.focus, cx);
-            self.key_guard.start(cx.background_executor().now());
+            .filter(|around| self.focus.contains(around, window))
+        else {
+            return;
+        };
+        if self.eq_presets.keep_in_list(&around, window, cx) {
+            return;
         }
+        window.focus(&self.focus, cx);
+        self.key_guard.start(cx.background_executor().now());
     }
 
     /// Shows the master equalizer: the speakers' strip selected, or its row open under the
@@ -1724,6 +1767,7 @@ impl Render for MixerSection {
         self.sync_balance_sliders(window, cx);
         self.sync_eq_sliders(window, cx);
         self.sync_eq_graph(window, cx);
+        self.sync_eq_presets(window, cx);
         self.sync_master_sliders(window, cx);
         let strips = self.strips(cx);
         if strips {
@@ -1875,7 +1919,12 @@ impl Render for MixerSection {
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
                 this.key_guard.key_up(&event.keystroke.key);
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.key_guard.end()))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                this.key_guard.end();
+                if this.eq_presets.takes_press(event.click_count) {
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .size_full()
             .gap(px(tokens::GAP))
@@ -2078,20 +2127,21 @@ pub(super) enum EqChange {
     Points(EqPoints),
 }
 
-/// The button of `chip`, filled and reported as pressed while `on`.
-fn eq_chip(chip: EqChip, on: bool) -> Button {
+/// The button of `chip`, filled and reported as pressed while `on`. It cuts a name too long for
+/// it with "…"; a screen reader reads the whole one.
+fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
     #[cfg(test)]
     tests::PRESSED_CHIPS.with_borrow_mut(|chips| chips.push((chip, on)));
     let button = Button::new(SharedString::from(format!("eq-{}", chip.id())))
-        .label(chip.label())
+        .label(chip.label(presets))
         .xsmall()
         .w_full()
         // Only outline buttons draw a border; the same one keeps the label still.
         .border_1()
         .selected(on)
         .toggled(on)
-        .when_some(chip.tooltip(), |this, tooltip| {
-            this.tooltip(toolcrab_ui::tooltip::text(tooltip))
+        .when_some(chip.description(), |this, description| {
+            this.tooltip(toolcrab_ui::tooltip::text(description))
         });
     if on {
         button.primary()
@@ -2100,26 +2150,35 @@ fn eq_chip(chip: EqChip, on: bool) -> Button {
     }
 }
 
-/// An equalizer row: the `switch` line; the chips of `shown` in its mode (a click calls
-/// `on_pick`) and "Reset" (calls `on_reset`) on as many lines as a mixer `width` points wide
-/// needs (`logic::equalizer_lines`); under them `body`, the band sliders or the graph. `name`
-/// tells a screen reader whose equalizer the controls inside belong to.
+/// An equalizer row: the `switch` line; the chips of `shown` in its mode with the user's
+/// `presets` (a click calls `on_pick`), the `preset_cells` and "Reset" (calls `on_reset`) on as
+/// many lines as a mixer `width` points wide needs (`logic::equalizer_lines`); under them `body`,
+/// the band sliders or the graph. `name` tells a screen reader whose equalizer the controls
+/// inside belong to.
 fn equalizer_row(
     (id, name): (String, String),
-    (shown, mode): (&EqShown, EqMode),
-    switch: impl IntoElement,
+    (shown, mode, presets): (&EqShown, EqMode, &Presets),
+    (switch, preset_cells): (impl IntoElement, Vec<gpui::AnyElement>),
     body: gpui::AnyElement,
     width: f32,
     on_pick: impl Fn(EqChip, &mut App) + 'static,
     on_reset: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let on_pick = Rc::new(on_pick);
-    let (_, per_line) = logic::equalizer_lines(shown.cells(), width);
-    let chips = shown.chips(mode).into_iter().map(|(chip, on)| {
+    let (_, per_line) = logic::equalizer_lines(shown.cells(presets.list().len()), width);
+    let chips = shown.chips(mode, presets).into_iter().map(|(chip, on)| {
         let on_pick = on_pick.clone();
         // The cell owns the width: a button's flex basis grows by its border.
-        let cell = chip_cell().debug_selector(move || format!("eq-chip-{}", chip.id()));
-        cell.child(eq_chip(chip, on).on_click(move |_, _, cx| on_pick(chip, cx)))
+        let cell = chip_cell()
+            .debug_selector(move || format!("eq-chip-{}", chip.id()))
+            .id(SharedString::from(format!("eq-cell-{}", chip.id())))
+            .when_some(chip.name_tooltip(presets), |cell, name| {
+                cell.tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(&name)).build(window, cx)
+                })
+            });
+        cell.child(eq_chip(chip, on, presets).on_click(move |_, _, cx| on_pick(chip, cx)))
+            .into_any_element()
     });
     let reset = chip_cell().child(
         Button::new("eq-reset")
@@ -2136,7 +2195,10 @@ fn equalizer_row(
             }))
             .on_click(move |_, window, cx| on_reset(window, cx)),
     );
-    let mut cells = chips.chain([reset]).peekable();
+    let mut cells = chips
+        .chain(preset_cells)
+        .chain([reset.into_any_element()])
+        .peekable();
     let lines = std::iter::from_fn(move || {
         cells.peek()?;
         let line: Vec<_> = cells.by_ref().take(per_line).collect();
@@ -2937,7 +2999,7 @@ impl MixerSection {
                     icon_button(
                         SharedString::from(format!("equalizer-{key}")),
                         Lucide::SlidersVertical,
-                        logic::row_equalizer_tooltip(app),
+                        logic::row_equalizer_tooltip(app, &self.model.read(cx).presets),
                     )
                     .flex_none()
                     .selected(highlighted)
@@ -3493,7 +3555,7 @@ mod tests {
     }
 
     /// What a screen reader gets of `element` itself.
-    fn node_of(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
+    pub(super) fn node_of(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
         use gpui::Element as _;
         let mut node = gpui::accesskit::Node::new(element.a11y_role().expect("a role"));
         element.write_a11y_info(&mut node);
@@ -3669,13 +3731,136 @@ mod tests {
                 PRESSED_CHIPS.take();
                 drawn_at(&model, presentation, 548.0, &[], cx);
                 let reported = PRESSED_CHIPS.take();
-                let cells = logic::APP_EQ_CELLS - 1;
+                let cells = logic::app_eq_cells(0) - 2;
                 assert!(reported.len() >= cells, "{presentation:?} {own:?}");
                 for row in reported.chunks(cells) {
                     let pressed = row.iter().filter(|(_, on)| *on);
                     let pressed: Vec<_> = pressed.map(|(chip, _)| *chip).collect();
                     assert_eq!(pressed, [wanted], "{presentation:?} {own:?}");
                 }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_users_preset_that_plays_is_reported_as_pressed(cx: &mut gpui::TestAppContext) {
+        use crate::service::{EqChoice, PresetSource, SavedCurve};
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (setup, model) = running_model("au-ui-saved-chips", file, true, true, cx);
+        let handle = setup.handle.clone();
+        let save = |name, db| {
+            let source = PresetSource::Curve(SavedCurve::Bands([db; BANDS]));
+            handle.save_preset(name, source, &[]).unwrap()
+        };
+        let (night, day) = (save("Night", 3), save("Day", 3));
+        for (choice, wanted) in [
+            (night.saved().into(), "saved-1"),
+            (day.saved().into(), "saved-2"),
+            (EqChoice::Custom, "custom"),
+        ] {
+            handle.set_equalizer(MUSIC, choice).unwrap();
+            model.update(cx, |model, cx| {
+                model.extra_open = Some(ExtraRow::App(MUSIC.into(), AppExtra::Equalizer));
+                model.set_strip_selected(Some(MUSIC.into()), cx);
+                model.refresh(cx);
+            });
+            for presentation in [Presentation::Popover, Presentation::Window] {
+                PRESSED_CHIPS.take();
+                drawn_at(&model, presentation, 548.0, &[], cx);
+                let reported = PRESSED_CHIPS.take();
+                let chips = logic::app_eq_cells(2) - 3;
+                assert!(reported.len() >= chips, "{presentation:?} {wanted}");
+                for row in reported.chunks(chips) {
+                    let pressed = row.iter().filter(|(_, on)| *on);
+                    let pressed: Vec<_> = pressed.map(|(chip, _)| chip.id()).collect();
+                    assert_eq!(pressed, [wanted], "{presentation:?}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_mixer_is_as_high_as_it_asks_with_the_users_presets(cx: &mut gpui::TestAppContext) {
+        use crate::service::{MAX_PRESETS, PresetSource, SavedCurve};
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (setup, model) = running_model("au-ui-saved-high", file, true, true, cx);
+        let app = ExtraRow::App(MUSIC.into(), AppExtra::Equalizer);
+        // The chip lines that 1 and 12 presets add to those without any.
+        let cases = [
+            (
+                Presentation::Popover,
+                MixerLayout::Rows,
+                308.0,
+                [1.0, 5.0],
+                [1.0, 4.0],
+            ),
+            (
+                Presentation::Popover,
+                MixerLayout::Rows,
+                548.0,
+                [0.0, 2.0],
+                [0.0, 2.0],
+            ),
+            (
+                Presentation::Window,
+                MixerLayout::Rows,
+                548.0,
+                [0.0, 2.0],
+                [0.0, 2.0],
+            ),
+            (
+                Presentation::Window,
+                MixerLayout::Strips,
+                548.0,
+                [0.0, 2.0],
+                [0.0, 2.0],
+            ),
+            (
+                Presentation::Window,
+                MixerLayout::Strips,
+                1200.0,
+                [0.0, 2.0],
+                [0.0, 2.0],
+            ),
+        ];
+        let mut without = Vec::new();
+        for (step, count) in [0, 1, MAX_PRESETS].into_iter().enumerate() {
+            while setup.handle.presets().list().len() < count {
+                let name = format!("P{}", setup.handle.presets().list().len());
+                let source = PresetSource::Curve(SavedCurve::Bands([3; BANDS]));
+                setup.handle.save_preset(&name, source, &[]).unwrap();
+            }
+            let mut heights = Vec::new();
+            for (presentation, layout, width, of_app, of_master) in cases {
+                for (open, strip, added) in [
+                    (app.clone(), MUSIC, of_app),
+                    (ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP, of_master),
+                ] {
+                    for asked in EqMode::ALL {
+                        let master = open == ExtraRow::MasterEqualizer;
+                        model.update(cx, |model, cx| {
+                            model.layout = layout;
+                            model.extra_open = Some(open.clone());
+                            let view = EqView {
+                                asked,
+                                ..Default::default()
+                            };
+                            model.eq_views.insert(EqTarget::of_strip(strip), view);
+                            model.set_strip_selected(Some(strip.into()), cx);
+                            model.refresh(cx);
+                        });
+                        let height = drawn_height(&model, presentation, width, master, cx);
+                        let added = if step == 0 { 0.0 } else { added[step - 1] };
+                        heights.push((height, added));
+                    }
+                }
+            }
+            if step == 0 {
+                without = heights.iter().map(|(height, _)| *height).collect();
+            }
+            for (at, ((height, lines), before)) in heights.iter().zip(&without).enumerate() {
+                let line = BALANCE_ROW_HEIGHT + logic::ROW_PART_GAP;
+                assert_eq!(height - before, lines * line, "{count} presets, case {at}");
             }
         }
     }

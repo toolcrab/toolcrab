@@ -17,12 +17,13 @@ use toolcrab_core::{Command, CommandSpec, Feature};
 
 pub use commands::{
     APP_OUTPUT, BALANCE, DEVICE_BALANCE, EQUALIZER, LIST, MASTER_EQUALIZER, MIC_MUTE, MUTE,
-    MUTE_ALL, OUTPUTS, RESET, SET, SET_OUTPUT, STATUS, transport_name,
+    MUTE_ALL, OUTPUTS, PRESET_DELETE, PRESET_RENAME, PRESET_SAVE, PRESETS, RESET, SET, SET_OUTPUT,
+    STATUS, transport_name,
 };
 use commands::{check_band, curve_of, require_equalizer, require_master, volume_change};
 use service::{
     Apply, AudioApp, AudioService, Change, EqChoice, EqPoints, EqSetting, Level, OwnerLookup,
-    Shared, VolumeStore, volume_reset,
+    Preset, PresetChangeError, PresetSource, PresetUse, Presets, Shared, VolumeStore, volume_reset,
 };
 
 /// How the mixer orders its rows (`[audio] sort`).
@@ -451,9 +452,10 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Sets an app's equalizer (a preset, `Custom` for its own curve or `Points` for its own
-    /// points) without waiting; the same path `audio.equalizer` uses. Refused where this system
-    /// offers no app equalizer.
+    /// Sets an app's equalizer (a preset, `Custom` for its own curve, `Points` for its own
+    /// points or `Saved` for one of the user's own presets) without waiting; the same path
+    /// `audio.equalizer` uses. Refused where this system offers no app equalizer and for a user's
+    /// preset that is gone; the curve is always the one the list has.
     pub fn set_equalizer(&self, bundle_id: &str, choice: EqChoice) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         self.shared
@@ -541,9 +543,9 @@ impl AudioHandle {
         self.shared.master_equalizer()
     }
 
-    /// Sets the master equalizer (a preset, `Custom` for its own curve or `Points` for its own
-    /// points) without waiting; the same path `audio.master_equalizer` uses. Refused where there
-    /// is no app equalizer and while the master is off (`set_master_equalizer_on`).
+    /// Sets the master equalizer (as `set_equalizer`) without waiting; the same path
+    /// `audio.master_equalizer` uses. Refused where there is no app equalizer and while the
+    /// master is off (`set_master_equalizer_on`).
     pub fn set_master_equalizer(&self, choice: EqChoice) -> Result<(), String> {
         self.change_master(|master| master.with_choice(choice))
     }
@@ -573,6 +575,63 @@ impl AudioHandle {
         self.shared
             .set_master_equalizer(change, Apply::Async)
             .map(|_| ())
+    }
+
+    /// The user's own equalizer presets, in the order they were made.
+    pub fn presets(&self) -> Presets {
+        self.shared.presets()
+    }
+
+    /// The user's own presets with who plays each.
+    pub fn preset_uses(&self) -> Vec<PresetUse> {
+        self.shared.preset_uses()
+    }
+
+    /// Saves what `source` plays as a new preset, which the app or the master then plays,
+    /// without waiting. `reserved` are the names it may not take, ignoring case: the ids
+    /// commands use and the labels on screen. Refused, as every change of the presets, where
+    /// this system offers no app equalizer. A tap that does not start shows up in `apps()`.
+    pub fn save_preset(
+        &self,
+        name: &str,
+        source: PresetSource,
+        reserved: &[String],
+    ) -> Result<Preset, PresetChangeError> {
+        self.shared
+            .save_preset(name, source, reserved, Apply::Async)
+            .map(|saved| saved.preset)
+    }
+
+    /// Gives a preset what `source` plays, without waiting: everything that plays the preset
+    /// changes at once, and the app or the master of `source` plays it from now on.
+    pub fn replace_preset(
+        &self,
+        id: u32,
+        source: PresetSource,
+    ) -> Result<Preset, PresetChangeError> {
+        self.shared
+            .replace_preset(id, source, Apply::Async)
+            .map(|saved| saved.preset)
+    }
+
+    /// Renames a preset; `reserved` as in `save_preset`.
+    pub fn rename_preset(
+        &self,
+        id: u32,
+        name: &str,
+        reserved: &[String],
+    ) -> Result<Preset, PresetChangeError> {
+        self.shared
+            .rename_preset(id, name, reserved, Apply::Async)
+            .map(|renamed| renamed.preset)
+    }
+
+    /// Deletes a preset; who plays it keeps the sound as its own custom curve or points.
+    /// Returns the preset with who played it.
+    pub fn delete_preset(&self, id: u32) -> Result<PresetUse, PresetChangeError> {
+        self.shared
+            .delete_preset(id, Apply::Async)
+            .map(|deleted| deleted.used)
     }
 
     /// The user lets the master equalizer play (off by default).
@@ -2031,7 +2090,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
             json!({
-                "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "master_equalizer": "flat", "master_equalizer_saved": null, "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
                 "master_equalizer_on": false,
                 "output_muted": false, "input_muted": false, "output_balance": null
@@ -2098,7 +2157,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
             json!({
-                "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "master_equalizer": "flat", "master_equalizer_saved": null, "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
                 "master_equalizer_on": false,
                 "output_muted": true, "input_muted": null, "output_balance": null
@@ -2221,7 +2280,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
             json!({
-                "master_equalizer": "flat", "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "master_equalizer": "flat", "master_equalizer_saved": null, "master_equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "master_equalizer_points": [],
                 "master_equalizer_on": false,
                 "output_muted": null, "input_muted": null, "output_balance": null
@@ -2783,7 +2842,12 @@ pub(crate) mod tests {
         )]
         .into();
         store
-            .save_all(&Default::default(), &saved, Default::default())
+            .save_all(
+                &Default::default(),
+                &saved,
+                Default::default(),
+                &Default::default(),
+            )
             .unwrap();
         setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
         started(&mut setup);
@@ -3029,6 +3093,7 @@ pub(crate) mod tests {
             json!({
                 "name": "Browser", "bundle_id": "com.example.Browser", "pid": 100, "playing": true,
                 "audible": null, "volume": 100, "muted": false, "balance": 0, "equalizer": "default",
+                "equalizer_saved": null,
                 "equalizer_bands": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 "equalizer_points": [],
                 "equalizer_points_left_out": [],
@@ -5095,7 +5160,7 @@ pub(crate) mod tests {
             let error = equalizer_change(&setup.handle.shared, &neither, true).err();
             assert_eq!(
                 error.as_deref(),
-                Some("give `preset`, `bands` or `points`"),
+                Some("give `preset`, `saved`, `bands` or `points`"),
                 "{neither}"
             );
         }
@@ -5560,6 +5625,7 @@ pub(crate) mod tests {
             set,
             json!({
                 "master_equalizer": "points",
+                "master_equalizer_saved": null,
                 "master_equalizer_bands": vec![0; 10],
                 "master_equalizer_points": points,
             })
@@ -6499,6 +6565,7 @@ pub(crate) mod tests {
             rock,
             json!({
                 "master_equalizer": "rock",
+                "master_equalizer_saved": null,
                 "master_equalizer_bands": rounded(EqPreset::Rock),
                 "master_equalizer_points": [],
             })
@@ -9617,5 +9684,944 @@ pub(crate) mod tests {
         let app = music(&setup);
         assert_eq!(app.boost_problem, None);
         assert_eq!(app.reason, Some(error.to_string()));
+    }
+
+    mod equalizer_presets {
+        use super::*;
+        use crate::service::{MAX_PRESETS, PresetError, PresetSaved, SavedCurve, SourceNote};
+        use toolcrab_platform::equalizer::EqCurve;
+
+        const BROWSER_KEY: &str = "com.example.Browser";
+        const DAEMON_KEY: &str = "com.example.daemon";
+        const NIGHT: SavedCurve = SavedCurve::Bands([-3, 4, 0, 0, 0, 12, -12, 0, 1, 2]);
+        const LOUD: SavedCurve = SavedCurve::Bands([6; BANDS]);
+        const CALM: SavedCurve = SavedCurve::Bands([0; BANDS]);
+
+        fn desk() -> SavedCurve {
+            SavedCurve::Points(points(&[(100.0, 3.0), (2500.0, -4.5)]))
+        }
+
+        /// Started, the master on and flat.
+        fn running(name: &str) -> Setup {
+            let mut setup = setup(name);
+            setup.handle.set_master_equalizer_on(true);
+            started(&mut setup);
+            setup
+        }
+
+        /// Saves `curve` as `name`; nothing plays it yet.
+        fn preset(setup: &Setup, name: &str, curve: SavedCurve) -> Preset {
+            let shared = &setup.handle.shared;
+            shared
+                .save_preset(name, PresetSource::Curve(curve), &[], Apply::Wait)
+                .unwrap()
+                .preset
+        }
+
+        fn choice(preset: &Preset) -> EqChoice {
+            preset.saved().into()
+        }
+
+        /// Each live tap's pids with its curve, in the order of the pids. Asks for no plan of its
+        /// own, which would hide a missing one.
+        fn tap_curves(setup: &Setup) -> Vec<(Vec<u32>, EqCurve)> {
+            drained(setup);
+            let taps = setup.source.tap_equalizers();
+            let mut taps: Vec<_> = taps.into_iter().map(|tap| (tap.0, tap.2)).collect();
+            taps.sort_by(|a, b| a.0.cmp(&b.0));
+            taps
+        }
+
+        fn tap(pids: &[u32], curve: SavedCurve) -> (Vec<u32>, EqCurve) {
+            (pids.to_vec(), curve.curve())
+        }
+
+        /// All that a refused change must leave alone, in the service and in the file.
+        fn state(setup: &Setup) -> impl PartialEq + std::fmt::Debug + use<> {
+            let handle = &setup.handle;
+            let saved = saved_file(&setup.dir);
+            let kept = [MUSIC, BROWSER_KEY].map(|app| kept_setting(handle, app));
+            (
+                handle.preset_uses(),
+                handle.master_equalizer(),
+                kept,
+                tap_curves(setup),
+                saved,
+            )
+        }
+
+        /// The file as a new start reads it is what the service holds, and it was never broken.
+        fn file_is_current(setup: &Setup) {
+            let store = VolumeStore::new(setup.dir.path().to_path_buf());
+            let saved = store.load_all().unwrap();
+            let presets = setup.handle.presets();
+            assert_eq!(saved.presets.list(), presets.list());
+            assert_eq!(saved.master_equalizer, setup.handle.master_equalizer());
+            for app in [MUSIC, BROWSER_KEY] {
+                let file = saved.apps.get(app).copied().unwrap_or_default();
+                assert_eq!(file, kept_setting(&setup.handle, app), "{app}");
+            }
+            assert!(!setup.dir.path().join("volumes.json.broken").exists());
+        }
+
+        #[test]
+        fn presets_and_who_plays_them_survive_a_restart() {
+            let setup = running("au-presets-restart");
+            let shared = setup.handle.shared.clone();
+            let gone = preset(&setup, "Gone", LOUD);
+            let night = preset(&setup, "Night", NIGHT);
+            let desk = preset(&setup, "Desk", desk());
+            shared.delete_preset(gone.id, Apply::Wait).unwrap();
+            setup.handle.set_equalizer(MUSIC, choice(&night)).unwrap();
+            let master = |eq: EqSetting| eq.with_choice(desk.saved());
+            shared.set_master_equalizer(master, Apply::Wait).unwrap();
+            file_is_current(&setup);
+            let expected = [
+                PresetUse {
+                    preset: night,
+                    apps: vec![MUSIC.into()],
+                    master: false,
+                },
+                PresetUse {
+                    preset: desk.clone(),
+                    apps: vec![],
+                    master: true,
+                },
+            ];
+            assert_eq!(setup.handle.preset_uses(), expected);
+            let taps = tap_curves(&setup);
+
+            let file = saved_file(&setup.dir).unwrap().to_string();
+            drop(setup);
+            let mut again = saved_setup("au-presets-restarted", &file, native_boost());
+            again.handle.set_master_equalizer_on(true);
+            started(&mut again);
+            assert_eq!(again.handle.preset_uses(), expected);
+            assert_eq!(tap_curves(&again), taps);
+            let more = preset(&again, "More", LOUD);
+            assert!(more.id > desk.id, "a new id after a restart");
+            assert_eq!(again.handle.presets().list().len(), 3);
+            file_is_current(&again);
+        }
+
+        #[test]
+        fn a_deleted_presets_id_stays_unused_after_the_module_is_off_and_on() {
+            let mut setup = running("au-presets-off-on");
+            let night = preset(&setup, "Night", NIGHT);
+            let desk = preset(&setup, "Desk", desk());
+            assert_eq!((night.id, desk.id), (1, 2));
+            setup.handle.delete_preset(desk.id).unwrap();
+            setup.registry.sync(&|_| false);
+            started(&mut setup);
+            assert_eq!(setup.handle.presets().list(), std::slice::from_ref(&night));
+            assert_eq!(preset(&setup, "Loud", LOUD).id, 3);
+            file_is_current(&setup);
+
+            setup.registry.sync(&|_| false);
+            let far = r#"{"version":1,"apps":{},"equalizer_presets":[{"id":9,"name":"Far","points":[]}]}"#;
+            std::fs::write(setup.dir.path().join("volumes.json"), far).unwrap();
+            started(&mut setup);
+            let more = preset(&setup, "More", LOUD);
+            assert_eq!(more.id, 10, "above a higher id of the file too");
+        }
+
+        #[test]
+        fn an_app_plays_the_preset_saved_from_it_and_keeps_its_own_curves() {
+            let setup = running("au-presets-save-app");
+            let handle = &setup.handle;
+            let own_points = points(&[(300.0, 5.0)]);
+            handle.set_equalizer_points(MUSIC, own_points).unwrap();
+            handle.set_equalizer_bands(MUSIC, &[2; BANDS]).unwrap();
+            handle.set_equalizer(MUSIC, EqPreset::Rock.into()).unwrap();
+            planned(&setup);
+            let starts = setup.source.started().len();
+
+            let source = PresetSource::App("Music");
+            let rock = handle.save_preset("  My   rock ", source, &[]).unwrap();
+            assert_eq!(rock.name, "My rock");
+            assert_eq!(rock.curve, SavedCurve::Bands(rounded(EqPreset::Rock)));
+            let kept = kept_setting(handle, MUSIC);
+            assert_eq!(kept.equalizer, Some(choice(&rock)));
+            assert_eq!(kept.equalizer_custom, [2; BANDS]);
+            assert_eq!(kept.equalizer_points, own_points);
+            assert_eq!(tap_curves(&setup), [tap(&[200], rock.curve)]);
+            assert_eq!(setup.source.started().len(), starts, "the same tap");
+
+            handle.set_equalizer(MUSIC, EqChoice::Points).unwrap();
+            let drawn = handle.save_preset("Drawn", source, &[]).unwrap();
+            assert_eq!(drawn.curve, SavedCurve::Points(own_points));
+            wait_until("saved a moment later", || {
+                saved_file(&setup.dir)
+                    .is_some_and(|file| file["equalizer_presets"][1]["name"] == "Drawn")
+            });
+            file_is_current(&setup);
+        }
+
+        #[test]
+        fn a_follower_saves_the_masters_curve_as_its_own_and_the_master_saves_its() {
+            let setup = running("au-presets-save-follower");
+            let handle = &setup.handle;
+            let drawn = points(&[(300.0, 5.0)]);
+            handle.set_master_equalizer_bands(&[1; BANDS]).unwrap();
+            handle.set_master_equalizer_points(drawn).unwrap();
+            let taken = handle.save_preset("From app", PresetSource::App(MUSIC), &[]);
+            let taken = taken.unwrap();
+            assert_eq!(taken.curve, SavedCurve::Points(drawn));
+            assert_eq!(music(&setup).equalizer_own, Some(choice(&taken)));
+            assert_eq!(handle.kept_equalizer_points(MUSIC), EqPoints::default());
+            assert_eq!(handle.master_equalizer().choice, EqChoice::Points);
+
+            let master = handle.save_preset("Master", PresetSource::Master, &[]);
+            let master = master.unwrap();
+            assert_eq!(master.curve, SavedCurve::Points(drawn));
+            let now = handle.master_equalizer();
+            assert_eq!(now.choice, choice(&master));
+            assert_eq!((now.custom, now.points), ([1; BANDS], drawn));
+            assert_eq!(browser(&setup).equalizer, choice(&master));
+        }
+
+        #[test]
+        fn a_replaced_preset_changes_at_once_in_every_app_and_the_master_that_plays_it() {
+            let setup = running("au-presets-replace");
+            let handle = &setup.handle;
+            let night = preset(&setup, "Night", NIGHT);
+            let other = preset(&setup, "Other", NIGHT);
+            handle.set_equalizer(MUSIC, choice(&night)).unwrap();
+            handle.set_equalizer(DAEMON_KEY, choice(&other)).unwrap();
+            handle.set_master_equalizer(choice(&night)).unwrap();
+            let before = [&[101, 102][..], &[200], &[600]].map(|pids| tap(pids, NIGHT));
+            assert_eq!(tap_curves(&setup), before);
+            let starts = setup.source.started().len();
+
+            for curve in [LOUD, desk()] {
+                let source = PresetSource::Curve(curve);
+                let replaced = handle.replace_preset(night.id, source).unwrap();
+                assert_eq!(
+                    (replaced.id, &replaced.name, replaced.curve),
+                    (night.id, &night.name, curve)
+                );
+                let now = [
+                    tap(&[101, 102], curve),
+                    tap(&[200], curve),
+                    tap(&[600], NIGHT),
+                ];
+                let taps = setup.source.tap_equalizers();
+                assert!(taps.iter().all(|tap| {
+                    now.iter()
+                        .any(|wanted| wanted.0 == tap.0 && wanted.1 == tap.2)
+                }));
+                assert_eq!(tap_curves(&setup), now);
+                assert_eq!(handle.master_equalizer().choice, choice(&replaced));
+                assert_eq!(music(&setup).equalizer, choice(&replaced));
+            }
+            assert_eq!(setup.source.started().len(), starts, "the same taps");
+            wait_until("saved a moment later", || {
+                saved_file(&setup.dir)
+                    .is_some_and(|file| file["equalizer_presets"][0]["points"].is_array())
+            });
+            file_is_current(&setup);
+        }
+
+        #[test]
+        fn a_flat_preset_replaced_by_a_curve_makes_the_taps_and_back_removes_them() {
+            let setup = running("au-presets-flat");
+            let handle = &setup.handle;
+            let calm = preset(&setup, "Calm", CALM);
+            let replace = |curve| {
+                let source = PresetSource::Curve(curve);
+                handle.replace_preset(calm.id, source).unwrap();
+                tap_curves(&setup)
+            };
+            handle.set_equalizer(MUSIC, choice(&calm)).unwrap();
+            assert_eq!(tap_curves(&setup), []);
+            assert_eq!(replace(LOUD), [tap(&[200], LOUD)], "an app of its own");
+            assert_eq!(replace(CALM), []);
+
+            handle.follow_master_equalizer(MUSIC).unwrap();
+            handle.set_master_equalizer(choice(&calm)).unwrap();
+            let all = [&[101, 102][..], &[200], &[600]].map(|pids| tap(pids, LOUD));
+            assert_eq!(replace(LOUD), all, "through the master");
+            assert_eq!(replace(CALM), []);
+
+            handle.set_master_equalizer_on(false);
+            assert_eq!(replace(LOUD), [], "the master is off");
+            handle.set_master_equalizer_on(true);
+            assert_eq!(tap_curves(&setup), all);
+        }
+
+        #[test]
+        fn a_replaced_preset_tries_a_refused_tap_of_its_users_again() {
+            let setup = running("au-presets-replace-refused");
+            let handle = &setup.handle;
+            let calm = preset(&setup, "Calm", CALM);
+            handle.set_equalizer(MUSIC, choice(&calm)).unwrap();
+            planned(&setup);
+            let replace = |curve| {
+                let source = PresetSource::Curve(curve);
+                handle.replace_preset(calm.id, source).unwrap();
+                drained(&setup);
+            };
+            for by_master in [false, true] {
+                if by_master {
+                    replace(CALM);
+                    handle
+                        .set_equalizer(DAEMON_KEY, EqPreset::Flat.into())
+                        .unwrap();
+                    handle
+                        .set_equalizer(BROWSER_KEY, EqPreset::Flat.into())
+                        .unwrap();
+                    handle.follow_master_equalizer(MUSIC).unwrap();
+                    handle.set_master_equalizer(choice(&calm)).unwrap();
+                    drained(&setup);
+                }
+                setup.source.fail_taps(refusal());
+                replace(LOUD);
+                assert_eq!(music(&setup).tap_error, refusal(), "{by_master}");
+                assert_eq!(
+                    music(&setup).equalizer_bands,
+                    [6; BANDS],
+                    "the preset stays"
+                );
+                setup.source.fail_taps(None);
+                replace(NIGHT);
+                assert_eq!(music(&setup).tap_error, None, "{by_master}");
+                assert_eq!(tap_curves(&setup), [tap(&[200], NIGHT)], "{by_master}");
+            }
+        }
+
+        #[test]
+        fn a_replaced_preset_leaves_the_error_of_an_app_that_does_not_hear_it() {
+            let setup = running("au-presets-replace-others");
+            let handle = &setup.handle;
+            let night = preset(&setup, "Night", NIGHT);
+            for by_silent_master in [false, true] {
+                if by_silent_master {
+                    setup.source.fail_taps(None);
+                    handle.set_master_equalizer(choice(&night)).unwrap();
+                    handle.set_master_equalizer_on(false);
+                    drained(&setup);
+                }
+                setup.source.fail_taps(refusal());
+                handle.set_volume(MUSIC, 50).unwrap();
+                drained(&setup);
+                assert_eq!(music(&setup).tap_error, refusal());
+                let source = PresetSource::Curve(LOUD);
+                handle.replace_preset(night.id, source).unwrap();
+                drained(&setup);
+                let error = music(&setup).tap_error;
+                assert_eq!(error, refusal(), "{by_silent_master}");
+            }
+        }
+
+        #[test]
+        fn a_preset_replaced_from_an_app_or_the_master_plays_there_too() {
+            let setup = running("au-presets-replace-from");
+            let handle = &setup.handle;
+            let night = preset(&setup, "Night", NIGHT);
+            handle.set_equalizer(BROWSER_KEY, choice(&night)).unwrap();
+            handle.set_equalizer_bands(MUSIC, &[6; BANDS]).unwrap();
+            let from_app = handle.replace_preset(night.id, PresetSource::App("Music"));
+            let from_app = from_app.unwrap();
+            assert_eq!(from_app.curve, LOUD);
+            for app in [music(&setup), browser(&setup)] {
+                assert_eq!(app.equalizer_own, Some(choice(&from_app)), "{}", app.name);
+            }
+            assert_eq!(kept_setting(handle, MUSIC).equalizer_custom, [6; BANDS]);
+
+            let drawn = points(&[(300.0, 5.0)]);
+            handle.set_master_equalizer_points(drawn).unwrap();
+            let from_master = handle.replace_preset(night.id, PresetSource::Master);
+            let from_master = from_master.unwrap();
+            assert_eq!(from_master.curve, SavedCurve::Points(drawn));
+            assert_eq!(handle.master_equalizer().choice, choice(&from_master));
+            assert_eq!(handle.master_equalizer().points, drawn);
+            assert_eq!(music(&setup).equalizer_points, drawn);
+        }
+
+        #[test]
+        fn a_deleted_preset_leaves_every_curve_and_tap_and_its_users_play_custom() {
+            for (index, curve) in [NIGHT, desk()].into_iter().enumerate() {
+                let setup = running(&format!("au-presets-delete-{index}"));
+                let handle = &setup.handle;
+                let night = preset(&setup, "Night", curve);
+                let other = preset(&setup, "Other", LOUD);
+                handle.set_equalizer_bands(MUSIC, &[1; BANDS]).unwrap();
+                handle.set_equalizer(MUSIC, choice(&night)).unwrap();
+                handle.set_equalizer(DAEMON_KEY, choice(&other)).unwrap();
+                handle.set_master_equalizer(choice(&night)).unwrap();
+                let (taps, starts) = (tap_curves(&setup), setup.source.started().len());
+                assert_eq!(taps[0], tap(&[101, 102], curve));
+
+                let deleted = handle.delete_preset(night.id).unwrap();
+                let expected = PresetUse {
+                    preset: night.clone(),
+                    apps: vec![MUSIC.into()],
+                    master: true,
+                };
+                assert_eq!(deleted, expected);
+                assert_eq!(handle.presets().list(), std::slice::from_ref(&other));
+                assert_eq!(tap_curves(&setup), taps);
+                assert_eq!(setup.source.started().len(), starts, "the same taps");
+                let kind = match curve {
+                    SavedCurve::Bands(_) => EqChoice::Custom,
+                    SavedCurve::Points(_) => EqChoice::Points,
+                };
+                let app = music(&setup);
+                assert_eq!(app.equalizer_own, Some(kind));
+                assert_eq!(app.equalizer_bands, curve.bands());
+                assert_eq!(app.equalizer_points, curve.points());
+                let master = handle.master_equalizer();
+                assert_eq!((master.choice, master.curve()), (kind, curve.curve()));
+                assert_eq!(app_named(&setup, DAEMON_KEY).equalizer, choice(&other));
+                wait_until("saved a moment later", || {
+                    saved_file(&setup.dir).is_some_and(|file| file["master_equalizer"] == kind.id())
+                });
+                file_is_current(&setup);
+                let again = handle.delete_preset(night.id);
+                assert_eq!(again, Err(PresetError::Unknown.into()));
+            }
+        }
+
+        /// Music plays the flat preset `calm`, then goes to 50 %; `meanwhile` runs while that tap
+        /// starts, which is then refused, so Music goes back to its earlier setting.
+        fn refused_with(name: &str, meanwhile: impl FnOnce(&AudioHandle, &Preset)) -> Setup {
+            let setup = running(name);
+            let handle = &setup.handle;
+            let calm = preset(&setup, "Calm", CALM);
+            handle.set_equalizer(MUSIC, choice(&calm)).unwrap();
+            planned(&setup);
+            let (entered, answers) = gate_tap_starts(&setup);
+            handle.set_volume(MUSIC, 50).unwrap();
+            let limit = Duration::from_secs(10);
+            assert_eq!(entered.recv_timeout(limit).unwrap(), [200]);
+            meanwhile(handle, &calm);
+            setup.source.fail_taps(refusal());
+            answers.send(refusal()).unwrap();
+            drop(answers);
+            drained(&setup);
+            assert_eq!(music(&setup).volume, 100, "the change is undone");
+            assert_eq!(music(&setup).tap_error, refusal());
+            setup
+        }
+
+        #[test]
+        fn a_refused_tap_never_brings_back_a_deleted_preset_or_an_old_curve() {
+            let deleted = refused_with("au-presets-undo-delete", |handle, calm| {
+                handle.delete_preset(calm.id).unwrap();
+            });
+            let kept = kept_setting(&deleted.handle, MUSIC);
+            assert_eq!(kept.equalizer, Some(EqChoice::Custom));
+            assert_eq!(kept.equalizer_custom, [0; BANDS]);
+            deleted.handle.shared.reset_volumes(Apply::Wait);
+            file_is_current(&deleted);
+            let file = saved_file(&deleted.dir).unwrap().to_string();
+            assert!(!file.contains("saved:"), "{file}");
+
+            let replaced = refused_with("au-presets-undo-replace", |handle, calm| {
+                let source = PresetSource::Curve(LOUD);
+                handle.replace_preset(calm.id, source).unwrap();
+            });
+            let now = replaced.handle.presets().list()[0].clone();
+            assert_eq!(now.curve, LOUD);
+            let kept = kept_setting(&replaced.handle, MUSIC);
+            assert_eq!(kept.equalizer, Some(choice(&now)));
+
+            let undone = refused_with("au-presets-undo-error", |_, _| {});
+            let flat = SavedCurve::Points(points(&[(100.0, 0.0)]));
+            let calm = undone.handle.presets().list()[0].id;
+            let source = PresetSource::Curve(flat);
+            undone.handle.replace_preset(calm, source).unwrap();
+            drained(&undone);
+            let error = music(&undone).tap_error;
+            assert_eq!(error, None, "a new curve clears the old error");
+        }
+
+        #[test]
+        fn a_refused_master_never_brings_back_a_deleted_preset_or_an_old_curve() {
+            for (index, delete) in [true, false].into_iter().enumerate() {
+                let name = format!("au-presets-undo-master-{index}");
+                let mut overlap = Overlap::new(&name, &[MUSIC]);
+                let handle = overlap.setup.handle.clone();
+                let calm = preset(&overlap.setup, "Calm", CALM);
+                handle.set_master_equalizer(choice(&calm)).unwrap();
+                overlap.before = handle.master_equalizer();
+                planned(&overlap.setup);
+                let command = overlap.command(EqPreset::Rock);
+                overlap.held(&[200]);
+                let end = if delete {
+                    handle.delete_preset(calm.id).unwrap();
+                    overlap.before.with_curve([0; BANDS])
+                } else {
+                    let flat = SavedCurve::Points(points(&[(100.0, 0.0)]));
+                    let source = PresetSource::Curve(flat);
+                    let replaced = handle.replace_preset(calm.id, source).unwrap();
+                    overlap.before.with_choice(replaced.saved())
+                };
+                overlap.refuse();
+                command.join().unwrap().unwrap_err();
+                overlap.ends_at(end);
+            }
+        }
+
+        /// Saves "New" from `source`, or gives "Night" its curve, and waits for the tap.
+        fn saved_from(setup: &Setup, source: PresetSource, replace: bool) -> PresetSaved {
+            // An earlier start still on its way would undo the new choice itself.
+            drained(setup);
+            let shared = &setup.handle.shared;
+            let saved = if replace {
+                let id = preset(setup, "Night", NIGHT).id;
+                shared.replace_preset(id, source, Apply::Wait)
+            } else {
+                shared.save_preset("New", source, &[], Apply::Wait)
+            };
+            let saved = saved.expect("the list changed");
+            assert_eq!(saved.preset.curve, LOUD);
+            let listed = setup.handle.presets();
+            assert_eq!(listed.get(saved.preset.id), Some(&saved.preset));
+            saved
+        }
+
+        /// Runs `check` for a new and a replaced preset, from Music and from the master.
+        fn from_each_source(name: &str, check: impl Fn(Setup, PresetSource, bool)) {
+            for (index, (source, replace)) in [
+                (PresetSource::App(MUSIC), false),
+                (PresetSource::App(MUSIC), true),
+                (PresetSource::Master, false),
+                (PresetSource::Master, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                check(running(&format!("{name}-{index}")), source, replace);
+            }
+        }
+
+        /// Who plays the only preset.
+        fn users(setup: &Setup) -> (Vec<String>, bool) {
+            let uses = setup.handle.preset_uses();
+            assert_eq!(uses.len(), 1);
+            (uses[0].apps.clone(), uses[0].master)
+        }
+
+        /// `users` when only `source` plays it.
+        fn only(source: PresetSource) -> (Vec<String>, bool) {
+            match source {
+                PresetSource::App(app) => (vec![app.to_string()], false),
+                _ => (Vec::new(), true),
+            }
+        }
+
+        #[test]
+        fn a_saved_preset_that_plays_at_its_source_has_no_note() {
+            from_each_source("au-presets-note-none", |setup, source, replace| {
+                let bands = [6; BANDS];
+                setup.handle.set_master_equalizer_bands(&bands).unwrap();
+                let saved = saved_from(&setup, source, replace);
+                assert_eq!(saved.source, None, "{source:?} {replace}");
+                assert_eq!(users(&setup), only(source), "{source:?} {replace}");
+            });
+        }
+
+        #[test]
+        fn a_refused_tap_tells_that_the_saved_preset_is_not_in_use() {
+            from_each_source("au-presets-note-undone", |setup, source, replace| {
+                setup.source.fail_taps(refusal());
+                let bands = [6; BANDS];
+                setup.handle.set_master_equalizer_bands(&bands).unwrap();
+                let saved = saved_from(&setup, source, replace);
+                let note = SourceNote {
+                    why: refusal().unwrap().to_string(),
+                    in_use: false,
+                };
+                assert_eq!(saved.source, Some(note), "{source:?} {replace}");
+                assert_eq!(users(&setup), (vec![], false), "{source:?} {replace}");
+            });
+        }
+
+        #[test]
+        fn without_an_output_device_the_saved_preset_stays_in_use() {
+            from_each_source("au-presets-note-no-output", |setup, source, replace| {
+                no_output(&setup);
+                let bands = [6; BANDS];
+                setup.handle.set_master_equalizer_bands(&bands).unwrap();
+                let saved = saved_from(&setup, source, replace);
+                let note = SourceNote {
+                    why: "there is no audio output device".into(),
+                    in_use: true,
+                };
+                assert_eq!(saved.source, Some(note), "{source:?} {replace}");
+                assert_eq!(users(&setup), only(source), "{source:?} {replace}");
+                plays_to(&setup, &[], Some("speakers"));
+                let taps = tap_curves(&setup);
+                assert!(taps.contains(&tap(&[200], LOUD)), "it plays now: {taps:?}");
+            });
+        }
+
+        #[test]
+        fn an_app_refused_on_its_own_device_keeps_the_saved_preset() {
+            for replace in [false, true] {
+                let setup = with_devices(&format!("au-presets-note-routed-{replace}"));
+                let handle = &setup.handle;
+                handle.set_master_equalizer_on(true);
+                setup.source.fail_taps(refusal());
+                handle.set_master_equalizer_bands(&[6; BANDS]).unwrap();
+                handle.set_app_output(MUSIC, Some("desk")).unwrap();
+                let source = PresetSource::App(MUSIC);
+                let saved = saved_from(&setup, source, replace);
+                let note = SourceNote {
+                    why: refusal().unwrap().to_string(),
+                    in_use: true,
+                };
+                assert_eq!(saved.source, Some(note), "{replace}");
+                assert_eq!(users(&setup), only(source), "{replace}");
+            }
+        }
+
+        #[test]
+        fn a_change_of_the_presets_tells_whether_it_was_written() {
+            let sources = [
+                PresetSource::App(MUSIC),
+                PresetSource::Master,
+                PresetSource::Curve(LOUD),
+            ];
+            for (index, source) in sources.into_iter().enumerate() {
+                let setup = running(&format!("au-presets-written-{index}"));
+                let shared = &setup.handle.shared;
+                let bands = [6; BANDS];
+                setup.handle.set_master_equalizer_bands(&bands).unwrap();
+                let night = preset(&setup, "Night", NIGHT).id;
+                drained(&setup);
+                let file = setup.dir.path().join("volumes.json");
+                for (name, written) in [("Blocked", false), ("Free", true)] {
+                    if written {
+                        std::fs::remove_dir_all(&file).unwrap();
+                    } else {
+                        std::fs::remove_file(&file).unwrap();
+                        std::fs::create_dir_all(file.join("blocked")).unwrap();
+                    }
+                    let what = format!("{name} {source:?}");
+                    let saved = shared.save_preset(name, source, &[], Apply::Wait).unwrap();
+                    assert_eq!((saved.written, saved.source), (written, None), "{what}");
+                    let saved = saved.preset;
+                    assert_eq!(shared.presets().get(saved.id), Some(&saved), "{what}");
+
+                    let replaced = shared.replace_preset(night, source, Apply::Wait).unwrap();
+                    assert_eq!(replaced.written, written, "{what}");
+                    assert_eq!(shared.presets().get(night).unwrap().curve, LOUD, "{what}");
+
+                    let new_name = format!("{name} night");
+                    let renamed = shared.rename_preset(night, &new_name, &[], Apply::Wait);
+                    assert_eq!(renamed.unwrap().written, written, "{what}");
+                    assert_eq!(shared.presets().get(night).unwrap().name, new_name);
+
+                    let deleted = shared.delete_preset(saved.id, Apply::Wait).unwrap();
+                    assert_eq!(deleted.written, written, "{what}");
+                    assert_eq!(deleted.used.preset, saved, "{what}");
+                    assert_eq!(shared.presets().get(saved.id), None, "{what}");
+                }
+                file_is_current(&setup);
+            }
+        }
+
+        #[test]
+        fn a_choice_made_right_after_a_replace_is_not_overwritten_by_it() {
+            for (index, source) in [PresetSource::App(MUSIC), PresetSource::Master]
+                .into_iter()
+                .enumerate()
+            {
+                let setup = running(&format!("au-presets-replace-between-{index}"));
+                let handle = &setup.handle;
+                let night = preset(&setup, "Night", NIGHT);
+                let bands = [6; BANDS];
+                handle.set_master_equalizer_bands(&bands).unwrap();
+                handle.set_equalizer_bands(MUSIC, &bands).unwrap();
+                drained(&setup);
+                // The first notice after the list changed is the earliest a listener can act.
+                let picked = Arc::new(Mutex::new(false));
+                let (user, seen) = (handle.clone(), picked.clone());
+                handle.on_change(move || {
+                    if std::mem::replace(&mut *seen.lock().unwrap(), true) {
+                        return;
+                    }
+                    let rock = EqPreset::Rock.into();
+                    match source {
+                        PresetSource::Master => user.set_master_equalizer(rock).map(|_| ()),
+                        _ => user.set_equalizer(MUSIC, rock).map(|_| ()),
+                    }
+                    .unwrap();
+                });
+                let shared = &handle.shared;
+                let replaced = shared
+                    .replace_preset(night.id, source, Apply::Wait)
+                    .unwrap();
+                assert_eq!(replaced.preset.curve, LOUD);
+                assert!(*picked.lock().unwrap(), "{source:?}");
+                let ends = match source {
+                    PresetSource::Master => handle.master_equalizer().choice,
+                    _ => kept_setting(handle, MUSIC).equalizer.unwrap(),
+                };
+                assert_eq!(ends, EqPreset::Rock.into(), "{source:?}");
+            }
+        }
+
+        #[test]
+        fn a_rename_changes_only_the_name() {
+            let setup = running("au-presets-rename");
+            let handle = &setup.handle;
+            let night = preset(&setup, "Night", NIGHT);
+            let desk = preset(&setup, "Desk", desk());
+            handle.set_equalizer(MUSIC, choice(&night)).unwrap();
+            let taps = tap_curves(&setup);
+            let starts = setup.source.started().len();
+
+            let renamed = handle.rename_preset(night.id, " Late  night ", &[]);
+            let renamed = renamed.unwrap();
+            let expected = Preset {
+                name: "Late night".into(),
+                ..night
+            };
+            assert_eq!(renamed, expected);
+            assert_eq!(handle.presets().list(), [expected, desk.clone()]);
+            assert_eq!(music(&setup).equalizer, choice(&renamed));
+            assert_eq!(tap_curves(&setup), taps);
+            assert_eq!(setup.source.started().len(), starts);
+            wait_until("saved a moment later", || {
+                saved_file(&setup.dir)
+                    .is_some_and(|file| file["equalizer_presets"][0]["name"] == "Late night")
+            });
+
+            let before = state(&setup);
+            let reserved = ["Rock".to_string()];
+            for (id, name, error) in [
+                (night.id, "DESK", PresetError::Taken("Desk".into())),
+                (night.id, "rock", PresetError::Reserved),
+                (night.id, " ", PresetError::Empty),
+                (desk.id + 1, "New", PresetError::Unknown),
+            ] {
+                let refused = handle.rename_preset(id, name, &reserved);
+                assert_eq!(refused, Err(error.into()), "{id} {name:?}");
+            }
+            assert_eq!(state(&setup), before);
+        }
+
+        #[test]
+        fn a_refused_save_or_replace_changes_nothing() {
+            let setup = running("au-presets-refused");
+            let handle = &setup.handle;
+            let night = preset(&setup, "Night", NIGHT);
+            handle.set_equalizer(BROWSER_KEY, choice(&night)).unwrap();
+            handle.set_equalizer_bands(MUSIC, &[0; BANDS]).unwrap();
+            handle.shared.reset_volumes(Apply::Wait);
+            let before = state(&setup);
+            let reserved = ["Rock".to_string()];
+            let save = |name, source| handle.save_preset(name, source, &reserved);
+            let flat = Err(PresetChangeError::Flat);
+            for source in [PresetSource::App(MUSIC), PresetSource::Master] {
+                assert_eq!(save("New", source), flat, "{source:?}");
+                assert_eq!(handle.replace_preset(night.id, source), flat, "{source:?}");
+            }
+            let curve = PresetSource::Curve(LOUD);
+            for source in [PresetSource::App(BROWSER_KEY), curve] {
+                let taken = PresetError::Taken("Night".into());
+                assert_eq!(save("night", source), Err(taken.into()), "{source:?}");
+                let reserved = Err(PresetError::Reserved.into());
+                assert_eq!(save("ROCK", source), reserved, "{source:?}");
+                let unknown = Err(PresetError::Unknown.into());
+                assert_eq!(handle.replace_preset(night.id + 1, source), unknown);
+            }
+            for app in ["nobody", "us.zoom.xos"] {
+                let source = PresetSource::App(app);
+                for refused in [save("New", source), handle.replace_preset(night.id, source)] {
+                    let Err(PresetChangeError::Refused(why)) = refused else {
+                        panic!("{app}: {refused:?}");
+                    };
+                    let same = handle.set_equalizer(app, EqPreset::Rock.into());
+                    assert_eq!(Err(why), same, "the reason every change gives");
+                }
+            }
+            assert_eq!(state(&setup), before);
+        }
+
+        #[test]
+        fn the_13th_preset_is_refused_from_a_curve_an_app_and_the_master() {
+            let setup = running("au-presets-full");
+            let handle = &setup.handle;
+            for index in 1..MAX_PRESETS {
+                preset(&setup, &format!("P{index}"), NIGHT);
+            }
+            handle.set_equalizer_bands(MUSIC, &[3; BANDS]).unwrap();
+            handle.set_master_equalizer_bands(&[4; BANDS]).unwrap();
+            let twelfth = handle.save_preset("P12", PresetSource::App(MUSIC), &[]);
+            assert_eq!(twelfth.unwrap().curve, SavedCurve::Bands([3; BANDS]));
+            handle.set_equalizer_bands(MUSIC, &[5; BANDS]).unwrap();
+            handle.shared.reset_volumes(Apply::Wait);
+            let before = state(&setup);
+            for source in [
+                PresetSource::Curve(LOUD),
+                PresetSource::App(MUSIC),
+                PresetSource::Master,
+            ] {
+                let refused = handle.save_preset("P13", source, &[]);
+                assert_eq!(refused, Err(PresetError::Full.into()), "{source:?}");
+            }
+            assert_eq!(state(&setup), before);
+        }
+
+        #[test]
+        fn a_choice_held_since_before_a_change_plays_the_presets_curve_now_or_is_refused() {
+            let setup = running("au-presets-stale");
+            let handle = &setup.handle;
+            let old = preset(&setup, "Night", NIGHT);
+            let source = PresetSource::Curve(LOUD);
+            let new = handle.replace_preset(old.id, source).unwrap();
+            handle.set_equalizer(MUSIC, choice(&old)).unwrap();
+            handle.set_master_equalizer(choice(&old)).unwrap();
+            assert_eq!(music(&setup).equalizer, choice(&new));
+            assert_eq!(handle.master_equalizer().choice, choice(&new));
+
+            handle.delete_preset(old.id).unwrap();
+            handle.shared.reset_volumes(Apply::Wait);
+            let before = state(&setup);
+            for refused in [
+                handle.set_equalizer(MUSIC, choice(&new)),
+                handle.set_master_equalizer(choice(&new)),
+            ] {
+                let why = refused.unwrap_err();
+                assert!(why.contains("does not exist"), "{why}");
+            }
+            assert_eq!(state(&setup), before);
+        }
+
+        #[test]
+        fn a_reset_of_one_app_or_all_keeps_the_presets() {
+            let setup = running("au-presets-reset");
+            let handle = &setup.handle;
+            let night = preset(&setup, "Night", NIGHT);
+            let used_by = |setup: &Setup| {
+                let uses = setup.handle.preset_uses();
+                assert_eq!(uses.len(), 1);
+                (uses[0].apps.clone(), uses[0].master)
+            };
+            for app in [MUSIC, BROWSER_KEY] {
+                handle.set_equalizer(app, choice(&night)).unwrap();
+            }
+            handle.set_master_equalizer(choice(&night)).unwrap();
+            let both = vec![MUSIC.to_string(), BROWSER_KEY.into()];
+            assert_eq!(used_by(&setup), (both, true));
+            handle.shared.reset(Some(MUSIC), Apply::Wait).unwrap();
+            assert_eq!(used_by(&setup), (vec![BROWSER_KEY.into()], true));
+            handle.shared.reset(None, Apply::Wait).unwrap();
+            assert_eq!(used_by(&setup), (vec![], false));
+            assert_eq!(handle.presets().list(), [night]);
+            file_is_current(&setup);
+        }
+
+        /// What every change of the presets answers, by its name.
+        fn every_change(handle: &AudioHandle) -> Vec<(String, Option<PresetChangeError>)> {
+            let mut answers = Vec::new();
+            for source in [
+                PresetSource::App(MUSIC),
+                PresetSource::Master,
+                PresetSource::Curve(LOUD),
+            ] {
+                let saved = handle.save_preset("New", source, &[]).err();
+                answers.push((format!("save {source:?}"), saved));
+                let replaced = handle.replace_preset(1, source).err();
+                answers.push((format!("replace {source:?}"), replaced));
+            }
+            answers.push(("rename".into(), handle.rename_preset(1, "New", &[]).err()));
+            answers.push(("delete".into(), handle.delete_preset(1).err()));
+            answers
+        }
+
+        const WITH_PRESET: &str = r#"{"version":1,"apps":{"com.apple.Music":{"volume":100,"muted":false,"equalizer":"saved:1"}},"master_equalizer":"saved:1","equalizer_presets":[{"id":1,"name":"Night","bands":[1,1,1,1,1,1,1,1,1,1]}]}"#;
+
+        #[test]
+        fn every_change_is_refused_without_an_app_equalizer_or_while_not_running() {
+            let absent = native_boost().with(
+                toolcrab_platform::Capability::AppEqualizer,
+                toolcrab_platform::Support::Absent,
+            );
+            let mut setup = saved_setup("au-presets-absent", WITH_PRESET, absent);
+            setup.handle.set_master_equalizer_on(true);
+            started(&mut setup);
+            let why = toolcrab_platform::Unsupported("an equalizer for one app").to_string();
+            for (what, error) in every_change(&setup.handle) {
+                let refused = PresetChangeError::Refused(why.clone());
+                assert_eq!(error, Some(refused), "{what}");
+            }
+            assert!(tap_curves(&setup).is_empty());
+            setup.handle.shared.reset_volumes(Apply::Wait);
+            let file: Value = serde_json::from_str(WITH_PRESET).unwrap();
+            assert_eq!(saved_file(&setup.dir), Some(file), "kept in the file");
+
+            let mut setup = saved_setup("au-presets-stopped", WITH_PRESET, native_boost());
+            setup.handle.set_master_equalizer_on(true);
+            let stopped = |setup: &Setup, when: &str| {
+                for (what, error) in every_change(&setup.handle) {
+                    let refused = PresetChangeError::Refused("per-app audio is not running".into());
+                    assert_eq!(error, Some(refused), "{when}: {what}");
+                }
+            };
+            stopped(&setup, "before the start");
+            started(&mut setup);
+            assert_eq!(setup.handle.preset_uses().len(), 1);
+            assert!(setup.registry.sync(&|_| false).is_empty());
+            stopped(&setup, "after the stop");
+        }
+
+        #[test]
+        fn a_master_that_is_off_is_no_source_and_its_followers_play_flat() {
+            let mut setup = saved_setup("au-presets-master-off", WITH_PRESET, native_boost());
+            started(&mut setup);
+            let handle = &setup.handle;
+            let off = handle.set_master_equalizer(EqPreset::Rock.into());
+            let off = PresetChangeError::Refused(off.unwrap_err());
+            let master = PresetSource::Master;
+            assert_eq!(handle.save_preset("New", master, &[]), Err(off.clone()));
+            assert_eq!(handle.replace_preset(1, master), Err(off));
+            let follower = PresetSource::App(BROWSER_KEY);
+            let flat = Err(PresetChangeError::Flat);
+            assert_eq!(handle.save_preset("New", follower, &[]), flat);
+            assert_eq!(handle.replace_preset(1, follower), flat);
+            assert_eq!(handle.presets().list().len(), 1);
+        }
+
+        #[test]
+        fn every_change_tells_the_mixer_and_is_saved_a_moment_later() {
+            let setup = running("au-presets-notice");
+            let handle = &setup.handle;
+            let calls = Arc::new(Mutex::new(0));
+            let counted = calls.clone();
+            handle.on_change(move || *counted.lock().unwrap() += 1);
+            // Each change finds no earlier notice and no save still to come.
+            let settled = || {
+                drained(&setup);
+                *calls.lock().unwrap() = 0;
+            };
+            let told_and_saved = |what: &str, saved: Value| {
+                assert!(*calls.lock().unwrap() > 0, "{what}");
+                wait_until(what, || {
+                    let file = saved_file(&setup.dir).unwrap_or_default();
+                    file["equalizer_presets"] == saved
+                });
+                settled();
+            };
+            settled();
+            let calm = handle.save_preset("Calm", PresetSource::Curve(CALM), &[]);
+            let id = calm.unwrap().id;
+            let entry = |name: &str, db: i8| {
+                let bands = [db; BANDS];
+                json!([{ "id": id, "name": name, "bands": bands }])
+            };
+            told_and_saved("save", entry("Calm", 0));
+            handle.rename_preset(id, "Quiet", &[]).unwrap();
+            told_and_saved("rename", entry("Quiet", 0));
+            let source = PresetSource::Curve(LOUD);
+            handle.replace_preset(id, source).unwrap();
+            told_and_saved("replace", entry("Quiet", 6));
+            handle.delete_preset(id).unwrap();
+            told_and_saved("delete", Value::Null);
+        }
     }
 }

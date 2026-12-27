@@ -8,7 +8,7 @@ use toolcrab_ui::t;
 
 use super::graph::{self, GRAPH_BODY_HEIGHT};
 use super::logic::{EQ_SLIDERS_HEIGHT, EqChip, EqShown};
-use crate::service::{EqChoice, EqPoints};
+use crate::service::{EqChoice, EqPoints, SavedCurve, SavedEq};
 
 /// How an equalizer row shows its curve and lets the user change it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,17 +63,58 @@ pub struct EqView {
     pub asked: EqMode,
     /// The chip selected when the row last went from the sliders to the points.
     pub sliders: Option<EqChip>,
+    /// The user's preset (its id) that the last edit of the own curve started from.
+    pub origin: Option<u32>,
+}
+
+/// `choice` plays points, its own or those of a user's preset, so only the graph can show it.
+fn needs_graph(choice: EqChoice) -> bool {
+    matches!(
+        choice,
+        EqChoice::Points
+            | EqChoice::Saved(SavedEq {
+                curve: SavedCurve::Points(_),
+                ..
+            })
+    )
 }
 
 /// The mode a row shows: points that play need the graph and an own custom curve the sliders;
-/// a preset, or a master's curve of sliders that an app follows, shows in either, as `asked`.
+/// any other preset, or a master's curve of sliders that an app follows, shows in either, as
+/// `asked`.
 pub fn mode_shown(shown: &EqShown, asked: EqMode) -> EqMode {
-    if shown.playing == EqChoice::Points {
+    if needs_graph(shown.playing) {
         EqMode::Points
     } else if shown.own == Some(EqChoice::Custom) {
         EqMode::Sliders
     } else {
         asked
+    }
+}
+
+/// The mode whose own curve "Custom" plays: the one the row shows, but under a user's preset the
+/// `asked` one, so a preset of points does not hide the sliders of a user who works with them.
+fn own_mode(shown: &EqShown, asked: EqMode) -> EqMode {
+    if matches!(shown.playing, EqChoice::Saved(_)) {
+        asked
+    } else {
+        mode_shown(shown, asked)
+    }
+}
+
+/// What the row remembers when `chip` is pressed: it keeps its mode where both can show the
+/// chip, and the way back to the sliders where the chip needs the graph.
+pub fn view_after_pick(chip: EqChip, shown: &EqShown, view: EqView) -> EqView {
+    let leaves_sliders = mode_shown(shown, view.asked) == EqMode::Sliders
+        && matches!(chip, EqChip::Choice(choice) if needs_graph(choice));
+    EqView {
+        asked: own_mode(shown, view.asked),
+        sliders: if leaves_sliders {
+            Some(shown.picked())
+        } else {
+            view.sliders
+        },
+        origin: view.origin,
     }
 }
 
@@ -92,9 +133,9 @@ pub enum EqStep {
 ///
 /// To the points: the `kept` ones play, or without any the sliders' curve becomes points. An app
 /// that follows the master and has none goes on following until a point is changed.
-/// Back to the sliders: from own points to what the sliders showed before (`EqView::sliders`),
-/// or the own custom curve where that is not known or would be points again (`master` is the
-/// choice "Default" plays now). Nothing is converted.
+/// Back to the sliders: from points, own or a preset's, to what the sliders showed before (`EqView::sliders`),
+/// or the own custom curve where that is not known, is deleted or would be points again (`master`
+/// is the choice "Default" plays now). Nothing is converted.
 pub fn switch_step(
     to: EqMode,
     shown: &EqShown,
@@ -105,20 +146,21 @@ pub fn switch_step(
     match to {
         EqMode::Points if shown.own.is_none() && kept.is_empty() => EqStep::Stay,
         EqMode::Points => own_points(shown, kept),
-        EqMode::Sliders if shown.playing != EqChoice::Points => EqStep::Stay,
+        EqMode::Sliders if !needs_graph(shown.playing) => EqStep::Stay,
         EqMode::Sliders => {
             let before = sliders.filter(|&chip| match chip {
-                EqChip::Default => shown.own.is_some() && master != EqChoice::Points,
-                EqChip::Choice(choice) => choice != EqChoice::Points,
+                EqChip::Default => shown.own.is_some() && !needs_graph(master),
+                EqChip::Choice(choice) => !needs_graph(choice),
             });
             EqStep::Pick(before.unwrap_or(EqChip::Choice(EqChoice::Custom)))
         }
     }
 }
 
-/// A press of `chip` in a row that shows `mode`: with the graph, "Custom" is the own points.
-pub fn chip_step(chip: EqChip, mode: EqMode, shown: &EqShown, kept: EqPoints) -> EqStep {
-    match (chip, mode) {
+/// A press of `chip` in a row whose user `asked` for that mode: "Custom" is the own points or the
+/// own sliders (`own_mode`).
+pub fn chip_step(chip: EqChip, asked: EqMode, shown: &EqShown, kept: EqPoints) -> EqStep {
+    match (chip, own_mode(shown, asked)) {
         (EqChip::Choice(EqChoice::Custom), EqMode::Points)
             if shown.own == Some(EqChoice::Points) =>
         {
@@ -140,7 +182,7 @@ fn own_points(shown: &EqShown, kept: EqPoints) -> EqStep {
 
 /// What the graph shows: the points that play, or a preset's or the sliders' curve as points.
 pub fn graph_points(shown: &EqShown) -> EqPoints {
-    if shown.playing == EqChoice::Points {
+    if needs_graph(shown.playing) {
         shown.points
     } else {
         let gains = EqGains(shown.bands.map(f32::from));
@@ -191,6 +233,18 @@ mod tests {
 
     fn plays(choice: EqChoice) -> EqSetting {
         EqSetting::default().with_choice(choice)
+    }
+
+    /// The user's preset 3 with ten sliders.
+    fn night() -> EqChoice {
+        let curve = SavedCurve::Bands([-3, 4, 0, 0, 0, 12, -12, 0, 1, 2]);
+        EqChoice::Saved(SavedEq { id: 3, curve })
+    }
+
+    /// The user's preset 4 with points.
+    fn desk() -> EqChoice {
+        let curve = SavedCurve::Points(points(&[(100.0, 3.0), (2500.0, -4.5)]));
+        EqChoice::Saved(SavedEq { id: 4, curve })
     }
 
     fn two_points() -> EqPoints {
@@ -378,5 +432,133 @@ mod tests {
             takes_over(before, Some((last, Duration::ZERO)), true),
             "a failed tap put it back"
         );
+    }
+
+    #[test]
+    fn a_preset_of_points_needs_the_graph_and_one_of_sliders_shows_in_either() {
+        for asked in EqMode::ALL {
+            for shown in [own, follows] {
+                assert_eq!(mode_shown(&shown(plays(desk())), asked), EqMode::Points);
+                assert_eq!(mode_shown(&shown(plays(night())), asked), asked);
+            }
+        }
+        let EqChoice::Saved(saved) = desk() else {
+            panic!("a preset");
+        };
+        assert_eq!(graph_points(&own(plays(desk()))), saved.curve.points());
+        let gains = graph_points(&own(plays(night()))).curve();
+        assert_eq!(gains.bands[1].map(|band| band.db), Some(4.0));
+    }
+
+    #[test]
+    fn custom_under_a_users_preset_is_the_own_curve_of_the_mode_asked_for() {
+        let custom = EqChip::Choice(EqChoice::Custom);
+        let own_points = EqStep::Pick(EqChip::Choice(EqChoice::Points));
+        for shown in [own, follows] {
+            for preset in [night(), desk()] {
+                let shown = shown(plays(preset));
+                let step = |asked, kept| chip_step(custom, asked, &shown, kept);
+                for kept in [EqPoints::default(), two_points()] {
+                    assert_eq!(step(EqMode::Sliders, kept), EqStep::Pick(custom));
+                }
+                assert_eq!(step(EqMode::Points, two_points()), own_points);
+                assert_eq!(
+                    step(EqMode::Points, EqPoints::default()),
+                    EqStep::SetPoints(graph_points(&shown)),
+                    "none kept: what plays"
+                );
+            }
+        }
+        // Own points that play are the graph's, whatever was asked for.
+        let playing = own(EqSetting::default().with_points(two_points()));
+        let step = chip_step(custom, EqMode::Sliders, &playing, two_points());
+        assert_eq!(step, EqStep::Stay);
+    }
+
+    #[test]
+    fn a_pick_keeps_the_mode_asked_for_and_the_way_back_to_the_sliders() {
+        use EqMode::{Points, Sliders};
+        let (rock, vocal) = (EqChip::Choice(ROCK), EqPreset::Vocal);
+        let (night, desk) = (night(), desk());
+        let view = |asked, sliders| EqView {
+            asked,
+            sliders,
+            origin: Some(7),
+        };
+        let with_points = own(EqSetting::default().with_points(two_points()));
+        for (chip, shown, before, wanted) in [
+            // From the sliders to a preset of points, and on to another chip.
+            (
+                desk,
+                own(plays(ROCK)),
+                view(Sliders, None),
+                view(Sliders, Some(rock)),
+            ),
+            (
+                desk,
+                follows(plays(FLAT)),
+                view(Sliders, Some(rock)),
+                view(Sliders, Some(EqChip::Default)),
+            ),
+            (
+                night,
+                own(plays(desk)),
+                view(Sliders, Some(rock)),
+                view(Sliders, Some(rock)),
+            ),
+            (
+                desk,
+                own(plays(desk)),
+                view(Sliders, Some(rock)),
+                view(Sliders, Some(rock)),
+            ),
+            // No graph is needed: nothing to come back from.
+            (
+                night,
+                own(plays(ROCK)),
+                view(Sliders, None),
+                view(Sliders, None),
+            ),
+            (
+                vocal.into(),
+                own(plays(ROCK)),
+                view(Sliders, None),
+                view(Sliders, None),
+            ),
+            // From the graph, own points asked for it.
+            (night, with_points, view(Sliders, None), view(Points, None)),
+            (
+                desk,
+                own(plays(ROCK)),
+                view(Points, None),
+                view(Points, None),
+            ),
+        ] {
+            let now = view_after_pick(EqChip::Choice(chip), &shown, before);
+            assert_eq!(now, wanted, "{chip:?} from {shown:?}");
+        }
+        let follow = view_after_pick(EqChip::Default, &own(plays(ROCK)), view(Sliders, None));
+        assert_eq!(follow, view(Sliders, None));
+    }
+
+    #[test]
+    fn the_switch_leaves_a_preset_of_points_for_what_the_sliders_showed() {
+        use EqChip::{Choice, Default as Follow};
+        let back = |shown: EqShown, sliders, master| {
+            switch_step(EqMode::Sliders, &shown, two_points(), sliders, master)
+        };
+        let custom = Choice(EqChoice::Custom);
+        for (sliders, master, wanted) in [
+            (None, FLAT, custom),
+            (Some(Choice(ROCK)), FLAT, Choice(ROCK)),
+            (Some(Choice(night())), FLAT, Choice(night())),
+            (Some(Choice(desk())), FLAT, custom),
+            (Some(Follow), night(), Follow),
+            (Some(Follow), desk(), custom),
+        ] {
+            let step = back(own(plays(desk())), sliders, master);
+            assert_eq!(step, EqStep::Pick(wanted), "{sliders:?} {master:?}");
+        }
+        assert_eq!(back(own(plays(night())), None, FLAT), EqStep::Stay);
     }
 }

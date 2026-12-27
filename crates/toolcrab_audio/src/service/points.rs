@@ -227,6 +227,12 @@ impl EqPoints {
         (only(true), only(false))
     }
 
+    /// The points of the list `value`, read leniently (see `EqPoints`).
+    pub(super) fn of_json(value: &Value) -> Self {
+        let point = |value: &Value| band_of_json(value).ok().and_then(EqPoint::new);
+        Self(std::array::from_fn(|slot| value.get(slot).and_then(point)))
+    }
+
     /// The points without the unused slots, for command results.
     pub fn to_json(self) -> Value {
         self.0.into_iter().flatten().map(EqPoint::to_json).collect()
@@ -243,11 +249,7 @@ impl Serialize for EqPoints {
 
 impl<'de> Deserialize<'de> for EqPoints {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = lenient_value(deserializer)?;
-        let point = |value: &Value| band_of_json(value).ok().and_then(EqPoint::new);
-        Ok(Self(std::array::from_fn(|slot| {
-            value.get(slot).and_then(point)
-        })))
+        lenient_value(deserializer).map(|value| Self::of_json(&value))
     }
 }
 

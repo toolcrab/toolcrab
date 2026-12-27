@@ -557,7 +557,8 @@ fn write_out(result: &Value, out: &Path) -> Result<(), String> {
 }
 
 /// Human-readable result: a `text` field as is, lists one line per item (well-known fields
-/// `index`, `type`, `pinned`, `playing`, `name`, `value`, `preview`), other objects as `key: value` lines in the app's field order
+/// `index`, `type`, `pinned`, `playing`, `name`, `value`, `preview`; an equalizer preset with its
+/// kind and who uses it), other objects as `key: value` lines in the app's field order
 /// (serde_json keeps insertion order in this build: gpui enables `preserve_order`).
 pub fn render(result: &Value) -> String {
     match result {
@@ -571,6 +572,8 @@ pub fn render(result: &Value) -> String {
             object
                 .iter()
                 .map(|(key, value)| match value {
+                    Value::Bool(false) if key == "written" => NOT_WRITTEN.to_string(),
+                    Value::Object(note) if key == "not_playing" => not_playing(note),
                     Value::Array(items) => {
                         let lines: Vec<String> = items
                             .iter()
@@ -585,6 +588,21 @@ pub fn render(result: &Value) -> String {
         }
         other => scalar(other),
     }
+}
+
+/// `"written": false` of a preset command in plain words.
+const NOT_WRITTEN: &str =
+    "The change could not be saved to disk, so a restart of Toolcrab may undo it.";
+
+/// `not_playing` of `audio.preset_save` in plain words.
+fn not_playing(note: &serde_json::Map<String, Value>) -> String {
+    let why = note.get("why").map(scalar).unwrap_or_default();
+    let choice = if note.get("in_use") == Some(&Value::Bool(true)) {
+        "It is chosen there and plays once it can."
+    } else {
+        "It is not chosen there."
+    };
+    format!("The preset is saved, but does not play at its source: {why}. {choice}")
 }
 
 fn summary(item: &Value) -> String {
@@ -608,6 +626,19 @@ fn summary(item: &Value) -> String {
     }
     if let Some(name) = object.get("name") {
         parts.push(scalar(name));
+    }
+    if let Some(apps) = object.get("used_by").and_then(Value::as_array) {
+        let kind = ["bands", "points"]
+            .into_iter()
+            .find(|kind| object.contains_key(*kind));
+        parts.extend(kind.map(String::from));
+        let mut users: Vec<String> = apps.iter().map(scalar).collect();
+        if object.get("master") == Some(&Value::Bool(true)) {
+            users.push("master".into());
+        }
+        if !users.is_empty() {
+            parts.push(format!("used by {}", users.join(", ")));
+        }
     }
     if let Some(value) = object.get("value") {
         parts.push(format!("= {}", scalar(value)));
@@ -1223,6 +1254,59 @@ mod tests {
                 json!({ "preset": "points", "points": "60:5:0.7:low_shelf" })
             ))
         );
+    }
+
+    #[test]
+    fn preset_commands_take_names_as_positional_values() {
+        let specs = toolcrab_clipboard_specs();
+        let parsed =
+            |words: &[&str]| parse(&args(words), &specs).map(|i| (i.command.name, i.command.args));
+        for (words, name, args) in [
+            (&["audio", "presets"][..], "audio.presets", json!({})),
+            (
+                &["audio", "preset-save", "Late night", "--app", "Music"],
+                "audio.preset_save",
+                json!({ "name": "Late night", "app": "Music" }),
+            ),
+            (
+                &["audio", "preset-save", "Night", "--master", "--replace"],
+                "audio.preset_save",
+                json!({ "name": "Night", "master": true, "replace": true }),
+            ),
+            (
+                &[
+                    "audio",
+                    "preset-save",
+                    "Night",
+                    "--bands",
+                    "-3,0,0,0,0,0,0,0,0,2",
+                ],
+                "audio.preset_save",
+                json!({ "name": "Night", "bands": "-3,0,0,0,0,0,0,0,0,2" }),
+            ),
+            (
+                &["audio", "preset-rename", "Night", "Desk"],
+                "audio.preset_rename",
+                json!({ "preset": "Night", "name": "Desk" }),
+            ),
+            (
+                &["audio", "preset-delete", "Night"],
+                "audio.preset_delete",
+                json!({ "preset": "Night" }),
+            ),
+            (
+                &["audio", "equalizer", "Music", "--saved", "Night"],
+                "audio.equalizer",
+                json!({ "app": "Music", "saved": "Night" }),
+            ),
+            (
+                &["audio", "master-equalizer", "--saved=Night"],
+                "audio.master_equalizer",
+                json!({ "saved": "Night" }),
+            ),
+        ] {
+            assert_eq!(parsed(words), Ok((name.to_string(), args)), "{words:?}");
+        }
     }
 
     #[test]
@@ -1952,6 +2036,43 @@ mod tests {
         assert_eq!(
             render(&json!({ "type": "files", "paths": ["/a", "/b"] })),
             "type: files\npaths:\n  /a\n  /b"
+        );
+    }
+
+    #[test]
+    fn render_a_stored_preset_with_what_went_wrong_in_plain_words() {
+        let saved = |in_use| {
+            let note = json!({ "why": "there is no audio output device", "in_use": in_use });
+            render(&json!({ "name": "Night", "points": [], "not_playing": note }))
+        };
+        let start = "name: Night\npoints:\n\nThe preset is saved, but does not play at its \
+                     source: there is no audio output device. ";
+        let chosen = "It is chosen there and plays once it can.";
+        assert_eq!(saved(true), format!("{start}{chosen}"));
+        assert_eq!(saved(false), format!("{start}It is not chosen there."));
+
+        assert_eq!(
+            render(&json!({ "deleted": "Night", "master": false, "written": false })),
+            "deleted: Night\nmaster: false\nThe change could not be saved to disk, so a restart \
+             of Toolcrab may undo it."
+        );
+        assert_eq!(render(&json!({ "written": "Claude" })), "written: Claude");
+    }
+
+    #[test]
+    fn render_presets_with_their_kind_and_who_uses_them() {
+        let result = json!([
+            { "name": "Night", "bands": [1, 2], "used_by": ["com.apple.Music", "com.spotify.client"], "master": true },
+            { "name": "Desk", "points": [], "used_by": ["com.apple.Music"], "master": false },
+            { "name": "Loud", "bands": [3], "used_by": [], "master": true },
+            { "name": "Free", "points": [], "used_by": [], "master": false },
+        ]);
+        assert_eq!(
+            render(&result),
+            "Night  bands  used by com.apple.Music, com.spotify.client, master\n\
+             Desk  points  used by com.apple.Music\n\
+             Loud  bands  used by master\n\
+             Free  points"
         );
     }
 

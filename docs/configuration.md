@@ -239,7 +239,11 @@ strip_scroll_to_panel = true   # strips: selecting a strip scrolls to its panel 
                                # values) and equalizer_points (at most 10 of { hz, db, q,
                                # kind }). At the top the same for the master:
                                # master_equalizer, master_equalizer_custom and
-                               # master_equalizer_points
+                               # master_equalizer_points. Also at the top, your own
+                               # presets: equalizer_presets, each { id, name, bands } or
+                               # { id, name, points }; who plays one has "saved:<id>" as
+                               # its equalizer. Set them with audio.preset_save,
+                               # audio.preset_rename and audio.preset_delete
                                # The points of the equalizer's Points mode: hz 20 to 20000
                                # (whole Hz), db -12 to 12 in steps of 0.5, q 0.3 to 6 (higher
                                # is narrower; a shelf at most 0.71), kind "peak", "low_shelf"
