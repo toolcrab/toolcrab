@@ -621,13 +621,17 @@ impl AudioHandle {
         name: &str,
         reserved: &[String],
     ) -> Result<Preset, PresetChangeError> {
-        self.shared.rename_preset(id, name, reserved, Apply::Async)
+        self.shared
+            .rename_preset(id, name, reserved, Apply::Async)
+            .map(|renamed| renamed.preset)
     }
 
     /// Deletes a preset; who plays it keeps the sound as its own custom curve or points.
     /// Returns the preset with who played it.
     pub fn delete_preset(&self, id: u32) -> Result<PresetUse, PresetChangeError> {
-        self.shared.delete_preset(id, Apply::Async)
+        self.shared
+            .delete_preset(id, Apply::Async)
+            .map(|deleted| deleted.used)
     }
 
     /// The user lets the master equalizer play (off by default).
@@ -10135,6 +10139,93 @@ pub(crate) mod tests {
                 };
                 assert_eq!(saved.source, Some(note), "{replace}");
                 assert_eq!(users(&setup), only(source), "{replace}");
+            }
+        }
+
+        #[test]
+        fn a_change_of_the_presets_tells_whether_it_was_written() {
+            let sources = [
+                PresetSource::App(MUSIC),
+                PresetSource::Master,
+                PresetSource::Curve(LOUD),
+            ];
+            for (index, source) in sources.into_iter().enumerate() {
+                let setup = running(&format!("au-presets-written-{index}"));
+                let shared = &setup.handle.shared;
+                let bands = [6; BANDS];
+                setup.handle.set_master_equalizer_bands(&bands).unwrap();
+                let night = preset(&setup, "Night", NIGHT).id;
+                drained(&setup);
+                let file = setup.dir.path().join("volumes.json");
+                for (name, written) in [("Blocked", false), ("Free", true)] {
+                    if written {
+                        std::fs::remove_dir_all(&file).unwrap();
+                    } else {
+                        std::fs::remove_file(&file).unwrap();
+                        std::fs::create_dir_all(file.join("blocked")).unwrap();
+                    }
+                    let what = format!("{name} {source:?}");
+                    let saved = shared.save_preset(name, source, &[], Apply::Wait).unwrap();
+                    assert_eq!((saved.written, saved.source), (written, None), "{what}");
+                    let saved = saved.preset;
+                    assert_eq!(shared.presets().get(saved.id), Some(&saved), "{what}");
+
+                    let replaced = shared.replace_preset(night, source, Apply::Wait).unwrap();
+                    assert_eq!(replaced.written, written, "{what}");
+                    assert_eq!(shared.presets().get(night).unwrap().curve, LOUD, "{what}");
+
+                    let new_name = format!("{name} night");
+                    let renamed = shared.rename_preset(night, &new_name, &[], Apply::Wait);
+                    assert_eq!(renamed.unwrap().written, written, "{what}");
+                    assert_eq!(shared.presets().get(night).unwrap().name, new_name);
+
+                    let deleted = shared.delete_preset(saved.id, Apply::Wait).unwrap();
+                    assert_eq!(deleted.written, written, "{what}");
+                    assert_eq!(deleted.used.preset, saved, "{what}");
+                    assert_eq!(shared.presets().get(saved.id), None, "{what}");
+                }
+                file_is_current(&setup);
+            }
+        }
+
+        #[test]
+        fn a_choice_made_right_after_a_replace_is_not_overwritten_by_it() {
+            for (index, source) in [PresetSource::App(MUSIC), PresetSource::Master]
+                .into_iter()
+                .enumerate()
+            {
+                let setup = running(&format!("au-presets-replace-between-{index}"));
+                let handle = &setup.handle;
+                let night = preset(&setup, "Night", NIGHT);
+                let bands = [6; BANDS];
+                handle.set_master_equalizer_bands(&bands).unwrap();
+                handle.set_equalizer_bands(MUSIC, &bands).unwrap();
+                drained(&setup);
+                // The first notice after the list changed is the earliest a listener can act.
+                let picked = Arc::new(Mutex::new(false));
+                let (user, seen) = (handle.clone(), picked.clone());
+                handle.on_change(move || {
+                    if std::mem::replace(&mut *seen.lock().unwrap(), true) {
+                        return;
+                    }
+                    let rock = EqPreset::Rock.into();
+                    match source {
+                        PresetSource::Master => user.set_master_equalizer(rock).map(|_| ()),
+                        _ => user.set_equalizer(MUSIC, rock).map(|_| ()),
+                    }
+                    .unwrap();
+                });
+                let shared = &handle.shared;
+                let replaced = shared
+                    .replace_preset(night.id, source, Apply::Wait)
+                    .unwrap();
+                assert_eq!(replaced.preset.curve, LOUD);
+                assert!(*picked.lock().unwrap(), "{source:?}");
+                let ends = match source {
+                    PresetSource::Master => handle.master_equalizer().choice,
+                    _ => kept_setting(handle, MUSIC).equalizer.unwrap(),
+                };
+                assert_eq!(ends, EqPreset::Rock.into(), "{source:?}");
             }
         }
 

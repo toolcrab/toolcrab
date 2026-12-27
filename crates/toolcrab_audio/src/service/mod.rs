@@ -532,12 +532,24 @@ pub enum PresetChangeError {
     Refused(String),
 }
 
-/// A preset that was saved or replaced: the list of presets has changed.
+/// A preset that was saved, replaced or renamed: the list of presets has changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetSaved {
     pub preset: Preset,
     /// Set when the app or the master the curve came from does not play the preset (yet).
     pub source: Option<SourceNote>,
+    /// False: the change could not be written to the file, so a restart may lose it. Always
+    /// true with `Apply::Async`, which writes later.
+    pub written: bool,
+}
+
+/// A preset that was deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetDeleted {
+    /// The preset with who played it.
+    pub used: PresetUse,
+    /// As `PresetSaved::written`: false, and the preset may be back after a restart.
+    pub written: bool,
 }
 
 /// Why the app or the master a preset was saved from does not play it (yet).
@@ -548,6 +560,20 @@ pub struct SourceNote {
     /// The preset is its choice all the same and plays there once it can. False: it has another
     /// choice, usually its earlier one, because its tap was refused.
     pub in_use: bool,
+}
+
+/// The refusal for a preset that was deleted.
+pub(crate) const PRESET_GONE: &str = "this equalizer preset does not exist any more";
+
+/// Who was made to play a saved preset, but whose taps are not planned yet.
+enum SourceChange {
+    None,
+    App {
+        row: AppRow,
+        key: String,
+        needs_new_tap: bool,
+    },
+    Master(MasterChange),
 }
 
 /// A change of the master equalizer that is made, but whose taps are not planned yet.
@@ -1418,7 +1444,7 @@ impl Shared {
     /// `choice` with the curve its preset has now; refused for a preset that is gone.
     fn known_choice(&self, choice: EqChoice) -> Result<EqChoice, String> {
         let known = lock(&self.presets).resolve(choice);
-        known.ok_or_else(|| "this equalizer preset does not exist any more".into())
+        known.ok_or_else(|| PRESET_GONE.into())
     }
 
     /// The user's own presets, in the order they were made.
@@ -1473,70 +1499,111 @@ impl Shared {
         apply: Apply,
     ) -> Result<PresetSaved, PresetChangeError> {
         self.check_presets(Some(source))?;
-        let add = |curve| -> Result<Preset, PresetChangeError> {
-            let mut presets = lock(&self.presets);
-            let id = presets.save(name, curve, reserved)?.id;
-            Ok(presets.get(id).cloned().ok_or(PresetError::Unknown)?)
+        let app = self.source_app(source)?;
+        let (preset, change) = {
+            let mut settings = lock(&self.settings);
+            let curve = self.source_curve(&settings, source, app.as_ref())?;
+            let preset = {
+                let mut presets = lock(&self.presets);
+                let id = presets.save(name, curve, reserved)?.id;
+                presets.get(id).cloned().ok_or(PresetError::Unknown)?
+            };
+            let change = self.play_at_source(&mut settings, source, app, preset.saved(), apply)?;
+            (preset, change)
         };
+        let written = self.persist(apply);
+        let saved = self.start_source(preset, change, written, apply);
+        self.notify();
+        Ok(saved)
+    }
+
+    /// The row and the key of the app that is `source`.
+    fn source_app(&self, source: PresetSource) -> Result<Option<(AppRow, String)>, String> {
         match source {
-            PresetSource::App(app) => {
-                let (row, key) = self.controllable_row(app)?;
-                let (preset, needs_new_tap) = {
-                    let mut settings = lock(&self.settings);
-                    let setting = settings.get(&key).copied().unwrap_or_default();
-                    let heard = setting.equalizer_with(self.master_played());
-                    let preset = add(curve_to_save(heard)?)?;
-                    let choice = preset.saved();
-                    let change = |setting: &mut Setting| -> Result<(), String> {
-                        *setting = setting.with_equalizer(choice);
-                        Ok(())
-                    };
-                    let needs_new_tap = self.change_app(&mut settings, &key, change)?;
-                    (preset, needs_new_tap)
-                };
-                self.persist(apply);
-                let started = self.start_app(&row, &key, needs_new_tap, apply);
-                Ok(self.preset_saved(preset, Some(&key), started.map(|_| ())))
+            PresetSource::App(app) => self.controllable_row(app).map(Some),
+            PresetSource::Master | PresetSource::Curve(_) => Ok(None),
+        }
+    }
+
+    /// The curve to save from `source`, whose app is `app`.
+    fn source_curve(
+        &self,
+        settings: &BTreeMap<String, Setting>,
+        source: PresetSource,
+        app: Option<&(AppRow, String)>,
+    ) -> Result<SavedCurve, PresetChangeError> {
+        match (source, app) {
+            (PresetSource::Curve(curve), _) => Ok(curve),
+            (_, Some((_, key))) => {
+                let setting = settings.get(key).copied().unwrap_or_default();
+                curve_to_save(setting.equalizer_with(self.master_played()))
             }
-            PresetSource::Master => {
-                let (preset, changed) = {
-                    let settings = lock(&self.settings);
-                    let preset = add(curve_to_save(self.master_equalizer())?)?;
-                    let choice = preset.saved();
-                    let change = |master: EqSetting| Ok::<_, String>(master.with_choice(choice));
-                    let changed = self.change_master(&settings, change, apply)?;
-                    (preset, changed)
+            (_, None) => curve_to_save(self.master_equalizer()),
+        }
+    }
+
+    /// Makes `saved` the choice of `source`, whose app is `app`; `start_source` does the rest.
+    fn play_at_source(
+        &self,
+        settings: &mut BTreeMap<String, Setting>,
+        source: PresetSource,
+        app: Option<(AppRow, String)>,
+        saved: SavedEq,
+        apply: Apply,
+    ) -> Result<SourceChange, String> {
+        match (source, app) {
+            (PresetSource::Curve(_), _) => Ok(SourceChange::None),
+            (_, Some((row, key))) => {
+                let change = |setting: &mut Setting| -> Result<(), String> {
+                    *setting = setting.with_equalizer(saved);
+                    Ok(())
                 };
-                self.persist(apply);
-                let started = self.start_master(changed, apply);
-                Ok(self.preset_saved(preset, None, started))
+                let needs_new_tap = self.change_app(settings, &key, change)?;
+                Ok(SourceChange::App {
+                    row,
+                    key,
+                    needs_new_tap,
+                })
             }
-            PresetSource::Curve(curve) => {
-                let preset = add(curve)?;
-                self.persist(apply);
-                self.notify();
-                Ok(self.preset_saved(preset, None, Ok(())))
+            (_, None) => {
+                let change = |master: EqSetting| Ok::<_, String>(master.with_choice(saved));
+                let changed = self.change_master(settings, change, apply)?;
+                Ok(SourceChange::Master(changed))
             }
         }
     }
 
-    /// The answer once the source, the app `app` or the master, was asked to play `preset`;
-    /// whether it is still its choice is read now, after the wait.
-    fn preset_saved(
+    /// Plans the taps of the source of `preset`, and tells what came of it; whether the preset
+    /// is still its choice is read after the wait.
+    fn start_source(
         &self,
         preset: Preset,
-        app: Option<&str>,
-        started: Result<(), String>,
+        change: SourceChange,
+        written: bool,
+        apply: Apply,
     ) -> PresetSaved {
+        let (app, started) = match change {
+            SourceChange::None => (None, Ok(())),
+            SourceChange::App {
+                row,
+                key,
+                needs_new_tap,
+            } => {
+                let started = self.start_app(&row, &key, needs_new_tap, apply);
+                (Some(key), started.map(|_| ()))
+            }
+            SourceChange::Master(change) => (None, self.start_master(change, apply)),
+        };
         let source = started.err().map(|why| {
             let users = self.use_of(&lock(&self.settings), preset.clone());
-            let in_use = match app {
-                Some(app) => users.apps.iter().any(|user| user == app),
-                None => users.master,
-            };
+            let in_use = app.map_or(users.master, |app| users.apps.contains(&app));
             SourceNote { why, in_use }
         });
-        PresetSaved { preset, source }
+        PresetSaved {
+            preset,
+            source,
+            written,
+        }
     }
 
     /// Gives the preset `id` what `source` plays; every app that plays the preset and, through
@@ -1550,20 +1617,10 @@ impl Shared {
         apply: Apply,
     ) -> Result<PresetSaved, PresetChangeError> {
         self.check_presets(Some(source))?;
-        let app = match source {
-            PresetSource::App(app) => Some(self.controllable_row(app)?.1),
-            PresetSource::Master | PresetSource::Curve(_) => None,
-        };
-        let (preset, changed) = {
+        let app = self.source_app(source)?;
+        let (preset, change, others) = {
             let mut settings = lock(&self.settings);
-            let curve = match (source, &app) {
-                (PresetSource::Curve(curve), _) => curve,
-                (_, Some(key)) => {
-                    let setting = settings.get(key).copied().unwrap_or_default();
-                    curve_to_save(setting.equalizer_with(self.master_played()))?
-                }
-                (_, None) => curve_to_save(self.master_equalizer())?,
-            };
+            let curve = self.source_curve(&settings, source, app.as_ref())?;
             let preset = {
                 let mut presets = lock(&self.presets);
                 presets.replace(id, curve).ok_or(PresetError::Unknown)?;
@@ -1572,67 +1629,69 @@ impl Shared {
             let saved = preset.saved();
             self.map_settings(&mut settings, |old| old.with_replaced_preset(saved));
             lock(&self.master_equalizer).replace_preset(saved);
+            let change = self.play_at_source(&mut settings, source, app, saved, apply)?;
             self.sync_taps(&settings);
             let users = self.use_of(&settings, preset);
-            let mut changed = users.apps;
+            let mut others = users.apps;
             if users.master && self.master_on() {
-                changed.extend(self.followers(&settings));
+                others.extend(self.followers(&settings));
             }
-            self.forget_errors(&changed);
-            (users.preset, changed)
+            // `start_source` tries these again itself.
+            others.retain(|other| match &change {
+                SourceChange::None => true,
+                SourceChange::App { key, .. } => other != key,
+                SourceChange::Master(change) => !change.followers.contains(other),
+            });
+            self.forget_errors(&others);
+            (users.preset, change, others)
         };
-        self.persist(apply);
+        let written = self.persist(apply);
+        let saved = self.start_source(preset, change, written, apply);
         // An error only says that the service stopped meanwhile: the next start plays it.
-        let _ = self.reconcile(changed, false);
+        let _ = self.reconcile(others, false);
         self.notify();
-        let choice = preset.saved();
-        let started = match source {
-            PresetSource::App(app) => {
-                let change = |setting: &mut Setting| *setting = setting.with_equalizer(choice);
-                self.update(app, change, apply).map(|_| ())
-            }
-            PresetSource::Master => self
-                .set_master_equalizer(|master| master.with_choice(choice), apply)
-                .map(|_| ()),
-            PresetSource::Curve(_) => Ok(()),
-        };
-        Ok(self.preset_saved(preset, app.as_deref(), started))
+        Ok(saved)
     }
 
     /// Renames the preset `id`; nothing that plays changes. `reserved` as in `save_preset`.
+    /// An error means that the name did not change; there is never a `PresetSaved::source`.
     pub fn rename_preset(
         &self,
         id: u32,
         name: &str,
         reserved: &[String],
         apply: Apply,
-    ) -> Result<Preset, PresetChangeError> {
+    ) -> Result<PresetSaved, PresetChangeError> {
         self.check_presets(None)?;
         let preset = {
             let mut presets = lock(&self.presets);
             presets.rename(id, name, reserved)?;
             presets.get(id).cloned().ok_or(PresetError::Unknown)?
         };
-        self.persist(apply);
+        let written = self.persist(apply);
         self.notify();
-        Ok(preset)
+        Ok(PresetSaved {
+            preset,
+            source: None,
+            written,
+        })
     }
 
     /// Deletes the preset `id`. Who plays it keeps the sound as its own custom curve or points,
-    /// over the ones it kept, so no tap changes. Returns the preset with who played it.
-    pub fn delete_preset(&self, id: u32, apply: Apply) -> Result<PresetUse, PresetChangeError> {
+    /// over the ones it kept, so no tap changes. An error means that nothing was deleted.
+    pub fn delete_preset(&self, id: u32, apply: Apply) -> Result<PresetDeleted, PresetChangeError> {
         self.check_presets(None)?;
-        let deleted = {
+        let used = {
             let mut settings = lock(&self.settings);
             let removed = lock(&self.presets).remove(id);
-            let deleted = self.use_of(&settings, removed.ok_or(PresetError::Unknown)?);
+            let used = self.use_of(&settings, removed.ok_or(PresetError::Unknown)?);
             self.map_settings(&mut settings, |old| old.without_preset(id));
             lock(&self.master_equalizer).remove_preset(id);
-            deleted
+            used
         };
-        self.persist(apply);
+        let written = self.persist(apply);
         self.notify();
-        Ok(deleted)
+        Ok(PresetDeleted { used, written })
     }
 
     /// Changes every app's setting, and what a refused tap puts back.

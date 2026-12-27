@@ -10,8 +10,8 @@ use toolcrab_ui::i18n;
 use crate::service::points::{band_of_json, band_of_text, kind_ids};
 use crate::service::{
     Apply, AudioApp, Change, EqChoice, EqPoint, EqPoints, EqSetting, EqualizerBlock, Level,
-    MAX_BALANCE, MAX_NAME_CHARS, MAX_PRESETS, MAX_VOLUME, Preset, PresetChangeError, PresetError,
-    PresetSource, SavedCurve, Setting, Shared, band_db,
+    MAX_BALANCE, MAX_NAME_CHARS, MAX_PRESETS, MAX_VOLUME, PRESET_GONE, Preset, PresetChangeError,
+    PresetError, PresetSource, SavedCurve, Setting, Shared, band_db,
 };
 
 pub const LIST: &str = "audio.list";
@@ -449,13 +449,14 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
             let renamed = shared
                 .rename_preset(preset.id, name, &reserved_names(), Apply::Wait)
                 .map_err(|error| fail(preset_error(error, name, "choose another name")))?;
-            Ok(preset_json(&renamed))
+            Ok(preset_json(&renamed.preset))
         }
         PRESET_DELETE => {
             let preset = preset_named(shared, &command.args["preset"]).map_err(fail)?;
             let deleted = shared
                 .delete_preset(preset.id, Apply::Wait)
-                .map_err(|error| fail(preset_error(error, &preset.name, "")))?;
+                .map_err(|error| fail(preset_error(error, &preset.name, "")))?
+                .used;
             Ok(json!({
                 "deleted": deleted.preset.name,
                 "used_by": deleted.apps,
@@ -900,7 +901,7 @@ fn preset_error(error: PresetChangeError, name: &str, taken: &str) -> String {
             "there are already {MAX_PRESETS} presets, the limit; delete one with {PRESET_DELETE} \
              or overwrite one with `replace`"
         ),
-        PresetError::Unknown => "this equalizer preset does not exist any more".into(),
+        PresetError::Unknown => PRESET_GONE.into(),
     }
 }
 
