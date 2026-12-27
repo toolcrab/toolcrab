@@ -3183,6 +3183,10 @@ mod tests {
         }
 
         const CURVE: [i64; BANDS] = [5, 0, 0, -1, 0, 0, 0, 0, 0, -3];
+        /// Far from the middle of every slider, where a popover's buttons are.
+        const HIGH: [i64; BANDS] = [9; BANDS];
+        /// Of a button's width: the gaps between the sliders are wide, but not under all of these.
+        const PARTS: [f32; 3] = [0.1, 0.5, 0.9];
 
         #[gpui::test]
         fn a_sliders_user_comes_back_from_a_preset_of_points_with_custom(cx: &mut TestAppContext) {
@@ -3774,6 +3778,144 @@ mod tests {
             }
 
             #[gpui::test]
+            fn two_clicks_before_a_redraw_do_not_both_ask_and_replace(cx: &mut TestAppContext) {
+                let (mut shown, of, ..) = Shown::with_two("au-eq-save-hang", "app", cx);
+                shown.set_curve(of, &CURVE);
+                let before = shown.setup.handle.presets();
+                // A double click, and two slow clicks while the app hangs.
+                for second in [2, 1] {
+                    shown.click(CELL);
+                    shown.type_name("Night");
+                    let position = shown.cx.debug_bounds(CONFIRM).expect(CONFIRM).center();
+                    shown.cx.update(|window, cx| {
+                        for click_count in [1, second] {
+                            let down = gpui::MouseDownEvent {
+                                position,
+                                button: MouseButton::Left,
+                                click_count,
+                                ..Default::default()
+                            };
+                            let up = gpui::MouseUpEvent {
+                                position,
+                                button: MouseButton::Left,
+                                click_count,
+                                ..Default::default()
+                            };
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        }
+                    });
+                    shown.draw();
+                    assert_eq!(shown.setup.handle.presets(), before, "{second}");
+                    assert_eq!(shown.note().as_deref(), Some(QUESTION), "{second}");
+                    if second == 2 {
+                        shown.press("escape");
+                    }
+                }
+                shown.click(CONFIRM);
+                assert_ne!(
+                    shown.setup.handle.presets(),
+                    before,
+                    "the question was seen"
+                );
+            }
+
+            impl Shown<'_> {
+                /// The place at `part` of the width of the button `id`.
+                pub(super) fn place_on(&mut self, id: &'static str, part: f32) -> (f32, f32) {
+                    let button = self.cx.debug_bounds(id).expect(id);
+                    let x = button.left() + button.size.width * part;
+                    (f32::from(x), f32::from(button.center().y))
+                }
+
+                /// Double-clicks the button `id`, which closes its popover, at `part` of its width;
+                /// returns the place.
+                pub(super) fn double_click_button(
+                    &mut self,
+                    id: &'static str,
+                    part: f32,
+                ) -> (f32, f32) {
+                    let at = self.place_on(id, part);
+                    self.double_click(at);
+                    self.sync();
+                    assert!(!self.drawn(id), "{id} closes the popover");
+                    at
+                }
+
+                /// Whether one click at `at` moves a slider.
+                pub(super) fn click_moves_a_slider(&mut self, at: (f32, f32)) -> bool {
+                    let before = self.sliders();
+                    self.down(at);
+                    self.up(at);
+                    self.sync();
+                    self.sliders() != before
+                }
+            }
+
+            #[gpui::test]
+            fn a_double_click_that_closes_the_popover_moves_no_slider(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-dbl", place, cx);
+                    for id in [CANCEL, CONFIRM] {
+                        let mut over_a_slider = false;
+                        for part in PARTS {
+                            shown.set_curve(of, &HIGH);
+                            shown.click(CELL);
+                            shown.type_name("Night");
+                            let at = shown.double_click_button(id, part);
+                            let sliders = shown.sliders().map(|db| db as i64);
+                            assert_eq!(sliders, HIGH, "{place}: {id}, {part}");
+                            let presets = shown.setup.handle.presets();
+                            let night = presets.by_name("Night");
+                            assert_eq!(night.is_some(), id == CONFIRM, "{place}: {id}, {part}");
+                            let (lit, played) = match night {
+                                Some(night) => (format!("saved-{}", night.id), choice(night)),
+                                None => ("custom".into(), Some(EqChoice::Custom)),
+                            };
+                            assert_eq!(shown.lit(of), [lit], "{place}: {id}, {part}");
+                            assert_eq!(shown.choice(of).0, played, "{place}: {id}, {part}");
+                            over_a_slider |= shown.click_moves_a_slider(at);
+                            if let Some(night) = night {
+                                shown.setup.handle.delete_preset(night.id).unwrap();
+                                shown.sync();
+                            }
+                        }
+                        assert!(over_a_slider, "{place}: {id}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn a_double_click_that_closes_the_popover_adds_no_point(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::at_place("au-eq-save-pts", place, points(&[]), cx);
+                    // Added by double click, so the graph's last press was on an empty place.
+                    let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
+                    let bottom = f32::from(row.bottom()) - shown.line_space();
+                    let far = f32::from(row.right()) - logic::ROW_PADDING - 60.0;
+                    shown.double_click((far, bottom - GRAPH_BODY_HEIGHT + 30.0));
+                    shown.sync();
+                    let set = shown.choice(of).1;
+                    let count = |set: &EqPoints| set.0.iter().flatten().count();
+                    assert_eq!(count(&set), 1, "{place}");
+                    for id in [CANCEL, CONFIRM] {
+                        shown.click(CELL);
+                        shown.type_name("Night");
+                        let at = shown.double_click_button(id, 0.5);
+                        assert_eq!(shown.graph(), Some(set.curve()), "{place}: {id}");
+                        assert_eq!(shown.choice(of).1, set, "{place}: {id}");
+                        if id == CONFIRM {
+                            assert_eq!(shown.lit(of), ["saved-1"], "{place}");
+                            shown.double_click(at);
+                            shown.sync();
+                            let added = shown.choice(of).1;
+                            assert_eq!(count(&added), 2, "{place}: the graph is there");
+                        }
+                    }
+                }
+            }
+
+            #[gpui::test]
             fn enter_held_after_a_save_does_not_open_the_popover_again(cx: &mut TestAppContext) {
                 let (mut shown, _) = Shown::with_curve("au-eq-save-hold", "app", cx);
                 shown.click(CELL);
@@ -3799,9 +3941,12 @@ mod tests {
                     ("", "Type a name."),
                     ("   ", "Type a name."),
                     (long.as_str(), "Use at most 24 characters."),
-                    ("rock", "This name belongs to a built-in preset."),
-                    ("Bass boost", "This name belongs to a built-in preset."),
-                    ("saved", "This name belongs to a built-in preset."),
+                    ("rock", "Toolcrab already uses this name. Choose another."),
+                    (
+                        "Bass boost",
+                        "Toolcrab already uses this name. Choose another.",
+                    ),
+                    ("saved", "Toolcrab already uses this name. Choose another."),
                     ("a\u{7}b", "The name has a hidden character. Type it again."),
                 ] {
                     shown.click(CELL);
@@ -3932,7 +4077,7 @@ mod tests {
         mod edit {
             use super::*;
             use crate::ui::eq_presets::tests::{
-                at_delete, at_edit_button, at_keep, at_rename, at_save_button,
+                at_delete, at_edit_button, at_keep, at_list, at_rename, at_save_button,
             };
 
             const CELL: &str = "eq-edit-presets";
@@ -4282,7 +4427,7 @@ mod tests {
                     ("", "Type a name."),
                     (long.as_str(), "Use at most 24 characters."),
                     ("dESK", "You already have a preset with this name."),
-                    ("rock", "This name belongs to a built-in preset."),
+                    ("rock", "Toolcrab already uses this name. Choose another."),
                 ] {
                     for by_enter in [true, false] {
                         shown.put_name(name);
@@ -4398,6 +4543,185 @@ mod tests {
                 shown.press("escape");
                 assert!(!shown.drawn(LIST), "the list has the keys");
                 assert_eq!(shown.names(), ["Third"]);
+            }
+
+            #[gpui::test]
+            fn the_list_keeps_the_focus_when_the_preset_under_it_is_deleted(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    for line_open in [false, true] {
+                        let at = format!("{place}, another line open: {line_open}");
+                        let (mut shown, of) = Shown::renaming("au-eq-ren-lost", place, cx);
+                        let gone = if line_open {
+                            for _ in 0..3 {
+                                shown.tab();
+                            }
+                            2
+                        } else {
+                            shown.press("escape");
+                            assert_eq!(shown.at_rename(), Some(1), "{at}");
+                            1
+                        };
+                        let state = |shown: &mut Shown| {
+                            let app = music(&shown.setup);
+                            (app.volume, app.muted, shown.choice(of), shown.arranged())
+                        };
+                        let before = state(&mut shown);
+                        assert!(!shown.at(at_list), "{at}: a button has the focus");
+                        shown.delete(gone);
+                        assert!(!shown.mixer_focused(), "{at}");
+                        assert!(shown.at(at_list), "{at}");
+                        assert_eq!(shown.drawn(FIELD), line_open, "{at}");
+                        shown.wait(FOCUS_GUARD + MS);
+                        for key in ["m", "r", "backspace", "left", "up"] {
+                            shown.press(key);
+                            assert_eq!(state(&mut shown), before, "{at}: {key}");
+                        }
+                        if line_open {
+                            shown.press("escape");
+                            assert!(shown.drawn(LIST) && !shown.drawn(FIELD), "{at}");
+                        }
+                        shown.press("escape");
+                        assert!(!shown.drawn(LIST), "{at}");
+                        assert!(shown.at(at_edit_button), "{at}");
+                        assert_eq!(shown.escapes(), 0, "{at}");
+                    }
+                }
+            }
+
+            /// The heights of the main window at its smallest and of the smallest tray popover.
+            const SMALL_WINDOWS: [f32; 2] = [tokens::WINDOW_MIN_HEIGHT, tokens::MIN_PANEL_HEIGHT];
+            /// The popover's padding and the least space around it, above and below the list.
+            const AROUND_LIST: f32 = 32.0;
+
+            impl Shown<'_> {
+                /// The open list with `count` presets in a window of `height`.
+                fn list_of<'a>(
+                    name: &str,
+                    count: usize,
+                    height: f32,
+                    cx: &'a mut TestAppContext,
+                ) -> Shown<'a> {
+                    let mut shown = Shown::new(name, WIDE, cx);
+                    for number in 1..=count {
+                        shown.preset(&format!("P{number}"), NIGHT);
+                    }
+                    shown.resize(2000.0);
+                    shown.click(CELL);
+                    shown.resize(height);
+                    shown
+                }
+
+                fn resize(&mut self, height: f32) {
+                    self.cx.simulate_resize(gpui::size(px(WIDE), px(height)));
+                    self.draw();
+                }
+
+                fn list_height(&mut self) -> f32 {
+                    f32::from(self.cx.debug_bounds(LIST).expect("the list").size.height)
+                }
+
+                /// `id` is whole inside the list, and the list inside the window of `height`.
+                fn in_sight(&mut self, id: &'static str, height: f32) -> bool {
+                    let list = self.cx.debug_bounds(LIST).expect("the list");
+                    let part = self.cx.debug_bounds(id).expect(id);
+                    assert!(
+                        list.top() >= px(0.0) && list.bottom() <= px(height),
+                        "{list:?}"
+                    );
+                    // Layout rounds to whole pixels.
+                    part.top() >= list.top() - px(0.5) && part.bottom() <= list.bottom() + px(0.5)
+                }
+            }
+
+            #[gpui::test]
+            fn the_list_is_as_high_as_its_lines_until_the_window_is_too_small(
+                cx: &mut TestAppContext,
+            ) {
+                let mut natural = Vec::new();
+                for count in [1, 3, MAX_PRESETS] {
+                    let mut shown = Shown::list_of("au-eq-list-high", count, 2000.0, cx);
+                    let whole = shown.list_height();
+                    for (room, height) in [(1.0, whole), (0.0, whole), (-1.0, whole - 1.0)] {
+                        shown.resize(whole + AROUND_LIST + room);
+                        assert_eq!(shown.list_height(), height, "{count}: {room}");
+                    }
+                    shown.resize(tokens::WINDOW_MIN_HEIGHT);
+                    let limit = tokens::WINDOW_MIN_HEIGHT - AROUND_LIST;
+                    assert_eq!(shown.list_height(), whole.min(limit), "{count}");
+                    natural.push(whole);
+                }
+                let line = (natural[1] - natural[0]) / 2.0;
+                assert!(line >= BALANCE_ROW_HEIGHT, "{natural:?}");
+            }
+
+            #[gpui::test]
+            fn the_last_line_opens_in_sight_with_its_error_and_buttons(cx: &mut TestAppContext) {
+                for height in SMALL_WINDOWS {
+                    let mut shown = Shown::list_of("au-eq-list-end", MAX_PRESETS, height, cx);
+                    let limit = height - AROUND_LIST;
+                    let (rename, delete) = ("eq-rename-12", "eq-delete-12");
+                    let small = height == tokens::MIN_PANEL_HEIGHT;
+                    assert_eq!(shown.in_sight(rename, height), !small, "{height}");
+                    // Two stops on each line: the 23rd is "Rename" on the last one.
+                    for _ in 0..2 * MAX_PRESETS - 1 {
+                        shown.tab();
+                    }
+                    assert!(
+                        shown.in_sight(rename, height),
+                        "{height}: the focus is there"
+                    );
+                    shown.press("enter");
+                    for part in [FIELD, CANCEL, CONFIRM] {
+                        assert!(shown.in_sight(part, height), "{height}: {part}");
+                    }
+                    shown.type_name("P1");
+                    shown.press("enter");
+                    assert!(shown.note().is_some(), "{height}: a taken name");
+                    let note = shown.cx.debug_bounds("eq-save-note").expect("the error");
+                    let one_line = shown.cx.update(|window, _| window.line_height());
+                    assert!(note.size.height > one_line, "{height}: on two lines");
+                    for part in [FIELD, "eq-save-note", CANCEL, CONFIRM] {
+                        assert!(
+                            shown.in_sight(part, height),
+                            "{height}: {part} with the error"
+                        );
+                    }
+                    assert_eq!(shown.list_height(), limit, "{height}: it scrolls");
+                    shown.press("escape");
+                    assert!(shown.in_sight(rename, height), "{height}: closed");
+                    shown.click(delete);
+                    for part in [QUESTION, KEEP, CONFIRM_DELETE] {
+                        assert!(shown.in_sight(part, height), "{height}: {part}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn a_held_escape_closes_the_popover_and_nothing_around_the_mixer(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    for (cell, form) in [(CELL, LIST), (SAVE_CELL, SAVE_FORM)] {
+                        let at = format!("{place}, {form}");
+                        let (mut shown, of, ..) = Shown::with_two("au-eq-esc-held", place, cx);
+                        shown.set_curve(of, &CURVE);
+                        shown.click(cell);
+                        assert!(shown.drawn(form), "{at}");
+                        for _ in 0..4 {
+                            shown.key_down("escape");
+                            shown.wait(30 * MS);
+                        }
+                        assert!(!shown.drawn(form), "{at}");
+                        assert_eq!(shown.escapes(), 0, "{at}");
+                        shown.cx.simulate_event(KeyUpEvent {
+                            keystroke: Keystroke::parse("escape").unwrap(),
+                        });
+                        shown.press("escape");
+                        assert_eq!(shown.escapes(), 1, "{at}: the next press goes on");
+                    }
+                }
             }
 
             #[gpui::test]
@@ -4520,6 +4844,57 @@ mod tests {
                 assert_eq!(shown.names(), ["Night", "Desk"]);
                 shown.click_again(CONFIRM_DELETE, 1);
                 assert_eq!(shown.names(), ["Desk"]);
+            }
+
+            #[gpui::test]
+            fn a_double_click_on_the_last_delete_moves_no_slider(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::at_place("au-eq-del-dbl", place, points(&[]), cx);
+                    let mut over_a_slider = false;
+                    for part in PARTS {
+                        let id = shown.preset("Night", NIGHT).id;
+                        shown.set_curve(of, &HIGH);
+                        shown.click(CELL);
+                        shown.click(format!("eq-delete-{id}").leak());
+                        let at = shown.double_click_button(CONFIRM_DELETE, part);
+                        assert_eq!(shown.names(), [""; 0], "{place}, {part}");
+                        assert!(!shown.drawn(LIST), "{place}, {part}");
+                        let sliders = shown.sliders().map(|db| db as i64);
+                        assert_eq!(sliders, HIGH, "{place}, {part}");
+                        assert_eq!(shown.lit(of), ["custom"], "{place}, {part}");
+                        over_a_slider |= shown.click_moves_a_slider(at);
+                    }
+                    assert!(over_a_slider, "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn a_double_click_on_the_last_delete_adds_no_point(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let set = points(&[(15000.0, 11.0)]);
+                    let (mut shown, of) = Shown::at_place("au-eq-del-pts", place, set, cx);
+                    shown.preset("Night", NIGHT);
+                    shown.click(CELL);
+                    shown.click(DELETE_NIGHT);
+                    let at = shown.place_on(CONFIRM_DELETE, 0.5);
+                    // The graph's last press is on an empty place.
+                    shown.press("escape");
+                    shown.press("escape");
+                    shown.down(at);
+                    shown.up(at);
+                    shown.click(CELL);
+                    shown.click(DELETE_NIGHT);
+                    assert_eq!(
+                        shown.double_click_button(CONFIRM_DELETE, 0.5),
+                        at,
+                        "{place}"
+                    );
+                    assert_eq!(shown.names(), [""; 0], "{place}");
+                    assert_eq!(shown.choice(of).1, set, "{place}");
+                    shown.double_click(at);
+                    shown.sync();
+                    assert_ne!(shown.choice(of).1, set, "{place}: the graph is there");
+                }
             }
 
             #[gpui::test]

@@ -2416,7 +2416,10 @@ impl AudioService {
         *lock(&shared.settings) = saved.apps;
         *lock(&shared.routes) = saved.outputs;
         lock(&shared.master_equalizer).set(saved.master_equalizer);
-        *lock(&shared.presets) = saved.presets;
+        {
+            let mut presets = lock(&shared.presets);
+            *presets = saved.presets.after(&presets);
+        }
         *lock(&shared.store) = Some(store);
 
         let players = match players {

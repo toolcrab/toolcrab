@@ -1392,7 +1392,7 @@ audio:
       too_long: "En çok %{count} karakter kullanın."
       control: "Adda görünmeyen bir karakter var. Yeniden yazın."
       taken: "Bu adda bir ön ayarınız zaten var."
-      reserved: "Bu ad yerleşik bir ön ayara ait."
+      reserved: "Toolcrab bu adı zaten kullanıyor. Başka bir ad seçin."
       full: "%{count} ön ayarınız var. Sınır bu. Yenisini kaydetmek için birini silin."
       gone: "Bu ön ayar artık yok."
   processing:

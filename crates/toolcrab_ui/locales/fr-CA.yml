@@ -1428,7 +1428,7 @@ audio:
       too_long: "%{count} caractères au maximum."
       control: "Le nom contient un caractère invisible. Saisissez-le à nouveau."
       taken: "Vous avez déjà un préréglage de ce nom."
-      reserved: "Ce nom est celui d’un préréglage intégré."
+      reserved: "Toolcrab utilise déjà ce nom. Choisissez-en un autre."
       full: "Vous avez %{count} préréglages. C’est le maximum. Supprimez-en un pour en enregistrer un autre."
       gone: "Ce préréglage n’existe plus."
   processing:

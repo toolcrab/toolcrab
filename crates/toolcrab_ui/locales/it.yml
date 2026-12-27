@@ -1428,7 +1428,7 @@ audio:
       too_long: "Usa al massimo %{count} caratteri."
       control: "Il nome contiene un carattere invisibile. Scrivilo di nuovo."
       taken: "Hai già un preset con questo nome."
-      reserved: "Questo nome è di un preset integrato."
+      reserved: "Toolcrab usa già questo nome. Scegline un altro."
       full: "Hai %{count} preset. È il massimo. Eliminane uno per salvarne un altro."
       gone: "Questo preset non esiste più."
   processing:

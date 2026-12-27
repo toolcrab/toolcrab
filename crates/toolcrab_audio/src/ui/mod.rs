@@ -1464,15 +1464,20 @@ impl MixerSection {
 
     /// The focused control left the window. The mixer takes the focus when the control was inside
     /// it, or its keys would do nothing until the next Tab or click. Keys still meant for the
-    /// control change no sound and no order (`KeyGuard`).
+    /// control change no sound and no order (`KeyGuard`). The open list of the user's presets
+    /// keeps the focus of its own controls.
     fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let inside = window
+        let Some(around) = window
             .focus_lost_restore_target(cx)
-            .is_some_and(|left| self.focus.contains(&left, window));
-        if inside {
-            window.focus(&self.focus, cx);
-            self.key_guard.start(cx.background_executor().now());
+            .filter(|around| self.focus.contains(around, window))
+        else {
+            return;
+        };
+        if self.eq_presets.keep_in_list(&around, window, cx) {
+            return;
         }
+        window.focus(&self.focus, cx);
+        self.key_guard.start(cx.background_executor().now());
     }
 
     /// Shows the master equalizer: the speakers' strip selected, or its row open under the
@@ -1914,7 +1919,12 @@ impl Render for MixerSection {
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
                 this.key_guard.key_up(&event.keystroke.key);
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.key_guard.end()))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                this.key_guard.end();
+                if this.eq_presets.takes_press(event.click_count) {
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .size_full()
             .gap(px(tokens::GAP))
