@@ -1450,6 +1450,8 @@ audio:
       save_flat_tooltip: "Сначала измените кривую"
       edit: "Изменить"
       edit_tooltip: "Переименовать или удалить свои шаблоны"
+      rename: "Переименовать"
+      rename_of: "Переименовать %{name}"
       name: "Имя шаблона"
       save_button: "Сохранить"
       cancel: "Отменить"

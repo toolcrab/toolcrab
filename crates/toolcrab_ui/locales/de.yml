@@ -1378,6 +1378,8 @@ audio:
       save_flat_tooltip: "Ändere zuerst die Kurve"
       edit: "Bearbeiten"
       edit_tooltip: "Deine Presets umbenennen oder löschen"
+      rename: "Umbenennen"
+      rename_of: "%{name} umbenennen"
       name: "Name des Presets"
       save_button: "Sichern"
       cancel: "Abbrechen"

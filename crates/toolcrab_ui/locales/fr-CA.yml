@@ -1414,6 +1414,8 @@ audio:
       save_flat_tooltip: "Modifiez d’abord la courbe"
       edit: "Modifier"
       edit_tooltip: "Renommer ou supprimer vos préréglages"
+      rename: "Renommer"
+      rename_of: "Renommer %{name}"
       name: "Nom du préréglage"
       save_button: "Enregistrer"
       cancel: "Annuler"

@@ -1414,6 +1414,8 @@ audio:
       save_flat_tooltip: "Prima cambia la curva"
       edit: "Modifica"
       edit_tooltip: "Rinomina o elimina i tuoi preset"
+      rename: "Rinomina"
+      rename_of: "Rinomina %{name}"
       name: "Nome del preset"
       save_button: "Salva"
       cancel: "Annulla"

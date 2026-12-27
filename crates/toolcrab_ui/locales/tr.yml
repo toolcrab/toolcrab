@@ -1378,6 +1378,8 @@ audio:
       save_flat_tooltip: "Önce eğriyi değiştirin"
       edit: "Düzenle"
       edit_tooltip: "Ön ayarlarınızı yeniden adlandırın veya silin"
+      rename: "Yeniden adlandır"
+      rename_of: "Yeniden adlandır: %{name}"
       name: "Ön ayar adı"
       save_button: "Kaydet"
       cancel: "İptal"

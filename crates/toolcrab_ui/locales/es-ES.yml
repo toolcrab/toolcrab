@@ -1414,6 +1414,8 @@ audio:
       save_flat_tooltip: "Primero cambia la curva"
       edit: "Editar ajustes"
       edit_tooltip: "Cambiar el nombre de tus ajustes o eliminarlos"
+      rename: "Cambiar nombre"
+      rename_of: "Cambiar el nombre de %{name}"
       name: "Nombre del ajuste"
       save_button: "Guardar"
       cancel: "Cancelar"

@@ -1,10 +1,10 @@
 //! The cells for the user's presets in an equalizer row: "Save preset", whose popover asks for
-//! the name of a new one, and "Edit presets", whose popover lists them.
+//! the name of a new one, and "Edit presets", whose popover lists and renames them.
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, Role, SharedString, Stateful,
-    StyleRefinement, Subscription, Window, div, px,
+    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, Role,
+    SharedString, Stateful, StyleRefinement, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Enter, Input, InputEvent, InputState};
@@ -24,6 +24,22 @@ use crate::service::{
 };
 
 const POPOVER_WIDTH: f32 = 260.0;
+/// The list of "Edit presets" while one of its lines is in a `LineState`.
+const OPEN_LINE_CONTEXT: &str = "EqPresetLine";
+
+/// Escape while a line of the list is open: closes the line and leaves the list.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = audio, no_json)]
+struct CloseLine;
+
+pub(super) fn key_bindings() -> impl Iterator<Item = KeyBinding> {
+    [KeyBinding::new(
+        "escape",
+        CloseLine,
+        Some(OPEN_LINE_CONTEXT),
+    )]
+    .into_iter()
+}
 
 /// What the equalizer row on screen needs to save a preset and to list the saved ones.
 pub(super) struct EqPresets {
@@ -36,6 +52,8 @@ pub(super) struct EqPresets {
     edit_button: FocusHandle,
     /// The list in the popover of "Edit presets".
     list: FocusHandle,
+    /// "Rename" on the line `Editing::last`.
+    rename_button: FocusHandle,
     /// The popover's button "Save" or "Replace".
     confirm: FocusHandle,
     _name_events: Subscription,
@@ -48,6 +66,15 @@ struct Saving {
 
 struct Editing {
     target: EqTarget,
+    /// The preset whose line is open; one at a time.
+    line: Option<(u32, LineState)>,
+    /// The preset whose line was opened last; the focus goes back to it.
+    last: Option<u32>,
+}
+
+/// What a line of the list shows in place of the preset's name and buttons.
+enum LineState {
+    Rename { note: Option<Note> },
 }
 
 /// What stands under the name field until the next typing.
@@ -83,8 +110,45 @@ impl EqPresets {
             save_button: cx.focus_handle(),
             edit_button: cx.focus_handle(),
             list: cx.focus_handle(),
+            rename_button: cx.focus_handle(),
             confirm: cx.focus_handle(),
         }
+    }
+
+    /// The preset whose line in the list is open.
+    fn open_line(&self) -> Option<u32> {
+        Some(self.editing.as_ref()?.line.as_ref()?.0)
+    }
+
+    /// What stands under the name field on screen.
+    fn note(&self) -> Option<&Note> {
+        if let Some(saving) = &self.saving {
+            return saving.note.as_ref();
+        }
+        match &self.editing.as_ref()?.line.as_ref()?.1 {
+            LineState::Rename { note } => note.as_ref(),
+        }
+    }
+
+    fn set_note(&mut self, new: Option<Note>) {
+        if let Some(saving) = &mut self.saving {
+            saving.note = new;
+        } else if let Some(Editing {
+            line: Some((_, LineState::Rename { note })),
+            ..
+        }) = &mut self.editing
+        {
+            *note = new;
+        }
+    }
+
+    /// Puts `name` into the name field, selected.
+    fn fill_name(&self, name: String, window: &mut Window, cx: &mut Context<MixerSection>) {
+        self.name.update(cx, |field, cx| {
+            field.set_placeholder(t!("audio.equalizer.presets.name"), window, cx);
+            field.set_value(name, window, cx);
+            field.select_all(window, cx);
+        });
     }
 }
 
@@ -166,12 +230,23 @@ impl MixerSection {
         {
             window.focus(&self.eq_presets.save_button, cx);
         }
+        // Agents delete presets too.
+        let gone = (self.eq_presets.open_line())
+            .is_some_and(|id| self.model.read(cx).presets.get(id).is_none());
+        if gone && let Some(editing) = &mut self.eq_presets.editing {
+            editing.line = None;
+            if self.eq_presets.list.contains_focused(window, cx) {
+                window.focus(&self.eq_presets.list, cx);
+            }
+        }
     }
 
     fn open_edit(&mut self, target: &EqTarget, cx: &mut Context<Self>) {
         self.eq_presets.saving = None;
         self.eq_presets.editing = Some(Editing {
             target: target.clone(),
+            line: None,
+            last: None,
         });
         cx.notify();
     }
@@ -180,6 +255,48 @@ impl MixerSection {
         self.eq_presets.editing = None;
         window.focus(&self.eq_presets.edit_button, cx);
         cx.notify();
+    }
+
+    /// Turns the line of preset `id` into a name field; another open line closes unsaved.
+    fn open_rename(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let presets = &self.model.read(cx).presets;
+        let Some(name) = presets.get(id).map(|preset| preset.name.clone()) else {
+            return;
+        };
+        let Some(editing) = &mut self.eq_presets.editing else {
+            return;
+        };
+        editing.line = Some((id, LineState::Rename { note: None }));
+        editing.last = Some(id);
+        self.eq_presets.fill_name(name, window, cx);
+        window.focus(&self.eq_presets.name.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Closes the open line; the focus goes back to its button.
+    fn close_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &mut self.eq_presets.editing {
+            editing.line = None;
+        }
+        window.focus(&self.eq_presets.rename_button, cx);
+        cx.notify();
+    }
+
+    /// Gives preset `id` the typed name and closes its line; a refusal stays with its text.
+    fn save_rename(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.eq_presets.name.read(cx).value();
+        let handle = self.model.read(cx).handle.clone();
+        match handle.rename_preset(id, &typed, &reserved_names()) {
+            Ok(_) => {
+                self.model.update(cx, |model, cx| model.refresh(cx));
+                self.close_line(window, cx);
+            }
+            Err(error) => {
+                (self.eq_presets).set_note(Some(Note::Error(error_text(&error))));
+                window.focus(&self.eq_presets.name.focus_handle(cx), cx);
+                cx.notify();
+            }
+        }
     }
 
     fn open_save(&mut self, target: &EqTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,11 +314,7 @@ impl MixerSection {
             target: target.clone(),
             note: None,
         });
-        self.eq_presets.name.update(cx, |field, cx| {
-            field.set_placeholder(t!("audio.equalizer.presets.name"), window, cx);
-            field.set_value(name, window, cx);
-            field.select_all(window, cx);
-        });
+        self.eq_presets.fill_name(name, window, cx);
         cx.notify();
     }
 
@@ -221,20 +334,32 @@ impl MixerSection {
         match event {
             InputEvent::PressEnter { .. } => {
                 self.key_guard.spend("enter");
-                self.save_as_new(window, cx);
+                match self.eq_presets.open_line() {
+                    Some(id) => self.save_rename(id, window, cx),
+                    None => self.save_as_new(window, cx),
+                }
             }
             InputEvent::Change => {
-                if let Some(saving) = &mut self.eq_presets.saving {
-                    saving.note = None;
-                    cx.notify();
-                }
+                self.eq_presets.set_note(None);
+                cx.notify();
             }
             _ => {}
         }
     }
 
-    /// The popover's button "Save" or "Replace" was pressed.
-    fn confirm_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Cancel" under the name field was pressed.
+    fn cancel_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.eq_presets.open_line() {
+            Some(_) => self.close_line(window, cx),
+            None => self.close_save(window, cx),
+        }
+    }
+
+    /// "Save" or "Replace" under the name field was pressed.
+    fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.eq_presets.open_line() {
+            return self.save_rename(id, window, cx);
+        }
         let asked = match self.eq_presets.saving.as_ref().map(|saving| &saving.note) {
             Some(Some(Note::Replace { id, .. })) => Some(*id),
             _ => None,
@@ -311,9 +436,7 @@ impl MixerSection {
             Note::Error(_) => self.eq_presets.name.focus_handle(cx),
         };
         window.focus(&focus, cx);
-        if let Some(saving) = &mut self.eq_presets.saving {
-            saving.note = Some(note);
-        }
+        self.eq_presets.set_note(Some(note));
         cx.notify();
     }
 
@@ -382,7 +505,68 @@ impl MixerSection {
             .track_focus(&self.eq_presets.list)
             .gap_1()
             .child(div().text_size(px(tokens::TEXT_BODY)).child(heading))
-            .children(presets.iter().map(render_edit_line))
+            .when(self.eq_presets.open_line().is_some(), |list| {
+                list.key_context(OPEN_LINE_CONTEXT).on_action(cx.listener(
+                    |this, _: &CloseLine, window, cx| {
+                        // Held, it would close the list next.
+                        this.key_guard.spend("escape");
+                        this.close_line(window, cx);
+                    },
+                ))
+            })
+            .children(
+                presets
+                    .iter()
+                    .map(|preset| self.render_edit_line(preset, cx)),
+            )
+    }
+
+    /// The line of `preset` in the list. Its name gives way to the buttons after it.
+    fn render_edit_line(&self, preset: &Preset, cx: &Context<Self>) -> Stateful<Div> {
+        let id = preset.id;
+        if self.eq_presets.open_line() == Some(id) {
+            return edit_line(preset).child(self.render_name_form(cx));
+        }
+        let name = SharedString::from(preset.name.clone());
+        let whole = name.clone();
+        let last = self.eq_presets.editing.as_ref().and_then(|e| e.last);
+        let rename = Button::new(("eq-rename", id))
+            .debug_selector(move || format!("eq-rename-{id}"))
+            .small()
+            .ghost()
+            .border_1()
+            .flex_none()
+            .when(last == Some(id), |button| {
+                button.track_focus(&self.eq_presets.rename_button)
+            })
+            .label(t!("audio.equalizer.presets.rename"))
+            .accessibility_label(rename_name(preset))
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    // The second half of a double click on "Save" of the line above lands here.
+                    if event.click_count() <= 1 {
+                        this.open_rename(id, window, cx)
+                    }
+                }),
+            );
+        edit_line(preset).child(
+            h_flex()
+                .h(px(BALANCE_ROW_HEIGHT))
+                .gap_1()
+                .child(
+                    div()
+                        .id(("eq-edit-name", id))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::TEXT_BODY))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tooltip::text(&whole)).build(window, cx)
+                        })
+                        .child(name),
+                )
+                .child(rename),
+        )
     }
 
     fn render_save_cell(
@@ -441,11 +625,21 @@ impl MixerSection {
     }
 
     fn render_save_form(&self, cx: &Context<Self>) -> AnyElement {
-        let note = self
-            .eq_presets
-            .saving
-            .as_ref()
-            .and_then(|saving| saving.note.as_ref());
+        v_flex()
+            .debug_selector(|| "eq-save-form".into())
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(tokens::TEXT_BODY))
+                    .child(t!("audio.equalizer.presets.save_tooltip")),
+            )
+            .child(self.render_name_form(cx))
+            .into_any_element()
+    }
+
+    /// The name field with its note, "Cancel" and "Save": for a new preset or an open line.
+    fn render_name_form(&self, cx: &Context<Self>) -> Div {
+        let note = self.eq_presets.note();
         let theme = cx.theme();
         let line = note.map(|note| {
             let text = SharedString::from(note.text());
@@ -465,13 +659,7 @@ impl MixerSection {
         let asks = matches!(note, Some(Note::Replace { .. }));
         let (label, name) = confirm_names(note);
         v_flex()
-            .debug_selector(|| "eq-save-form".into())
             .gap_2()
-            .child(
-                div()
-                    .text_size(px(tokens::TEXT_BODY))
-                    .child(t!("audio.equalizer.presets.save_tooltip")),
-            )
             .child(
                 div()
                     .debug_selector(|| "eq-save-name".into())
@@ -495,7 +683,7 @@ impl MixerSection {
                             .ghost()
                             .label(t!("audio.equalizer.presets.cancel"))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.close_save(window, cx)),
+                                cx.listener(|this, _, window, cx| this.cancel_name(window, cx)),
                             ),
                     )
                     .child(
@@ -510,38 +698,28 @@ impl MixerSection {
                                 move |this, event: &gpui::ClickEvent, window, cx| {
                                     // The second half of a double click on "Save" answers no question.
                                     if !(asks && event.click_count() > 1) {
-                                        this.confirm_save(window, cx)
+                                        this.confirm_name(window, cx)
                                     }
                                 },
                             )),
                     ),
             )
-            .into_any_element()
     }
 }
 
-/// The line of `preset` in the list of "Edit presets". Its name gives way to what stands after it.
-fn render_edit_line(preset: &Preset) -> Stateful<Div> {
+/// The frame of the line of `preset` in the list of "Edit presets", open or not.
+fn edit_line(preset: &Preset) -> Stateful<Div> {
     let id = preset.id;
-    let name = SharedString::from(preset.name.clone());
-    let whole = name.clone();
-    h_flex()
+    div()
         .debug_selector(move || format!("eq-edit-line-{id}"))
         .id(("eq-edit-line", id))
         .role(Role::ListItem)
-        .aria_label(name.clone())
-        .h(px(BALANCE_ROW_HEIGHT))
-        .gap_1()
-        .child(
-            div()
-                .id(("eq-edit-name", id))
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(tokens::TEXT_BODY))
-                .tooltip(move |window, cx| Tooltip::new(tooltip::text(&whole)).build(window, cx))
-                .child(name),
-        )
+        .aria_label(preset.name.clone())
+}
+
+/// "Rename" on the line of `preset` for a screen reader.
+fn rename_name(preset: &Preset) -> String {
+    t!("audio.equalizer.presets.rename_of", name = preset.name)
 }
 
 #[cfg(test)]
@@ -570,12 +748,19 @@ pub(super) mod tests {
         }
 
         pub(in crate::ui) fn note_text(&self) -> Option<String> {
-            self.saving.as_ref()?.note.as_ref().map(Note::text)
+            self.note().map(Note::text)
         }
     }
 
     pub(in crate::ui) fn at_edit_button(section: &MixerSection, window: &Window) -> bool {
         section.eq_presets.edit_button.is_focused(window)
+    }
+
+    /// The preset on whose "Rename" the focus is, of the lines that were open.
+    pub(in crate::ui) fn at_rename(section: &MixerSection, window: &Window) -> Option<u32> {
+        let presets = &section.eq_presets;
+        let focused = presets.rename_button.is_focused(window);
+        presets.editing.as_ref()?.last.filter(|_| focused)
     }
 
     pub(in crate::ui) fn at_save_button(section: &MixerSection, window: &Window) -> bool {
@@ -668,9 +853,11 @@ pub(super) mod tests {
         let mut presets = crate::service::Presets::default();
         let curve = SavedCurve::Bands([1; 10]);
         presets.save(name, curve, &[]).unwrap();
-        let node = node_of(&render_edit_line(&presets.list()[0]));
+        let node = node_of(&edit_line(&presets.list()[0]));
         assert_eq!(node.role(), Role::ListItem);
         assert_eq!(node.label(), Some(name));
+        let rename = rename_name(&presets.list()[0]);
+        assert_eq!(rename, "Rename Evening headphones quiet");
     }
 
     #[test]

@@ -1399,6 +1399,8 @@ audio:
       save_flat_tooltip: "Change the curve first"
       edit: "Edit presets"
       edit_tooltip: "Rename or delete your presets"
+      rename: "Rename"
+      rename_of: "Rename %{name}"
       name: "Preset name"
       save_button: "Save"
       cancel: "Cancel"

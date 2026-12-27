@@ -3102,6 +3102,7 @@ mod tests {
 
         const NIGHT: SavedCurve = SavedCurve::Bands([-3, 4, 0, 0, 0, 12, -12, 0, 1, 2]);
         const LONG: &str = "Evening headphones quiet";
+        const NOTE: &str = "eq-save-note";
 
         fn desk() -> SavedCurve {
             SavedCurve::Points(points(&[(100.0, 3.0), (2500.0, -4.5)]))
@@ -3140,6 +3141,30 @@ mod tests {
                     handle.set_equalizer_bands(of, curve).unwrap();
                 }
                 self.sync();
+            }
+
+            fn typed(&mut self) -> String {
+                self.section
+                    .read_with(self.cx, |section, cx| section.eq_presets.typed(cx))
+            }
+
+            fn type_name(&mut self, name: &str) {
+                self.cx.simulate_input(name);
+                self.draw();
+            }
+
+            fn note(&mut self) -> Option<String> {
+                let note = self
+                    .section
+                    .read_with(self.cx, |section, _| section.eq_presets.note_text());
+                assert_eq!(self.drawn(NOTE), note.is_some());
+                note
+            }
+
+            fn names(&mut self) -> Vec<String> {
+                let presets = self.setup.handle.presets();
+                let names = presets.list().iter().map(|preset| preset.name.clone());
+                names.collect()
             }
 
             /// The ids of the lit chips of the equalizer of strip `of`.
@@ -3367,39 +3392,14 @@ mod tests {
 
             const CELL: &str = "eq-save-preset";
             const FORM: &str = "eq-save-form";
-            const NOTE: &str = "eq-save-note";
             const CONFIRM: &str = "eq-save-confirm";
             const CANCEL: &str = "eq-save-cancel";
 
             impl Shown<'_> {
-                fn typed(&mut self) -> String {
-                    self.section
-                        .read_with(self.cx, |section, cx| section.eq_presets.typed(cx))
-                }
-
-                fn type_name(&mut self, name: &str) {
-                    self.cx.simulate_input(name);
-                    self.draw();
-                }
-
                 fn at_save_button(&mut self) -> bool {
                     let section = self.section.clone();
                     self.cx
                         .update(|window, cx| at_save_button(section.read(cx), window))
-                }
-
-                fn note(&mut self) -> Option<String> {
-                    let note = self
-                        .section
-                        .read_with(self.cx, |section, _| section.eq_presets.note_text());
-                    assert_eq!(self.drawn(NOTE), note.is_some());
-                    note
-                }
-
-                fn names(&mut self) -> Vec<String> {
-                    let presets = self.setup.handle.presets();
-                    let names = presets.list().iter().map(|preset| preset.name.clone());
-                    names.collect()
                 }
 
                 /// `CURVE` as the own curve at `place`, with no preset saved.
@@ -3931,18 +3931,50 @@ mod tests {
 
         mod edit {
             use super::*;
-            use crate::ui::eq_presets::tests::{at_edit_button, at_save_button};
+            use crate::ui::eq_presets::tests::{at_edit_button, at_rename, at_save_button};
 
             const CELL: &str = "eq-edit-presets";
             const LIST: &str = "eq-edit-list";
             const SAVE_CELL: &str = "eq-save-preset";
             const SAVE_FORM: &str = "eq-save-form";
+            const RENAME_NIGHT: &str = "eq-rename-1";
+            const RENAME_DESK: &str = "eq-rename-2";
+            const FIELD: &str = "eq-save-name";
+            const CANCEL: &str = "eq-save-cancel";
+            const CONFIRM: &str = "eq-save-confirm";
 
             impl Shown<'_> {
                 fn at(&mut self, button: fn(&MixerSection, &Window) -> bool) -> bool {
                     let section = self.section.clone();
                     self.cx
                         .update(|window, cx| button(section.read(cx), window))
+                }
+
+                /// The preset on whose "Rename" the focus is.
+                fn at_rename(&mut self) -> Option<u32> {
+                    let section = self.section.clone();
+                    self.cx
+                        .update(|window, cx| at_rename(section.read(cx), window))
+                }
+
+                /// "Night" and "Desk" at `place`, with the line of "Night" open.
+                fn renaming<'a>(
+                    name: &str,
+                    place: &str,
+                    cx: &'a mut TestAppContext,
+                ) -> (Shown<'a>, &'static str) {
+                    let (mut shown, of, ..) = Shown::with_two(name, place, cx);
+                    shown.click(CELL);
+                    shown.click(RENAME_NIGHT);
+                    assert!(shown.drawn(FIELD) && !shown.drawn(RENAME_NIGHT), "{place}");
+                    (shown, of)
+                }
+
+                fn put_name(&mut self, name: &str) {
+                    self.section.update_in(self.cx, |section, window, cx| {
+                        section.eq_presets.set_typed(name, window, cx)
+                    });
+                    self.draw();
                 }
 
                 fn delete(&mut self, id: u32) {
@@ -4089,6 +4121,252 @@ mod tests {
                 assert!(!shown.drawn(LIST));
                 shown.open(Some(row_of(MUSIC)));
                 assert!(!shown.drawn(LIST), "and stays closed");
+            }
+
+            #[gpui::test]
+            fn enter_and_save_rename_the_preset_and_its_chip(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::renaming("au-eq-ren-save", place, cx);
+                    assert_eq!(shown.typed(), "Night", "{place}");
+                    shown.type_name("Dusk");
+                    assert_eq!(shown.typed(), "Dusk", "{place}: the old name was selected");
+                    assert_eq!(
+                        shown.names(),
+                        ["Night", "Desk"],
+                        "{place}: not before Enter"
+                    );
+                    shown.press("enter");
+                    assert_eq!(shown.names(), ["Dusk", "Desk"], "{place}");
+                    let target = EqTarget::of_strip(of);
+                    let on_chips = shown.model.read_with(shown.cx, |model, _| {
+                        let equalizer = model.equalizer_shown(&target).unwrap();
+                        let chips = equalizer.chips(EqMode::Points, &model.presets);
+                        let labels = chips.iter().map(|(chip, _)| chip.label(&model.presets));
+                        labels.filter(|label| label == "Dusk").count()
+                    });
+                    assert_eq!(on_chips, 1, "{place}");
+                    assert!(shown.drawn(LIST) && !shown.drawn(FIELD), "{place}");
+                    assert_eq!(shown.at_rename(), Some(1), "{place}");
+
+                    shown.press("space");
+                    assert_eq!(shown.typed(), "Dusk", "{place}: Space presses Rename");
+                    shown.type_name("Dawn");
+                    shown.click(CONFIRM);
+                    assert_eq!(shown.names(), ["Dawn", "Desk"], "{place}");
+                    assert_eq!(shown.at_rename(), Some(1), "{place}");
+                    shown.press("enter");
+                    assert!(shown.drawn(FIELD), "{place}: Enter presses Rename");
+                }
+            }
+
+            #[gpui::test]
+            fn escape_and_cancel_close_only_the_line(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, _) = Shown::renaming("au-eq-ren-esc", place, cx);
+                    // The field, Cancel, Save, then "Rename" on the next line.
+                    for tabs in 0..4 {
+                        shown.type_name("Dusk");
+                        for _ in 0..tabs {
+                            shown.tab();
+                        }
+                        shown.press("escape");
+                        assert!(shown.drawn(LIST) && !shown.drawn(FIELD), "{place}, {tabs}");
+                        assert_eq!(shown.at_rename(), Some(1), "{place}, {tabs}");
+                        shown.press("enter");
+                        assert_eq!(shown.typed(), "Night", "{place}, {tabs}");
+                    }
+                    shown.type_name("Dusk");
+                    shown.click(CANCEL);
+                    assert!(shown.drawn(LIST) && !shown.drawn(FIELD), "{place}");
+                    assert_eq!(shown.at_rename(), Some(1), "{place}");
+                    assert_eq!(shown.names(), ["Night", "Desk"], "{place}");
+                    shown.press("escape");
+                    assert!(!shown.drawn(LIST), "{place}: the next one closes the list");
+                    assert_eq!(shown.escapes(), 0, "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn a_held_key_does_one_thing(cx: &mut TestAppContext) {
+                for key in ["escape", "enter"] {
+                    let (mut shown, _) = Shown::renaming("au-eq-ren-hold", "app", cx);
+                    for _ in 0..3 {
+                        shown.key_down(key);
+                        shown.wait(30 * MS);
+                    }
+                    shown.cx.simulate_event(KeyUpEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                    });
+                    shown.draw();
+                    assert!(shown.drawn(LIST) && !shown.drawn(FIELD), "{key}");
+                    assert_eq!(shown.at_rename(), Some(1), "{key}");
+                }
+            }
+
+            #[gpui::test]
+            fn tab_goes_through_the_lines_and_the_open_one(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-ren-tab", "app", cx);
+                shown.click(CELL);
+                shown.tab();
+                shown.press("enter");
+                assert_eq!(shown.typed(), "Night", "the first line is the first stop");
+                shown.press("escape");
+                shown.tab();
+                shown.press("enter");
+                assert_eq!(shown.typed(), "Desk", "then the second");
+                shown.type_name("Lamp");
+                shown.tab();
+                shown.press("space");
+                assert!(!shown.drawn(FIELD), "Cancel comes after the field");
+                assert_eq!(shown.names(), ["Night", "Desk"]);
+                shown.press("enter");
+                shown.type_name("Lamp");
+                shown.tab();
+                shown.tab();
+                shown.press("space");
+                assert_eq!(shown.names(), ["Night", "Lamp"], "then Save");
+                assert_eq!(shown.at_rename(), Some(2));
+            }
+
+            #[gpui::test]
+            fn a_refused_name_says_why_until_the_next_typing(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::renaming("au-eq-ren-err", "app", cx);
+                let long = "a".repeat(MAX_NAME_CHARS + 1);
+                for (name, why) in [
+                    ("", "Type a name."),
+                    (long.as_str(), "Use at most 24 characters."),
+                    ("dESK", "You already have a preset with this name."),
+                    ("rock", "This name belongs to a built-in preset."),
+                ] {
+                    for by_enter in [true, false] {
+                        shown.put_name(name);
+                        if by_enter {
+                            shown.press("enter");
+                        } else {
+                            shown.click(CONFIRM);
+                        }
+                        assert_eq!(shown.note().as_deref(), Some(why), "{name:?}");
+                        assert_eq!(shown.names(), ["Night", "Desk"], "{name:?}");
+                        shown.type_name("x");
+                        assert_eq!(shown.typed(), format!("{name}x"), "still in the field");
+                        assert_eq!(shown.note(), None, "{name:?}");
+                    }
+                }
+                shown.put_name("rock");
+                shown.press("enter");
+                shown.press("escape");
+                shown.press("enter");
+                assert_eq!(shown.note(), None, "opened again");
+                shown.put_name(&long[1..]);
+                shown.press("enter");
+                assert_eq!(shown.names(), [&long[1..], "Desk"], "24 characters");
+            }
+
+            #[gpui::test]
+            fn its_own_name_is_no_error(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::renaming("au-eq-ren-same", "app", cx);
+                for (typed, saved) in [("Night", "Night"), (" Night ", "Night"), ("nIGHT", "nIGHT")]
+                {
+                    shown.put_name(typed);
+                    shown.press("enter");
+                    assert_eq!(shown.note(), None, "{typed:?}");
+                    assert!(!shown.drawn(FIELD), "{typed:?}");
+                    assert_eq!(shown.names(), [saved, "Desk"], "{typed:?}");
+                    shown.press("enter");
+                }
+            }
+
+            #[gpui::test]
+            fn no_key_of_the_mixer_works_in_an_open_line(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::renaming("au-eq-ren-keys", place, cx);
+                    let state = |shown: &mut Shown| {
+                        let app = music(&shown.setup);
+                        (app.volume, app.muted, shown.choice(of), shown.arranged())
+                    };
+                    let before = state(&mut shown);
+                    shown.type_name("mr");
+                    assert_eq!(shown.typed(), "mr", "{place}");
+                    for key in ["left", "right", "up", "down", "alt-shift-up", "end"] {
+                        shown.press(key);
+                        assert_eq!(state(&mut shown), before, "{place}: {key}");
+                    }
+                    shown.press("backspace");
+                    assert_eq!(shown.typed(), "m", "{place}");
+                    shown.press("space");
+                    assert!(shown.drawn(FIELD), "{place}: Space is a letter");
+                    for button in ["cancel", "save"] {
+                        shown.tab();
+                        for key in ["m", "r", "backspace", "left", "up"] {
+                            shown.press(key);
+                            assert_eq!(state(&mut shown), before, "{place}: {key} on {button}");
+                        }
+                    }
+                    shown.click(CONFIRM);
+                    assert_eq!(shown.names(), ["m", "Desk"], "{place}");
+                    assert_eq!(state(&mut shown), before, "{place}: saved");
+                }
+            }
+
+            #[gpui::test]
+            fn one_line_is_open_at_a_time(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::renaming("au-eq-ren-one", "app", cx);
+                shown.put_name("rock");
+                shown.press("enter");
+                assert!(shown.note().is_some());
+                shown.click(RENAME_DESK);
+                assert!(shown.drawn(RENAME_NIGHT) && !shown.drawn(RENAME_DESK));
+                assert_eq!((shown.typed().as_str(), shown.note()), ("Desk", None));
+                shown.type_name("Lamp");
+                shown.press("enter");
+                assert_eq!(shown.names(), ["Night", "Lamp"]);
+                assert_eq!(shown.at_rename(), Some(2));
+
+                shown.click(RENAME_NIGHT);
+                shown.press("escape");
+                shown.press("escape");
+                shown.click(CELL);
+                assert!(!shown.drawn(FIELD), "opened again, no line is open");
+            }
+
+            #[gpui::test]
+            fn a_double_click_on_save_does_not_open_the_line_below(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::renaming("au-eq-ren-twice", "app", cx);
+                shown.click(CANCEL);
+                let below = shown.cx.debug_bounds(RENAME_DESK).expect("a button");
+                let below = below.center();
+                for (click_count, opens) in [(2, false), (1, true)] {
+                    shown.cx.simulate_event(gpui::MouseDownEvent {
+                        position: below,
+                        button: gpui::MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count,
+                        first_mouse: false,
+                    });
+                    shown.cx.simulate_event(gpui::MouseUpEvent {
+                        position: below,
+                        button: gpui::MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count,
+                    });
+                    shown.draw();
+                    assert_eq!(shown.drawn(FIELD), opens, "{click_count}");
+                }
+            }
+
+            #[gpui::test]
+            fn an_open_line_closes_when_its_preset_is_deleted(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::renaming("au-eq-ren-gone", "app", cx);
+                shown.type_name("Dusk");
+                shown.preset("Third", NIGHT);
+                shown.delete(2);
+                assert!(shown.drawn(FIELD), "another one went");
+                assert_eq!(shown.typed(), "Dusk");
+                shown.delete(1);
+                assert!(shown.drawn(LIST) && !shown.drawn(FIELD));
+                shown.press("escape");
+                assert!(!shown.drawn(LIST), "the list has the keys");
+                assert_eq!(shown.names(), ["Third"]);
             }
         }
     }
