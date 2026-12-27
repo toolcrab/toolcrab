@@ -59,7 +59,7 @@ toolcrab settings set audio.master_equalizer_on true  # let the master equalizer
 toolcrab audio master-equalizer rock               # every app without its own equalizer plays Rock
 toolcrab audio preset-save Night --app Music       # save what Music plays as your own preset "Night"
 toolcrab audio equalizer Spotify --saved Night     # Spotify plays your preset "Night"
-toolcrab audio presets                             # your own presets and the apps that use them
+toolcrab audio presets                             # your own presets, their kind and who uses them
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
 toolcrab timer pin 1                               # keep timer 1 in the list once it is done
 toolcrab awake on                                  # keep the computer awake
@@ -126,8 +126,11 @@ build 20348. Elsewhere, as on Linux, they answer that the command is not availab
   cannot go together.
 - `audio master-equalizer` is refused while the setting `audio.master_equalizer_on` is off.
 - Your own presets have names, and the commands take a name in any case:
-  - `audio preset-save <name>` takes exactly one source: `--app <app>` or `--master` (what it
-    plays now, which must not be flat; it then plays the new preset), `--bands` or `--points`.
+  - `audio preset-save <name>` takes exactly one source: `--app <app>` (the curve the app's row
+    shows in the mixer), `--master` (what the master plays), `--bands` or `--points`. The curve of
+    an app or the master must not be flat, and it plays the new preset afterwards. For an app that
+    the master leaves out (`master_left_out`), the row shows the master's curve as a starting
+    point, so that curve is saved. An empty `--points` saves a flat preset.
     A name that is taken is refused, unless you add `--replace`: then every app that uses the
     preset plays the new curve at once. An answer means that the preset is stored. If the app or
     the master does not play it, the answer has `not_playing`: `why`, and `in_use`, which is `true`

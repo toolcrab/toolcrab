@@ -43,6 +43,8 @@ const POINTS_WITH: &str = "An empty list alone removes them all and leaves the c
                            `preset` `points` it also plays them, which is flat. Only with `preset` `points`, or alone.";
 /// Where a curve may stand in `audio.preset_save`.
 const ONE_SOURCE: &str = "Not with another source.";
+/// What an empty list of `points` does in `audio.preset_save`, and where they may stand.
+const POINTS_SOURCE: &str = "An empty list saves a flat preset. Not with another source.";
 /// What the answers of the preset commands say when the change did not reach the file.
 const NOT_WRITTEN: &str =
     "`written` false = the change could not be saved to disk, so a restart may undo it.";
@@ -180,7 +182,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             name: PRESET_SAVE.into(),
             description: format!(
                 "Save an equalizer curve as one of the user's own presets. Give exactly one \
-                 source: `app` (what it plays), `master` (what the master equalizer plays), \
+                 source: `app` (the curve its row shows in the mixer), `master` (what the master equalizer plays), \
                  `bands` or `points`. An app or the master then plays the preset; it must not be \
                  flat. A name that is taken is refused without `replace`; a replaced preset \
                  changes at once in every app that uses it. At most {MAX_PRESETS} presets. An \
@@ -192,10 +194,10 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "name": name,
-                    "app": app,
+                    "app": { "type": "string", "description": "Bundle id or exact app name. Saves the curve the app's row shows in the mixer; for an app the master leaves out (`master_left_out` in audio.list) that is the master's curve, as a starting point. The app plays the preset afterwards." },
                     "master": { "type": "boolean", "description": "True to save what the master equalizer plays; refused while the setting audio.master_equalizer_on is off." },
                     "bands": bands_param("The curve to save", ONE_SOURCE),
-                    "points": points_param("The points to save", ONE_SOURCE),
+                    "points": points_param("The points to save", POINTS_SOURCE),
                     "replace": { "type": "boolean", "description": "True to overwrite the user's preset of that name, if there is one; default false." },
                 },
                 "required": ["name"],
@@ -922,7 +924,7 @@ fn preset_error(error: PresetChangeError, name: &str, taken: &str) -> String {
     }
 }
 
-/// `bands` of `audio.equalizer`: an array of integers or the numbers joined with commas,
+/// A `bands` argument (the equalizer commands and `audio.preset_save`): an array of integers or the numbers joined with commas,
 /// `BANDS` of them, each -12 to 12.
 fn band_values(bands: &Value) -> Result<[i64; BANDS], String> {
     let wrong = || format!("`bands` must be {BANDS} whole numbers from -{MAX_DB} to {MAX_DB}");
@@ -941,8 +943,9 @@ fn band_values(bands: &Value) -> Result<[i64; BANDS], String> {
     curve_of(&values).map_err(|_| wrong())
 }
 
-/// `points` of `audio.equalizer`: an array of `{hz, db, q, kind}` or `hz:db[:q[:kind]]` joined
-/// with commas, at most `BANDS` of them (none removes the points), each value in its range.
+/// A `points` argument (the equalizer commands and `audio.preset_save`): an array of
+/// `{hz, db, q, kind}` or `hz:db[:q[:kind]]` joined with commas, at most `BANDS` of them and
+/// maybe none, each value in its range.
 fn point_values(points: &Value) -> Result<EqPoints, String> {
     let bands: Vec<Result<EqBand, String>> = match points {
         Value::Array(items) => items.iter().map(strict_band_of_json).collect(),
@@ -1237,6 +1240,8 @@ mod tests {
             );
             assert_eq!(saved, json!({ "name": name, "bands": bands }));
         }
+        let empty = json!({ "name": "No points", "points": [] });
+        assert_eq!(ok(&mut setup, PRESET_SAVE, empty.clone()), empty);
     }
 
     #[test]
@@ -1550,6 +1555,25 @@ mod tests {
     }
 
     #[test]
+    fn saving_from_an_app_the_master_leaves_out_takes_the_masters_curve() {
+        let mut setup = running("cmd-presets-left-out");
+        crate::tests::plays_to(&setup, &[(200, "desk")], Some("speakers"));
+        let loud = [4; BANDS];
+        setup.handle.set_master_equalizer_bands(&loud).unwrap();
+        crate::tests::drained(&setup);
+        let before = row(&mut setup, "Music");
+        assert_eq!(before["master_left_out"], true);
+        assert_eq!(before["equalizer_bands"], json!(vec![0; BANDS]));
+
+        let args = json!({ "name": "New", "app": "Music" });
+        let saved = ok(&mut setup, PRESET_SAVE, args);
+        assert_eq!(saved, json!({ "name": "New", "bands": loud }));
+        let after = row(&mut setup, "Music");
+        assert_eq!(after["equalizer_saved"], "New");
+        assert_eq!(after["equalizer_bands"], json!(loud), "it plays it");
+    }
+
+    #[test]
     fn a_save_that_stores_nothing_is_an_error() {
         let mut setup = with_presets("cmd-presets-nothing-stored");
         let unknown = json!({ "name": "Other", "app": "Nobody" });
@@ -1647,6 +1671,7 @@ mod tests {
             assert!(told.ends_with("Not with another source."), "{told}");
             assert!(!told.contains("`preset`"), "{told}");
         }
+        assert!(told(PRESET_SAVE, "points").contains("An empty list saves a flat preset."));
     }
 
     #[test]
