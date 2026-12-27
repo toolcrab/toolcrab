@@ -69,6 +69,8 @@ pub(super) struct EqPresets {
     keep_button: FocusHandle,
     /// The popover's button "Save" or "Replace".
     confirm: FocusHandle,
+    /// The last press was on a popover's button that may have closed it (`takes_press`).
+    answered: bool,
     _name_events: Subscription,
 }
 
@@ -152,6 +154,7 @@ impl EqPresets {
             line_button: cx.focus_handle(),
             keep_button: cx.focus_handle(),
             confirm: cx.focus_handle(),
+            answered: false,
         }
     }
 
@@ -168,6 +171,13 @@ impl EqPresets {
             window.focus(&self.list, cx);
         }
         inside
+    }
+
+    /// Whether a press on the mixer, the `clicks`th in a row, is the rest of a double click on a
+    /// popover's button and so means nothing to what the popover covered.
+    pub(super) fn takes_press(&mut self, clicks: usize) -> bool {
+        self.answered &= clicks > 1;
+        self.answered
     }
 
     /// The preset whose line in the list is open.
@@ -390,6 +400,7 @@ impl MixerSection {
     /// Deletes preset `id`. The focus goes to "Delete" on the line that takes its place, or on
     /// the new last line; with no line left the list closes. A refusal stays with its text.
     fn delete_preset(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.eq_presets.answered = true;
         let model = self.model.read(cx);
         let handle = model.handle.clone();
         let list = model.presets.list();
@@ -491,13 +502,31 @@ impl MixerSection {
 
     /// "Cancel" under the name field was pressed.
     fn cancel_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.eq_presets.answered = true;
         match self.eq_presets.open_line() {
             Some(_) => self.close_line(window, cx),
             None => self.close_save(window, cx),
         }
     }
 
-    /// "Save" or "Replace" under the name field was pressed.
+    /// "Save" or "Replace" under the name field was pressed while `drawn` stood there.
+    fn press_confirm(
+        &mut self,
+        drawn: Option<&Note>,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.eq_presets.answered = true;
+        let note = self.eq_presets.note();
+        let asks = matches!(note, Some(Note::Replace { .. }));
+        // Only a click of its own, on the question as the user saw it, answers it.
+        if !asks || (note == drawn && !second_click(event)) {
+            self.confirm_name(window, cx);
+        }
+    }
+
+    /// Saves the open line's name or a new preset, or replaces the one the question names.
     fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.eq_presets.renaming() {
             return self.save_rename(id, window, cx);
@@ -793,9 +822,10 @@ impl MixerSection {
                             .ghost()
                             .track_focus(&self.eq_presets.keep_button)
                             .label(t!("audio.equalizer.presets.cancel"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_line(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.eq_presets.answered = true;
+                                this.close_line(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("eq-delete-confirm")
@@ -887,7 +917,7 @@ impl MixerSection {
     fn render_name_form(&self, cx: &Context<Self>) -> Div {
         let note = self.eq_presets.note();
         let line = note.map(|note| render_note(note, cx));
-        let asks = matches!(note, Some(Note::Replace { .. }));
+        let drawn = note.cloned();
         let (label, name) = confirm_names(note);
         v_flex()
             .gap_2()
@@ -927,10 +957,7 @@ impl MixerSection {
                             .accessibility_label(name)
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
-                                    // The second half of a double click on "Save" answers no question.
-                                    if !(asks && second_click(event)) {
-                                        this.confirm_name(window, cx)
-                                    }
+                                    this.press_confirm(drawn.as_ref(), event, window, cx)
                                 },
                             )),
                     ),

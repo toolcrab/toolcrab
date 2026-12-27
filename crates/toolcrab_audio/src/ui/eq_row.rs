@@ -3183,6 +3183,10 @@ mod tests {
         }
 
         const CURVE: [i64; BANDS] = [5, 0, 0, -1, 0, 0, 0, 0, 0, -3];
+        /// Far from the middle of every slider, where a popover's buttons are.
+        const HIGH: [i64; BANDS] = [9; BANDS];
+        /// Of a button's width: the gaps between the sliders are wide, but not under all of these.
+        const PARTS: [f32; 3] = [0.1, 0.5, 0.9];
 
         #[gpui::test]
         fn a_sliders_user_comes_back_from_a_preset_of_points_with_custom(cx: &mut TestAppContext) {
@@ -3771,6 +3775,144 @@ mod tests {
                     shown.draw();
                 }
                 assert_ne!(shown.setup.handle.presets(), before, "a click of its own");
+            }
+
+            #[gpui::test]
+            fn two_clicks_before_a_redraw_do_not_both_ask_and_replace(cx: &mut TestAppContext) {
+                let (mut shown, of, ..) = Shown::with_two("au-eq-save-hang", "app", cx);
+                shown.set_curve(of, &CURVE);
+                let before = shown.setup.handle.presets();
+                // A double click, and two slow clicks while the app hangs.
+                for second in [2, 1] {
+                    shown.click(CELL);
+                    shown.type_name("Night");
+                    let position = shown.cx.debug_bounds(CONFIRM).expect(CONFIRM).center();
+                    shown.cx.update(|window, cx| {
+                        for click_count in [1, second] {
+                            let down = gpui::MouseDownEvent {
+                                position,
+                                button: MouseButton::Left,
+                                click_count,
+                                ..Default::default()
+                            };
+                            let up = gpui::MouseUpEvent {
+                                position,
+                                button: MouseButton::Left,
+                                click_count,
+                                ..Default::default()
+                            };
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        }
+                    });
+                    shown.draw();
+                    assert_eq!(shown.setup.handle.presets(), before, "{second}");
+                    assert_eq!(shown.note().as_deref(), Some(QUESTION), "{second}");
+                    if second == 2 {
+                        shown.press("escape");
+                    }
+                }
+                shown.click(CONFIRM);
+                assert_ne!(
+                    shown.setup.handle.presets(),
+                    before,
+                    "the question was seen"
+                );
+            }
+
+            impl Shown<'_> {
+                /// The place at `part` of the width of the button `id`.
+                pub(super) fn place_on(&mut self, id: &'static str, part: f32) -> (f32, f32) {
+                    let button = self.cx.debug_bounds(id).expect(id);
+                    let x = button.left() + button.size.width * part;
+                    (f32::from(x), f32::from(button.center().y))
+                }
+
+                /// Double-clicks the button `id`, which closes its popover, at `part` of its width;
+                /// returns the place.
+                pub(super) fn double_click_button(
+                    &mut self,
+                    id: &'static str,
+                    part: f32,
+                ) -> (f32, f32) {
+                    let at = self.place_on(id, part);
+                    self.double_click(at);
+                    self.sync();
+                    assert!(!self.drawn(id), "{id} closes the popover");
+                    at
+                }
+
+                /// Whether one click at `at` moves a slider.
+                pub(super) fn click_moves_a_slider(&mut self, at: (f32, f32)) -> bool {
+                    let before = self.sliders();
+                    self.down(at);
+                    self.up(at);
+                    self.sync();
+                    self.sliders() != before
+                }
+            }
+
+            #[gpui::test]
+            fn a_double_click_that_closes_the_popover_moves_no_slider(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::with_curve("au-eq-save-dbl", place, cx);
+                    for id in [CANCEL, CONFIRM] {
+                        let mut over_a_slider = false;
+                        for part in PARTS {
+                            shown.set_curve(of, &HIGH);
+                            shown.click(CELL);
+                            shown.type_name("Night");
+                            let at = shown.double_click_button(id, part);
+                            let sliders = shown.sliders().map(|db| db as i64);
+                            assert_eq!(sliders, HIGH, "{place}: {id}, {part}");
+                            let presets = shown.setup.handle.presets();
+                            let night = presets.by_name("Night");
+                            assert_eq!(night.is_some(), id == CONFIRM, "{place}: {id}, {part}");
+                            let (lit, played) = match night {
+                                Some(night) => (format!("saved-{}", night.id), choice(night)),
+                                None => ("custom".into(), Some(EqChoice::Custom)),
+                            };
+                            assert_eq!(shown.lit(of), [lit], "{place}: {id}, {part}");
+                            assert_eq!(shown.choice(of).0, played, "{place}: {id}, {part}");
+                            over_a_slider |= shown.click_moves_a_slider(at);
+                            if let Some(night) = night {
+                                shown.setup.handle.delete_preset(night.id).unwrap();
+                                shown.sync();
+                            }
+                        }
+                        assert!(over_a_slider, "{place}: {id}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn a_double_click_that_closes_the_popover_adds_no_point(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::at_place("au-eq-save-pts", place, points(&[]), cx);
+                    // Added by double click, so the graph's last press was on an empty place.
+                    let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
+                    let bottom = f32::from(row.bottom()) - shown.line_space();
+                    let far = f32::from(row.right()) - logic::ROW_PADDING - 60.0;
+                    shown.double_click((far, bottom - GRAPH_BODY_HEIGHT + 30.0));
+                    shown.sync();
+                    let set = shown.choice(of).1;
+                    let count = |set: &EqPoints| set.0.iter().flatten().count();
+                    assert_eq!(count(&set), 1, "{place}");
+                    for id in [CANCEL, CONFIRM] {
+                        shown.click(CELL);
+                        shown.type_name("Night");
+                        let at = shown.double_click_button(id, 0.5);
+                        assert_eq!(shown.graph(), Some(set.curve()), "{place}: {id}");
+                        assert_eq!(shown.choice(of).1, set, "{place}: {id}");
+                        if id == CONFIRM {
+                            assert_eq!(shown.lit(of), ["saved-1"], "{place}");
+                            shown.double_click(at);
+                            shown.sync();
+                            let added = shown.choice(of).1;
+                            assert_eq!(count(&added), 2, "{place}: the graph is there");
+                        }
+                    }
+                }
             }
 
             #[gpui::test]
@@ -4702,6 +4844,57 @@ mod tests {
                 assert_eq!(shown.names(), ["Night", "Desk"]);
                 shown.click_again(CONFIRM_DELETE, 1);
                 assert_eq!(shown.names(), ["Desk"]);
+            }
+
+            #[gpui::test]
+            fn a_double_click_on_the_last_delete_moves_no_slider(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) = Shown::at_place("au-eq-del-dbl", place, points(&[]), cx);
+                    let mut over_a_slider = false;
+                    for part in PARTS {
+                        let id = shown.preset("Night", NIGHT).id;
+                        shown.set_curve(of, &HIGH);
+                        shown.click(CELL);
+                        shown.click(format!("eq-delete-{id}").leak());
+                        let at = shown.double_click_button(CONFIRM_DELETE, part);
+                        assert_eq!(shown.names(), [""; 0], "{place}, {part}");
+                        assert!(!shown.drawn(LIST), "{place}, {part}");
+                        let sliders = shown.sliders().map(|db| db as i64);
+                        assert_eq!(sliders, HIGH, "{place}, {part}");
+                        assert_eq!(shown.lit(of), ["custom"], "{place}, {part}");
+                        over_a_slider |= shown.click_moves_a_slider(at);
+                    }
+                    assert!(over_a_slider, "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn a_double_click_on_the_last_delete_adds_no_point(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let set = points(&[(15000.0, 11.0)]);
+                    let (mut shown, of) = Shown::at_place("au-eq-del-pts", place, set, cx);
+                    shown.preset("Night", NIGHT);
+                    shown.click(CELL);
+                    shown.click(DELETE_NIGHT);
+                    let at = shown.place_on(CONFIRM_DELETE, 0.5);
+                    // The graph's last press is on an empty place.
+                    shown.press("escape");
+                    shown.press("escape");
+                    shown.down(at);
+                    shown.up(at);
+                    shown.click(CELL);
+                    shown.click(DELETE_NIGHT);
+                    assert_eq!(
+                        shown.double_click_button(CONFIRM_DELETE, 0.5),
+                        at,
+                        "{place}"
+                    );
+                    assert_eq!(shown.names(), [""; 0], "{place}");
+                    assert_eq!(shown.choice(of).1, set, "{place}");
+                    shown.double_click(at);
+                    shown.sync();
+                    assert_ne!(shown.choice(of).1, set, "{place}: the graph is there");
+                }
             }
 
             #[gpui::test]
