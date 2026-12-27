@@ -4627,6 +4627,61 @@ mod tests {
                 }
             }
 
+            #[gpui::test]
+            fn a_chip_that_goes_gives_the_focus_to_the_mixer_not_to_the_open_list(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    for gone in [2, 1] {
+                        let at = format!("{place}, chip {gone}");
+                        let (mut shown, of, night, desk) =
+                            Shown::with_two("au-eq-edit-chip", place, cx);
+                        shown.set_curve(of, &CURVE);
+                        shown.click(CELL);
+                        let mut tabs = 0;
+                        while !shown.at(at_save_button) {
+                            shown.tab();
+                            tabs += 1;
+                            assert!(tabs < 100, "{at}: Tab does not leave the list");
+                        }
+                        for _ in gone..=2 {
+                            shown.cx.update(|window, cx| window.focus_prev(cx));
+                        }
+                        shown.press("enter");
+                        let preset = if gone == 1 { &night } else { &desk };
+                        assert_eq!(shown.choice(of).0, choice(preset), "{at}: on its chip");
+                        assert!(shown.drawn(LIST) && !shown.mixer_focused(), "{at}");
+                        shown.delete(gone);
+                        assert!(shown.drawn(LIST), "{at}");
+                        assert!(shown.mixer_focused(), "{at}");
+                        assert!(!shown.at(at_list), "{at}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn a_click_on_a_name_keeps_the_keys_in_the_list(cx: &mut TestAppContext) {
+                for count in [1, 2, MAX_PRESETS] {
+                    let mut shown = Shown::list_of("au-eq-list-name", count, 2000.0, cx);
+                    let line = format!("eq-edit-line-{count}").leak();
+                    let line = shown.cx.debug_bounds(line).expect("a line");
+                    let name = point(line.left() + px(10.0), line.center().y);
+                    shown.cx.simulate_click(name, Modifiers::none());
+                    // The mixer draws again at every change of an app.
+                    for _ in 0..2 {
+                        shown.sync();
+                        assert!(!shown.mixer_focused(), "{count}");
+                    }
+                    shown.wait(FOCUS_GUARD + MS);
+                    shown.press("m");
+                    assert!(!music(&shown.setup).muted, "{count}");
+                    shown.press("escape");
+                    assert!(!shown.drawn(LIST), "{count}");
+                    assert!(shown.at(at_edit_button), "{count}");
+                    assert_eq!(shown.escapes(), 0, "{count}");
+                }
+            }
+
             /// The heights of the main window at its smallest and of the smallest tray popover.
             const SMALL_WINDOWS: [f32; 2] = [tokens::WINDOW_MIN_HEIGHT, tokens::MIN_PANEL_HEIGHT];
             /// The popover's padding and the least space around it, above and below the list.
@@ -4733,6 +4788,82 @@ mod tests {
                         assert!(shown.in_sight(part, height), "{height}: {part}");
                     }
                 }
+            }
+
+            #[gpui::test]
+            fn the_window_frame_takes_its_room_from_the_list(cx: &mut TestAppContext) {
+                let height = tokens::MIN_PANEL_HEIGHT;
+                let mut shown = Shown::list_of("au-eq-list-frame", MAX_PRESETS, height, cx);
+                for frame in [0.0, 1.0, 12.0, 30.0] {
+                    shown
+                        .cx
+                        .update(|window, _| window.set_client_inset(px(frame)));
+                    shown.sync();
+                    let left = height - AROUND_LIST - 2.0 * frame;
+                    assert_eq!(shown.list_height(), left, "{frame}");
+                }
+            }
+
+            #[gpui::test]
+            fn the_lines_are_as_wide_as_the_list_and_stand_evenly_under_its_heading(
+                cx: &mut TestAppContext,
+            ) {
+                for height in [2000.0, tokens::MIN_PANEL_HEIGHT] {
+                    let mut shown = Shown::list_of("au-eq-list-even", MAX_PRESETS, height, cx);
+                    let mut bounds = |id| shown.cx.debug_bounds(id).expect(id);
+                    let (list, first) = (bounds(LIST), bounds("eq-edit-line-1"));
+                    let second = bounds("eq-edit-line-2");
+                    let delete = bounds("eq-delete-1");
+                    let off = |a: gpui::Pixels, b: gpui::Pixels| f32::from(a - b).abs();
+                    assert!(off(first.left(), list.left()) <= 0.5, "{first:?}, {list:?}");
+                    assert!(
+                        off(first.right(), list.right()) <= 0.5,
+                        "{first:?}, {list:?}"
+                    );
+                    assert!(
+                        off(delete.right(), list.right()) <= 0.5,
+                        "{delete:?}, {list:?}"
+                    );
+
+                    let between_rows = f32::from(second.top() - first.top()) - BALANCE_ROW_HEIGHT;
+                    // This error is one line of text, as high as the heading.
+                    shown.click("eq-rename-1");
+                    shown.put_name("");
+                    shown.press("enter");
+                    assert_eq!(shown.note(), Some("Type a name.".into()));
+                    let text = shown.cx.debug_bounds(NOTE).expect("the error").size.height;
+                    let under_heading = f32::from(first.top() - list.top() - text);
+                    let above_row = under_heading + between_rows / 2.0;
+                    assert!((above_row - between_rows).abs() < 1.0, "{above_row}");
+                }
+            }
+
+            #[gpui::test]
+            fn the_focus_is_in_sight_while_another_line_is_open_and_after_it_closes(
+                cx: &mut TestAppContext,
+            ) {
+                let height = tokens::MIN_PANEL_HEIGHT;
+                let mut shown = Shown::list_of("au-eq-list-away", MAX_PRESETS, height, cx);
+                shown.click("eq-rename-1");
+                assert!(shown.in_sight(FIELD, height));
+                // Cancel and Save, then two stops on each line.
+                let mut tabs = 0;
+                for (stop, button) in [
+                    (3, "eq-rename-2"),
+                    (11, "eq-rename-6"),
+                    (24, "eq-delete-12"),
+                ] {
+                    while tabs < stop {
+                        shown.tab();
+                        tabs += 1;
+                    }
+                    assert!(shown.in_sight(button, height), "{button}");
+                }
+                assert!(!shown.in_sight(FIELD, height), "the open line is far above");
+                shown.press("escape");
+                assert!(!shown.drawn(FIELD));
+                assert_eq!(shown.at_rename(), Some(1));
+                assert!(shown.in_sight("eq-rename-1", height), "closed");
             }
 
             #[gpui::test]
