@@ -67,7 +67,7 @@ pub(super) struct EqPresets {
     line_button: FocusHandle,
     /// "Cancel" of the question whether to delete a preset.
     keep_button: FocusHandle,
-    /// The popover's button "Save" or "Replace".
+    /// The name form's button "Save" or "Replace".
     confirm: FocusHandle,
     /// The last press was on a popover's button that may have closed it (`takes_press`).
     answered: bool,
@@ -236,10 +236,14 @@ fn source_preset(shown: &EqShown, origin: Option<u32>) -> Option<u32> {
 }
 
 /// Why a preset was not saved, renamed, replaced or deleted, for the line under its name.
+/// The service words a `Refused` in English only, so its detail goes to the log.
 pub(super) fn error_text(error: &PresetChangeError) -> String {
     match error {
         PresetChangeError::Flat => t!("audio.equalizer.presets.save_flat_tooltip"),
-        PresetChangeError::Refused(text) => text.clone(),
+        PresetChangeError::Refused(why) => {
+            log::warn!("equalizer preset not changed: {why}");
+            t!("audio.equalizer.presets.refused")
+        }
         PresetChangeError::Preset(error) => match error {
             PresetError::Empty => t!("audio.equalizer.presets.empty"),
             PresetError::TooLong => t!("audio.equalizer.presets.too_long", count = MAX_NAME_CHARS),
@@ -629,43 +633,27 @@ impl MixerSection {
     fn render_edit_cell(&self, target: &EqTarget, cx: &Context<Self>) -> AnyElement {
         let editing = self.eq_presets.editing.as_ref();
         let open = editing.is_some_and(|editing| editing.target == *target);
-        let button = Button::new("eq-edit-presets")
-            .debug_selector(|| "eq-edit-presets".into())
-            .label(t!("audio.equalizer.presets.edit"))
-            .ghost()
-            .xsmall()
-            .w_full()
-            .border_1()
-            .track_focus(&self.eq_presets.edit_button)
-            .tooltip(tooltip::text(t!("audio.equalizer.presets.edit_tooltip")));
-        let (changed, content) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let button = cell_button(
+            "eq-edit-presets",
+            t!("audio.equalizer.presets.edit"),
+            t!("audio.equalizer.presets.edit_tooltip"),
+            &self.eq_presets.edit_button,
+        );
         let target = target.clone();
-        let popover = Popover::new("eq-edit-popover")
-            .anchor(Anchor::TopLeft)
-            .trigger(button)
-            .trigger_style(StyleRefinement::default().w_full())
-            .track_focus(&self.eq_presets.list)
-            .w(px(LIST_WIDTH))
-            .open(open)
-            .on_open_change(move |open, window, cx| {
-                let _ = changed.update(cx, |this, cx| {
-                    if *open {
-                        this.open_edit(&target, cx);
-                    } else {
-                        // Held, it would close what is around the mixer next.
-                        this.key_guard.spend("escape");
-                        this.close_edit(window, cx);
-                    }
-                });
-            })
-            .content(move |_, window, cx| {
-                let most = list_height_limit(window);
-                content
-                    .update(cx, |this, cx| {
-                        this.render_edit_list(most, cx).into_any_element()
-                    })
-                    .unwrap_or_else(|_| div().into_any_element())
-            });
+        let popover = cell_popover(
+            "eq-edit-popover",
+            button,
+            move |this, _, cx| this.open_edit(&target, cx),
+            Self::close_edit,
+            |this, window, cx| {
+                this.render_edit_list(list_height_limit(window), cx)
+                    .into_any_element()
+            },
+            cx,
+        )
+        .track_focus(&self.eq_presets.list)
+        .w(px(LIST_WIDTH))
+        .open(open);
         chip_cell().child(popover).into_any_element()
     }
 
@@ -856,47 +844,32 @@ impl MixerSection {
             .as_ref()
             .is_some_and(|saving| saving.target == *target);
         let nothing_to_save = !shown.on();
-        let button = Button::new("eq-save-preset")
-            .debug_selector(|| "eq-save-preset".into())
-            .label(t!("audio.equalizer.presets.save"))
-            .ghost()
-            .xsmall()
-            .w_full()
-            .border_1()
-            .track_focus(&self.eq_presets.save_button)
-            .tooltip(tooltip::text(if nothing_to_save {
+        let button = cell_button(
+            "eq-save-preset",
+            t!("audio.equalizer.presets.save"),
+            if nothing_to_save {
                 t!("audio.equalizer.presets.save_flat_tooltip")
             } else {
                 t!("audio.equalizer.presets.save_tooltip")
-            }));
+            },
+            &self.eq_presets.save_button,
+        );
         // A popover opens for a disabled trigger too.
         if nothing_to_save && !open {
             return chip_cell().child(button.disabled(true)).into_any_element();
         }
-        let (changed, content) = (cx.entity().downgrade(), cx.entity().downgrade());
         let target = target.clone();
-        let popover = Popover::new("eq-save-popover")
-            .anchor(Anchor::TopLeft)
-            .trigger(button)
-            .trigger_style(StyleRefinement::default().w_full())
-            .track_focus(&self.eq_presets.name.focus_handle(cx))
-            .w(px(POPOVER_WIDTH))
-            .open(open)
-            .on_open_change(move |open, window, cx| {
-                let _ = changed.update(cx, |this, cx| {
-                    if *open {
-                        this.open_save(&target, window, cx);
-                    } else {
-                        this.key_guard.spend("escape");
-                        this.close_save(window, cx);
-                    }
-                });
-            })
-            .content(move |_, _, cx| {
-                content
-                    .update(cx, |this, cx| this.render_save_form(cx))
-                    .unwrap_or_else(|_| div().into_any_element())
-            });
+        let popover = cell_popover(
+            "eq-save-popover",
+            button,
+            move |this, window, cx| this.open_save(&target, window, cx),
+            Self::close_save,
+            |this, _, cx| this.render_save_form(cx),
+            cx,
+        )
+        .track_focus(&self.eq_presets.name.focus_handle(cx))
+        .w(px(POPOVER_WIDTH))
+        .open(open);
         chip_cell().child(popover).into_any_element()
     }
 
@@ -963,6 +936,51 @@ impl MixerSection {
                     ),
             )
     }
+}
+
+/// The button that fills a cell for the user's presets.
+fn cell_button(id: &'static str, label: String, tip: String, focus: &FocusHandle) -> Button {
+    Button::new(id)
+        .debug_selector(|| id.into())
+        .label(label)
+        .ghost()
+        .xsmall()
+        .w_full()
+        .border_1()
+        .track_focus(focus)
+        .tooltip(tooltip::text(tip))
+}
+
+/// The popover of a cell, under its `button`; `open` and `close` run when the user asks for it.
+fn cell_popover(
+    id: &'static str,
+    button: Button,
+    open: impl Fn(&mut MixerSection, &mut Window, &mut Context<MixerSection>) + 'static,
+    close: impl Fn(&mut MixerSection, &mut Window, &mut Context<MixerSection>) + 'static,
+    content: impl Fn(&mut MixerSection, &mut Window, &mut Context<MixerSection>) -> AnyElement + 'static,
+    cx: &Context<MixerSection>,
+) -> Popover {
+    let (changed, shown) = (cx.entity().downgrade(), cx.entity().downgrade());
+    Popover::new(id)
+        .anchor(Anchor::TopLeft)
+        .trigger(button)
+        .trigger_style(StyleRefinement::default().w_full())
+        .on_open_change(move |opens, window, cx| {
+            let _ = changed.update(cx, |this, cx| {
+                if *opens {
+                    open(this, window, cx);
+                } else {
+                    // Held, it would close what is around the mixer next.
+                    this.key_guard.spend("escape");
+                    close(this, window, cx);
+                }
+            });
+        })
+        .content(move |_, window, cx| {
+            shown
+                .update(cx, |this, cx| content(this, window, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        })
 }
 
 /// The most height the list of "Edit presets" takes: its popover fits in `window`.
@@ -1110,7 +1128,7 @@ pub(super) mod tests {
             "Change the curve first"
         );
         let refused = PresetChangeError::Refused("the master is off".into());
-        assert_eq!(error_text(&refused), "the master is off");
+        assert_eq!(error_text(&refused), t!("audio.equalizer.presets.refused"));
     }
 
     #[test]

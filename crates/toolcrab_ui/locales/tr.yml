@@ -1395,6 +1395,7 @@ audio:
       reserved: "Toolcrab bu adı zaten kullanıyor. Başka bir ad seçin."
       full: "%{count} ön ayarınız var. Sınır bu. Yenisini kaydetmek için birini silin."
       gone: "Bu ön ayar artık yok."
+      refused: "Toolcrab bunu yapamadı. Tekrar deneyin."
   processing:
     master_flat: "Ana ekolayzer düz. Hiçbir şeyi değiştirmez."
     master_plays: "Kendi ekolayzeri olmayan uygulamalar bunu kullanır. Kısa bir gecikme veya çıtırtı olabilir."

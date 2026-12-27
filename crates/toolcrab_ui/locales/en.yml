@@ -1416,6 +1416,7 @@ audio:
       reserved: "Toolcrab already uses this name. Choose another."
       full: "You have %{count} presets. That is the limit. Delete one to save another."
       gone: "This preset does not exist any more."
+      refused: "Toolcrab could not do this. Try again."
   processing:
     master_flat: "The master equalizer is flat. It changes nothing."
     master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."

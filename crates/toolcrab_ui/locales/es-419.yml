@@ -1431,6 +1431,7 @@ audio:
       reserved: "Toolcrab ya usa este nombre. Elige otro."
       full: "Tienes %{count} valores predefinidos. Es el máximo. Elimina uno para guardar otro."
       gone: "Este valor predefinido ya no existe."
+      refused: "Toolcrab no pudo hacerlo. Inténtalo de nuevo."
   processing:
     master_flat: "El ecualizador maestro está plano. No cambia nada."
     master_plays: "Las apps sin ecualizador propio usan este. Puede haber un breve retraso o crujidos."

@@ -1395,6 +1395,7 @@ audio:
       reserved: "Toolcrab verwendet diesen Namen schon. Wähle einen anderen."
       full: "Du hast %{count} Presets. Mehr geht nicht. Lösche eines, um ein neues zu speichern."
       gone: "Dieses Preset gibt es nicht mehr."
+      refused: "Toolcrab konnte das nicht tun. Versuche es noch einmal."
   processing:
     master_flat: "Der Master-Equalizer ist linear. Er ändert nichts."
     master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."
