@@ -1823,6 +1823,16 @@ pub fn strip_select_tooltip(selected: bool) -> String {
     }
 }
 
+/// An equalizer button's `tooltip`, with a second line while an equalizer changes the sound
+/// (`processed`).
+pub fn processed_tooltip(tooltip: String, processed: bool) -> String {
+    if processed {
+        format!("{tooltip}\n{}", t!("audio.processing.mark"))
+    } else {
+        tooltip
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

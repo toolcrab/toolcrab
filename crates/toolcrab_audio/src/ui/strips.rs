@@ -499,7 +499,9 @@ impl MixerSection {
             .filter_map(|button| match button {
                 StripButton::Mute => Some(self.mute_button(app, cx).into_any_element()),
                 StripButton::Select => {
-                    Some(self.select_button(&key, is_selected, cx).into_any_element())
+                    let processed = self.app_processed(app, cx);
+                    let button = self.select_button(&key, is_selected, processed, cx);
+                    Some(button.into_any_element())
                 }
                 StripButton::Listen => None,
             });
@@ -519,7 +521,7 @@ impl MixerSection {
             .child(name)
             .child(
                 self.fader_column(fader, cx)
-                    .children(corner_mark(self.app_mark(&key, app, cx))),
+                    .children(self.problem_mark(&key, app, cx).map(corner_mark)),
             )
             .child(value)
             .child(button_line(buttons))
@@ -573,7 +575,9 @@ impl MixerSection {
             .filter_map(|button| match button {
                 StripButton::Mute => mute.take().map(IntoElement::into_any_element),
                 StripButton::Select => {
-                    Some(self.select_button(key, is_selected, cx).into_any_element())
+                    let processed = self.processed(processing::Subject::Master, cx);
+                    let button = self.select_button(key, is_selected, processed, cx);
+                    Some(button.into_any_element())
                 }
                 // Lit like a selected strip's select button, not with the rows' highlight.
                 StripButton::Listen => Some(
@@ -593,13 +597,7 @@ impl MixerSection {
                 side == AudioSide::Output,
                 cx,
             ))
-            .child(
-                self.fader_column(fader, cx).children(corner_mark(
-                    (side == AudioSide::Output)
-                        .then(|| self.processed_mark(key, processing::Subject::Master, cx))
-                        .flatten(),
-                )),
-            )
+            .child(self.fader_column(fader, cx))
             .child(value)
             .child(button_line(buttons))
             .into_any_element()
@@ -789,28 +787,35 @@ impl MixerSection {
     }
 
     /// The select button of strip `key`: green while `selected`; a click selects it or clears
-    /// the selection.
-    fn select_button(&self, key: &str, selected: bool, cx: &Context<Self>) -> Button {
+    /// the selection. A bar under it while an equalizer changes the strip's sound (`processed`).
+    fn select_button(
+        &self,
+        key: &str,
+        selected: bool,
+        processed: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let entity = cx.entity();
         let toggle_key = key.to_string();
-        icon_button(
-            SharedString::from(format!("strip-select-{key}")),
-            Lucide::SlidersVertical,
+        let button = equalizer_button(
+            format!("strip-select-{key}"),
             logic::strip_select_tooltip(selected),
+            processed,
         )
-        .flex_none()
         .when(selected, |this| this.success())
         .on_click(move |_, _, cx| {
             entity.update(cx, |this, cx| {
                 this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
             });
-        })
+        });
+        with_processed_bar(button, key, processed, cx)
     }
 }
 
-/// `mark` in the fader column's top right corner, over nothing and moving nothing.
-fn corner_mark(mark: Option<gpui::Stateful<gpui::Div>>) -> Option<gpui::Stateful<gpui::Div>> {
-    mark.map(|mark| mark.absolute().top_0().right_0())
+/// `mark` in the fader column's top right corner, moving nothing; raised into the gap under the
+/// name, clear of the highest tick.
+fn corner_mark(mark: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    mark.absolute().top(px(-STRIP_GAP)).right_0()
 }
 
 /// The strip's icon buttons, centred.

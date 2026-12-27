@@ -250,28 +250,27 @@ impl MixerSection {
     }
 
     /// The speakers row's button that opens the master equalizer's row; `None` where no app
-    /// equalizer is offered and while the master is turned off.
-    fn master_equalizer_button(&self, cx: &Context<Self>) -> Option<Button> {
+    /// equalizer is offered and while the master is turned off. `id` is the row's.
+    fn master_equalizer_button(&self, id: &str, cx: &Context<Self>) -> Option<gpui::Div> {
         let model = self.model.read(cx);
         let open = model.extra_open == Some(ExtraRow::MasterEqualizer);
         let master = model.master_equalizer;
         let highlighted =
             logic::master_equalizer_button(model.handle.master_equalizer_offered(), master, open)?;
         let toggle = self.model.clone();
-        Some(
-            icon_button(
-                "master-equalizer",
-                Lucide::SlidersVertical,
-                logic::master_equalizer_tooltip(master.choice, &model.presets),
-            )
-            .flex_none()
-            .selected(highlighted)
-            .on_click(move |_, _, cx| {
-                toggle.update(cx, |model, cx| {
-                    model.toggle_extra(ExtraRow::MasterEqualizer, cx)
-                });
-            }),
+        let processed = self.processed(processing::Subject::Master, cx);
+        let button = equalizer_button(
+            "master-equalizer".into(),
+            logic::master_equalizer_tooltip(master.choice, &model.presets),
+            processed,
         )
+        .selected(highlighted)
+        .on_click(move |_, _, cx| {
+            toggle.update(cx, |model, cx| {
+                model.toggle_extra(ExtraRow::MasterEqualizer, cx)
+            });
+        });
+        Some(with_processed_bar(button, id, processed, cx))
     }
 
     fn master_row(
@@ -302,11 +301,6 @@ impl MixerSection {
                     .truncate()
                     .text_size(px(tokens::TEXT_SMALL))
                     .child(label.clone()),
-            )
-            .children(
-                (side == AudioSide::Output)
-                    .then(|| self.processed_mark(id, processing::Subject::Master, cx))
-                    .flatten(),
             )
             .children(
                 rows.meter_slot
@@ -342,7 +336,7 @@ impl MixerSection {
                 logic::device_db_note(device_percent(volume), handle.device_volume_db(side))
             }));
         let equalizer = match side {
-            AudioSide::Output => self.master_equalizer_button(cx),
+            AudioSide::Output => self.master_equalizer_button(id, cx),
             AudioSide::Input => None,
         };
         let equalizer_offered = self.model.read(cx).handle.master_equalizer_offered();
