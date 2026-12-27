@@ -1371,6 +1371,8 @@ audio:
     open_settings: "設定を開く"
     apps_now: "現在これを通して再生中のアプリ：%{apps}"
     mark: "イコライザーがこの音を変えています"
+    volume: "Toolcrabがこのアプリの音量を変えています"
+    balance: "バランスが中央からずれています"
   device:
     system_default: "システムのデフォルト"
     not_connected: "%{name}（未接続）"

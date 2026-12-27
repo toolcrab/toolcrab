@@ -255,17 +255,15 @@ impl MixerSection {
         let model = self.model.read(cx);
         let open = model.extra_open == Some(ExtraRow::MasterEqualizer);
         let master = model.master_equalizer;
-        let highlighted =
-            logic::master_equalizer_button(model.handle.master_equalizer_offered(), master, open)?;
+        let lit = logic::master_equalizer_button(model.handle.master_equalizer_offered(), open)?;
         let toggle = self.model.clone();
         let processed = self.processed(processing::Subject::Master, cx);
         let button = equalizer_button(
             "master-equalizer".into(),
             logic::master_equalizer_tooltip(master.choice, &model.presets),
             processed,
-        )
-        .selected(highlighted)
-        .on_click(move |_, _, cx| {
+        );
+        let button = lit_while_open(button, "master-equalizer", lit).on_click(move |_, _, cx| {
             toggle.update(cx, |model, cx| {
                 model.toggle_extra(ExtraRow::MasterEqualizer, cx)
             });

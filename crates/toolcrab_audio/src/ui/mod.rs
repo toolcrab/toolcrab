@@ -71,17 +71,17 @@ const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
 /// above the fader's track.
 const PROBLEM_MARK: f32 = 12.0;
 const _: () = assert!(PROBLEM_MARK <= logic::FADER_THUMB_ROOM);
-/// The bar under an equalizer button while that equalizer changes the sound, and its gap to the
+/// The bar under a mixer button while what the button sets changes the sound, and its gap to the
 /// button.
-const PROCESSED_BAR_WIDTH: f32 = 14.0;
-const PROCESSED_BAR_HEIGHT: f32 = 2.0;
-const PROCESSED_BAR_GAP: f32 = 1.0;
+const CHANGED_BAR_WIDTH: f32 = 14.0;
+const CHANGED_BAR_HEIGHT: f32 = 2.0;
+const CHANGED_BAR_GAP: f32 = 1.0;
 /// The room the bar needs under a button; every row and strip has it, bar or not.
-const PROCESSED_BAR_ROOM: f32 = PROCESSED_BAR_GAP + PROCESSED_BAR_HEIGHT;
+const CHANGED_BAR_ROOM: f32 = CHANGED_BAR_GAP + CHANGED_BAR_HEIGHT;
 const _: () = assert!(
-    PROCESSED_BAR_ROOM <= logic::STRIP_PADDING
-        && 2.0 * PROCESSED_BAR_ROOM <= tokens::MIXER_ROW_HEIGHT - tokens::ICON_BUTTON
-        && PROCESSED_BAR_ROOM <= tokens::GAP
+    CHANGED_BAR_ROOM <= logic::STRIP_PADDING
+        && 2.0 * CHANGED_BAR_ROOM <= tokens::MIXER_ROW_HEIGHT - tokens::ICON_BUTTON
+        && CHANGED_BAR_ROOM <= tokens::GAP
 );
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
@@ -1984,17 +1984,25 @@ impl MixerSection {
         });
         let balance_model = self.model.clone();
         // In strips the balance is in the speakers strip's panel.
-        let balance = logic::balance_button(self.model.read(cx).output_balance)
+        let output_balance = self.model.read(cx).output_balance;
+        let balance_open = self.model.read(cx).extra_open == Some(ExtraRow::DeviceBalance);
+        let balance = logic::balance_button(output_balance, balance_open)
             .filter(|_| !strips)
-            .map(|active| {
-                icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
-                    .flex_none()
-                    .selected(active)
-                    .on_click(move |_, _, cx| {
+            .map(|lit| {
+                let changed = output_balance.is_some_and(logic::balance_changed);
+                let tooltip = logic::changed_tooltip(
+                    t!("audio.balance.tooltip"),
+                    changed,
+                    t!("audio.processing.balance"),
+                );
+                let button = changing_button("mixer-balance".into(), balance_icon(), tooltip);
+                let button =
+                    lit_while_open(button, "mixer-balance", lit).on_click(move |_, _, cx| {
                         balance_model.update(cx, |model, cx| {
                             model.toggle_extra(ExtraRow::DeviceBalance, cx);
                         });
-                    })
+                    });
+                with_changed_bar(button, "changed-balance-device".into(), changed, cx)
             });
         h_flex()
             .h(px(tokens::ICON_BUTTON))
@@ -2074,8 +2082,10 @@ fn balance_row(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let side = |text: String| div().flex_none().child(text);
+    let row = format!("{id}-row");
     h_flex()
-        .id(SharedString::from(format!("{id}-row")))
+        .id(SharedString::from(row.clone()))
+        .debug_selector(move || row)
         .h(px(BALANCE_ROW_HEIGHT))
         .flex_none()
         .gap_2()
@@ -2303,34 +2313,62 @@ fn pressable_owner_group(
         })
 }
 
-/// A button that opens an equalizer, or the strip panel that holds it; its tooltip and its name
-/// for a screen reader also say that the equalizer changes the sound while `processed`.
-fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
-    let tooltip = logic::processed_tooltip(tooltip, processed);
+/// A mixer button that can have the bar of [`with_changed_bar`]; `tooltip` is also its name for a
+/// screen reader.
+fn changing_button(id: String, icon: impl Into<gpui_component::Icon>, tooltip: String) -> Button {
     #[cfg(test)]
-    tests::EQUALIZER_BUTTONS.with_borrow_mut(|buttons| buttons.insert(id.clone(), tooltip.clone()));
+    tests::BUTTON_WORDS.with_borrow_mut(|buttons| buttons.insert(id.clone(), tooltip.clone()));
     let selector = id.clone();
-    icon_button(SharedString::from(id), Lucide::SlidersVertical, tooltip)
+    icon_button(SharedString::from(id), icon, tooltip)
         .debug_selector(move || selector)
         .flex_none()
 }
 
-/// `button` with the bar under it while `processed`: over nothing, moving nothing and taking no
-/// clicks. `id` is the row's or strip's.
+/// Lights `button` (its id is `id`) while the row it opens is `open`; that its setting changes
+/// the sound is the bar's to say.
+fn lit_while_open(button: Button, id: &str, open: bool) -> Button {
+    #[cfg(test)]
+    tests::LIT_BUTTONS.with_borrow_mut(|buttons| buttons.insert(id.to_string(), open));
+    #[cfg(not(test))]
+    let _ = id;
+    button.selected(open)
+}
+
+/// A button that opens an equalizer; its tooltip and its name for a screen reader also say that
+/// the equalizer changes the sound while `processed`.
+fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
+    let tooltip = logic::changed_tooltip(tooltip, processed, t!("audio.processing.mark"));
+    changing_button(id, Lucide::SlidersVertical, tooltip)
+}
+
+/// [`with_changed_bar`] for the button that opens an equalizer, or a strip's panel; `id` is the
+/// row's or strip's.
 fn with_processed_bar(button: Button, id: &str, processed: bool, cx: &App) -> gpui::Div {
+    with_changed_bar(button, format!("processed-{id}"), processed, cx)
+}
+
+/// `button` (an icon button) with the bar under it while what it sets changes the sound
+/// (`changed`): over nothing, moving nothing and taking no clicks. `selector` finds the bar in
+/// tests.
+fn with_changed_bar(
+    button: impl IntoElement,
+    selector: String,
+    changed: bool,
+    cx: &App,
+) -> gpui::Div {
     div()
         .relative()
         .flex_none()
         .child(button)
-        .when(processed, |this| {
+        .when(changed, |this| {
             this.child(
                 div()
-                    .debug_selector(|| format!("processed-{id}"))
+                    .debug_selector(move || selector)
                     .absolute()
-                    .top(px(tokens::ICON_BUTTON + PROCESSED_BAR_GAP))
-                    .left(px((tokens::ICON_BUTTON - PROCESSED_BAR_WIDTH) / 2.0))
-                    .w(px(PROCESSED_BAR_WIDTH))
-                    .h(px(PROCESSED_BAR_HEIGHT))
+                    .top(px(tokens::ICON_BUTTON + CHANGED_BAR_GAP))
+                    .left(px((tokens::ICON_BUTTON - CHANGED_BAR_WIDTH) / 2.0))
+                    .w(px(CHANGED_BAR_WIDTH))
+                    .h(px(CHANGED_BAR_HEIGHT))
                     .rounded_full()
                     .bg(cx.theme().info),
             )
@@ -2763,8 +2801,11 @@ fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
 }
 
 impl MixerSection {
-    /// An app's mute button: the speaker, crossed and red while muted.
-    fn mute_button(&self, app: &AudioApp, cx: &Context<Self>) -> Button {
+    /// An app's mute button: the speaker, crossed and red while muted, with the bar while the
+    /// volume changes the sound. A denied app has no volume of its own, so no bar either.
+    fn mute_button(&self, app: &AudioApp, cx: &Context<Self>) -> gpui::Div {
+        let key = row_key(app);
+        let changed = logic::volume_changed(app);
         let mute_app = app.clone();
         let entity = cx.entity();
         let icon = if app.muted {
@@ -2772,20 +2813,23 @@ impl MixerSection {
         } else {
             Lucide::Volume2
         };
-        icon_button(
-            SharedString::from(format!("mute-{}", row_key(app))),
-            icon,
+        let tooltip = logic::changed_tooltip(
             mute_tooltip(app.muted),
-        )
-        .when(app.muted, |this| this.danger())
-        .disabled(!app.controllable)
-        .on_click(move |_, _, cx| {
-            entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
-        })
+            changed,
+            t!("audio.processing.volume"),
+        );
+        let button = changing_button(format!("mute-{key}"), icon, tooltip)
+            .when(app.muted, |this| this.danger())
+            .disabled(!app.controllable)
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
+            });
+        with_changed_bar(button, format!("changed-volume-{key}"), changed, cx)
     }
 
     /// `app`'s output device button: the chosen device's icon (dimmed while it is away) and a
-    /// menu of the devices; only where `logic::app_output_offered`.
+    /// menu of the devices, with the bar while the app has its own; only where
+    /// `logic::app_output_offered`.
     fn app_device_button(&self, app: &AudioApp, cx: &Context<Self>) -> impl IntoElement + use<> {
         let key = row_key(app);
         let (devices, _) = self.model.read(cx).handle.outputs();
@@ -2801,15 +2845,19 @@ impl MixerSection {
         let handle = self.model.read(cx).handle.clone();
         let bundle = app.key().unwrap_or_default();
         let chosen = app.output.clone();
-        icon_button(
-            SharedString::from(format!("device-{key}")),
+        // The tooltip already names the app's own device, or says that it is away.
+        let button = changing_button(
+            format!("device-{key}"),
             icon,
             logic::app_device_tooltip(app.output.as_ref()),
         )
         .tab_stop(true)
-        .selected(app.output.is_some() && !dim)
-        .when(dim, |this| this.opacity(0.5))
-        .dropdown_menu(move |menu, _, _| {
+        .when(dim, |this| this.opacity(0.5));
+        #[cfg(test)]
+        tests::LIT_BUTTONS.with_borrow_mut(|buttons| {
+            buttons.insert(format!("device-{key}"), button.is_selected())
+        });
+        let button = button.dropdown_menu(move |menu, _, _| {
             let (devices, _) = handle.outputs();
             let lines = logic::app_device_menu(&devices, chosen.as_ref());
             let handle = handle.clone();
@@ -2823,7 +2871,9 @@ impl MixerSection {
                     }
                 }),
             )
-        })
+        });
+        let changed = logic::output_changed(app);
+        with_changed_bar(button, format!("changed-output-{key}"), changed, cx)
     }
 
     /// `app`'s play / pause button; `None` when no player was found for it.
@@ -3002,36 +3052,32 @@ impl MixerSection {
                 .into_any_element()
         };
         let balance_open = extra_open == Some(AppExtra::Balance);
-        let balance = logic::row_balance_button(app, balance_open).map(|highlighted| {
-            icon_button(
-                SharedString::from(format!("balance-{key}")),
-                balance_icon(),
-                logic::row_balance_tooltip(app.balance),
-            )
-            .flex_none()
-            .selected(highlighted)
-            .on_click(toggle(AppExtra::Balance))
-            .into_any_element()
+        let balance = logic::row_balance_button(app, balance_open).map(|lit| {
+            let id = format!("balance-{key}");
+            // The tooltip already says how far off the centre it is.
+            let tooltip = logic::row_balance_tooltip(app.balance);
+            let button = changing_button(id.clone(), balance_icon(), tooltip);
+            let button = lit_while_open(button, &id, lit).on_click(toggle(AppExtra::Balance));
+            let changed = logic::balance_changed(app.balance);
+            with_changed_bar(button, format!("changed-balance-{key}"), changed, cx)
+                .into_any_element()
         });
         let balance = balance.unwrap_or_else(empty_slot);
         // Offered here: every row keeps the slot, so the other buttons stay in their columns.
         let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
         let equalizer_open = extra_open == Some(AppExtra::Equalizer);
         let equalizer = equalizer_offered.then(|| {
-            logic::row_equalizer_button(app, equalizer_open).map_or_else(
-                empty_slot,
-                |highlighted| {
-                    let processed = self.app_processed(app, cx);
-                    let button = equalizer_button(
-                        format!("equalizer-{key}"),
-                        logic::row_equalizer_tooltip(app, &self.model.read(cx).presets),
-                        processed,
-                    )
-                    .selected(highlighted)
-                    .on_click(toggle(AppExtra::Equalizer));
-                    with_processed_bar(button, &key, processed, cx).into_any_element()
-                },
-            )
+            logic::row_equalizer_button(app, equalizer_open).map_or_else(empty_slot, |lit| {
+                let processed = self.app_processed(app, cx);
+                let id = format!("equalizer-{key}");
+                let button = equalizer_button(
+                    id.clone(),
+                    logic::row_equalizer_tooltip(app, &self.model.read(cx).presets),
+                    processed,
+                );
+                let button = lit_while_open(button, &id, lit).on_click(toggle(AppExtra::Equalizer));
+                with_processed_bar(button, &key, processed, cx).into_any_element()
+            })
         });
 
         let routable = toolcrab_platform::capabilities()
@@ -3131,7 +3177,7 @@ impl MixerSection {
                     h_flex()
                         .h(px(BUTTON_LINE_HEIGHT))
                         // The list cuts what is below its last row.
-                        .mt(px(-PROCESSED_BAR_ROOM))
+                        .mt(px(-CHANGED_BAR_ROOM))
                         .flex_none()
                         .justify_between()
                         .gap(px(METER_BUTTONS_GAP))
@@ -3508,8 +3554,12 @@ mod tests {
         pub(super) static SLIDER_NAMES: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
         };
-        /// The words of each `equalizer_button` drawn last, by its id.
-        pub(super) static EQUALIZER_BUTTONS: std::cell::RefCell<BTreeMap<String, String>> = const {
+        /// The words of each `changing_button` drawn last, by its id.
+        pub(super) static BUTTON_WORDS: std::cell::RefCell<BTreeMap<String, String>> = const {
+            std::cell::RefCell::new(BTreeMap::new())
+        };
+        /// Whether each `lit_while_open` or device button drawn last is lit, by its id.
+        pub(super) static LIT_BUTTONS: std::cell::RefCell<BTreeMap<String, bool>> = const {
             std::cell::RefCell::new(BTreeMap::new())
         };
         /// The chips `eq_chip` was called with, and whether each is reported as pressed.
@@ -4406,11 +4456,11 @@ mod tests {
                         view.model.read(cx).wanted_height(width, presentation, cx)
                     });
                     cx.simulate_resize(gpui::size(px(width), px(height)));
-                    EQUALIZER_BUTTONS.take();
+                    BUTTON_WORDS.take();
                     for _ in 0..2 {
                         cx.update(|window, cx| window.draw(cx).clear(cx));
                     }
-                    let words = EQUALIZER_BUTTONS.take();
+                    let words = BUTTON_WORDS.take();
                     let speakers = if strips {
                         (logic::SPEAKERS_STRIP, "strip-select-@speakers".to_string())
                     } else {
@@ -4429,7 +4479,9 @@ mod tests {
                             assert!(id == "master-speakers" && !on, "{at}: a button");
                             continue;
                         };
-                        assert_eq!(words[&button].ends_with(MARK), barred, "{at}: {words:?}");
+                        // A strip's button names the equalizer, a row's already does.
+                        let mark = if strips { "\nEqualizer" } else { MARK };
+                        assert_eq!(words[&button].contains(mark), barred, "{at}: {words:?}");
                         assert_ne!(words[&button].trim(), MARK.trim(), "{at}: its own words");
                         let place = (strips, width as u32, button);
                         assert_eq!(*places.entry(place).or_insert(bounds), bounds, "{at}");
@@ -4449,6 +4501,394 @@ mod tests {
                         );
                     }
                     cx.update(|window, _| window.remove_window());
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn each_button_has_a_bar_only_while_what_it_sets_changes_the_sound(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::service::AppOutput;
+        const BROWSER: &str = "com.example.Browser";
+        const VOLUME: &str = "\nToolcrab changes this app's volume";
+        const BALANCE: &str = "\nThe balance is off centre";
+        const NOTHING: (u16, bool, i32, Option<bool>) = (100, false, 0, None);
+        // A call app is never controlled, whatever is stored for it.
+        let zoom =
+            r#"{"version":1,"apps":{"us.zoom.xos":{"volume":40,"muted":true,"balance":30}}}"#;
+        let (_setup, model) = running_model("au-ui-bars", zoom, true, true, cx);
+        let order = ["us.zoom.xos", MUSIC, BROWSER].map(str::to_string).to_vec();
+        model.update(cx, |model, cx| {
+            model.set_manual_order(order, cx);
+            model.refresh(cx);
+        });
+        let offered = toolcrab_platform::capabilities()
+            .offers(Some(toolcrab_platform::Capability::AppOutput));
+        // The browser's volume, mute, balance and own device (is it connected?), the speakers'
+        // balance, and the bars: volume, balance, output, the speakers' balance. Music stays
+        // neutral.
+        let cases = [
+            (NOTHING, 0, [false; 4]),
+            ((99, false, -1, Some(true)), 1, [true; 4]),
+            ((100, true, 0, Some(false)), 0, [true, false, true, false]),
+            ((100, false, 40, None), -40, [false, true, false, true]),
+            ((101, false, 0, None), 0, [true, false, false, false]),
+        ];
+        let mut places = BTreeMap::new();
+        for (browser, speakers, bars) in cases {
+            model.update(cx, |model, _| {
+                model.output_balance = Some(speakers);
+                let app = model
+                    .apps
+                    .iter_mut()
+                    .find(|app| app.key().as_deref() == Some(BROWSER))
+                    .unwrap();
+                let output;
+                (app.volume, app.muted, app.balance, output) = browser;
+                app.output = output.map(|connected| AppOutput {
+                    uid: "hdmi".into(),
+                    name: "HDMI".into(),
+                    connected,
+                });
+            });
+            for (presentation, width) in [
+                (Presentation::Popover, 308.0),
+                (Presentation::Popover, 548.0),
+                (Presentation::Window, 548.0),
+            ] {
+                let strips = presentation == Presentation::Window;
+                let at = format!("{browser:?} {speakers}, {presentation:?} {width}");
+                let shown = model.clone();
+                let (view, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(shown, width, presentation, window, cx)
+                });
+                let height = view.update(cx, |view, cx| {
+                    view.model.read(cx).wanted_height(width, presentation, cx)
+                });
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                BUTTON_WORDS.take();
+                for _ in 0..2 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let words = BUTTON_WORDS.take();
+                let mut expected = Vec::new();
+                for (key, bars) in [(BROWSER, bars), (MUSIC, [false; 4])] {
+                    expected.push((
+                        format!("mute-{key}"),
+                        format!("changed-volume-{key}"),
+                        bars[0],
+                        Some(VOLUME),
+                    ));
+                    if !strips {
+                        expected.push((
+                            format!("balance-{key}"),
+                            format!("changed-balance-{key}"),
+                            bars[1],
+                            None,
+                        ));
+                    }
+                    if !strips && offered {
+                        expected.push((
+                            format!("device-{key}"),
+                            format!("changed-output-{key}"),
+                            bars[2],
+                            None,
+                        ));
+                    }
+                }
+                if !strips {
+                    expected.push((
+                        "mixer-balance".into(),
+                        "changed-balance-device".into(),
+                        bars[3],
+                        Some(BALANCE),
+                    ));
+                }
+                for (button, selector, barred, second) in expected {
+                    let at = format!("{at}: {button}");
+                    let bounds = cx.debug_bounds(String::leak(button.clone())).expect(&at);
+                    let bar = cx.debug_bounds(String::leak(selector));
+                    assert_eq!(bar.is_some(), barred, "{at}");
+                    let text = &words[&button];
+                    match second.filter(|_| barred) {
+                        Some(second) => assert!(text.ends_with(second), "{at}: {text}"),
+                        None => assert!(!text.contains('\n'), "{at}: {text}"),
+                    }
+                    let place = (strips, width as u32, button);
+                    assert_eq!(*places.entry(place).or_insert(bounds), bounds, "{at}");
+                    let Some(bar) = bar else { continue };
+                    assert_eq!(bar.size, gpui::size(px(14.0), px(2.0)), "{at}");
+                    assert_eq!(bar.center().x, bounds.center().x, "{at}: centred");
+                    assert_eq!(bar.top(), bounds.bottom() + px(1.0), "{at}: under it");
+                    assert!(bar.bottom() <= px(height), "{at}: not cut off");
+                }
+                let mute = cx.debug_bounds("mute-us.zoom.xos");
+                assert!(mute.is_some(), "{at}: shown, disabled");
+                for id in ["volume", "balance", "output"] {
+                    let id = String::leak(format!("changed-{id}-us.zoom.xos"));
+                    assert!(cx.debug_bounds(id).is_none(), "{at}: {id}");
+                }
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_strips_select_button_sums_up_what_its_panel_changes(cx: &mut gpui::TestAppContext) {
+        use crate::service::AppOutput;
+        use toolcrab_platform::equalizer::EqPreset;
+        const BROWSER: &str = "com.example.Browser";
+        const SPEAKERS: &str = logic::SPEAKERS_STRIP;
+        const ROCK: &str = "Equalizer: Rock";
+        const ALL_ROCK: &str = "Equalizer for all apps: Rock";
+        #[derive(Debug, Clone, Default)]
+        struct Case {
+            volume: Option<u16>,
+            muted: bool,
+            balance: i32,
+            connected: Option<bool>,
+            equalizer: bool,
+            /// The master, which Music and the browser follow without an own equalizer.
+            master: bool,
+            speakers: Option<i32>,
+            /// The lines of the browser's button and of the speakers'.
+            words: [&'static [&'static str]; 2],
+        }
+        let none = Case::default();
+        let cases = [
+            none.clone(),
+            Case {
+                speakers: Some(0),
+                ..none.clone()
+            },
+            Case {
+                volume: Some(40),
+                ..none.clone()
+            },
+            Case {
+                muted: true,
+                ..none.clone()
+            },
+            Case {
+                equalizer: true,
+                words: [&[ROCK], &[]],
+                ..none.clone()
+            },
+            Case {
+                balance: -1,
+                words: [&["Balance: L 1"], &[]],
+                ..none.clone()
+            },
+            Case {
+                connected: Some(true),
+                words: [&["Plays on HDMI"], &[]],
+                ..none.clone()
+            },
+            Case {
+                master: true,
+                words: [&[ROCK], &[ALL_ROCK]],
+                ..none.clone()
+            },
+            Case {
+                speakers: Some(1),
+                words: [&[], &["Balance: R 1"]],
+                ..none.clone()
+            },
+            Case {
+                volume: Some(99),
+                muted: true,
+                balance: 30,
+                connected: Some(true),
+                equalizer: true,
+                master: true,
+                speakers: Some(-30),
+                words: [
+                    &["Plays on HDMI", "Balance: R 30", ROCK],
+                    &["Balance: L 30", ALL_ROCK],
+                ],
+            },
+        ];
+        let saved = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (setup, model) = running_model("au-ui-summary", saved, false, true, cx);
+        let order = ["us.zoom.xos", MUSIC, BROWSER].map(str::to_string).to_vec();
+        model.update(cx, |model, cx| model.set_manual_order(order, cx));
+        let mut places = BTreeMap::new();
+        for case in cases {
+            setup.handle.set_master_equalizer_on(case.master);
+            let browser = |app: &&mut AudioApp| app.key().as_deref() == Some(BROWSER);
+            model.update(cx, |model, cx| {
+                model.refresh(cx);
+                model.output_balance = case.speakers;
+                let app = model.apps.iter_mut().find(browser).unwrap();
+                app.volume = case.volume.unwrap_or(100);
+                app.muted = case.muted;
+                app.balance = case.balance;
+                app.output = case.connected.map(|connected| AppOutput {
+                    uid: "hdmi".into(),
+                    name: "HDMI".into(),
+                    connected,
+                });
+                if case.equalizer {
+                    app.equalizer = EqPreset::Rock.into();
+                    app.equalizer_own = Some(EqPreset::Rock.into());
+                    app.equalizer_bands = [3; BANDS];
+                }
+            });
+            for selected in [None, Some(BROWSER), Some(SPEAKERS)] {
+                let at = format!("{case:?}, {selected:?}");
+                model.update(cx, |model, cx| {
+                    model.set_strip_selected(selected.map(str::to_string), cx);
+                });
+                let shown = model.clone();
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(shown, 548.0, Presentation::Window, window, cx)
+                });
+                cx.simulate_resize(gpui::size(px(548.0), px(1200.0)));
+                BUTTON_WORDS.take();
+                for _ in 0..2 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let words = BUTTON_WORDS.take();
+                let volume = case.muted || case.volume.is_some();
+                let strips = [
+                    (BROWSER, case.words[0], volume),
+                    (SPEAKERS, case.words[1], false),
+                ];
+                for (key, lines, volume) in strips {
+                    let at = format!("{at}: {key}");
+                    let click = logic::strip_select_tooltip(selected == Some(key), &[]);
+                    let button = format!("strip-select-{key}");
+                    let expected = std::iter::once(click.as_str())
+                        .chain(lines.iter().copied())
+                        .collect::<Vec<_>>();
+                    assert_eq!(words[&button].lines().collect::<Vec<_>>(), expected, "{at}");
+
+                    let mut find = |id: String| cx.debug_bounds(String::leak(id));
+                    let frame = find(format!("strip-{key}")).expect(&at);
+                    let select = find(button).expect(&at);
+                    let place = places.entry(key).or_insert((frame, select));
+                    assert_eq!(*place, (frame, select), "{at}: nothing moves");
+                    let summary = find(format!("processed-{key}"));
+                    assert_eq!(summary.is_some(), !lines.is_empty(), "{at}");
+                    let loudness = find(format!("changed-volume-{key}"));
+                    assert_eq!(
+                        loudness.is_some(),
+                        volume,
+                        "{at}: the mute button's own bar"
+                    );
+                    if let Some(bar) = summary {
+                        assert_eq!(bar.center().x, select.center().x, "{at}: centred");
+                        assert_eq!(bar.top(), select.bottom() + px(1.0), "{at}: under it");
+                    }
+                    let inside = frame.bottom() - px(logic::STRIP_FRAME);
+                    for bar in summary.into_iter().chain(loudness) {
+                        assert!(bar.bottom() <= inside, "{at}: clear of the frame");
+                    }
+                }
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_device_button_says_own_device_with_its_bar_and_is_never_lit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::service::AppOutput;
+        const BUTTON: &str = "device-com.apple.Music";
+        const BAR: &str = "changed-output-com.apple.Music";
+        const BALANCE: &str = "strip-panel-app-balance-row";
+        if !toolcrab_platform::capabilities().offers(Some(toolcrab_platform::Capability::AppOutput))
+        {
+            return;
+        }
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-device", file, true, true, cx);
+        model.update(cx, |model, cx| {
+            model.set_strip_selected(Some(MUSIC.into()), cx);
+        });
+        let mut places = BTreeMap::new();
+        for connected in [None, Some(true), Some(false), None] {
+            model.update(cx, |model, _| {
+                let music = |app: &&mut AudioApp| app.key().as_deref() == Some(MUSIC);
+                let app = model.apps.iter_mut().find(music).unwrap();
+                app.output = connected.map(|connected| AppOutput {
+                    uid: "hdmi".into(),
+                    name: "HDMI".into(),
+                    connected,
+                });
+            });
+            for (presentation, width) in [
+                (Presentation::Popover, 308.0),
+                (Presentation::Popover, 548.0),
+                (Presentation::Window, 308.0),
+                (Presentation::Window, 548.0),
+            ] {
+                let at = format!("{connected:?}, {presentation:?} {width}");
+                LIT_BUTTONS.take();
+                let drawn = drawn_at(&model, presentation, width, &[BUTTON, BAR, BALANCE], cx);
+                assert_eq!(LIT_BUTTONS.take().get(BUTTON), Some(&false), "{at}: lit");
+                let [button, bar, balance] = drawn[..] else {
+                    unreachable!()
+                };
+                let button = button.expect(&at);
+                assert_eq!(bar.is_some(), connected.is_some(), "{at}");
+                let strips = presentation == Presentation::Window;
+                assert_eq!(balance.is_some(), strips, "{at}: the panel's next line");
+                let place = places.entry((strips, width as u32));
+                assert_eq!(
+                    *place.or_insert((button, balance)),
+                    (button, balance),
+                    "{at}"
+                );
+                let Some(bar) = bar else { continue };
+                assert_eq!(bar.center().x, button.center().x, "{at}: centred");
+                assert_eq!(bar.top(), button.bottom() + px(1.0), "{at}: under it");
+                if let Some(balance) = balance {
+                    assert!(bar.bottom() < balance.top(), "{at}: clear of the next line");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_button_is_lit_only_while_its_row_is_open(cx: &mut gpui::TestAppContext) {
+        let rock = r#"{"version":1,"apps":{"com.apple.Music":{"volume":100,"muted":false,"equalizer":"pop"}},"master_equalizer":"rock"}"#;
+        let (_setup, model) = running_model("au-ui-lit", rock, true, true, cx);
+        let app = |extra| ExtraRow::App(MUSIC.into(), extra);
+        let rows = [
+            ("balance-com.apple.Music", app(AppExtra::Balance)),
+            ("equalizer-com.apple.Music", app(AppExtra::Equalizer)),
+            ("master-equalizer", ExtraRow::MasterEqualizer),
+            ("mixer-balance", ExtraRow::DeviceBalance),
+        ];
+        const BARS: [&str; 4] = [
+            "changed-balance-com.apple.Music",
+            "processed-com.apple.Music",
+            "processed-master-speakers",
+            "changed-balance-device",
+        ];
+        for balance in [0, 30] {
+            let open = rows.iter().map(|(_, row)| Some(row.clone()));
+            for open in open.chain([None]) {
+                model.update(cx, |model, _| {
+                    model.extra_open = open.clone();
+                    model.output_balance = Some(balance);
+                    let music = |app: &&mut AudioApp| app.key().as_deref() == Some(MUSIC);
+                    model.apps.iter_mut().find(music).unwrap().balance = balance;
+                });
+                for width in [308.0, 548.0] {
+                    LIT_BUTTONS.take();
+                    let bars = drawn_at(&model, Presentation::Popover, width, &BARS, cx);
+                    let lit = LIT_BUTTONS.take();
+                    let at = format!("{balance}, {open:?}, {width}");
+                    for (button, row) in &rows {
+                        assert_eq!(lit[*button], open.as_ref() == Some(row), "{at}: {button}");
+                    }
+                    let shown = bars.iter().map(Option::is_some).collect::<Vec<_>>();
+                    assert_eq!(shown, [balance != 0, true, true, balance != 0], "{at}");
                 }
             }
         }
