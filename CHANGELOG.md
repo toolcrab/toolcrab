@@ -118,6 +118,14 @@ pre-release.
   width. From the keyboard, Tab reaches a point, the arrows move it, Delete removes it, Enter goes
   to its controls and Escape goes back to the point. Agents and the command line can use `points`
   (`toolcrab audio equalizer Music --points 100:3,2500:-4:2`).
+- Per-app audio (macOS, Windows): your own equalizer presets, up to 12. Save preset in an
+  equalizer's row keeps its curve, from Sliders or Points, under a name you choose, and the preset
+  becomes a chip beside the built-in ones in every equalizer. Save under the same name again to
+  replace it: it then changes in every app that uses it. Edit presets renames and deletes them; an
+  app that used a deleted preset keeps its sound as its Custom curve. Agents and the command line
+  can use `audio.presets`, `audio.preset_save`, `audio.preset_rename` and `audio.preset_delete`,
+  and `saved` on `audio.equalizer` and `audio.master_equalizer` plays one
+  (`toolcrab audio equalizer Music --saved Night`).
 - Per-app audio (macOS, Windows): when an equalizer or a volume above 100 % cannot play for an app,
   the app's open equalizer row or panel says why, and a warning mark shows on its closed row or
   strip. Before, the reason was only in a tooltip.

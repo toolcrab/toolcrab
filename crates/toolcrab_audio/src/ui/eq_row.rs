@@ -4462,23 +4462,27 @@ mod tests {
                 for place in PLACES {
                     let (mut shown, of, ..) = Shown::with_two("au-eq-del-focus", place, cx);
                     shown.preset("Third", NIGHT);
+                    shown.preset("Fourth", NIGHT);
                     shown.set_curve(of, &CURVE);
                     shown.click(CELL);
-                    shown.click(DELETE_DESK);
-                    for (key, left, focus) in [
-                        ("enter", vec!["Night", "Third"], Some(3)),
-                        ("space", vec!["Night"], Some(1)),
-                        ("enter", vec![], None),
+                    for (button, key, left, focus) in [
+                        (
+                            DELETE_DESK,
+                            "enter",
+                            vec!["Night", "Third", "Fourth"],
+                            Some(3),
+                        ),
+                        ("eq-delete-4", "space", vec!["Night", "Third"], Some(3)),
+                        (DELETE_NIGHT, "enter", vec!["Third"], Some(3)),
+                        ("eq-delete-3", "enter", vec![], None),
                     ] {
+                        shown.click(button);
                         assert!(shown.at(at_keep), "{place}: {left:?}");
                         shown.tab();
                         shown.press(key);
                         assert_eq!(shown.names(), left, "{place}: Delete comes after Cancel");
                         assert_eq!(shown.at_delete(), focus, "{place}: {left:?}");
                         assert_eq!(shown.drawn(LIST), focus.is_some(), "{place}: {left:?}");
-                        if focus.is_some() {
-                            shown.press("enter");
-                        }
                     }
                     assert!(!shown.drawn(CELL), "{place}");
                     assert!(shown.at(at_save_button), "{place}");
