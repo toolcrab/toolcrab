@@ -71,17 +71,17 @@ const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
 /// above the fader's track.
 const PROBLEM_MARK: f32 = 12.0;
 const _: () = assert!(PROBLEM_MARK <= logic::FADER_THUMB_ROOM);
-/// The bar under an equalizer button while that equalizer changes the sound, and its gap to the
+/// The bar under a mixer button while what the button sets changes the sound, and its gap to the
 /// button.
-const PROCESSED_BAR_WIDTH: f32 = 14.0;
-const PROCESSED_BAR_HEIGHT: f32 = 2.0;
-const PROCESSED_BAR_GAP: f32 = 1.0;
+const CHANGED_BAR_WIDTH: f32 = 14.0;
+const CHANGED_BAR_HEIGHT: f32 = 2.0;
+const CHANGED_BAR_GAP: f32 = 1.0;
 /// The room the bar needs under a button; every row and strip has it, bar or not.
-const PROCESSED_BAR_ROOM: f32 = PROCESSED_BAR_GAP + PROCESSED_BAR_HEIGHT;
+const CHANGED_BAR_ROOM: f32 = CHANGED_BAR_GAP + CHANGED_BAR_HEIGHT;
 const _: () = assert!(
-    PROCESSED_BAR_ROOM <= logic::STRIP_PADDING
-        && 2.0 * PROCESSED_BAR_ROOM <= tokens::MIXER_ROW_HEIGHT - tokens::ICON_BUTTON
-        && PROCESSED_BAR_ROOM <= tokens::GAP
+    CHANGED_BAR_ROOM <= logic::STRIP_PADDING
+        && 2.0 * CHANGED_BAR_ROOM <= tokens::MIXER_ROW_HEIGHT - tokens::ICON_BUTTON
+        && CHANGED_BAR_ROOM <= tokens::GAP
 );
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
@@ -1984,7 +1984,9 @@ impl MixerSection {
         });
         let balance_model = self.model.clone();
         // In strips the balance is in the speakers strip's panel.
-        let balance = logic::balance_button(self.model.read(cx).output_balance)
+        let output_balance = self.model.read(cx).output_balance;
+        let balance_open = self.model.read(cx).extra_open == Some(ExtraRow::DeviceBalance);
+        let balance = logic::balance_button(output_balance, balance_open)
             .filter(|_| !strips)
             .map(|active| {
                 icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
@@ -2303,34 +2305,51 @@ fn pressable_owner_group(
         })
 }
 
-/// A button that opens an equalizer, or the strip panel that holds it; its tooltip and its name
-/// for a screen reader also say that the equalizer changes the sound while `processed`.
-fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
-    let tooltip = logic::processed_tooltip(tooltip, processed);
+/// A mixer button that can have the bar of [`with_changed_bar`]; `tooltip` is also its name for a
+/// screen reader.
+fn changing_button(id: String, icon: impl Into<gpui_component::Icon>, tooltip: String) -> Button {
     #[cfg(test)]
-    tests::EQUALIZER_BUTTONS.with_borrow_mut(|buttons| buttons.insert(id.clone(), tooltip.clone()));
+    tests::BUTTON_WORDS.with_borrow_mut(|buttons| buttons.insert(id.clone(), tooltip.clone()));
     let selector = id.clone();
-    icon_button(SharedString::from(id), Lucide::SlidersVertical, tooltip)
+    icon_button(SharedString::from(id), icon, tooltip)
         .debug_selector(move || selector)
         .flex_none()
 }
 
-/// `button` with the bar under it while `processed`: over nothing, moving nothing and taking no
-/// clicks. `id` is the row's or strip's.
+/// A button that opens an equalizer, or the strip panel that holds it; its tooltip and its name
+/// for a screen reader also say that the equalizer changes the sound while `processed`.
+fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
+    let tooltip = logic::changed_tooltip(tooltip, processed, t!("audio.processing.mark"));
+    changing_button(id, Lucide::SlidersVertical, tooltip)
+}
+
+/// [`with_changed_bar`] for an equalizer; `id` is the row's or strip's.
 fn with_processed_bar(button: Button, id: &str, processed: bool, cx: &App) -> gpui::Div {
+    with_changed_bar(button, format!("processed-{id}"), processed, cx)
+}
+
+/// `button` (an icon button) with the bar under it while what it sets changes the sound
+/// (`changed`): over nothing, moving nothing and taking no clicks. `selector` finds the bar in
+/// tests.
+fn with_changed_bar(
+    button: impl IntoElement,
+    selector: String,
+    changed: bool,
+    cx: &App,
+) -> gpui::Div {
     div()
         .relative()
         .flex_none()
         .child(button)
-        .when(processed, |this| {
+        .when(changed, |this| {
             this.child(
                 div()
-                    .debug_selector(|| format!("processed-{id}"))
+                    .debug_selector(move || selector)
                     .absolute()
-                    .top(px(tokens::ICON_BUTTON + PROCESSED_BAR_GAP))
-                    .left(px((tokens::ICON_BUTTON - PROCESSED_BAR_WIDTH) / 2.0))
-                    .w(px(PROCESSED_BAR_WIDTH))
-                    .h(px(PROCESSED_BAR_HEIGHT))
+                    .top(px(tokens::ICON_BUTTON + CHANGED_BAR_GAP))
+                    .left(px((tokens::ICON_BUTTON - CHANGED_BAR_WIDTH) / 2.0))
+                    .w(px(CHANGED_BAR_WIDTH))
+                    .h(px(CHANGED_BAR_HEIGHT))
                     .rounded_full()
                     .bg(cx.theme().info),
             )
@@ -3131,7 +3150,7 @@ impl MixerSection {
                     h_flex()
                         .h(px(BUTTON_LINE_HEIGHT))
                         // The list cuts what is below its last row.
-                        .mt(px(-PROCESSED_BAR_ROOM))
+                        .mt(px(-CHANGED_BAR_ROOM))
                         .flex_none()
                         .justify_between()
                         .gap(px(METER_BUTTONS_GAP))
@@ -3508,8 +3527,8 @@ mod tests {
         pub(super) static SLIDER_NAMES: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
         };
-        /// The words of each `equalizer_button` drawn last, by its id.
-        pub(super) static EQUALIZER_BUTTONS: std::cell::RefCell<BTreeMap<String, String>> = const {
+        /// The words of each `changing_button` drawn last, by its id.
+        pub(super) static BUTTON_WORDS: std::cell::RefCell<BTreeMap<String, String>> = const {
             std::cell::RefCell::new(BTreeMap::new())
         };
         /// The chips `eq_chip` was called with, and whether each is reported as pressed.
@@ -4406,11 +4425,11 @@ mod tests {
                         view.model.read(cx).wanted_height(width, presentation, cx)
                     });
                     cx.simulate_resize(gpui::size(px(width), px(height)));
-                    EQUALIZER_BUTTONS.take();
+                    BUTTON_WORDS.take();
                     for _ in 0..2 {
                         cx.update(|window, cx| window.draw(cx).clear(cx));
                     }
-                    let words = EQUALIZER_BUTTONS.take();
+                    let words = BUTTON_WORDS.take();
                     let speakers = if strips {
                         (logic::SPEAKERS_STRIP, "strip-select-@speakers".to_string())
                     } else {

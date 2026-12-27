@@ -547,7 +547,23 @@ pub fn boost_lost(app: &AudioApp) -> bool {
 
 /// The reset button shows only when there is something to reset.
 pub fn shows_reset(app: &AudioApp) -> bool {
+    volume_changed(app)
+}
+
+/// `app`'s volume changes its sound: it is not at 100 %, or the app is muted. A device's volume
+/// has no such neutral value, so it never counts as a change.
+pub fn volume_changed(app: &AudioApp) -> bool {
     app.volume != 100 || app.muted
+}
+
+/// An app's or a device's `balance` changes the sound: it is off the centre.
+pub fn balance_changed(balance: i32) -> bool {
+    balance != 0
+}
+
+/// `app` has its own output device, also while that device is away.
+pub fn output_changed(app: &AudioApp) -> bool {
+    app.output.is_some()
 }
 
 pub fn mute_tooltip(muted: bool) -> String {
@@ -817,10 +833,10 @@ pub fn balance_row_space(shown: bool) -> f32 {
     }
 }
 
-/// The balance button for the device's `balance`: `None` hides it (the device has none),
-/// `Some(true)` marks it active (the balance is off centre).
-pub fn balance_button(balance: Option<i32>) -> Option<bool> {
-    balance.map(|balance| balance != 0)
+/// The balance button for the device's `balance`, `open` when its balance row is shown: `None`
+/// hides it (the device has none), `Some(true)` lights it (open).
+pub fn balance_button(balance: Option<i32>, open: bool) -> Option<bool> {
+    balance.map(|_| open)
 }
 
 /// The height an app's balance row adds to the list of rows in `layout` (with the gap above
@@ -834,10 +850,9 @@ pub fn app_balance_row_space(shown: bool, layout: RowLayout) -> f32 {
 }
 
 /// The balance button of `app`'s row, `open` when its balance row is shown: `None` when the
-/// app cannot be controlled (like its device button), `Some(true)` highlighted (off centre or
-/// open).
+/// app cannot be controlled (like its device button), `Some(true)` lit (open).
 pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<bool> {
-    app.controllable.then_some(app.balance != 0 || open)
+    app.controllable.then_some(open)
 }
 
 /// The extra row that opens under an app's row.
@@ -1045,17 +1060,15 @@ impl EqShown {
 }
 
 /// The equalizer button of `app`'s row on a system that offers an app equalizer, `open` when
-/// its equalizer row is shown: `None` when the app cannot be controlled, `Some(true)`
-/// highlighted (a curve that is not flat shapes it, or open).
+/// its equalizer row is shown: `None` when the app cannot be controlled, `Some(true)` lit (open).
 pub fn row_equalizer_button(app: &AudioApp, open: bool) -> Option<bool> {
-    let shaped = EqShown::of_app(app).on() && app.equalizer_block().is_none();
-    app.controllable.then_some(shaped || open)
+    app.controllable.then_some(open)
 }
 
 /// The speakers row's equalizer button for the master: `None` hides it (`offered` false: no app
-/// equalizer here, or the master is turned off), `Some(true)` highlighted (the master is not flat, or its row is open).
-pub fn master_equalizer_button(offered: bool, master: EqSetting, open: bool) -> Option<bool> {
-    offered.then(|| EqShown::of_master(master).on() || open)
+/// equalizer here, or the master is turned off), `Some(true)` lit (its row is open).
+pub fn master_equalizer_button(offered: bool, open: bool) -> Option<bool> {
+    offered.then_some(open)
 }
 
 /// The tooltip of the speakers row's equalizer button: "Equalizer for all apps: Rock".
@@ -1823,11 +1836,11 @@ pub fn strip_select_tooltip(selected: bool) -> String {
     }
 }
 
-/// An equalizer button's `tooltip`, with a second line while an equalizer changes the sound
-/// (`processed`).
-pub fn processed_tooltip(tooltip: String, processed: bool) -> String {
-    if processed {
-        format!("{tooltip}\n{}", t!("audio.processing.mark"))
+/// A button's `tooltip`, with `words` as a second line while what it sets changes the sound
+/// (`changed`).
+pub fn changed_tooltip(tooltip: String, changed: bool, words: String) -> String {
+    if changed {
+        format!("{tooltip}\n{words}")
     } else {
         tooltip
     }
@@ -2831,13 +2844,58 @@ mod tests {
     }
 
     #[test]
-    fn the_balance_button_hides_without_a_balance_and_marks_off_centre() {
-        assert_eq!(balance_button(None), None);
-        assert_eq!(balance_button(Some(0)), Some(false));
-        assert_eq!(balance_button(Some(5)), Some(true));
-        assert_eq!(balance_button(Some(-5)), Some(true));
-        assert_eq!(balance_button(Some(-100)), Some(true));
-        assert_eq!(balance_button(Some(100)), Some(true));
+    fn the_balance_button_hides_without_a_balance_and_is_lit_only_while_open() {
+        for open in [false, true] {
+            assert_eq!(balance_button(None, open), None);
+            for balance in [-100, -1, 0, 1, 100] {
+                assert_eq!(balance_button(Some(balance), open), Some(open), "{balance}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_volume_changes_the_sound_off_100_or_while_muted() {
+        for (volume, muted, changed) in [
+            (100, false, false),
+            (99, false, true),
+            (101, false, true),
+            (0, false, true),
+            (200, false, true),
+            (100, true, true),
+            (50, true, true),
+        ] {
+            let mut app = app("A", Some("a"));
+            (app.volume, app.muted) = (volume, muted);
+            assert_eq!(volume_changed(&app), changed, "{volume} {muted}");
+        }
+    }
+
+    #[test]
+    fn a_balance_changes_the_sound_only_off_the_centre() {
+        for (balance, changed) in [(-100, true), (-1, true), (0, false), (1, true), (100, true)] {
+            assert_eq!(balance_changed(balance), changed, "{balance}");
+        }
+    }
+
+    #[test]
+    fn an_output_of_its_own_is_a_change_also_while_the_device_is_away() {
+        let mut app = app("A", Some("a"));
+        assert!(!output_changed(&app), "the system default");
+        for connected in [true, false] {
+            app.output = Some(crate::service::AppOutput {
+                uid: "hdmi".into(),
+                name: "HDMI".into(),
+                connected,
+            });
+            assert!(output_changed(&app), "connected: {connected}");
+        }
+    }
+
+    #[test]
+    fn a_change_adds_its_words_as_a_second_line() {
+        let tooltip = |changed| changed_tooltip("Mute".into(), changed, "Changed".into());
+        assert_eq!(tooltip(false), "Mute");
+        assert_eq!(tooltip(true), "Mute\nChanged");
     }
 
     #[test]
@@ -2856,7 +2914,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_balance_button_is_highlighted_off_centre_or_open() {
+    fn the_row_balance_button_is_lit_only_while_open() {
         let plain = app("A", Some("a"));
         assert_eq!(row_balance_button(&plain, false), Some(false), "centred");
         assert_eq!(
@@ -2867,7 +2925,7 @@ mod tests {
         for balance in [-100, -1, 1, 100] {
             let mut off = plain.clone();
             off.balance = balance;
-            assert_eq!(row_balance_button(&off, false), Some(true), "{balance}");
+            assert_eq!(row_balance_button(&off, false), Some(false), "{balance}");
             assert_eq!(row_balance_button(&off, true), Some(true), "{balance}");
         }
         let mut denied = plain;
@@ -2894,22 +2952,9 @@ mod tests {
         assert_eq!(row_equalizer_button(&plain, true), Some(true), "open");
         for preset in &EqPreset::ALL[1..] {
             let tuned = tuned(plain.clone(), Setting::default().with_equalizer(*preset));
-            assert_eq!(row_equalizer_button(&tuned, false), Some(true));
+            assert_eq!(row_equalizer_button(&tuned, false), Some(false), "closed");
+            assert_eq!(row_equalizer_button(&tuned, true), Some(true), "open");
         }
-        let custom = |curve| {
-            tuned(
-                plain.clone(),
-                Setting::default().with_equalizer_curve(curve),
-            )
-        };
-        let mut one_band = [0; toolcrab_platform::equalizer::BANDS];
-        one_band[9] = -1;
-        assert_eq!(row_equalizer_button(&custom(one_band), false), Some(true));
-        assert_eq!(
-            row_equalizer_button(&custom([0; 10]), false),
-            Some(false),
-            "a flat custom curve plays flat"
-        );
         let mut denied = tuned(plain, Setting::default().with_equalizer(EqPreset::Rock));
         denied.controllable = false;
         assert_eq!(row_equalizer_button(&denied, false), None);
@@ -2943,7 +2988,7 @@ mod tests {
     }
 
     #[test]
-    fn the_equalizer_button_is_lit_only_by_a_curve_that_shapes_the_app() {
+    fn the_equalizer_tooltip_names_the_masters_choice_only_while_it_shapes_the_app() {
         use crate::service::Setting;
         let follower = {
             let mut app = app("A", Some("a"));
@@ -2962,44 +3007,43 @@ mod tests {
             })
         };
         let failed = Some(TapError::ProcessesGone);
-        // The state, then whether the button is lit and what it says: a follower's, an own one's.
+        // The state, then what the button says: a follower's, an own one's.
         type Change = Box<dyn Fn(&mut AudioApp)>;
         let cases: [(&str, Change, _, _); 5] = [
-            ("fine", Box::new(|_| ()), (true, "Rock"), (true, "Pop")),
+            ("fine", Box::new(|_| ()), "Rock", "Pop"),
             (
                 "left out",
                 Box::new(|app| app.master_left_out = true),
-                (false, "Default"),
-                (true, "Pop"),
+                "Default",
+                "Pop",
             ),
             (
                 "failed",
                 Box::new(move |app| app.tap_error = failed.clone()),
-                (false, "Default"),
-                (false, "Pop"),
+                "Default",
+                "Pop",
             ),
             (
                 "lost",
                 Box::new(move |app| app.boost_problem = lost(Lost::Equalizer)),
-                (false, "Default"),
-                (false, "Pop"),
+                "Default",
+                "Pop",
             ),
             (
                 "a boost lost",
                 Box::new(move |app| app.boost_problem = lost(Lost::Boost)),
-                (true, "Rock"),
-                (true, "Pop"),
+                "Rock",
+                "Pop",
             ),
         ];
         for (what, change, follows, owns) in cases {
-            for (app, (lit, name)) in [(&follower, follows), (&own, owns)] {
+            for (app, name) in [(&follower, follows), (&own, owns)] {
                 let mut app = app.clone();
                 change(&mut app);
-                assert_eq!(row_equalizer_button(&app, false), Some(lit), "{what}");
-                assert_eq!(row_equalizer_button(&app, true), Some(true), "{what}, open");
                 assert_eq!(
                     row_equalizer_tooltip(&app, &Presets::default()),
-                    format!("Equalizer: {name}")
+                    format!("Equalizer: {name}"),
+                    "{what}"
                 );
             }
         }
@@ -3227,46 +3271,11 @@ mod tests {
     }
 
     #[test]
-    fn the_master_button_shows_only_where_offered_and_lights_when_not_flat_or_open() {
-        let flat = EqSetting::default();
-        for master in [
-            flat,
-            flat.with_curve([0; BANDS]),
-            flat.with_choice(EqChoice::Custom),
-        ] {
-            assert_eq!(master_equalizer_button(true, master, false), Some(false));
-            assert_eq!(master_equalizer_button(true, master, true), Some(true));
-            assert_eq!(master_equalizer_button(false, master, true), None);
+    fn the_master_button_shows_only_where_offered_and_is_lit_only_while_open() {
+        for open in [false, true] {
+            assert_eq!(master_equalizer_button(true, open), Some(open));
+            assert_eq!(master_equalizer_button(false, open), None);
         }
-        for preset in &EqPreset::ALL[1..] {
-            let master = flat.with_choice(*preset);
-            assert_eq!(master_equalizer_button(true, master, false), Some(true));
-            assert_eq!(master_equalizer_button(false, master, false), None);
-        }
-        let mut one_band = [0; BANDS];
-        one_band[0] = 1;
-        let custom = flat.with_curve(one_band);
-        assert_eq!(master_equalizer_button(true, custom, false), Some(true));
-        assert_eq!(
-            master_equalizer_button(true, custom.with_choice(EqPreset::Flat), false),
-            Some(false),
-            "a kept curve under Flat plays flat"
-        );
-        assert_eq!(master_equalizer_button(false, custom, false), None);
-        let points = |db| flat.with_points(crate::service::points::tests::points(&[(100.0, db)]));
-        assert_eq!(
-            master_equalizer_button(true, points(0.5), false),
-            Some(true)
-        );
-        assert_eq!(
-            master_equalizer_button(true, points(0.0), false),
-            Some(false)
-        );
-        assert_eq!(
-            master_equalizer_button(true, points(0.5).with_choice(EqPreset::Flat), false),
-            Some(false),
-            "kept points do not count"
-        );
     }
 
     /// The least mixer width for `cells` equalizer cells on one line.
