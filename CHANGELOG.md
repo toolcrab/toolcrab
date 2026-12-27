@@ -137,6 +137,10 @@ pre-release.
   sound of every app without its own equalizer and plays it again, so a short delay or a crackle is
   possible. A line in the master's equalizer row says so while it plays. If you already use a master
   equalizer that is not flat, it stays on after the update.
+- Per-app audio: a thin bar under a mixer button shows that its setting changes the sound now: the
+  volume, the balance, the output device or the equalizer. In the strips, the bar under the button
+  that opens the panel sums up what the panel changes, and its tooltip lists it. A lit button now
+  means only that its row is open.
 - Window background (macOS): choose what is behind the content of Toolcrab's windows, in Settings →
   General → Window background. Solid is a plain colour. Transparent shows what is behind the window.
   Blur shows it blurred. Glass is the frosted glass of macOS 26 and later; an older macOS does not

@@ -550,13 +550,13 @@ pub fn shows_reset(app: &AudioApp) -> bool {
     volume_changed(app)
 }
 
-/// `app`'s volume changes its sound: it is not at 100 %, or the app is muted. A device's volume
-/// has no such neutral value, so it never counts as a change.
+/// `app`'s volume is set to change its sound: it is not at 100 %, or the app is muted. A device's
+/// volume has no such neutral value, so it never counts as a change.
 pub fn volume_changed(app: &AudioApp) -> bool {
     app.volume != 100 || app.muted
 }
 
-/// An app's or a device's `balance` changes the sound: it is off the centre.
+/// An app's or a device's `balance` is set to change the sound: it is off the centre.
 pub fn balance_changed(balance: i32) -> bool {
     balance != 0
 }
@@ -564,6 +564,25 @@ pub fn balance_changed(balance: i32) -> bool {
 /// `app` has its own output device, also while that device is away.
 pub fn output_changed(app: &AudioApp) -> bool {
     app.output.is_some()
+}
+
+/// `volume_changed`, and it is heard now: not while the app's tap failed (it plays untouched), nor
+/// at a volume above 100 % that plays at 100 %.
+pub fn volume_heard(app: &AudioApp) -> bool {
+    volume_changed(app) && app.tap_error.is_none() && !boost_lost(app)
+}
+
+/// `app`'s `balance_changed`, and it is heard now: not while the app's tap failed.
+pub fn balance_heard(app: &AudioApp) -> bool {
+    balance_changed(app.balance) && app.tap_error.is_none()
+}
+
+/// `output_changed`, and `app` plays there now: while its device is away or its tap failed, it
+/// plays on the system default.
+pub fn output_heard(app: &AudioApp) -> bool {
+    output_changed(app)
+        && app.tap_error.is_none()
+        && app.output.as_ref().is_some_and(|output| output.connected)
 }
 
 pub fn mute_tooltip(muted: bool) -> String {
@@ -1840,13 +1859,13 @@ pub fn strip_select_tooltip(selected: bool, changes: &[String]) -> String {
     })
 }
 
-/// What `app`'s strip panel sets that changes its sound, in the panel's order and in the words of
+/// What `app`'s strip panel sets that changes its sound now, in the panel's order and in the words of
 /// its row's buttons: its own device, its balance, and its equalizer while the sound passes
 /// through one (`equalized`). Not the volume, which the strip itself sets.
 pub fn app_panel_changes(app: &AudioApp, equalized: bool, presets: &Presets) -> Vec<String> {
     [
-        output_changed(app).then(|| app_device_tooltip(app.output.as_ref())),
-        balance_changed(app.balance).then(|| row_balance_tooltip(app.balance)),
+        output_heard(app).then(|| app_device_tooltip(app.output.as_ref())),
+        balance_heard(app).then(|| row_balance_tooltip(app.balance)),
         equalized.then(|| row_equalizer_tooltip(app, presets)),
     ]
     .into_iter()
@@ -2925,6 +2944,86 @@ mod tests {
                 connected,
             });
             assert!(output_changed(&app), "connected: {connected}");
+        }
+    }
+
+    #[test]
+    fn a_change_is_heard_only_while_the_tap_works_and_the_boost_plays() {
+        use crate::service::{AppOutput, Lost};
+        let failed = Some(TapError::ProcessesGone);
+        let lost = |lost| {
+            let why = BoostProblem::Helper;
+            Some(ReplayProblem { lost, why })
+        };
+        let (boost, equalizer) = (lost(Lost::Boost), lost(Lost::Equalizer));
+        for (volume, muted, tap_error, boost_problem, heard) in [
+            (100, false, None, None, false),
+            (50, false, None, None, true),
+            (150, false, None, None, true),
+            (100, true, None, None, true),
+            (50, false, failed.clone(), None, false),
+            (150, false, failed.clone(), None, false),
+            (100, true, failed.clone(), None, false),
+            (101, false, None, boost, false),
+            (150, false, None, boost, false),
+            (150, false, None, equalizer, false),
+            (80, false, None, equalizer, true),
+            (99, false, None, equalizer, true),
+            (100, false, None, equalizer, false),
+            (80, false, failed.clone(), equalizer, false),
+        ] {
+            let at = format!("{volume} {muted} {tap_error:?} {boost_problem:?}");
+            let mut app = app("A", Some("a"));
+            (app.volume, app.muted) = (volume, muted);
+            (app.tap_error, app.boost_problem) = (tap_error, boost_problem);
+            assert_eq!(volume_heard(&app), heard, "{at}");
+        }
+        for (balance, connected, tap_error, heard) in [
+            (0, None, None, [false, false]),
+            (-1, Some(true), None, [true, true]),
+            (1, Some(false), None, [true, false]),
+            (0, Some(true), None, [false, true]),
+            (30, Some(true), failed.clone(), [false, false]),
+            (30, Some(false), failed, [false, false]),
+        ] {
+            let at = format!("{balance} {connected:?} {tap_error:?}");
+            let mut app = app("A", Some("a"));
+            app.balance = balance;
+            app.output = connected.map(|connected| AppOutput {
+                uid: "hdmi".into(),
+                name: "HDMI".into(),
+                connected,
+            });
+            app.tap_error = tap_error;
+            // The balance needs no copy of the sound, so a lost boost leaves both.
+            for problem in [None, boost, equalizer] {
+                app.boost_problem = problem;
+                let now = [balance_heard(&app), output_heard(&app)];
+                assert_eq!(now, heard, "{at} {problem:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_tap_leaves_the_reset_and_the_sort_order_to_the_setting() {
+        let mut half = app("Half", Some("a"));
+        half.volume = 50;
+        let mut left = app("Left", Some("b"));
+        left.balance = -30;
+        for (mut app, resets) in [(half, true), (left, false)] {
+            let before = (
+                shows_reset(&app),
+                is_changed(&app),
+                active_group(false, &app),
+            );
+            assert_eq!((before.0, before.1), (resets, true), "{}", app.name);
+            app.tap_error = Some(TapError::ProcessesGone);
+            let after = (
+                shows_reset(&app),
+                is_changed(&app),
+                active_group(false, &app),
+            );
+            assert_eq!(after, before, "{}", app.name);
         }
     }
 
@@ -4704,14 +4803,14 @@ mod tests {
             name: "HDMI".into(),
             connected,
         };
-        let (device, gone) = ("Plays on HDMI", app_device_tooltip(Some(&own(false))));
+        let device = "Plays on HDMI";
         for (output, balance, equalized, expected) in [
             (None, 0, false, vec![]),
             (None, 0, true, vec!["Equalizer: Rock"]),
             (None, -1, false, vec!["Balance: L 1"]),
             (None, 1, false, vec!["Balance: R 1"]),
             (Some(true), 0, false, vec![device]),
-            (Some(false), 0, false, vec![gone.as_str()]),
+            (Some(false), 0, false, vec![]),
             (
                 Some(true),
                 -30,
@@ -4727,6 +4826,16 @@ mod tests {
                 let changes = app_panel_changes(&app, equalized, &presets);
                 assert_eq!(changes, expected, "{volume} {muted}");
             }
+            let failed = AudioApp {
+                tap_error: Some(TapError::ProcessesGone),
+                ..app.clone()
+            };
+            let changes = app_panel_changes(&failed, false, &presets);
+            assert_eq!(
+                changes,
+                Vec::<String>::new(),
+                "a failed tap changes nothing"
+            );
         }
         let rock = EqPreset::Rock.into();
         for (balance, equalized, expected) in [
