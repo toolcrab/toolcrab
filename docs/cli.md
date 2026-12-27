@@ -129,11 +129,15 @@ build 20348. Elsewhere, as on Linux, they answer that the command is not availab
   - `audio preset-save <name>` takes exactly one source: `--app <app>` or `--master` (what it
     plays now, which must not be flat; it then plays the new preset), `--bands` or `--points`.
     A name that is taken is refused, unless you add `--replace`: then every app that uses the
-    preset plays the new curve at once.
+    preset plays the new curve at once. An answer means that the preset is stored. If the app or
+    the master does not play it, the answer has `not_playing`: `why`, and `in_use`, which is `true`
+    when it still chose the preset and plays it once it can.
   - `audio preset-rename <preset> <name>` changes only the name.
   - `audio preset-delete <preset>` deletes it. The apps and the master that use it keep its sound
     as their own curve or points, which replaces the ones they had. Agents need `run_action` for
     it.
+  - Saving, renaming and deleting answer `"written": false` when the change could not be saved to
+    disk: a restart of Toolcrab may undo it. Otherwise the field is absent.
   - `--saved <name>` on `audio equalizer` and `audio master-equalizer` plays a preset. It cannot
     go together with a preset id, `--bands` or `--points`.
   - You can save up to 12 presets. A name has 1 to 24 characters and cannot be the name of a

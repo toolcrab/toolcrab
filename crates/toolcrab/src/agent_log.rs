@@ -1452,6 +1452,70 @@ mod tests {
         }
     }
 
+    /// The audio module with its real commands and one ready answer to each call.
+    #[cfg(target_os = "macos")]
+    struct Answers(Result<Value, &'static str>);
+
+    #[cfg(target_os = "macos")]
+    impl toolcrab_core::Feature for Answers {
+        fn id(&self) -> &'static str {
+            "audio"
+        }
+
+        fn start(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+
+        fn commands(&self) -> Vec<CommandSpec> {
+            toolcrab_audio::AudioFeature::default().commands()
+        }
+
+        fn handle(&mut self, _: Command) -> anyhow::Result<Value> {
+            self.0.clone().map_err(anyhow::Error::msg)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_preset_stored_by_an_agent_leaves_a_row_even_when_it_does_not_play(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let note = json!({ "why": "there is no audio output device", "in_use": true });
+        let stored = json!({ "name": "Night", "bands": [1], "not_playing": note });
+        let args = json!({ "name": "Night", "app": "Music" });
+        let row = "audio.preset_save name=Night app=Music";
+        for (answer, rows) in [(Ok(stored), vec![row]), (Err("nothing to save"), vec![])] {
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                let mut settings = toolcrab_core::Settings::default();
+                let allowed = Some(setting::AgentPermission::ALLOWED);
+                setting::set_agent_permission(&mut settings, "codex", allowed);
+                crate::settings::store_for_test(cx, settings);
+                let mut registry = toolcrab_core::Registry::default();
+                registry.register(Box::new(Answers(answer.clone())));
+                assert!(registry.sync(&|_| true).is_empty());
+                cx.set_global(crate::Features(registry));
+                cx.set_global(AgentLog::default());
+
+                let caller = CallerId {
+                    kind: Caller::Mcp,
+                    agent: AgentLabel::new("codex"),
+                };
+                let command = Command::new(toolcrab_audio::PRESET_SAVE, args.clone());
+                let given = dispatch(command, caller, cx).map_err(|error| error.message);
+                assert_eq!(given, answer.map_err(String::from));
+                let logged = cx.global::<AgentLog>().rows.iter();
+                let logged: Vec<_> = logged
+                    .map(|row| (row.summary.as_str(), row.outcome))
+                    .collect();
+                let rows: Vec<_> = rows.into_iter().map(|row| (row, Outcome::Ok)).collect();
+                assert_eq!(logged, rows);
+            });
+        }
+    }
+
     #[test]
     fn the_log_keeps_the_newest_rows_up_to_its_capacity_and_counts_the_run() {
         let start = Instant::now();

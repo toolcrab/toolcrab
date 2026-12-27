@@ -571,6 +571,8 @@ pub fn render(result: &Value) -> String {
             object
                 .iter()
                 .map(|(key, value)| match value {
+                    Value::Bool(false) if key == "written" => NOT_WRITTEN.to_string(),
+                    Value::Object(note) if key == "not_playing" => not_playing(note),
                     Value::Array(items) => {
                         let lines: Vec<String> = items
                             .iter()
@@ -585,6 +587,21 @@ pub fn render(result: &Value) -> String {
         }
         other => scalar(other),
     }
+}
+
+/// `"written": false` of a preset command in plain words.
+const NOT_WRITTEN: &str =
+    "The change could not be saved to disk, so a restart of Toolcrab may undo it.";
+
+/// `not_playing` of `audio.preset_save` in plain words.
+fn not_playing(note: &serde_json::Map<String, Value>) -> String {
+    let why = note.get("why").map(scalar).unwrap_or_default();
+    let choice = if note.get("in_use") == Some(&Value::Bool(true)) {
+        "It is chosen there and plays once it can."
+    } else {
+        "It is not chosen there."
+    };
+    format!("The preset is saved, but does not play at its source: {why}. {choice}")
 }
 
 fn summary(item: &Value) -> String {
@@ -2006,6 +2023,26 @@ mod tests {
             render(&json!({ "type": "files", "paths": ["/a", "/b"] })),
             "type: files\npaths:\n  /a\n  /b"
         );
+    }
+
+    #[test]
+    fn render_a_stored_preset_with_what_went_wrong_in_plain_words() {
+        let saved = |in_use| {
+            let note = json!({ "why": "there is no audio output device", "in_use": in_use });
+            render(&json!({ "name": "Night", "points": [], "not_playing": note }))
+        };
+        let start = "name: Night\npoints:\n\nThe preset is saved, but does not play at its \
+                     source: there is no audio output device. ";
+        let chosen = "It is chosen there and plays once it can.";
+        assert_eq!(saved(true), format!("{start}{chosen}"));
+        assert_eq!(saved(false), format!("{start}It is not chosen there."));
+
+        assert_eq!(
+            render(&json!({ "deleted": "Night", "master": false, "written": false })),
+            "deleted: Night\nmaster: false\nThe change could not be saved to disk, so a restart \
+             of Toolcrab may undo it."
+        );
+        assert_eq!(render(&json!({ "written": "Claude" })), "written: Claude");
     }
 
     #[test]

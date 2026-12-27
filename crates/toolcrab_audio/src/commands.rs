@@ -43,6 +43,9 @@ const POINTS_WITH: &str = "An empty list alone removes them all and leaves the c
                            `preset` `points` it also plays them, which is flat. Only with `preset` `points`, or alone.";
 /// Where a curve may stand in `audio.preset_save`.
 const ONE_SOURCE: &str = "Not with another source.";
+/// What the answers of the preset commands say when the change did not reach the file.
+const NOT_WRITTEN: &str =
+    "`written` false = the change could not be saved to disk, so a restart may undo it.";
 
 /// The specs of every audio command.
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -180,7 +183,10 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                  source: `app` (what it plays), `master` (what the master equalizer plays), \
                  `bands` or `points`. An app or the master then plays the preset; it must not be \
                  flat. A name that is taken is refused without `replace`; a replaced preset \
-                 changes at once in every app that uses it. At most {MAX_PRESETS} presets."
+                 changes at once in every app that uses it. At most {MAX_PRESETS} presets. An \
+                 answer means that the preset is stored. `not_playing` in it = the app or the \
+                 master does not play it: `why`, and `in_use` true if it still chose the preset \
+                 and plays it once it can. {NOT_WRITTEN}"
             ),
             params: json!({
                 "type": "object",
@@ -202,8 +208,10 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         .needs(Some(toolcrab_platform::Capability::AppEqualizer)),
         CommandSpec {
             name: PRESET_RENAME.into(),
-            description: "Rename one of the user's own equalizer presets. Apps that use it keep it."
-                .into(),
+            description: format!(
+                "Rename one of the user's own equalizer presets. Apps that use it keep it. \
+                 {NOT_WRITTEN}"
+            ),
             params: json!({
                 "type": "object",
                 "properties": { "preset": preset, "name": name },
@@ -217,10 +225,11 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         .needs(Some(toolcrab_platform::Capability::AppEqualizer)),
         CommandSpec {
             name: PRESET_DELETE.into(),
-            description: "Delete one of the user's own equalizer presets. The apps that use it \
-                          (`used_by`) and the master (`master`) keep its sound as their own curve \
-                          or points, over the ones they had."
-                .into(),
+            description: format!(
+                "Delete one of the user's own equalizer presets. The apps that use it \
+                 (`used_by`) and the master (`master`) keep its sound as their own curve \
+                 or points, over the ones they had. {NOT_WRITTEN}"
+            ),
             params: json!({
                 "type": "object",
                 "properties": { "preset": preset },
@@ -449,19 +458,19 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
             let renamed = shared
                 .rename_preset(preset.id, name, &reserved_names(), Apply::Wait)
                 .map_err(|error| fail(preset_error(error, name, "choose another name")))?;
-            Ok(preset_json(&renamed.preset))
+            Ok(with_written(preset_json(&renamed.preset), renamed.written))
         }
         PRESET_DELETE => {
             let preset = preset_named(shared, &command.args["preset"]).map_err(fail)?;
             let deleted = shared
                 .delete_preset(preset.id, Apply::Wait)
-                .map_err(|error| fail(preset_error(error, &preset.name, "")))?
-                .used;
-            Ok(json!({
-                "deleted": deleted.preset.name,
-                "used_by": deleted.apps,
-                "master": deleted.master,
-            }))
+                .map_err(|error| fail(preset_error(error, &preset.name, "")))?;
+            let answer = json!({
+                "deleted": deleted.used.preset.name,
+                "used_by": deleted.used.apps,
+                "master": deleted.used.master,
+            });
+            Ok(with_written(answer, deleted.written))
         }
         MUTE => {
             let change = Change::Mute(command.args["muted"].as_bool().unwrap_or(true));
@@ -858,6 +867,7 @@ fn preset_source(args: &Value) -> Result<PresetSource<'_>, String> {
 }
 
 /// `audio.preset_save`: a new preset, or with `replace` another curve for the one of that name.
+/// An error means that nothing was stored.
 fn save_preset(shared: &Shared, args: &Value) -> Result<Value, String> {
     let name = args["name"].as_str().unwrap_or_default();
     let source = preset_source(args)?;
@@ -868,13 +878,20 @@ fn save_preset(shared: &Shared, args: &Value) -> Result<Value, String> {
     };
     let saved =
         saved.map_err(|error| preset_error(error, name, "pass `replace` to overwrite it"))?;
-    match saved.source {
-        Some(note) => Err(format!(
-            "{}; the preset is saved, but not in use there",
-            note.why
-        )),
-        None => Ok(preset_json(&saved.preset)),
+    let mut answer = preset_json(&saved.preset);
+    if let Some(note) = saved.source {
+        answer["not_playing"] = json!({ "why": note.why, "in_use": note.in_use });
     }
+    Ok(with_written(answer, saved.written))
+}
+
+/// `answer` with `"written": false` when the change did not reach the file; a written one has
+/// no such field.
+fn with_written(mut answer: Value, written: bool) -> Value {
+    if !written {
+        answer["written"] = json!(false);
+    }
+    answer
 }
 
 /// `error` for a preset to be named `name`, in plain English; `taken` is what to do about a
@@ -1467,42 +1484,105 @@ mod tests {
         assert_eq!(names(&setup).len(), MAX_PRESETS);
     }
 
+    /// Saves from Music and from the master, as a new preset "New" and over "Night", in a setup
+    /// that `prepare` keeps from playing. Each is stored, and the answer has `not_playing` with
+    /// `in_use` and a reason that contains `why`.
+    fn stored_but_not_playing(name: &str, prepare: impl Fn(&Setup), why: &str, in_use: bool) {
+        let cases = [
+            ("app", false),
+            ("app", true),
+            ("master", false),
+            ("master", true),
+        ];
+        for (index, (source, replace)) in cases.into_iter().enumerate() {
+            let mut setup = with_presets(&format!("{name}-{index}"));
+            prepare(&setup);
+            let loud = [4; BANDS];
+            setup.handle.set_master_equalizer_bands(&loud).unwrap();
+            crate::tests::drained(&setup);
+            let what = format!("{source} {replace}");
+            let preset = if replace { "Night" } else { "New" };
+            let mut args = json!({ "name": preset, "replace": replace });
+            args[source] = if source == "app" {
+                json!("Music")
+            } else {
+                json!(true)
+            };
+
+            let mut answer = ok(&mut setup, PRESET_SAVE, args);
+            let note = answer.as_object_mut().unwrap().remove("not_playing");
+            let note = note.unwrap_or_else(|| panic!("{what}: no note"));
+            assert_eq!(answer, json!({ "name": preset, "bands": loud }), "{what}");
+            assert_eq!(note["in_use"], in_use, "{what}");
+            assert!(
+                note["why"].as_str().unwrap().contains(why),
+                "{what}: {note}"
+            );
+            assert_eq!(note.as_object().unwrap().len(), 2, "{what}: {note}");
+
+            let presets = ok(&mut setup, PRESETS, json!({}));
+            let mut presets = presets.as_array().unwrap().iter();
+            let listed = presets.find(|listed| listed["name"] == preset).unwrap();
+            assert_eq!(listed["bands"], json!(loud), "{what}");
+            let (app, master) = (source == "app" && in_use, source == "master" && in_use);
+            let users = if app { json!([MUSIC]) } else { json!([]) };
+            assert_eq!(listed["used_by"], users, "{what}");
+            assert_eq!(listed["master"], master, "{what}");
+        }
+    }
+
     #[test]
-    fn a_refused_tap_tells_that_the_preset_is_saved_all_the_same() {
-        let mut setup = running("cmd-presets-tap");
-        setup.source.fail_taps(Some(TapError::Refused {
-            step: "create the tap",
-            status: -50,
-        }));
-        setup
-            .handle
-            .set_master_equalizer_bands(&[4; BANDS])
-            .unwrap();
-        crate::tests::drained(&setup);
-        let saved = "; the preset is saved, but not in use there";
-        let from_app = json!({ "name": "New", "app": "Music" });
-        let error = refused(&mut setup, PRESET_SAVE, from_app);
-        assert!(
-            error.contains("create the tap") && error.ends_with(saved),
-            "{error}"
-        );
-        assert_eq!(names(&setup), ["New"]);
-        assert_eq!(row(&mut setup, "Music")["equalizer"], "default");
+    fn a_preset_its_source_was_refused_a_tap_for_is_answered_as_stored_and_not_in_use() {
+        let refuse = |setup: &Setup| {
+            setup.source.fail_taps(Some(TapError::Refused {
+                step: "create the tap",
+                status: -50,
+            }));
+        };
+        stored_but_not_playing("cmd-presets-tap", refuse, "create the tap", false);
+    }
 
-        ok(
-            &mut setup,
-            PRESET_SAVE,
-            json!({ "name": "Night", "bands": NIGHT }),
-        );
-        let over = json!({ "name": "Night", "app": "Music", "replace": true });
-        let error = refused(&mut setup, PRESET_SAVE, over);
-        assert!(error.ends_with(saved), "{error}");
-        let presets = ok(&mut setup, PRESETS, json!({}));
-        assert_eq!(presets[1]["bands"], json!(vec![4; BANDS]));
+    #[test]
+    fn without_an_output_device_a_saved_preset_is_answered_as_stored_and_in_use() {
+        let unplug = |setup: &Setup| setup.source.emit(crate::tests::scene(), None);
+        let why = "there is no audio output device";
+        stored_but_not_playing("cmd-presets-no-output", unplug, why, true);
+    }
 
+    #[test]
+    fn a_save_that_stores_nothing_is_an_error() {
+        let mut setup = with_presets("cmd-presets-nothing-stored");
         let unknown = json!({ "name": "Other", "app": "Nobody" });
-        let error = refused(&mut setup, PRESET_SAVE, unknown);
-        assert!(!error.contains("is saved"), "nothing was: {error}");
+        refused(&mut setup, PRESET_SAVE, unknown);
+        assert_eq!(names(&setup), ["Night", "Desk"]);
+    }
+
+    #[test]
+    fn each_preset_change_tells_when_it_did_not_reach_the_file() {
+        let mut setup = with_presets("cmd-presets-written");
+        crate::tests::drained(&setup);
+        let file = setup.dir.path().join("volumes.json");
+        for blocked in [true, false] {
+            if blocked {
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir_all(file.join("blocked")).unwrap();
+            } else {
+                std::fs::remove_dir_all(&file).unwrap();
+            }
+            let new = json!({ "name": "New", "bands": NIGHT });
+            let over = json!({ "name": "New", "bands": vec![1; BANDS], "replace": true });
+            for (command, args) in [
+                (PRESET_SAVE, new),
+                (PRESET_SAVE, over),
+                (PRESET_RENAME, json!({ "preset": "New", "name": "Newer" })),
+                (PRESET_DELETE, json!({ "preset": "Newer" })),
+            ] {
+                let answer = ok(&mut setup, command, args);
+                let told = blocked.then(|| json!(false));
+                assert_eq!(answer.get("written"), told.as_ref(), "{command}: {answer}");
+            }
+            assert_eq!(names(&setup), ["Night", "Desk"]);
+        }
     }
 
     #[test]
