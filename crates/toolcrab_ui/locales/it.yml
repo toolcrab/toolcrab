@@ -1412,6 +1412,8 @@ audio:
       save: "Salva preset"
       save_tooltip: "Salva questa curva come preset personale"
       save_flat_tooltip: "Prima cambia la curva"
+      edit: "Modifica"
+      edit_tooltip: "Rinomina o elimina i tuoi preset"
       name: "Nome del preset"
       save_button: "Salva"
       cancel: "Annulla"

@@ -30,6 +30,7 @@ pub(super) struct EqPresets {
     /// The popover of "Save preset", while it is open.
     saving: Option<Saving>,
     save_button: FocusHandle,
+    edit_button: FocusHandle,
     /// The popover's button "Save" or "Replace".
     confirm: FocusHandle,
     _name_events: Subscription,
@@ -70,6 +71,7 @@ impl EqPresets {
             name,
             saving: None,
             save_button: cx.focus_handle(),
+            edit_button: cx.focus_handle(),
             confirm: cx.focus_handle(),
         }
     }
@@ -288,7 +290,24 @@ impl MixerSection {
         shown: &EqShown,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![self.render_save_cell(target, shown, cx)]
+        let mut cells = vec![self.render_save_cell(target, shown, cx)];
+        if !self.model.read(cx).presets.list().is_empty() {
+            cells.push(self.render_edit_cell());
+        }
+        cells
+    }
+
+    fn render_edit_cell(&self) -> AnyElement {
+        let button = Button::new("eq-edit-presets")
+            .debug_selector(|| "eq-edit-presets".into())
+            .label(t!("audio.equalizer.presets.edit"))
+            .ghost()
+            .xsmall()
+            .w_full()
+            .border_1()
+            .track_focus(&self.eq_presets.edit_button)
+            .tooltip(tooltip::text(t!("audio.equalizer.presets.edit_tooltip")));
+        chip_cell().child(button).into_any_element()
     }
 
     fn render_save_cell(
@@ -540,13 +559,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_label_of_the_cell_fits_the_narrowest_one_in_every_language() {
+    fn the_labels_of_the_cells_fit_the_narrowest_one_in_every_language() {
         // The button's padding and border on both sides; its text is 12 points.
         let room = EQ_CHIP_MIN_WIDTH - 2.0 * (4.0 + 1.0);
         for language in LANGUAGES {
-            let label = text_in(language.code, "audio.equalizer.presets.save", &[]);
-            let wide = width(&label, 12.0);
-            assert!(wide <= room, "{}: {wide} of {room}: {label}", language.code);
+            for key in ["save", "edit"] {
+                let key = format!("audio.equalizer.presets.{key}");
+                let label = text_in(language.code, &key, &[]);
+                let wide = width(&label, 12.0);
+                assert!(wide <= room, "{}: {wide} of {room}: {label}", language.code);
+            }
         }
     }
 }

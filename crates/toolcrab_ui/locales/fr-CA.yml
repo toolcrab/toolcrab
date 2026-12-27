@@ -1412,6 +1412,8 @@ audio:
       save: "Enregistrer"
       save_tooltip: "Enregistrer cette courbe comme préréglage personnel"
       save_flat_tooltip: "Modifiez d’abord la courbe"
+      edit: "Modifier"
+      edit_tooltip: "Renommer ou supprimer vos préréglages"
       name: "Nom du préréglage"
       save_button: "Enregistrer"
       cancel: "Annuler"

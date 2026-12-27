@@ -3753,7 +3753,7 @@ mod tests {
                 PRESSED_CHIPS.take();
                 drawn_at(&model, presentation, 548.0, &[], cx);
                 let reported = PRESSED_CHIPS.take();
-                let chips = logic::app_eq_cells(2) - 2;
+                let chips = logic::app_eq_cells(2) - 3;
                 assert!(reported.len() >= chips, "{presentation:?} {wanted}");
                 for row in reported.chunks(chips) {
                     let pressed = row.iter().filter(|(_, on)| *on);
@@ -3776,8 +3776,8 @@ mod tests {
                 Presentation::Popover,
                 MixerLayout::Rows,
                 308.0,
+                [1.0, 5.0],
                 [1.0, 4.0],
-                [0.0, 4.0],
             ),
             (
                 Presentation::Popover,

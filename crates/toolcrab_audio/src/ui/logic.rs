@@ -1017,8 +1017,8 @@ impl EqShown {
             .collect()
     }
 
-    /// The row's cells while the user has this many `presets`: the chips, "Save preset", then
-    /// "Reset".
+    /// The row's cells while the user has this many `presets`: the chips, "Save preset",
+    /// "Edit presets" once there is one, then "Reset".
     pub fn cells(&self, presets: usize) -> usize {
         if self.follow_offered {
             app_eq_cells(presets)
@@ -1088,9 +1088,10 @@ pub fn preset_label(choice: EqChoice, presets: &Presets) -> String {
 }
 
 /// The master's equalizer row's cells while the user has this many `presets`: the built-in
-/// presets, "Custom", the user's, "Save preset", then "Reset" (no "Default").
+/// presets, "Custom", the user's, "Save preset", "Edit presets" once there is one, then "Reset"
+/// (no "Default").
 pub fn master_eq_cells(presets: usize) -> usize {
-    EqPreset::ALL.len() + 1 + presets + 2
+    EqPreset::ALL.len() + 1 + presets + 2 + usize::from(presets > 0)
 }
 
 /// An app's equalizer row's cells while the user has this many `presets`: "Default", then the
@@ -5310,6 +5311,8 @@ mod tests {
                 .into_iter()
                 .chain(saved.iter().map(String::as_str))
                 .collect();
+            // "Save preset" and "Reset"; "Edit presets" has nothing to edit without a preset.
+            let others = if count == 0 { 2 } else { 3 };
             for mode in EqMode::ALL {
                 let ids = |shown: EqShown| -> Vec<String> {
                     let chips = shown.chips(mode, &presets).into_iter();
@@ -5317,15 +5320,11 @@ mod tests {
                 };
                 let master = EqShown::of_master(EqSetting::default());
                 assert_eq!(ids(master), wanted);
-                assert_eq!(
-                    master.cells(count),
-                    wanted.len() + 2,
-                    "Save preset and Reset"
-                );
+                assert_eq!(master.cells(count), wanted.len() + others, "{count}");
                 let app = EqShown::of_app(&app("A", Some("a")));
                 assert_eq!(ids(app)[0], "default");
                 assert_eq!(ids(app)[1..], wanted);
-                assert_eq!(app.cells(count), wanted.len() + 3);
+                assert_eq!(app.cells(count), wanted.len() + 1 + others);
             }
         }
     }

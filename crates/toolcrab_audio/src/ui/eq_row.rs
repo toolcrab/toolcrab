@@ -3350,6 +3350,8 @@ mod tests {
                         let own = logic::switched_equalizer_row_height(mode, cells, WIDE);
                         assert_eq!(shown.row_height(), own + shown.line_space(), "{at}");
                         let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
+                        let edit = shown.drawn("eq-edit-presets");
+                        assert_eq!(edit, count > 0, "{at}: nothing to edit without one");
                         for chip in ["eq-chip-custom", RESET] {
                             let chip = shown.cx.debug_bounds(chip).expect("a cell");
                             assert!(chip.bottom() < row.bottom(), "{at}");

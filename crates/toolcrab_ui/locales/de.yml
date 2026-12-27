@@ -1376,6 +1376,8 @@ audio:
       save: "Preset sichern"
       save_tooltip: "Diese Kurve als eigenes Preset sichern"
       save_flat_tooltip: "Ändere zuerst die Kurve"
+      edit: "Bearbeiten"
+      edit_tooltip: "Deine Presets umbenennen oder löschen"
       name: "Name des Presets"
       save_button: "Sichern"
       cancel: "Abbrechen"

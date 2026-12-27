@@ -1397,6 +1397,8 @@ audio:
       save: "Save preset"
       save_tooltip: "Save this curve as your own preset"
       save_flat_tooltip: "Change the curve first"
+      edit: "Edit presets"
+      edit_tooltip: "Rename or delete your presets"
       name: "Preset name"
       save_button: "Save"
       cancel: "Cancel"

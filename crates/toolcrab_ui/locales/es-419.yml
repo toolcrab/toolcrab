@@ -1412,6 +1412,8 @@ audio:
       save: "Guardar ajuste"
       save_tooltip: "Guardar esta curva como un ajuste propio"
       save_flat_tooltip: "Primero cambia la curva"
+      edit: "Editar ajustes"
+      edit_tooltip: "Cambiar el nombre de tus ajustes o eliminarlos"
       name: "Nombre del ajuste"
       save_button: "Guardar"
       cancel: "Cancelar"

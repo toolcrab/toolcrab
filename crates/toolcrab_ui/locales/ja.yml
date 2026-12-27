@@ -1340,6 +1340,8 @@ audio:
       save: "プリセット保存"
       save_tooltip: "このカーブを自分のプリセットとして保存"
       save_flat_tooltip: "先にカーブを変更してください"
+      edit: "プリセット編集"
+      edit_tooltip: "自分のプリセットの名前を変更または削除"
       name: "プリセット名"
       save_button: "保存"
       cancel: "キャンセル"
