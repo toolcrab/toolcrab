@@ -1479,6 +1479,8 @@ audio:
     open_settings: "Відкрити налаштування"
     apps_now: "Програм, що зараз грають через нього: %{apps}"
     mark: "Цей звук змінює еквалайзер"
+    volume: "Toolcrab змінює гучність цієї програми"
+    balance: "Баланс не по центру"
   device:
     system_default: "Типовий системний"
     not_connected: "%{name} (не під’єднано)"

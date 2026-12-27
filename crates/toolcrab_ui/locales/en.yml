@@ -1428,6 +1428,8 @@ audio:
     open_settings: "Open Settings"
     apps_now: "Apps playing through it now: %{apps}"
     mark: "An equalizer changes this sound"
+    volume: "Toolcrab changes this app's volume"
+    balance: "The balance is off centre"
   device:
     system_default: System default
     not_connected: "%{name} (not connected)"

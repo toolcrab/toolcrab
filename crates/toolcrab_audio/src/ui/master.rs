@@ -262,9 +262,8 @@ impl MixerSection {
             "master-equalizer".into(),
             logic::master_equalizer_tooltip(master.choice, &model.presets),
             processed,
-        )
-        .selected(lit)
-        .on_click(move |_, _, cx| {
+        );
+        let button = lit_while_open(button, "master-equalizer", lit).on_click(move |_, _, cx| {
             toggle.update(cx, |model, cx| {
                 model.toggle_extra(ExtraRow::MasterEqualizer, cx)
             });

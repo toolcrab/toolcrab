@@ -339,7 +339,7 @@ pub fn is_listed(app: &AudioApp) -> bool {
 /// True when the app's setting differs from the default (volume changed, muted, off centre
 /// or not flat).
 fn is_changed(app: &AudioApp) -> bool {
-    app.volume != 100 || app.muted || app.balance != 0 || EqShown::of_app(app).on()
+    volume_changed(app) || balance_changed(app.balance) || EqShown::of_app(app).on()
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their

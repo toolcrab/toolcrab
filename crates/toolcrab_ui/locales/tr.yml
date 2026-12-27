@@ -1407,6 +1407,8 @@ audio:
     open_settings: "Ayarları aç"
     apps_now: "Şu anda bunun üzerinden çalan uygulamalar: %{apps}"
     mark: "Bu sesi bir ekolayzer değiştiriyor"
+    volume: "Toolcrab bu uygulamanın ses düzeyini değiştiriyor"
+    balance: "Denge ortada değil"
   device:
     system_default: "Sistem varsayılanı"
     not_connected: "%{name} (bağlı değil)"

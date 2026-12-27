@@ -1443,6 +1443,8 @@ audio:
     open_settings: "Ouvrir les Réglages"
     apps_now: "Apps qui jouent à travers lui en ce moment : %{apps}"
     mark: "Un égaliseur modifie ce son"
+    volume: "Toolcrab modifie le volume de cette app"
+    balance: "La balance n’est pas au centre"
   device:
     system_default: "Sortie par défaut du système"
     not_connected: "%{name} (non connecté)"
