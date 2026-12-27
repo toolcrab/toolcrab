@@ -147,9 +147,6 @@ pre-release.
   offer it and shows Blur instead. Background opacity, below it, goes from 60 to 100 % in steps
   of 5. A change shows at once in every window. While Reduce Transparency or Increase Contrast is on
   in System Settings, the windows stay solid, and your choice is kept for later.
-
-### Changed
-
 - The windows look different by default (macOS): their background is now Glass at 70 % opacity, or
   Blur before macOS 26, so what is behind them shows through. To get the old look back, choose Solid
   in Settings → General → Window background. On Windows and Linux nothing changes: the windows stay
