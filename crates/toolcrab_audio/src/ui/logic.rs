@@ -1827,13 +1827,50 @@ pub fn edge_scrolled(scrolled: f32, speed: f32, max: f32) -> f32 {
     (scrolled + speed).clamp(0.0, max.max(0.0))
 }
 
-/// The tooltip of a strip's select button while it is `selected` or not.
-pub fn strip_select_tooltip(selected: bool) -> String {
-    if selected {
+/// The tooltip of a strip's select button while it is `selected` or not, with a line for each of
+/// `changes` (`app_panel_changes` or `speakers_panel_changes`).
+pub fn strip_select_tooltip(selected: bool, changes: &[String]) -> String {
+    let click = if selected {
         t!("audio.strip.deselect")
     } else {
         t!("audio.strip.select")
-    }
+    };
+    changes.iter().fold(click, |tooltip, words| {
+        changed_tooltip(tooltip, true, words.clone())
+    })
+}
+
+/// What `app`'s strip panel sets that changes its sound, in the panel's order and in the words of
+/// its row's buttons: its own device, its balance, and its equalizer while the sound passes
+/// through one (`equalized`). Not the volume, which the strip itself sets.
+pub fn app_panel_changes(app: &AudioApp, equalized: bool, presets: &Presets) -> Vec<String> {
+    [
+        output_changed(app).then(|| app_device_tooltip(app.output.as_ref())),
+        balance_changed(app.balance).then(|| row_balance_tooltip(app.balance)),
+        equalized.then(|| row_equalizer_tooltip(app, presets)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// [`app_panel_changes`] for the speakers: the device's `balance` (`None`: it has none) and the
+/// master equalizer's `choice` while it plays (`equalized`).
+pub fn speakers_panel_changes(
+    balance: Option<i32>,
+    choice: EqChoice,
+    equalized: bool,
+    presets: &Presets,
+) -> Vec<String> {
+    [
+        balance
+            .filter(|balance| balance_changed(*balance))
+            .map(row_balance_tooltip),
+        equalized.then(|| master_equalizer_tooltip(choice, presets)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// A button's `tooltip`, with `words` as a second line while what it sets changes the sound
@@ -4644,8 +4681,68 @@ mod tests {
 
     #[test]
     fn the_select_tooltip_says_what_a_click_does() {
-        assert_eq!(strip_select_tooltip(false), "Select this strip");
-        assert_eq!(strip_select_tooltip(true), "Clear the selection");
+        assert_eq!(strip_select_tooltip(false, &[]), "Select this strip");
+        assert_eq!(strip_select_tooltip(true, &[]), "Clear the selection");
+        let changes = ["Balance: L 1".to_string(), "Equalizer: Rock".to_string()];
+        assert_eq!(
+            strip_select_tooltip(false, &changes[..1]),
+            "Select this strip\nBalance: L 1"
+        );
+        assert_eq!(
+            strip_select_tooltip(true, &changes),
+            "Clear the selection\nBalance: L 1\nEqualizer: Rock"
+        );
+    }
+
+    #[test]
+    fn the_panels_changes_are_the_ones_off_neutral_in_the_panels_order() {
+        let presets = Presets::default();
+        let mut app = app("Music", Some("com.apple.Music"));
+        app.equalizer = EqPreset::Rock.into();
+        let own = |connected| crate::service::AppOutput {
+            uid: "hdmi".into(),
+            name: "HDMI".into(),
+            connected,
+        };
+        let (device, gone) = ("Plays on HDMI", app_device_tooltip(Some(&own(false))));
+        for (output, balance, equalized, expected) in [
+            (None, 0, false, vec![]),
+            (None, 0, true, vec!["Equalizer: Rock"]),
+            (None, -1, false, vec!["Balance: L 1"]),
+            (None, 1, false, vec!["Balance: R 1"]),
+            (Some(true), 0, false, vec![device]),
+            (Some(false), 0, false, vec![gone.as_str()]),
+            (
+                Some(true),
+                -30,
+                true,
+                vec![device, "Balance: L 30", "Equalizer: Rock"],
+            ),
+        ] {
+            app.output = output.map(own);
+            app.balance = balance;
+            // The volume has its own button, so it is never among them.
+            for (volume, muted) in [(100, false), (40, false), (100, true)] {
+                (app.volume, app.muted) = (volume, muted);
+                let changes = app_panel_changes(&app, equalized, &presets);
+                assert_eq!(changes, expected, "{volume} {muted}");
+            }
+        }
+        let rock = EqPreset::Rock.into();
+        for (balance, equalized, expected) in [
+            (None, false, vec![]),
+            (Some(0), false, vec![]),
+            (Some(-1), false, vec!["Balance: L 1"]),
+            (None, true, vec!["Equalizer for all apps: Rock"]),
+            (
+                Some(100),
+                true,
+                vec!["Balance: R 100", "Equalizer for all apps: Rock"],
+            ),
+        ] {
+            let changes = speakers_panel_changes(balance, rock, equalized, &presets);
+            assert_eq!(changes, expected, "{balance:?} {equalized}");
+        }
     }
 
     #[test]

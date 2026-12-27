@@ -2332,14 +2332,15 @@ fn lit_while_open(button: Button, id: &str, open: bool) -> Button {
     button.selected(open)
 }
 
-/// A button that opens an equalizer, or the strip panel that holds it; its tooltip and its name
-/// for a screen reader also say that the equalizer changes the sound while `processed`.
+/// A button that opens an equalizer; its tooltip and its name for a screen reader also say that
+/// the equalizer changes the sound while `processed`.
 fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
     let tooltip = logic::changed_tooltip(tooltip, processed, t!("audio.processing.mark"));
     changing_button(id, Lucide::SlidersVertical, tooltip)
 }
 
-/// [`with_changed_bar`] for an equalizer; `id` is the row's or strip's.
+/// [`with_changed_bar`] for the button that opens an equalizer, or a strip's panel; `id` is the
+/// row's or strip's.
 fn with_processed_bar(button: Button, id: &str, processed: bool, cx: &App) -> gpui::Div {
     with_changed_bar(button, format!("processed-{id}"), processed, cx)
 }
@@ -4473,7 +4474,9 @@ mod tests {
                             assert!(id == "master-speakers" && !on, "{at}: a button");
                             continue;
                         };
-                        assert_eq!(words[&button].ends_with(MARK), barred, "{at}: {words:?}");
+                        // A strip's button names the equalizer, a row's already does.
+                        let mark = if strips { "\nEqualizer" } else { MARK };
+                        assert_eq!(words[&button].contains(mark), barred, "{at}: {words:?}");
                         assert_ne!(words[&button].trim(), MARK.trim(), "{at}: its own words");
                         let place = (strips, width as u32, button);
                         assert_eq!(*places.entry(place).or_insert(bounds), bounds, "{at}");
@@ -4621,6 +4624,163 @@ mod tests {
                 for id in ["volume", "balance", "output"] {
                     let id = String::leak(format!("changed-{id}-us.zoom.xos"));
                     assert!(cx.debug_bounds(id).is_none(), "{at}: {id}");
+                }
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_strips_select_button_sums_up_what_its_panel_changes(cx: &mut gpui::TestAppContext) {
+        use crate::service::AppOutput;
+        use toolcrab_platform::equalizer::EqPreset;
+        const BROWSER: &str = "com.example.Browser";
+        const SPEAKERS: &str = logic::SPEAKERS_STRIP;
+        const ROCK: &str = "Equalizer: Rock";
+        const ALL_ROCK: &str = "Equalizer for all apps: Rock";
+        #[derive(Debug, Clone, Default)]
+        struct Case {
+            volume: Option<u16>,
+            muted: bool,
+            balance: i32,
+            connected: Option<bool>,
+            equalizer: bool,
+            /// The master, which Music and the browser follow without an own equalizer.
+            master: bool,
+            speakers: Option<i32>,
+            /// The lines of the browser's button and of the speakers'.
+            words: [&'static [&'static str]; 2],
+        }
+        let none = Case::default();
+        let cases = [
+            none.clone(),
+            Case {
+                speakers: Some(0),
+                ..none.clone()
+            },
+            Case {
+                volume: Some(40),
+                ..none.clone()
+            },
+            Case {
+                muted: true,
+                ..none.clone()
+            },
+            Case {
+                equalizer: true,
+                words: [&[ROCK], &[]],
+                ..none.clone()
+            },
+            Case {
+                balance: -1,
+                words: [&["Balance: L 1"], &[]],
+                ..none.clone()
+            },
+            Case {
+                connected: Some(true),
+                words: [&["Plays on HDMI"], &[]],
+                ..none.clone()
+            },
+            Case {
+                master: true,
+                words: [&[ROCK], &[ALL_ROCK]],
+                ..none.clone()
+            },
+            Case {
+                speakers: Some(1),
+                words: [&[], &["Balance: R 1"]],
+                ..none.clone()
+            },
+            Case {
+                volume: Some(99),
+                muted: true,
+                balance: 30,
+                connected: Some(true),
+                equalizer: true,
+                master: true,
+                speakers: Some(-30),
+                words: [
+                    &["Plays on HDMI", "Balance: R 30", ROCK],
+                    &["Balance: L 30", ALL_ROCK],
+                ],
+            },
+        ];
+        let saved = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
+        let (setup, model) = running_model("au-ui-summary", saved, false, true, cx);
+        let order = ["us.zoom.xos", MUSIC, BROWSER].map(str::to_string).to_vec();
+        model.update(cx, |model, cx| model.set_manual_order(order, cx));
+        let mut places = BTreeMap::new();
+        for case in cases {
+            setup.handle.set_master_equalizer_on(case.master);
+            let browser = |app: &&mut AudioApp| app.key().as_deref() == Some(BROWSER);
+            model.update(cx, |model, cx| {
+                model.refresh(cx);
+                model.output_balance = case.speakers;
+                let app = model.apps.iter_mut().find(browser).unwrap();
+                app.volume = case.volume.unwrap_or(100);
+                app.muted = case.muted;
+                app.balance = case.balance;
+                app.output = case.connected.map(|connected| AppOutput {
+                    uid: "hdmi".into(),
+                    name: "HDMI".into(),
+                    connected,
+                });
+                if case.equalizer {
+                    app.equalizer = EqPreset::Rock.into();
+                    app.equalizer_own = Some(EqPreset::Rock.into());
+                    app.equalizer_bands = [3; BANDS];
+                }
+            });
+            for selected in [None, Some(BROWSER), Some(SPEAKERS)] {
+                let at = format!("{case:?}, {selected:?}");
+                model.update(cx, |model, cx| {
+                    model.set_strip_selected(selected.map(str::to_string), cx);
+                });
+                let shown = model.clone();
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(shown, 548.0, Presentation::Window, window, cx)
+                });
+                cx.simulate_resize(gpui::size(px(548.0), px(1200.0)));
+                BUTTON_WORDS.take();
+                for _ in 0..2 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let words = BUTTON_WORDS.take();
+                let volume = case.muted || case.volume.is_some();
+                let strips = [
+                    (BROWSER, case.words[0], volume),
+                    (SPEAKERS, case.words[1], false),
+                ];
+                for (key, lines, volume) in strips {
+                    let at = format!("{at}: {key}");
+                    let click = logic::strip_select_tooltip(selected == Some(key), &[]);
+                    let button = format!("strip-select-{key}");
+                    let expected = std::iter::once(click.as_str())
+                        .chain(lines.iter().copied())
+                        .collect::<Vec<_>>();
+                    assert_eq!(words[&button].lines().collect::<Vec<_>>(), expected, "{at}");
+
+                    let mut find = |id: String| cx.debug_bounds(String::leak(id));
+                    let frame = find(format!("strip-{key}")).expect(&at);
+                    let select = find(button).expect(&at);
+                    let place = places.entry(key).or_insert((frame, select));
+                    assert_eq!(*place, (frame, select), "{at}: nothing moves");
+                    let summary = find(format!("processed-{key}"));
+                    assert_eq!(summary.is_some(), !lines.is_empty(), "{at}");
+                    let loudness = find(format!("changed-volume-{key}"));
+                    assert_eq!(
+                        loudness.is_some(),
+                        volume,
+                        "{at}: the mute button's own bar"
+                    );
+                    if let Some(bar) = summary {
+                        assert_eq!(bar.center().x, select.center().x, "{at}: centred");
+                        assert_eq!(bar.top(), select.bottom() + px(1.0), "{at}: under it");
+                    }
+                    let inside = frame.bottom() - px(logic::STRIP_FRAME);
+                    for bar in summary.into_iter().chain(loudness) {
+                        assert!(bar.bottom() <= inside, "{at}: clear of the frame");
+                    }
                 }
                 cx.update(|window, _| window.remove_window());
             }

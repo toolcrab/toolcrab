@@ -499,8 +499,12 @@ impl MixerSection {
             .filter_map(|button| match button {
                 StripButton::Mute => Some(self.mute_button(app, cx).into_any_element()),
                 StripButton::Select => {
-                    let processed = self.app_processed(app, cx);
-                    let button = self.select_button(&key, is_selected, processed, cx);
+                    let changes = logic::app_panel_changes(
+                        app,
+                        self.app_processed(app, cx),
+                        &self.model.read(cx).presets,
+                    );
+                    let button = self.select_button(&key, is_selected, &changes, cx);
                     Some(button.into_any_element())
                 }
                 StripButton::Listen => None,
@@ -575,8 +579,14 @@ impl MixerSection {
             .filter_map(|button| match button {
                 StripButton::Mute => mute.take().map(IntoElement::into_any_element),
                 StripButton::Select => {
-                    let processed = self.processed(processing::Subject::Master, cx);
-                    let button = self.select_button(key, is_selected, processed, cx);
+                    let model = self.model.read(cx);
+                    let changes = logic::speakers_panel_changes(
+                        model.output_balance,
+                        model.master_equalizer.choice,
+                        self.processed(processing::Subject::Master, cx),
+                        &model.presets,
+                    );
+                    let button = self.select_button(key, is_selected, &changes, cx);
                     Some(button.into_any_element())
                 }
                 // Lit like a selected strip's select button, not with the rows' highlight.
@@ -616,7 +626,10 @@ impl MixerSection {
         let theme = cx.theme();
         let frame = if selected { STRIP_FRAME } else { 1.0 };
         let entity = cx.entity();
-        let frame_element = div().id(SharedString::from(format!("strip-{key}")));
+        let id = format!("strip-{key}");
+        let frame_element = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id);
         let group = pressable_owner_group(frame_element, owner, move |window, cx| {
             entity.update(cx, |this, cx| window.focus(&this.focus, cx));
         });
@@ -787,20 +800,21 @@ impl MixerSection {
     }
 
     /// The select button of strip `key`: green while `selected`; a click selects it or clears
-    /// the selection. A bar under it while an equalizer changes the strip's sound (`processed`).
+    /// the selection. A bar under it, and a line in its words for each, while the panel it opens
+    /// has `changes` of the strip's sound.
     fn select_button(
         &self,
         key: &str,
         selected: bool,
-        processed: bool,
+        changes: &[String],
         cx: &Context<Self>,
     ) -> gpui::Div {
         let entity = cx.entity();
         let toggle_key = key.to_string();
-        let button = equalizer_button(
+        let button = changing_button(
             format!("strip-select-{key}"),
-            logic::strip_select_tooltip(selected),
-            processed,
+            Lucide::SlidersVertical,
+            logic::strip_select_tooltip(selected, changes),
         )
         .when(selected, |this| this.success())
         .on_click(move |_, _, cx| {
@@ -808,7 +822,7 @@ impl MixerSection {
                 this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
             });
         });
-        with_processed_bar(button, key, processed, cx)
+        with_processed_bar(button, key, !changes.is_empty(), cx)
     }
 }
 
