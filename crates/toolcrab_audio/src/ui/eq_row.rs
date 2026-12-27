@@ -3931,7 +3931,9 @@ mod tests {
 
         mod edit {
             use super::*;
-            use crate::ui::eq_presets::tests::{at_edit_button, at_rename, at_save_button};
+            use crate::ui::eq_presets::tests::{
+                at_delete, at_edit_button, at_keep, at_rename, at_save_button,
+            };
 
             const CELL: &str = "eq-edit-presets";
             const LIST: &str = "eq-edit-list";
@@ -3939,6 +3941,11 @@ mod tests {
             const SAVE_FORM: &str = "eq-save-form";
             const RENAME_NIGHT: &str = "eq-rename-1";
             const RENAME_DESK: &str = "eq-rename-2";
+            const DELETE_NIGHT: &str = "eq-delete-1";
+            const DELETE_DESK: &str = "eq-delete-2";
+            const QUESTION: &str = "eq-delete-question";
+            const KEEP: &str = "eq-delete-cancel";
+            const CONFIRM_DELETE: &str = "eq-delete-confirm";
             const FIELD: &str = "eq-save-name";
             const CANCEL: &str = "eq-save-cancel";
             const CONFIRM: &str = "eq-save-confirm";
@@ -3955,6 +3962,40 @@ mod tests {
                     let section = self.section.clone();
                     self.cx
                         .update(|window, cx| at_rename(section.read(cx), window))
+                }
+
+                fn at_delete(&mut self) -> Option<u32> {
+                    let section = self.section.clone();
+                    self.cx
+                        .update(|window, cx| at_delete(section.read(cx), window))
+                }
+
+                /// The bands and the points that play at strip `of`.
+                fn played(&mut self, of: &str) -> ([i8; BANDS], EqPoints) {
+                    let target = EqTarget::of_strip(of);
+                    self.model.read_with(self.cx, |model, _| {
+                        let shown = model.equalizer_shown(&target).unwrap();
+                        (shown.bands, shown.points)
+                    })
+                }
+
+                /// The press number `click_count` of a row of clicks on `id`.
+                fn click_again(&mut self, id: &'static str, click_count: usize) {
+                    let position = self.cx.debug_bounds(id).expect("a button").center();
+                    self.cx.simulate_event(gpui::MouseDownEvent {
+                        position,
+                        button: gpui::MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count,
+                        first_mouse: false,
+                    });
+                    self.cx.simulate_event(gpui::MouseUpEvent {
+                        position,
+                        button: gpui::MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count,
+                    });
+                    self.draw();
                 }
 
                 /// "Night" and "Desk" at `place`, with the line of "Night" open.
@@ -4213,7 +4254,12 @@ mod tests {
                 shown.press("escape");
                 shown.tab();
                 shown.press("enter");
-                assert_eq!(shown.typed(), "Desk", "then the second");
+                assert!(shown.drawn(QUESTION), "then its Delete");
+                shown.press("escape");
+                assert_eq!(shown.at_delete(), Some(1));
+                shown.tab();
+                shown.press("enter");
+                assert_eq!(shown.typed(), "Desk", "then the second line");
                 shown.type_name("Lamp");
                 shown.tab();
                 shown.press("space");
@@ -4333,23 +4379,8 @@ mod tests {
             fn a_double_click_on_save_does_not_open_the_line_below(cx: &mut TestAppContext) {
                 let (mut shown, _) = Shown::renaming("au-eq-ren-twice", "app", cx);
                 shown.click(CANCEL);
-                let below = shown.cx.debug_bounds(RENAME_DESK).expect("a button");
-                let below = below.center();
                 for (click_count, opens) in [(2, false), (1, true)] {
-                    shown.cx.simulate_event(gpui::MouseDownEvent {
-                        position: below,
-                        button: gpui::MouseButton::Left,
-                        modifiers: Modifiers::none(),
-                        click_count,
-                        first_mouse: false,
-                    });
-                    shown.cx.simulate_event(gpui::MouseUpEvent {
-                        position: below,
-                        button: gpui::MouseButton::Left,
-                        modifiers: Modifiers::none(),
-                        click_count,
-                    });
-                    shown.draw();
+                    shown.click_again(RENAME_DESK, click_count);
                     assert_eq!(shown.drawn(FIELD), opens, "{click_count}");
                 }
             }
@@ -4367,6 +4398,152 @@ mod tests {
                 shown.press("escape");
                 assert!(!shown.drawn(LIST), "the list has the keys");
                 assert_eq!(shown.names(), ["Third"]);
+            }
+
+            #[gpui::test]
+            fn the_question_starts_on_cancel_and_no_deletes_nothing(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, ..) = Shown::with_two("au-eq-del-no", place, cx);
+                    shown.click(CELL);
+                    shown.click(DELETE_NIGHT);
+                    for no in ["enter", "space", "escape", "escape on Delete", "click"] {
+                        assert!(shown.drawn(QUESTION), "{place}: {no}");
+                        assert!(!shown.drawn(DELETE_NIGHT), "{place}: {no}");
+                        assert!(shown.at(at_keep), "{place}: {no}");
+                        match no {
+                            "click" => shown.click(KEEP),
+                            "escape on Delete" => {
+                                shown.tab();
+                                assert!(!shown.at(at_keep), "{place}");
+                                shown.press("escape");
+                            }
+                            key => shown.press(key),
+                        }
+                        assert!(shown.drawn(LIST) && !shown.drawn(QUESTION), "{place}: {no}");
+                        assert_eq!(shown.at_delete(), Some(1), "{place}: {no}");
+                        assert_eq!(shown.names(), ["Night", "Desk"], "{place}: {no}");
+                        shown.press(if no == "enter" { "space" } else { "enter" });
+                    }
+                    shown.press("escape");
+                    shown.press("escape");
+                    assert!(!shown.drawn(LIST), "{place}: the next one closes the list");
+                    assert_eq!(shown.escapes(), 0, "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn a_deleted_preset_leaves_its_sound_as_the_custom_curve(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    for (id, chip, line, button) in [
+                        (1, "eq-chip-saved-1", "eq-edit-line-1", DELETE_NIGHT),
+                        (2, "eq-chip-saved-2", "eq-edit-line-2", DELETE_DESK),
+                    ] {
+                        let (mut shown, of, ..) = Shown::with_two("au-eq-del-yes", place, cx);
+                        shown.click(chip);
+                        assert_eq!(shown.lit(of), [format!("saved-{id}")], "{place}");
+                        let sound = shown.played(of);
+                        assert!(sound != ([0; BANDS], points(&[])), "{place}");
+                        shown.click(CELL);
+                        shown.click(button);
+                        assert_eq!(shown.names().len(), 2, "{place}: not before the answer");
+                        shown.click(CONFIRM_DELETE);
+                        let left = if id == 1 { "Desk" } else { "Night" };
+                        assert_eq!(shown.names(), [left], "{place}");
+                        assert!(shown.drawn(LIST) && !shown.drawn(QUESTION), "{place}");
+                        assert!(!shown.drawn(line) && !shown.drawn(chip), "{place}: {id}");
+                        assert_eq!(shown.lit(of), ["custom"], "{place}: {id}");
+                        assert_eq!(shown.played(of), sound, "{place}: {id}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn the_focus_goes_to_the_next_line_after_a_delete(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of, ..) = Shown::with_two("au-eq-del-focus", place, cx);
+                    shown.preset("Third", NIGHT);
+                    shown.set_curve(of, &CURVE);
+                    shown.click(CELL);
+                    shown.click(DELETE_DESK);
+                    for (key, left, focus) in [
+                        ("enter", vec!["Night", "Third"], Some(3)),
+                        ("space", vec!["Night"], Some(1)),
+                        ("enter", vec![], None),
+                    ] {
+                        assert!(shown.at(at_keep), "{place}: {left:?}");
+                        shown.tab();
+                        shown.press(key);
+                        assert_eq!(shown.names(), left, "{place}: Delete comes after Cancel");
+                        assert_eq!(shown.at_delete(), focus, "{place}: {left:?}");
+                        assert_eq!(shown.drawn(LIST), focus.is_some(), "{place}: {left:?}");
+                        if focus.is_some() {
+                            shown.press("enter");
+                        }
+                    }
+                    assert!(!shown.drawn(CELL), "{place}");
+                    assert!(shown.at(at_save_button), "{place}");
+                }
+            }
+
+            #[gpui::test]
+            fn a_question_and_a_name_field_are_not_open_together(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-del-one", "app", cx);
+                shown.click(CELL);
+                shown.click(DELETE_NIGHT);
+                shown.click(RENAME_DESK);
+                assert!(shown.drawn(FIELD) && !shown.drawn(QUESTION));
+                assert_eq!(shown.typed(), "Desk");
+                shown.type_name("Lamp");
+                shown.click(DELETE_NIGHT);
+                assert!(shown.drawn(QUESTION) && !shown.drawn(FIELD));
+                assert!(shown.at(at_keep));
+                shown.click(DELETE_DESK);
+                assert!(shown.drawn(DELETE_NIGHT) && !shown.drawn(DELETE_DESK));
+                shown.press("escape");
+                assert_eq!(shown.at_delete(), Some(2));
+                assert_eq!(shown.names(), ["Night", "Desk"], "nothing saved or deleted");
+            }
+
+            #[gpui::test]
+            fn a_double_click_does_not_ask_or_answer(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-del-twice", "app", cx);
+                shown.click(CELL);
+                shown.click_again(DELETE_NIGHT, 2);
+                assert!(!shown.drawn(QUESTION));
+                shown.click_again(DELETE_NIGHT, 1);
+                assert!(shown.drawn(QUESTION));
+                shown.click_again(CONFIRM_DELETE, 2);
+                assert_eq!(shown.names(), ["Night", "Desk"]);
+                shown.click_again(CONFIRM_DELETE, 1);
+                assert_eq!(shown.names(), ["Desk"]);
+            }
+
+            #[gpui::test]
+            fn a_refused_delete_says_why_under_the_question(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-del-err", "app", cx);
+                shown.click(CELL);
+                shown.click(DELETE_NIGHT);
+                assert_eq!(shown.note(), None);
+                // An agent was faster, and the mixer has not heard of it yet.
+                shown.setup.handle.delete_preset(1).unwrap();
+                shown.click(CONFIRM_DELETE);
+                let gone = "This preset does not exist any more.";
+                assert_eq!(shown.note().as_deref(), Some(gone));
+                assert_eq!(shown.names(), ["Desk"]);
+                shown.sync();
+                assert!(shown.drawn(LIST) && !shown.drawn(QUESTION));
+            }
+
+            #[gpui::test]
+            fn the_list_fits_the_narrowest_panel(cx: &mut TestAppContext) {
+                let mut shown = Shown::new("au-eq-del-narrow", NARROW, cx);
+                shown.preset(LONG, NIGHT);
+                shown.click(CELL);
+                let list = shown.cx.debug_bounds(LIST).expect("the list");
+                let delete = shown.cx.debug_bounds(DELETE_NIGHT).expect("a button");
+                assert!(f32::from(list.left()) >= 12.0, "{list:?}");
+                assert!(f32::from(list.right()) <= NARROW - 12.0, "{list:?}");
+                assert!(delete.right() <= list.right(), "{delete:?}");
             }
         }
     }

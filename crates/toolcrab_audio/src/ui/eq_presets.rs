@@ -1,5 +1,6 @@
 //! The cells for the user's presets in an equalizer row: "Save preset", whose popover asks for
-//! the name of a new one, and "Edit presets", whose popover lists and renames them.
+//! the name of a new one, and "Edit presets", whose popover lists, renames and
+//! deletes them.
 
 use gpui::prelude::*;
 use gpui::{
@@ -24,6 +25,8 @@ use crate::service::{
 };
 
 const POPOVER_WIDTH: f32 = 260.0;
+/// The list needs room for a name beside the buttons, and must fit the narrowest panel.
+const LIST_WIDTH: f32 = 300.0;
 /// The list of "Edit presets" while one of its lines is in a `LineState`.
 const OPEN_LINE_CONTEXT: &str = "EqPresetLine";
 
@@ -52,8 +55,10 @@ pub(super) struct EqPresets {
     edit_button: FocusHandle,
     /// The list in the popover of "Edit presets".
     list: FocusHandle,
-    /// "Rename" on the line `Editing::last`.
-    rename_button: FocusHandle,
+    /// The button `Editing::last`.
+    line_button: FocusHandle,
+    /// "Cancel" of the question whether to delete a preset.
+    keep_button: FocusHandle,
     /// The popover's button "Save" or "Replace".
     confirm: FocusHandle,
     _name_events: Subscription,
@@ -68,16 +73,29 @@ struct Editing {
     target: EqTarget,
     /// The preset whose line is open; one at a time.
     line: Option<(u32, LineState)>,
-    /// The preset whose line was opened last; the focus goes back to it.
-    last: Option<u32>,
+    /// The preset and the button on its line that the focus goes back to.
+    last: Option<(u32, LineButton)>,
+}
+
+/// A button on a closed line of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineButton {
+    Rename,
+    Delete,
 }
 
 /// What a line of the list shows in place of the preset's name and buttons.
 enum LineState {
-    Rename { note: Option<Note> },
+    Rename {
+        note: Option<Note>,
+    },
+    /// Asks whether to delete the preset.
+    Delete {
+        note: Option<Note>,
+    },
 }
 
-/// What stands under the name field until the next typing.
+/// What stands under the name field until the next typing, or under the question to delete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Note {
     Error(String),
@@ -110,7 +128,8 @@ impl EqPresets {
             save_button: cx.focus_handle(),
             edit_button: cx.focus_handle(),
             list: cx.focus_handle(),
-            rename_button: cx.focus_handle(),
+            line_button: cx.focus_handle(),
+            keep_button: cx.focus_handle(),
             confirm: cx.focus_handle(),
         }
     }
@@ -120,13 +139,21 @@ impl EqPresets {
         Some(self.editing.as_ref()?.line.as_ref()?.0)
     }
 
-    /// What stands under the name field on screen.
+    /// The preset whose line is a name field.
+    fn renaming(&self) -> Option<u32> {
+        match self.editing.as_ref()?.line.as_ref()? {
+            (id, LineState::Rename { .. }) => Some(*id),
+            (_, LineState::Delete { .. }) => None,
+        }
+    }
+
+    /// What stands under the name field or the question on screen.
     fn note(&self) -> Option<&Note> {
         if let Some(saving) = &self.saving {
             return saving.note.as_ref();
         }
         match &self.editing.as_ref()?.line.as_ref()?.1 {
-            LineState::Rename { note } => note.as_ref(),
+            LineState::Rename { note } | LineState::Delete { note } => note.as_ref(),
         }
     }
 
@@ -134,7 +161,7 @@ impl EqPresets {
         if let Some(saving) = &mut self.saving {
             saving.note = new;
         } else if let Some(Editing {
-            line: Some((_, LineState::Rename { note })),
+            line: Some((_, LineState::Rename { note } | LineState::Delete { note })),
             ..
         }) = &mut self.editing
         {
@@ -162,7 +189,7 @@ fn source_preset(shown: &EqShown, origin: Option<u32>) -> Option<u32> {
     }
 }
 
-/// Why a preset was not saved, renamed or replaced, for the line under its name.
+/// Why a preset was not saved, renamed, replaced or deleted, for the line under its name.
 pub(super) fn error_text(error: &PresetChangeError) -> String {
     match error {
         PresetChangeError::Flat => t!("audio.equalizer.presets.save_flat_tooltip"),
@@ -267,18 +294,57 @@ impl MixerSection {
             return;
         };
         editing.line = Some((id, LineState::Rename { note: None }));
-        editing.last = Some(id);
+        editing.last = Some((id, LineButton::Rename));
         self.eq_presets.fill_name(name, window, cx);
         window.focus(&self.eq_presets.name.focus_handle(cx), cx);
         cx.notify();
     }
 
-    /// Closes the open line; the focus goes back to its button.
+    /// Asks on the line of preset `id` whether to delete it; another open line closes unsaved.
+    fn ask_delete(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = &mut self.eq_presets.editing else {
+            return;
+        };
+        editing.line = Some((id, LineState::Delete { note: None }));
+        editing.last = Some((id, LineButton::Delete));
+        window.focus(&self.eq_presets.keep_button, cx);
+        cx.notify();
+    }
+
+    /// Deletes preset `id`. The focus goes to "Delete" on the line that takes its place, or on
+    /// the new last line; with no line left the list closes. A refusal stays with its text.
+    fn delete_preset(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let handle = model.handle.clone();
+        let list = model.presets.list();
+        let at = list.iter().position(|preset| preset.id == id);
+        if let Err(error) = handle.delete_preset(id) {
+            (self.eq_presets).set_note(Some(Note::Error(error_text(&error))));
+            return cx.notify();
+        }
+        let left = handle.presets();
+        let left = left.list();
+        let next = at.and_then(|at| left.get(at)).or(left.last());
+        match (next, &mut self.eq_presets.editing) {
+            (Some(next), Some(editing)) => {
+                editing.last = Some((next.id, LineButton::Delete));
+                self.close_line(window, cx);
+            }
+            _ => {
+                self.eq_presets.editing = None;
+                window.focus(&self.eq_presets.save_button, cx);
+            }
+        }
+        self.model.update(cx, |model, cx| model.refresh(cx));
+        cx.notify();
+    }
+
+    /// Closes the open line; the focus goes to the button `Editing::last`.
     fn close_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = &mut self.eq_presets.editing {
             editing.line = None;
         }
-        window.focus(&self.eq_presets.rename_button, cx);
+        window.focus(&self.eq_presets.line_button, cx);
         cx.notify();
     }
 
@@ -334,7 +400,7 @@ impl MixerSection {
         match event {
             InputEvent::PressEnter { .. } => {
                 self.key_guard.spend("enter");
-                match self.eq_presets.open_line() {
+                match self.eq_presets.renaming() {
                     Some(id) => self.save_rename(id, window, cx),
                     None => self.save_as_new(window, cx),
                 }
@@ -357,7 +423,7 @@ impl MixerSection {
 
     /// "Save" or "Replace" under the name field was pressed.
     fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.eq_presets.open_line() {
+        if let Some(id) = self.eq_presets.renaming() {
             return self.save_rename(id, window, cx);
         }
         let asked = match self.eq_presets.saving.as_ref().map(|saving| &saving.note) {
@@ -474,7 +540,7 @@ impl MixerSection {
             .trigger(button)
             .trigger_style(StyleRefinement::default().w_full())
             .track_focus(&self.eq_presets.list)
-            .w(px(POPOVER_WIDTH))
+            .w(px(LIST_WIDTH))
             .open(open)
             .on_open_change(move |open, window, cx| {
                 let _ = changed.update(cx, |this, cx| {
@@ -524,31 +590,41 @@ impl MixerSection {
     /// The line of `preset` in the list. Its name gives way to the buttons after it.
     fn render_edit_line(&self, preset: &Preset, cx: &Context<Self>) -> Stateful<Div> {
         let id = preset.id;
-        if self.eq_presets.open_line() == Some(id) {
-            return edit_line(preset).child(self.render_name_form(cx));
+        match self
+            .eq_presets
+            .editing
+            .as_ref()
+            .and_then(|e| e.line.as_ref())
+        {
+            Some((open, LineState::Rename { .. })) if *open == id => {
+                return edit_line(preset).child(self.render_name_form(cx));
+            }
+            Some((open, LineState::Delete { .. })) if *open == id => {
+                return edit_line(preset).child(self.render_delete_question(preset, cx));
+            }
+            _ => {}
         }
         let name = SharedString::from(preset.name.clone());
         let whole = name.clone();
-        let last = self.eq_presets.editing.as_ref().and_then(|e| e.last);
-        let rename = Button::new(("eq-rename", id))
-            .debug_selector(move || format!("eq-rename-{id}"))
-            .small()
-            .ghost()
-            .border_1()
-            .flex_none()
-            .when(last == Some(id), |button| {
-                button.track_focus(&self.eq_presets.rename_button)
-            })
+        let rename = self
+            .line_button(("eq-rename", id), (id, LineButton::Rename))
             .label(t!("audio.equalizer.presets.rename"))
             .accessibility_label(rename_name(preset))
-            .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    // The second half of a double click on "Save" of the line above lands here.
-                    if event.click_count() <= 1 {
-                        this.open_rename(id, window, cx)
-                    }
-                }),
-            );
+            .on_click(cx.listener(move |this, event, window, cx| {
+                // The second half of a double click on "Save" of the line above lands here.
+                if !second_click(event) {
+                    this.open_rename(id, window, cx)
+                }
+            }));
+        let delete = self
+            .line_button(("eq-delete", id), (id, LineButton::Delete))
+            .label(t!("audio.equalizer.presets.delete"))
+            .accessibility_label(delete_name(preset))
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if !second_click(event) {
+                    this.ask_delete(id, window, cx)
+                }
+            }));
         edit_line(preset).child(
             h_flex()
                 .h(px(BALANCE_ROW_HEIGHT))
@@ -565,8 +641,75 @@ impl MixerSection {
                         })
                         .child(name),
                 )
-                .child(rename),
+                .child(rename)
+                .child(delete),
         )
+    }
+
+    /// The frame of `button` on a closed line.
+    fn line_button(&self, id: (&'static str, u32), button: (u32, LineButton)) -> Button {
+        let last = self.eq_presets.editing.as_ref().and_then(|e| e.last);
+        Button::new(id)
+            .debug_selector(move || format!("{}-{}", id.0, id.1))
+            .small()
+            .ghost()
+            .border_1()
+            .flex_none()
+            .when(last == Some(button), |this| {
+                this.track_focus(&self.eq_presets.line_button)
+            })
+    }
+
+    /// The question whether to delete `preset`, with why it was refused, "Cancel" and "Delete".
+    fn render_delete_question(&self, preset: &Preset, cx: &Context<Self>) -> Div {
+        let id = preset.id;
+        let question = t!(
+            "audio.equalizer.presets.delete_question",
+            name = preset.name
+        );
+        let question = SharedString::from(question);
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "eq-delete-question".into())
+                    .id("eq-delete-question")
+                    .role(Role::Alert)
+                    .aria_label(question.clone())
+                    .text_size(px(tokens::TEXT_BODY))
+                    .child(question),
+            )
+            .children(self.eq_presets.note().map(|note| render_note(note, cx)))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .justify_end()
+                    .child(
+                        Button::new("eq-delete-cancel")
+                            .debug_selector(|| "eq-delete-cancel".into())
+                            .small()
+                            .ghost()
+                            .track_focus(&self.eq_presets.keep_button)
+                            .label(t!("audio.equalizer.presets.cancel"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_line(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("eq-delete-confirm")
+                            .debug_selector(|| "eq-delete-confirm".into())
+                            .small()
+                            .danger()
+                            .label(t!("audio.equalizer.presets.delete"))
+                            .accessibility_label(delete_name(preset))
+                            .on_click(cx.listener(move |this, event, window, cx| {
+                                // The second half of a double click answers no question.
+                                if !second_click(event) {
+                                    this.delete_preset(id, window, cx)
+                                }
+                            })),
+                    ),
+            )
     }
 
     fn render_save_cell(
@@ -640,22 +783,7 @@ impl MixerSection {
     /// The name field with its note, "Cancel" and "Save": for a new preset or an open line.
     fn render_name_form(&self, cx: &Context<Self>) -> Div {
         let note = self.eq_presets.note();
-        let theme = cx.theme();
-        let line = note.map(|note| {
-            let text = SharedString::from(note.text());
-            let color = match note {
-                Note::Error(_) => theme.danger,
-                Note::Replace { .. } => theme.foreground,
-            };
-            div()
-                .debug_selector(|| "eq-save-note".into())
-                .id("eq-save-note")
-                .role(Role::Alert)
-                .aria_label(text.clone())
-                .text_size(px(tokens::TEXT_BODY))
-                .text_color(color)
-                .child(text)
-        });
+        let line = note.map(|note| render_note(note, cx));
         let asks = matches!(note, Some(Note::Replace { .. }));
         let (label, name) = confirm_names(note);
         v_flex()
@@ -697,7 +825,7 @@ impl MixerSection {
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
                                     // The second half of a double click on "Save" answers no question.
-                                    if !(asks && event.click_count() > 1) {
+                                    if !(asks && second_click(event)) {
                                         this.confirm_name(window, cx)
                                     }
                                 },
@@ -717,9 +845,36 @@ fn edit_line(preset: &Preset) -> Stateful<Div> {
         .aria_label(preset.name.clone())
 }
 
+fn render_note(note: &Note, cx: &gpui::App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let text = SharedString::from(note.text());
+    let color = match note {
+        Note::Error(_) => theme.danger,
+        Note::Replace { .. } => theme.foreground,
+    };
+    div()
+        .debug_selector(|| "eq-save-note".into())
+        .id("eq-save-note")
+        .role(Role::Alert)
+        .aria_label(text.clone())
+        .text_size(px(tokens::TEXT_BODY))
+        .text_color(color)
+        .child(text)
+}
+
+/// The later part of a double click: the first one may have put another button here.
+fn second_click(event: &gpui::ClickEvent) -> bool {
+    event.click_count() > 1
+}
+
 /// "Rename" on the line of `preset` for a screen reader.
 fn rename_name(preset: &Preset) -> String {
     t!("audio.equalizer.presets.rename_of", name = preset.name)
+}
+
+/// "Delete" of `preset`, on its line and under the question, for a screen reader.
+fn delete_name(preset: &Preset) -> String {
+    t!("audio.equalizer.presets.delete_of", name = preset.name)
 }
 
 #[cfg(test)]
@@ -758,9 +913,24 @@ pub(super) mod tests {
 
     /// The preset on whose "Rename" the focus is, of the lines that were open.
     pub(in crate::ui) fn at_rename(section: &MixerSection, window: &Window) -> Option<u32> {
+        at_line_button(section, LineButton::Rename, window)
+    }
+
+    /// The same for "Delete".
+    pub(in crate::ui) fn at_delete(section: &MixerSection, window: &Window) -> Option<u32> {
+        at_line_button(section, LineButton::Delete, window)
+    }
+
+    fn at_line_button(section: &MixerSection, button: LineButton, window: &Window) -> Option<u32> {
         let presets = &section.eq_presets;
-        let focused = presets.rename_button.is_focused(window);
-        presets.editing.as_ref()?.last.filter(|_| focused)
+        let focused = presets.line_button.is_focused(window);
+        let (id, last) = presets.editing.as_ref()?.last?;
+        (focused && last == button).then_some(id)
+    }
+
+    /// The focus is on "Cancel" of the question whether to delete.
+    pub(in crate::ui) fn at_keep(section: &MixerSection, window: &Window) -> bool {
+        section.eq_presets.keep_button.is_focused(window)
     }
 
     pub(in crate::ui) fn at_save_button(section: &MixerSection, window: &Window) -> bool {
@@ -858,6 +1028,24 @@ pub(super) mod tests {
         assert_eq!(node.label(), Some(name));
         let rename = rename_name(&presets.list()[0]);
         assert_eq!(rename, "Rename Evening headphones quiet");
+        let delete = delete_name(&presets.list()[0]);
+        assert_eq!(delete, "Delete Evening headphones quiet");
+    }
+
+    #[test]
+    fn the_buttons_of_a_line_leave_room_for_a_name_in_every_language() {
+        // Each button has 8 points of padding and a border on both sides, and a gap before it.
+        let around = 2.0 * (8.0 + 1.0) + 4.0;
+        let inner = LIST_WIDTH - 2.0 * 12.0;
+        for language in LANGUAGES {
+            let label = |key| {
+                let key = format!("audio.equalizer.presets.{key}");
+                width(&text_in(language.code, &key, &[]), 14.0) + around
+            };
+            let left = inner - label("rename") - label("delete");
+            let name = width("Night", 14.0);
+            assert!(left >= name, "{}: {left}", language.code);
+        }
     }
 
     #[test]
