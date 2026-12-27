@@ -3645,6 +3645,66 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_balance_rows_reset_is_pressed_only_while_the_balance_is_off_the_centre(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        /// What the service has, whatever the row shows: a reset asked for at the centre is seen
+        /// too.
+        const KEPT: i32 = 30;
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (setup, model) = running_model("au-ui-balance-reset", file, true, true, cx);
+        crate::tests::give_output_balance(&setup, KEPT);
+        let of_music = ExtraRow::App(MUSIC.into(), AppExtra::Balance);
+        let rows = [
+            ("mixer-balance-row", ExtraRow::DeviceBalance),
+            ("app-balance-row", of_music),
+        ];
+        for (row, open) in &rows {
+            for (shown, pressed) in [
+                (0, false),
+                (-1, true),
+                (1, true),
+                (-40, true),
+                (40, true),
+                (-100, true),
+                (100, true),
+            ] {
+                setup.handle.set_output_balance(KEPT).unwrap();
+                setup.handle.set_balance(MUSIC, KEPT.into()).unwrap();
+                model.update(cx, |model, cx| {
+                    model.refresh(cx);
+                    model.extra_open = Some(open.clone());
+                    model.output_balance = Some(shown);
+                    let music = |app: &&mut AudioApp| app.key().as_deref() == Some(MUSIC);
+                    model.apps.iter_mut().find(music).unwrap().balance = shown;
+                });
+                let section = model.clone();
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    MixerSection::new(section, 548.0, Presentation::Popover, window, cx)
+                });
+                cx.simulate_resize(gpui::size(px(548.0), px(1200.0)));
+                for _ in 0..2 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let bounds = cx.debug_bounds(row).expect(row);
+                // The button is the row's last control.
+                let reset = gpui::point(bounds.right() - px(10.0), bounds.center().y);
+                cx.simulate_click(reset, gpui::Modifiers::none());
+                cx.update(|window, _| window.remove_window());
+
+                let after = if pressed { 0 } else { KEPT };
+                let wanted = match open {
+                    ExtraRow::DeviceBalance => (Some(after), KEPT),
+                    _ => (Some(KEPT), after),
+                };
+                let music = crate::tests::music(&setup).balance;
+                let now = (setup.handle.output_balance(), music);
+                assert_eq!(now, wanted, "{row} at {shown}: (device, Music)");
+            }
+        }
+    }
+
     /// What a screen reader gets of `element` itself.
     pub(super) fn node_of(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
         use gpui::Element as _;

@@ -1681,6 +1681,15 @@ pub(crate) mod tests {
         wait_until("input", || setup.handle.inputs().1.is_some());
     }
 
+    /// The output device has a balance control, at `balance`.
+    pub(crate) fn give_output_balance(setup: &Setup, balance: i32) {
+        setup.source.0.lock().unwrap().balance = Some(service::balance_to_platform(balance));
+        setup.handle.refresh_balance();
+        wait_until("balance read", || {
+            setup.handle.output_balance() == Some(balance)
+        });
+    }
+
     /// Music (200) and Zoom (520) play too; the browser (101, 102) plays; the daemon does not.
     fn loud_scene() -> Vec<AudioProcess> {
         vec![
