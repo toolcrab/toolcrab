@@ -2082,8 +2082,10 @@ fn balance_row(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let side = |text: String| div().flex_none().child(text);
+    let row = format!("{id}-row");
     h_flex()
-        .id(SharedString::from(format!("{id}-row")))
+        .id(SharedString::from(row.clone()))
+        .debug_selector(move || row)
         .h(px(BALANCE_ROW_HEIGHT))
         .flex_none()
         .gap_2()
@@ -2850,9 +2852,12 @@ impl MixerSection {
             logic::app_device_tooltip(app.output.as_ref()),
         )
         .tab_stop(true)
-        .selected(app.output.is_some() && !dim)
-        .when(dim, |this| this.opacity(0.5))
-        .dropdown_menu(move |menu, _, _| {
+        .when(dim, |this| this.opacity(0.5));
+        #[cfg(test)]
+        tests::LIT_BUTTONS.with_borrow_mut(|buttons| {
+            buttons.insert(format!("device-{key}"), button.is_selected())
+        });
+        let button = button.dropdown_menu(move |menu, _, _| {
             let (devices, _) = handle.outputs();
             let lines = logic::app_device_menu(&devices, chosen.as_ref());
             let handle = handle.clone();
@@ -3553,7 +3558,7 @@ mod tests {
         pub(super) static BUTTON_WORDS: std::cell::RefCell<BTreeMap<String, String>> = const {
             std::cell::RefCell::new(BTreeMap::new())
         };
-        /// Whether each `lit_while_open` button drawn last is lit, by its id.
+        /// Whether each `lit_while_open` or device button drawn last is lit, by its id.
         pub(super) static LIT_BUTTONS: std::cell::RefCell<BTreeMap<String, bool>> = const {
             std::cell::RefCell::new(BTreeMap::new())
         };
@@ -4783,6 +4788,67 @@ mod tests {
                     }
                 }
                 cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_device_button_says_own_device_with_its_bar_and_is_never_lit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::service::AppOutput;
+        const BUTTON: &str = "device-com.apple.Music";
+        const BAR: &str = "changed-output-com.apple.Music";
+        const BALANCE: &str = "strip-panel-app-balance-row";
+        if !toolcrab_platform::capabilities().offers(Some(toolcrab_platform::Capability::AppOutput))
+        {
+            return;
+        }
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (_setup, model) = running_model("au-ui-device", file, true, true, cx);
+        model.update(cx, |model, cx| {
+            model.set_strip_selected(Some(MUSIC.into()), cx);
+        });
+        let mut places = BTreeMap::new();
+        for connected in [None, Some(true), Some(false), None] {
+            model.update(cx, |model, _| {
+                let music = |app: &&mut AudioApp| app.key().as_deref() == Some(MUSIC);
+                let app = model.apps.iter_mut().find(music).unwrap();
+                app.output = connected.map(|connected| AppOutput {
+                    uid: "hdmi".into(),
+                    name: "HDMI".into(),
+                    connected,
+                });
+            });
+            for (presentation, width) in [
+                (Presentation::Popover, 308.0),
+                (Presentation::Popover, 548.0),
+                (Presentation::Window, 308.0),
+                (Presentation::Window, 548.0),
+            ] {
+                let at = format!("{connected:?}, {presentation:?} {width}");
+                LIT_BUTTONS.take();
+                let drawn = drawn_at(&model, presentation, width, &[BUTTON, BAR, BALANCE], cx);
+                assert_eq!(LIT_BUTTONS.take().get(BUTTON), Some(&false), "{at}: lit");
+                let [button, bar, balance] = drawn[..] else {
+                    unreachable!()
+                };
+                let button = button.expect(&at);
+                assert_eq!(bar.is_some(), connected.is_some(), "{at}");
+                let strips = presentation == Presentation::Window;
+                assert_eq!(balance.is_some(), strips, "{at}: the panel's next line");
+                let place = places.entry((strips, width as u32));
+                assert_eq!(
+                    *place.or_insert((button, balance)),
+                    (button, balance),
+                    "{at}"
+                );
+                let Some(bar) = bar else { continue };
+                assert_eq!(bar.center().x, button.center().x, "{at}: centred");
+                assert_eq!(bar.top(), button.bottom() + px(1.0), "{at}: under it");
+                if let Some(balance) = balance {
+                    assert!(bar.bottom() < balance.top(), "{at}: clear of the next line");
+                }
             }
         }
     }
