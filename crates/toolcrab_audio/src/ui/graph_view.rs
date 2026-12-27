@@ -30,8 +30,10 @@ use crate::service::EqPoints;
 const STROKE: f32 = 2.0;
 /// Alpha of the area between the curve and 0 dB, in the curve's colour.
 const FILL_ALPHA: f32 = 0.22;
-/// Outer radius of the ring around the selected handle, within the plot's side room.
-const RING_RADIUS: f32 = HANDLE_RADIUS + 3.5;
+/// Outer radius of the ring around the selected handle, within the plot's side room. A whole
+/// 4 pt wider than the handle: both circles then start on a screen pixel at every scale in steps
+/// of 25 %, so they share one centre.
+const RING_RADIUS: f32 = HANDLE_RADIUS + 4.0;
 const _: () = assert!(RING_RADIUS <= PLOT_SIDE_ROOM);
 /// The kinds of a point, in the order of their buttons.
 const KINDS: [BandKind; 3] = [BandKind::Peak, BandKind::LowShelf, BandKind::HighShelf];
@@ -2282,6 +2284,22 @@ pub(super) mod tests {
             assert!(y - RING_RADIUS >= plot.top, "{db} dB");
             assert!(y + RING_RADIUS <= plot.top + PLOT_HEIGHT, "{db} dB");
         }
+    }
+
+    #[test]
+    fn the_ring_and_its_handle_share_a_centre_on_the_pixels_of_every_scale() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            let apart = (RING_RADIUS - HANDLE_RADIUS) * scale;
+            assert_eq!(
+                apart.fract(),
+                0.0,
+                "{scale}: the edges are {apart} px apart"
+            );
+            let ring = 2.0 * RING_RADIUS * scale;
+            assert_eq!(ring.fract(), 0.0, "{scale}: the ring is {ring} px wide");
+        }
+        // The ring's edge and the handle's leave a gap between them.
+        const { assert!(RING_RADIUS - HANDLE_RADIUS > STROKE) };
     }
 
     /// A curve with points in the first `count` slots, 100 Hz apart.
