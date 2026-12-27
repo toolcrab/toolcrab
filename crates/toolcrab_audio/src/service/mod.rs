@@ -29,7 +29,7 @@ pub use balance::{
 };
 pub use debounce::Debounce;
 pub use duck::{Duck, FALL, RISE, Ramp, duckable, ducked_gain};
-use master::Master;
+use master::{Master, Ticket};
 pub use meters::{
     ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
     awaiting_answer, display_level, keep_wanted, lease_active, level_reason, next_retry,
@@ -521,15 +521,41 @@ pub enum PresetSource<'a> {
     Curve(SavedCurve),
 }
 
-/// Why a change of the presets was refused.
+/// Why a change of the presets was refused; the list of presets is as before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresetChangeError {
     Preset(PresetError),
     /// The app or the master plays flat, so there is nothing to save.
     Flat,
     /// In plain English: no such app or one that cannot be controlled, no app equalizer here,
-    /// the master or per-app audio is off, or the app's tap did not start.
+    /// or the master or per-app audio is off.
     Refused(String),
+}
+
+/// A preset that was saved or replaced: the list of presets has changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetSaved {
+    pub preset: Preset,
+    /// Set when the app or the master the curve came from does not play the preset (yet).
+    pub source: Option<SourceNote>,
+}
+
+/// Why the app or the master a preset was saved from does not play it (yet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceNote {
+    /// In plain English.
+    pub why: String,
+    /// The preset is its choice all the same and plays there once it can. False: it has another
+    /// choice, usually its earlier one, because its tap was refused.
+    pub in_use: bool,
+}
+
+/// A change of the master equalizer that is made, but whose taps are not planned yet.
+struct MasterChange {
+    setting: EqSetting,
+    waiting: Option<Ticket>,
+    followers: Vec<String>,
+    needs_new_tap: bool,
 }
 
 impl From<PresetError> for PresetChangeError {
@@ -1322,35 +1348,55 @@ impl Shared {
         change: impl FnOnce(EqSetting) -> Result<EqSetting, E>,
         apply: Apply,
     ) -> Result<EqSetting, E> {
-        let tapped: BTreeSet<String> = lock(&self.meters).keys().cloned().collect();
-        let (master, waiting, followers, needs_new_tap) = {
-            let settings = lock(&self.settings);
-            let (master, waiting) = {
-                let mut master = lock(&self.master_equalizer);
-                let changed = change(master.setting())?;
-                let changed = changed.with_choice(self.known_choice(changed.choice)?);
-                let waiting = match apply {
-                    Apply::Wait => Some(master.set_waiting(changed)),
-                    Apply::Async => {
-                        master.set(changed);
-                        None
-                    }
-                };
-                (changed, waiting)
-            };
-            self.sync_taps(&settings);
-            let followers = self.followers(&settings);
-            let needs_new_tap = followers.iter().any(|key| {
-                let setting = settings.get(key).copied().unwrap_or_default();
-                !tapped.contains(key) && !self.as_played(setting).plays_default()
-            });
-            self.forget_errors(&followers);
-            (master, waiting, followers, needs_new_tap)
-        };
+        let changed = self.change_master(&lock(&self.settings), change, apply)?;
+        let master = changed.setting;
         self.persist(apply);
-        let wait = needs_new_tap && apply == Apply::Wait;
-        let outcome = self.reconcile(followers, wait);
-        if let Some(waiting) = waiting {
+        self.start_master(changed, apply)?;
+        Ok(master)
+    }
+
+    /// The part of a master change under the settings lock; `start_master` does the rest.
+    fn change_master<E: From<String>>(
+        &self,
+        settings: &BTreeMap<String, Setting>,
+        change: impl FnOnce(EqSetting) -> Result<EqSetting, E>,
+        apply: Apply,
+    ) -> Result<MasterChange, E> {
+        let (setting, waiting) = {
+            let mut master = lock(&self.master_equalizer);
+            let changed = change(master.setting())?;
+            let changed = changed.with_choice(self.known_choice(changed.choice)?);
+            let waiting = match apply {
+                Apply::Wait => Some(master.set_waiting(changed)),
+                Apply::Async => {
+                    master.set(changed);
+                    None
+                }
+            };
+            (changed, waiting)
+        };
+        self.sync_taps(settings);
+        let followers = self.followers(settings);
+        let tapped: BTreeSet<String> = lock(&self.meters).keys().cloned().collect();
+        let needs_new_tap = followers.iter().any(|key| {
+            let setting = settings.get(key).copied().unwrap_or_default();
+            !tapped.contains(key) && !self.as_played(setting).plays_default()
+        });
+        self.forget_errors(&followers);
+        Ok(MasterChange {
+            setting,
+            waiting,
+            followers,
+            needs_new_tap,
+        })
+    }
+
+    /// Plans the taps of `change`; with `Apply::Wait` a refused new tap is the error, and the
+    /// previous master is back.
+    fn start_master(&self, change: MasterChange, apply: Apply) -> Result<(), String> {
+        let wait = change.needs_new_tap && apply == Apply::Wait;
+        let outcome = self.reconcile(change.followers, wait);
+        if let Some(waiting) = change.waiting {
             let refused = matches!(outcome, Err(NotPlanned::Tap(_)));
             let went_back = {
                 let settings = lock(&self.settings);
@@ -1366,8 +1412,7 @@ impl Shared {
             }
         }
         self.notify();
-        outcome.map_err(String::from)?;
-        Ok(master)
+        Ok(outcome?)
     }
 
     /// `choice` with the curve its preset has now; refused for a preset that is gone.
@@ -1416,59 +1461,94 @@ impl Shared {
     }
 
     /// Saves what `source` plays as a new preset named `name`; `reserved` are the names it may
-    /// not take (`Presets::save`). With `Apply::Wait` an app's tap that does not start is the
-    /// error; the app goes back to its earlier setting then, and the preset stays.
+    /// not take (`Presets::save`). An error means that the list of presets did not change. The app
+    /// or the master of `source` plays the preset afterwards; where it does not (yet), the
+    /// preset is saved all the same and `PresetSaved::source` tells why. A tap that does not
+    /// start is only known with `Apply::Wait`.
     pub fn save_preset(
         &self,
         name: &str,
         source: PresetSource,
         reserved: &[String],
         apply: Apply,
-    ) -> Result<Preset, PresetChangeError> {
+    ) -> Result<PresetSaved, PresetChangeError> {
         self.check_presets(Some(source))?;
         let add = |curve| -> Result<Preset, PresetChangeError> {
             let mut presets = lock(&self.presets);
             let id = presets.save(name, curve, reserved)?.id;
             Ok(presets.get(id).cloned().ok_or(PresetError::Unknown)?)
         };
-        let mut added = None;
         match source {
             PresetSource::App(app) => {
-                let change = |setting: &mut Setting| {
+                let (row, key) = self.controllable_row(app)?;
+                let (preset, needs_new_tap) = {
+                    let mut settings = lock(&self.settings);
+                    let setting = settings.get(&key).copied().unwrap_or_default();
                     let heard = setting.equalizer_with(self.master_played());
                     let preset = add(curve_to_save(heard)?)?;
-                    *setting = setting.with_equalizer(preset.saved());
-                    added = Some(preset);
-                    Ok::<_, PresetChangeError>(())
+                    let choice = preset.saved();
+                    let change = |setting: &mut Setting| -> Result<(), String> {
+                        *setting = setting.with_equalizer(choice);
+                        Ok(())
+                    };
+                    let needs_new_tap = self.change_app(&mut settings, &key, change)?;
+                    (preset, needs_new_tap)
                 };
-                self.try_update(app, change, apply)?;
+                self.persist(apply);
+                let started = self.start_app(&row, &key, needs_new_tap, apply);
+                Ok(self.preset_saved(preset, Some(&key), started.map(|_| ())))
             }
             PresetSource::Master => {
-                let change = |master: EqSetting| {
-                    let preset = add(curve_to_save(master)?)?;
-                    let master = master.with_choice(preset.saved());
-                    added = Some(preset);
-                    Ok::<_, PresetChangeError>(master)
+                let (preset, changed) = {
+                    let settings = lock(&self.settings);
+                    let preset = add(curve_to_save(self.master_equalizer())?)?;
+                    let choice = preset.saved();
+                    let change = |master: EqSetting| Ok::<_, String>(master.with_choice(choice));
+                    let changed = self.change_master(&settings, change, apply)?;
+                    (preset, changed)
                 };
-                self.try_set_master_equalizer(change, apply)?;
+                self.persist(apply);
+                let started = self.start_master(changed, apply);
+                Ok(self.preset_saved(preset, None, started))
             }
             PresetSource::Curve(curve) => {
-                added = Some(add(curve)?);
+                let preset = add(curve)?;
                 self.persist(apply);
                 self.notify();
+                Ok(self.preset_saved(preset, None, Ok(())))
             }
         }
-        Ok(added.ok_or(PresetError::Unknown)?)
+    }
+
+    /// The answer once the source, the app `app` or the master, was asked to play `preset`;
+    /// whether it is still its choice is read now, after the wait.
+    fn preset_saved(
+        &self,
+        preset: Preset,
+        app: Option<&str>,
+        started: Result<(), String>,
+    ) -> PresetSaved {
+        let source = started.err().map(|why| {
+            let users = self.use_of(&lock(&self.settings), preset.clone());
+            let in_use = match app {
+                Some(app) => users.apps.iter().any(|user| user == app),
+                None => users.master,
+            };
+            SourceNote { why, in_use }
+        });
+        PresetSaved { preset, source }
     }
 
     /// Gives the preset `id` what `source` plays; every app that plays the preset and, through
-    /// the master, every follower hears it at once, and taps are made or removed as needed.
+    /// the master, every follower hears it at once, and taps are made or removed as needed. The
+    /// app or the master of `source` plays the preset afterwards. Errors and
+    /// `PresetSaved::source` as in `save_preset`: with a note the preset is replaced all the same.
     pub fn replace_preset(
         &self,
         id: u32,
         source: PresetSource,
         apply: Apply,
-    ) -> Result<Preset, PresetChangeError> {
+    ) -> Result<PresetSaved, PresetChangeError> {
         self.check_presets(Some(source))?;
         let app = match source {
             PresetSource::App(app) => Some(self.controllable_row(app)?.1),
@@ -1506,17 +1586,17 @@ impl Shared {
         let _ = self.reconcile(changed, false);
         self.notify();
         let choice = preset.saved();
-        match source {
+        let started = match source {
             PresetSource::App(app) => {
                 let change = |setting: &mut Setting| *setting = setting.with_equalizer(choice);
-                self.update(app, change, apply)?;
+                self.update(app, change, apply).map(|_| ())
             }
-            PresetSource::Master => {
-                self.set_master_equalizer(|master| master.with_choice(choice), apply)?;
-            }
-            PresetSource::Curve(_) => {}
-        }
-        Ok(preset)
+            PresetSource::Master => self
+                .set_master_equalizer(|master| master.with_choice(choice), apply)
+                .map(|_| ()),
+            PresetSource::Curve(_) => Ok(()),
+        };
+        Ok(self.preset_saved(preset, app.as_deref(), started))
     }
 
     /// Renames the preset `id`; nothing that plays changes. `reserved` as in `save_preset`.
@@ -1916,36 +1996,56 @@ impl Shared {
         apply: Apply,
     ) -> Result<AudioApp, E> {
         let (row, key) = self.controllable_row(app)?;
-        let needs_new_tap = {
-            let mut settings = lock(&self.settings);
-            let before = settings.get(&key).copied().unwrap_or_default();
-            let mut setting = before;
-            change(&mut setting)?;
-            if let Some(choice) = setting.equalizer {
-                setting.equalizer = Some(self.known_choice(choice)?);
-            }
-            if setting.is_default() {
-                settings.remove(&key);
-            } else {
-                settings.insert(key.clone(), setting);
-            }
-            let has_tap = self.sync_gain(&settings, &key);
-            let needs_new_tap = !has_tap && !self.as_played(setting).plays_default();
-            let mut previous = lock(&self.previous);
-            if needs_new_tap {
-                previous.entry(key.clone()).or_insert(before);
-            } else {
-                previous.remove(&key);
-            }
-            // Under the settings lock, so it never clears a refusal that undoes this change.
-            lock(&self.errors).remove(&key);
-            needs_new_tap
-        };
+        let needs_new_tap = self.change_app(&mut lock(&self.settings), &key, change)?;
         self.persist(apply);
+        Ok(self.start_app(&row, &key, needs_new_tap, apply)?)
+    }
+
+    /// The part of an app's change under the settings lock; `start_app` does the rest. Returns
+    /// whether the app needs a new tap.
+    fn change_app<E: From<String>>(
+        &self,
+        settings: &mut BTreeMap<String, Setting>,
+        key: &str,
+        change: impl FnOnce(&mut Setting) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let before = settings.get(key).copied().unwrap_or_default();
+        let mut setting = before;
+        change(&mut setting)?;
+        if let Some(choice) = setting.equalizer {
+            setting.equalizer = Some(self.known_choice(choice)?);
+        }
+        if setting.is_default() {
+            settings.remove(key);
+        } else {
+            settings.insert(key.to_string(), setting);
+        }
+        let has_tap = self.sync_gain(settings, key);
+        let needs_new_tap = !has_tap && !self.as_played(setting).plays_default();
+        let mut previous = lock(&self.previous);
+        if needs_new_tap {
+            previous.entry(key.to_string()).or_insert(before);
+        } else {
+            previous.remove(key);
+        }
+        // Under the settings lock, so it never clears a refusal that undoes this change.
+        lock(&self.errors).remove(key);
+        Ok(needs_new_tap)
+    }
+
+    /// Plans the tap of an app whose setting changed; with `Apply::Wait` a new tap that does not
+    /// start is the error.
+    fn start_app(
+        &self,
+        row: &AppRow,
+        key: &str,
+        needs_new_tap: bool,
+        apply: Apply,
+    ) -> Result<AudioApp, String> {
         let starts_tap = needs_new_tap && apply == Apply::Wait;
-        let outcome = self.reconcile(vec![key.clone()], starts_tap);
+        let outcome = self.reconcile(vec![key.to_string()], starts_tap);
         self.notify();
-        outcome.map_err(String::from)?;
+        outcome?;
         if apply == Apply::Wait && !starts_tap {
             // The change holds already; a controller too busy to answer in time fails nothing.
             self.settled(SETTLE_WAIT);
@@ -1953,7 +2053,7 @@ impl Shared {
         let current = self
             .apps()
             .into_iter()
-            .find(|app| app.key().as_deref() == Some(key.as_str()));
+            .find(|app| app.key().as_deref() == Some(key));
         // The controller may have dropped the app's row meanwhile (its stream closed); the
         // setting is applied and kept, so report it on the row resolved above.
         let gone = || {
@@ -1963,7 +2063,7 @@ impl Shared {
         };
         current
             .or_else(gone)
-            .ok_or_else(|| format!("{} stopped using audio", row.name).into())
+            .ok_or_else(|| format!("{} stopped using audio", row.name))
     }
 
     /// Sets `app` back to 100 %, unmuted, centred and following the master equalizer, or every

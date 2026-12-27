@@ -865,16 +865,15 @@ fn save_preset(shared: &Shared, args: &Value) -> Result<Value, String> {
         Some(old) => shared.replace_preset(old.id, source, Apply::Wait),
         None => shared.save_preset(name, source, &reserved_names(), Apply::Wait),
     };
-    saved.map(|preset| preset_json(&preset)).map_err(|error| {
-        let refused = matches!(error, PresetChangeError::Refused(_));
-        let why = preset_error(error, name, "pass `replace` to overwrite it");
-        // A tap that does not start undoes the choice, not the preset.
-        if refused && shared.presets() != before {
-            format!("{why}; the preset is saved, but not in use there")
-        } else {
-            why
-        }
-    })
+    let saved =
+        saved.map_err(|error| preset_error(error, name, "pass `replace` to overwrite it"))?;
+    match saved.source {
+        Some(note) => Err(format!(
+            "{}; the preset is saved, but not in use there",
+            note.why
+        )),
+        None => Ok(preset_json(&saved.preset)),
+    }
 }
 
 /// `error` for a preset to be named `name`, in plain English; `taken` is what to do about a
