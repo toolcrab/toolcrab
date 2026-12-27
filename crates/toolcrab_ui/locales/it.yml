@@ -1431,6 +1431,7 @@ audio:
       reserved: "Toolcrab usa già questo nome. Scegline un altro."
       full: "Hai %{count} preset. È il massimo. Eliminane uno per salvarne un altro."
       gone: "Questo preset non esiste più."
+      refused: "Toolcrab non è riuscito a farlo. Riprova."
   processing:
     master_flat: "L'equalizzatore generale è neutro. Non cambia nulla."
     master_plays: "Le app senza un proprio equalizzatore usano questo. Possibili un breve ritardo o crepitii."

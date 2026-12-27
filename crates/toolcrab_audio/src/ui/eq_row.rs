@@ -3161,6 +3161,11 @@ mod tests {
                 note
             }
 
+            /// Stops per-app audio, so the service refuses every change of the presets.
+            fn stop_audio(&mut self) {
+                assert!(self.setup.registry.sync(&|_| false).is_empty());
+            }
+
             fn names(&mut self) -> Vec<String> {
                 let presets = self.setup.handle.presets();
                 let names = presets.list().iter().map(|preset| preset.name.clone());
@@ -4018,6 +4023,24 @@ mod tests {
             }
 
             #[gpui::test]
+            fn a_refused_save_is_told_in_the_users_language(cx: &mut TestAppContext) {
+                for place in ["app", "strip"] {
+                    let (mut shown, _) = Shown::with_curve("au-eq-save-refused", place, cx);
+                    shown.click(CELL);
+                    shown.type_name("Night");
+                    // The mixer has not heard of it yet.
+                    shown.stop_audio();
+                    shown.press("enter");
+                    let refused = t!("audio.equalizer.presets.refused");
+                    assert_eq!(shown.note(), Some(refused), "{place}");
+                    assert_eq!(shown.names(), [""; 0], "{place}");
+                    shown.type_name("x");
+                    assert_eq!(shown.typed(), "Nightx", "still in the field");
+                    assert_eq!(shown.note(), None, "{place}");
+                }
+            }
+
+            #[gpui::test]
             fn the_popover_closes_when_its_equalizer_goes_away(cx: &mut TestAppContext) {
                 for place in PLACES {
                     let (mut shown, of) = Shown::with_curve("au-eq-save-left", place, cx);
@@ -4451,6 +4474,20 @@ mod tests {
                 shown.put_name(&long[1..]);
                 shown.press("enter");
                 assert_eq!(shown.names(), [&long[1..], "Desk"], "24 characters");
+            }
+
+            #[gpui::test]
+            fn a_refused_rename_is_told_in_the_users_language(cx: &mut TestAppContext) {
+                let (mut shown, _) = Shown::renaming("au-eq-ren-refused", "app", cx);
+                shown.put_name("Late");
+                shown.stop_audio();
+                shown.press("enter");
+                let refused = t!("audio.equalizer.presets.refused");
+                assert_eq!(shown.note(), Some(refused));
+                assert_eq!(shown.names(), ["Night", "Desk"]);
+                shown.type_name("x");
+                assert_eq!(shown.typed(), "Latex", "still in the field");
+                assert_eq!(shown.note(), None);
             }
 
             #[gpui::test]
@@ -4911,6 +4948,19 @@ mod tests {
                 assert_eq!(shown.names(), ["Desk"]);
                 shown.sync();
                 assert!(shown.drawn(LIST) && !shown.drawn(QUESTION));
+            }
+
+            #[gpui::test]
+            fn a_refused_delete_is_told_in_the_users_language(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-del-refused", "app", cx);
+                shown.click(CELL);
+                shown.click(DELETE_NIGHT);
+                shown.stop_audio();
+                shown.click(CONFIRM_DELETE);
+                let refused = t!("audio.equalizer.presets.refused");
+                assert_eq!(shown.note(), Some(refused));
+                assert!(shown.drawn(QUESTION), "the question stays");
+                assert_eq!(shown.names(), ["Night", "Desk"]);
             }
 
             #[gpui::test]

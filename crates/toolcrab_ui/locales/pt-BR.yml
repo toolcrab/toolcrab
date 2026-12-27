@@ -1431,6 +1431,7 @@ audio:
       reserved: "O Toolcrab já usa este nome. Escolha outro."
       full: "Você tem %{count} predefinições. É o máximo. Exclua uma para salvar outra."
       gone: "Esta predefinição não existe mais."
+      refused: "O Toolcrab não conseguiu fazer isso. Tente de novo."
   processing:
     master_flat: "O equalizador geral está plano. Ele não muda nada."
     master_plays: "Os apps sem equalizador próprio usam este. Pode haver um pequeno atraso ou estalos."

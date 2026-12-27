@@ -67,7 +67,7 @@ pub(super) struct EqPresets {
     line_button: FocusHandle,
     /// "Cancel" of the question whether to delete a preset.
     keep_button: FocusHandle,
-    /// The popover's button "Save" or "Replace".
+    /// The name form's button "Save" or "Replace".
     confirm: FocusHandle,
     /// The last press was on a popover's button that may have closed it (`takes_press`).
     answered: bool,
@@ -236,10 +236,14 @@ fn source_preset(shown: &EqShown, origin: Option<u32>) -> Option<u32> {
 }
 
 /// Why a preset was not saved, renamed, replaced or deleted, for the line under its name.
+/// The service words a `Refused` in English only, so its detail goes to the log.
 pub(super) fn error_text(error: &PresetChangeError) -> String {
     match error {
         PresetChangeError::Flat => t!("audio.equalizer.presets.save_flat_tooltip"),
-        PresetChangeError::Refused(text) => text.clone(),
+        PresetChangeError::Refused(why) => {
+            log::warn!("equalizer preset not changed: {why}");
+            t!("audio.equalizer.presets.refused")
+        }
         PresetChangeError::Preset(error) => match error {
             PresetError::Empty => t!("audio.equalizer.presets.empty"),
             PresetError::TooLong => t!("audio.equalizer.presets.too_long", count = MAX_NAME_CHARS),
@@ -1110,7 +1114,7 @@ pub(super) mod tests {
             "Change the curve first"
         );
         let refused = PresetChangeError::Refused("the master is off".into());
-        assert_eq!(error_text(&refused), "the master is off");
+        assert_eq!(error_text(&refused), t!("audio.equalizer.presets.refused"));
     }
 
     #[test]
