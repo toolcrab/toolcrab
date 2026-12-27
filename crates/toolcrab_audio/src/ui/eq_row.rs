@@ -4445,6 +4445,140 @@ mod tests {
                 }
             }
 
+            /// The heights of the main window at its smallest and of the smallest tray popover.
+            const SMALL_WINDOWS: [f32; 2] = [tokens::WINDOW_MIN_HEIGHT, tokens::MIN_PANEL_HEIGHT];
+            /// The popover's padding and the least space around it, above and below the list.
+            const AROUND_LIST: f32 = 32.0;
+
+            impl Shown<'_> {
+                /// The open list with `count` presets in a window of `height`.
+                fn list_of<'a>(
+                    name: &str,
+                    count: usize,
+                    height: f32,
+                    cx: &'a mut TestAppContext,
+                ) -> Shown<'a> {
+                    let mut shown = Shown::new(name, WIDE, cx);
+                    for number in 1..=count {
+                        shown.preset(&format!("P{number}"), NIGHT);
+                    }
+                    shown.resize(2000.0);
+                    shown.click(CELL);
+                    shown.resize(height);
+                    shown
+                }
+
+                fn resize(&mut self, height: f32) {
+                    self.cx.simulate_resize(gpui::size(px(WIDE), px(height)));
+                    self.draw();
+                }
+
+                fn list_height(&mut self) -> f32 {
+                    f32::from(self.cx.debug_bounds(LIST).expect("the list").size.height)
+                }
+
+                /// `id` is whole inside the list, and the list inside the window of `height`.
+                fn in_sight(&mut self, id: &'static str, height: f32) -> bool {
+                    let list = self.cx.debug_bounds(LIST).expect("the list");
+                    let part = self.cx.debug_bounds(id).expect(id);
+                    assert!(
+                        list.top() >= px(0.0) && list.bottom() <= px(height),
+                        "{list:?}"
+                    );
+                    // Layout rounds to whole pixels.
+                    part.top() >= list.top() - px(0.5) && part.bottom() <= list.bottom() + px(0.5)
+                }
+            }
+
+            #[gpui::test]
+            fn the_list_is_as_high_as_its_lines_until_the_window_is_too_small(
+                cx: &mut TestAppContext,
+            ) {
+                let mut natural = Vec::new();
+                for count in [1, 3, MAX_PRESETS] {
+                    let mut shown = Shown::list_of("au-eq-list-high", count, 2000.0, cx);
+                    let whole = shown.list_height();
+                    for (room, height) in [(1.0, whole), (0.0, whole), (-1.0, whole - 1.0)] {
+                        shown.resize(whole + AROUND_LIST + room);
+                        assert_eq!(shown.list_height(), height, "{count}: {room}");
+                    }
+                    shown.resize(tokens::WINDOW_MIN_HEIGHT);
+                    let limit = tokens::WINDOW_MIN_HEIGHT - AROUND_LIST;
+                    assert_eq!(shown.list_height(), whole.min(limit), "{count}");
+                    natural.push(whole);
+                }
+                let line = (natural[1] - natural[0]) / 2.0;
+                assert!(line >= BALANCE_ROW_HEIGHT, "{natural:?}");
+            }
+
+            #[gpui::test]
+            fn the_last_line_opens_in_sight_with_its_error_and_buttons(cx: &mut TestAppContext) {
+                for height in SMALL_WINDOWS {
+                    let mut shown = Shown::list_of("au-eq-list-end", MAX_PRESETS, height, cx);
+                    let limit = height - AROUND_LIST;
+                    let (rename, delete) = ("eq-rename-12", "eq-delete-12");
+                    let small = height == tokens::MIN_PANEL_HEIGHT;
+                    assert_eq!(shown.in_sight(rename, height), !small, "{height}");
+                    // Two stops on each line: the 23rd is "Rename" on the last one.
+                    for _ in 0..2 * MAX_PRESETS - 1 {
+                        shown.tab();
+                    }
+                    assert!(
+                        shown.in_sight(rename, height),
+                        "{height}: the focus is there"
+                    );
+                    shown.press("enter");
+                    for part in [FIELD, CANCEL, CONFIRM] {
+                        assert!(shown.in_sight(part, height), "{height}: {part}");
+                    }
+                    shown.type_name("P1");
+                    shown.press("enter");
+                    assert!(shown.note().is_some(), "{height}: a taken name");
+                    let note = shown.cx.debug_bounds("eq-save-note").expect("the error");
+                    let one_line = shown.cx.update(|window, _| window.line_height());
+                    assert!(note.size.height > one_line, "{height}: on two lines");
+                    for part in [FIELD, "eq-save-note", CANCEL, CONFIRM] {
+                        assert!(
+                            shown.in_sight(part, height),
+                            "{height}: {part} with the error"
+                        );
+                    }
+                    assert_eq!(shown.list_height(), limit, "{height}: it scrolls");
+                    shown.press("escape");
+                    assert!(shown.in_sight(rename, height), "{height}: closed");
+                    shown.click(delete);
+                    for part in [QUESTION, KEEP, CONFIRM_DELETE] {
+                        assert!(shown.in_sight(part, height), "{height}: {part}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn a_held_escape_closes_the_popover_and_nothing_around_the_mixer(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    for (cell, form) in [(CELL, LIST), (SAVE_CELL, SAVE_FORM)] {
+                        let at = format!("{place}, {form}");
+                        let (mut shown, of, ..) = Shown::with_two("au-eq-esc-held", place, cx);
+                        shown.set_curve(of, &CURVE);
+                        shown.click(cell);
+                        assert!(shown.drawn(form), "{at}");
+                        for _ in 0..4 {
+                            shown.key_down("escape");
+                            shown.wait(30 * MS);
+                        }
+                        assert!(!shown.drawn(form), "{at}");
+                        assert_eq!(shown.escapes(), 0, "{at}");
+                        shown.cx.simulate_event(KeyUpEvent {
+                            keystroke: Keystroke::parse("escape").unwrap(),
+                        });
+                        shown.press("escape");
+                        assert_eq!(shown.escapes(), 1, "{at}: the next press goes on");
+                    }
+                }
+            }
+
             #[gpui::test]
             fn the_question_starts_on_cancel_and_no_deletes_nothing(cx: &mut TestAppContext) {
                 for place in PLACES {
