@@ -9989,6 +9989,58 @@ pub(crate) mod tests {
             }
         }
 
+        /// "Night" plays in Browser and gets the curve of `source`, which plays "Own": Music, or
+        /// the master that Music follows. Both apps want a tap, and both were refused one.
+        #[test]
+        fn a_preset_replaced_from_a_source_tries_each_refused_tap_again_once() {
+            for (index, source) in [PresetSource::App(MUSIC), PresetSource::Master]
+                .into_iter()
+                .enumerate()
+            {
+                let setup = running(&format!("au-presets-replace-again-{index}"));
+                let handle = &setup.handle;
+                let own = preset(&setup, "Own", CALM);
+                let night = preset(&setup, "Night", CALM);
+                handle.set_equalizer(BROWSER_KEY, choice(&night)).unwrap();
+                handle
+                    .set_equalizer(DAEMON_KEY, EqPreset::Flat.into())
+                    .unwrap();
+                if matches!(source, PresetSource::Master) {
+                    handle.set_master_equalizer(choice(&own)).unwrap();
+                } else {
+                    handle.set_equalizer(MUSIC, choice(&own)).unwrap();
+                }
+                planned(&setup);
+                let replace = |id, source| {
+                    handle.replace_preset(id, source).unwrap();
+                    drained(&setup);
+                };
+                let errors = || [music(&setup).tap_error, browser(&setup).tap_error];
+                let tries = || {
+                    let started = setup.source.started();
+                    [&[200][..], &[101, 102]].map(|pids| {
+                        let tries = started.iter().filter(|start| start.as_slice() == pids);
+                        tries.count()
+                    })
+                };
+
+                setup.source.fail_taps(refusal());
+                replace(own.id, PresetSource::Curve(LOUD));
+                replace(night.id, PresetSource::Curve(NIGHT));
+                assert_eq!(errors(), [refusal(), refusal()], "{source:?}");
+                let before = tries();
+                replace(night.id, source);
+                assert_eq!(tries(), before.map(|count| count + 1), "{source:?}");
+                assert_eq!(errors(), [refusal(), refusal()], "{source:?}: still so");
+
+                setup.source.fail_taps(None);
+                replace(night.id, source);
+                assert_eq!(errors(), [None, None], "{source:?}");
+                let both = [tap(&[101, 102], LOUD), tap(&[200], LOUD)];
+                assert_eq!(tap_curves(&setup), both, "{source:?}");
+            }
+        }
+
         #[test]
         fn a_replaced_preset_leaves_the_error_of_an_app_that_does_not_hear_it() {
             let setup = running("au-presets-replace-others");
