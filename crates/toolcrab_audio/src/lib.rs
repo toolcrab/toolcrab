@@ -10557,17 +10557,25 @@ pub(crate) mod tests {
 
             let mut setup = saved_setup("au-presets-stopped", WITH_PRESET, native_boost());
             setup.handle.set_master_equalizer_on(true);
-            let stopped = |setup: &Setup, when: &str| {
+            let stopped = |setup: &Setup, when: &str, why: &str| {
                 for (what, error) in every_change(&setup.handle) {
-                    let refused = PresetChangeError::Refused("per-app audio is not running".into());
+                    let refused = PresetChangeError::Refused(why.into());
                     assert_eq!(error, Some(refused), "{when}: {what}");
                 }
             };
-            stopped(&setup, "before the start");
+            let not_running = "per-app audio is not running";
+            // Before the start the answer is this session's own system, and Linux has no app equalizer.
+            let app_equalizer = Some(toolcrab_platform::Capability::AppEqualizer);
+            let offered = toolcrab_platform::capabilities().offers(app_equalizer);
+            stopped(
+                &setup,
+                "before the start",
+                if offered { not_running } else { &why },
+            );
             started(&mut setup);
             assert_eq!(setup.handle.preset_uses().len(), 1);
             assert!(setup.registry.sync(&|_| false).is_empty());
-            stopped(&setup, "after the stop");
+            stopped(&setup, "after the stop", not_running);
         }
 
         #[test]
