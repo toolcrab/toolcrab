@@ -2802,10 +2802,10 @@ fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
 
 impl MixerSection {
     /// An app's mute button: the speaker, crossed and red while muted, with the bar while the
-    /// volume changes the sound. A denied app has no volume of its own, so no bar either.
+    /// volume changes the sound now. A denied app has no volume of its own, so no bar either.
     fn mute_button(&self, app: &AudioApp, cx: &Context<Self>) -> gpui::Div {
         let key = row_key(app);
-        let changed = logic::volume_changed(app);
+        let changed = logic::volume_heard(app);
         let mute_app = app.clone();
         let entity = cx.entity();
         let icon = if app.muted {
@@ -2828,7 +2828,7 @@ impl MixerSection {
     }
 
     /// `app`'s output device button: the chosen device's icon (dimmed while it is away) and a
-    /// menu of the devices, with the bar while the app has its own; only where
+    /// menu of the devices, with the bar while the app plays on its own; only where
     /// `logic::app_output_offered`.
     fn app_device_button(&self, app: &AudioApp, cx: &Context<Self>) -> impl IntoElement + use<> {
         let key = row_key(app);
@@ -2872,7 +2872,7 @@ impl MixerSection {
                 }),
             )
         });
-        let changed = logic::output_changed(app);
+        let changed = logic::output_heard(app);
         with_changed_bar(button, format!("changed-output-{key}"), changed, cx)
     }
 
@@ -3058,7 +3058,7 @@ impl MixerSection {
             let tooltip = logic::row_balance_tooltip(app.balance);
             let button = changing_button(id.clone(), balance_icon(), tooltip);
             let button = lit_while_open(button, &id, lit).on_click(toggle(AppExtra::Balance));
-            let changed = logic::balance_changed(app.balance);
+            let changed = logic::balance_heard(app);
             with_changed_bar(button, format!("changed-balance-{key}"), changed, cx)
                 .into_any_element()
         });
@@ -4510,7 +4510,8 @@ mod tests {
     fn each_button_has_a_bar_only_while_what_it_sets_changes_the_sound(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::service::AppOutput;
+        use crate::service::{AppOutput, Lost, ReplayProblem};
+        use toolcrab_platform::{BoostProblem, TapError};
         const BROWSER: &str = "com.example.Browser";
         const VOLUME: &str = "\nToolcrab changes this app's volume";
         const BALANCE: &str = "\nThe balance is off centre";
@@ -4526,18 +4527,47 @@ mod tests {
         });
         let offered = toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::AppOutput));
-        // The browser's volume, mute, balance and own device (is it connected?), the speakers'
-        // balance, and the bars: volume, balance, output, the speakers' balance. Music stays
-        // neutral.
+        let fine = (None, None);
+        let failed = (Some(TapError::ProcessesGone), None);
+        let lost = |lost| {
+            let why = BoostProblem::Helper;
+            (None, Some(ReplayProblem { lost, why }))
+        };
+        // The browser's volume, mute, balance and own device (is it connected?), what of it is not
+        // heard, the speakers' balance, and the bars: volume, balance, output, the speakers'
+        // balance. Music stays neutral.
         let cases = [
-            (NOTHING, 0, [false; 4]),
-            ((99, false, -1, Some(true)), 1, [true; 4]),
-            ((100, true, 0, Some(false)), 0, [true, false, true, false]),
-            ((100, false, 40, None), -40, [false, true, false, true]),
-            ((101, false, 0, None), 0, [true, false, false, false]),
+            (NOTHING, fine.clone(), 0, [false; 4]),
+            ((99, false, -1, Some(true)), fine.clone(), 1, [true; 4]),
+            (
+                (100, true, 0, Some(false)),
+                fine.clone(),
+                0,
+                [true, false, false, false],
+            ),
+            (
+                (100, false, 40, None),
+                fine.clone(),
+                -40,
+                [false, true, false, true],
+            ),
+            ((101, false, 0, None), fine, 0, [true, false, false, false]),
+            ((50, true, 30, Some(true)), failed, 0, [false; 4]),
+            (
+                (150, false, 30, None),
+                lost(Lost::Boost),
+                0,
+                [false, true, false, false],
+            ),
+            (
+                (80, false, 0, None),
+                lost(Lost::Equalizer),
+                0,
+                [true, false, false, false],
+            ),
         ];
         let mut places = BTreeMap::new();
-        for (browser, speakers, bars) in cases {
+        for (browser, problem, speakers, bars) in cases {
             model.update(cx, |model, _| {
                 model.output_balance = Some(speakers);
                 let app = model
@@ -4547,6 +4577,7 @@ mod tests {
                     .unwrap();
                 let output;
                 (app.volume, app.muted, app.balance, output) = browser;
+                (app.tap_error, app.boost_problem) = problem.clone();
                 app.output = output.map(|connected| AppOutput {
                     uid: "hdmi".into(),
                     name: "HDMI".into(),
@@ -4559,7 +4590,7 @@ mod tests {
                 (Presentation::Window, 548.0),
             ] {
                 let strips = presentation == Presentation::Window;
-                let at = format!("{browser:?} {speakers}, {presentation:?} {width}");
+                let at = format!("{browser:?} {problem:?} {speakers}, {presentation:?} {width}");
                 let shown = model.clone();
                 let (view, cx) = cx.add_window_view(|window, cx| {
                     MixerSection::new(shown, width, presentation, window, cx)
@@ -4650,6 +4681,8 @@ mod tests {
             balance: i32,
             connected: Option<bool>,
             equalizer: bool,
+            /// The browser's tap failed.
+            failed: bool,
             /// The master, which Music and the browser follow without an own equalizer.
             master: bool,
             speakers: Option<i32>,
@@ -4702,12 +4735,20 @@ mod tests {
                 balance: 30,
                 connected: Some(true),
                 equalizer: true,
+                failed: false,
                 master: true,
                 speakers: Some(-30),
                 words: [
                     &["Plays on HDMI", "Balance: R 30", ROCK],
                     &["Balance: L 30", ALL_ROCK],
                 ],
+            },
+            Case {
+                balance: 30,
+                connected: Some(true),
+                equalizer: true,
+                failed: true,
+                ..none.clone()
             },
         ];
         let saved = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
@@ -4725,6 +4766,9 @@ mod tests {
                 app.volume = case.volume.unwrap_or(100);
                 app.muted = case.muted;
                 app.balance = case.balance;
+                app.tap_error = case
+                    .failed
+                    .then_some(toolcrab_platform::TapError::ProcessesGone);
                 app.output = case.connected.map(|connected| AppOutput {
                     uid: "hdmi".into(),
                     name: "HDMI".into(),
@@ -4834,7 +4878,7 @@ mod tests {
                     unreachable!()
                 };
                 let button = button.expect(&at);
-                assert_eq!(bar.is_some(), connected.is_some(), "{at}");
+                assert_eq!(bar.is_some(), connected == Some(true), "{at}");
                 let strips = presentation == Presentation::Window;
                 assert_eq!(balance.is_some(), strips, "{at}: the panel's next line");
                 let place = places.entry((strips, width as u32));
