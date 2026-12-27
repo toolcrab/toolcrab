@@ -1757,7 +1757,7 @@ impl Render for MixerSection {
         self.sync_balance_sliders(window, cx);
         self.sync_eq_sliders(window, cx);
         self.sync_eq_graph(window, cx);
-        self.sync_eq_presets(cx);
+        self.sync_eq_presets(window, cx);
         self.sync_master_sliders(window, cx);
         let strips = self.strips(cx);
         if strips {
@@ -3540,7 +3540,7 @@ mod tests {
     }
 
     /// What a screen reader gets of `element` itself.
-    fn node_of(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
+    pub(super) fn node_of(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
         use gpui::Element as _;
         let mut node = gpui::accesskit::Node::new(element.a11y_role().expect("a role"));
         element.write_a11y_info(&mut node);

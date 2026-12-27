@@ -1,20 +1,21 @@
-//! The cell "Save preset" of an equalizer row and its popover, which asks for the name of the
-//! user's new preset.
+//! The cells for the user's presets in an equalizer row: "Save preset", whose popover asks for
+//! the name of a new one, and "Edit presets", whose popover lists them.
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, Context, Entity, FocusHandle, Focusable, Role, SharedString,
+    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, Role, SharedString, Stateful,
     StyleRefinement, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Enter, Input, InputEvent, InputState};
 use gpui_component::popover::Popover;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_ui::{t, tokens, tooltip};
 
 use super::eq_mode;
 use super::logic::{EqChip, EqShown, EqTarget};
-use super::{AudioModel, MixerSection, chip_cell};
+use super::{AudioModel, BALANCE_ROW_HEIGHT, MixerSection, chip_cell};
 use crate::AudioHandle;
 use crate::commands::reserved_names;
 use crate::service::{
@@ -24,13 +25,17 @@ use crate::service::{
 
 const POPOVER_WIDTH: f32 = 260.0;
 
-/// What the equalizer row on screen needs to save a preset.
+/// What the equalizer row on screen needs to save a preset and to list the saved ones.
 pub(super) struct EqPresets {
     name: Entity<InputState>,
     /// The popover of "Save preset", while it is open.
     saving: Option<Saving>,
+    /// The popover of "Edit presets", while it is open; never together with `saving`.
+    editing: Option<Editing>,
     save_button: FocusHandle,
     edit_button: FocusHandle,
+    /// The list in the popover of "Edit presets".
+    list: FocusHandle,
     /// The popover's button "Save" or "Replace".
     confirm: FocusHandle,
     _name_events: Subscription,
@@ -39,6 +44,10 @@ pub(super) struct EqPresets {
 struct Saving {
     target: EqTarget,
     note: Option<Note>,
+}
+
+struct Editing {
+    target: EqTarget,
 }
 
 /// What stands under the name field until the next typing.
@@ -70,8 +79,10 @@ impl EqPresets {
             _name_events: cx.subscribe_in(&name, window, MixerSection::on_preset_name),
             name,
             saving: None,
+            editing: None,
             save_button: cx.focus_handle(),
             edit_button: cx.focus_handle(),
+            list: cx.focus_handle(),
             confirm: cx.focus_handle(),
         }
     }
@@ -140,12 +151,35 @@ impl AudioModel {
 }
 
 impl MixerSection {
-    /// Closes the popover when its equalizer leaves the screen.
-    pub(super) fn sync_eq_presets(&mut self, cx: &mut Context<Self>) {
+    /// Closes a popover when its equalizer leaves the screen, and the list with its last preset.
+    pub(super) fn sync_eq_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.eq_target(cx);
         self.eq_presets
             .saving
             .take_if(|saving| target.as_ref() != Some(&saving.target));
+        self.eq_presets
+            .editing
+            .take_if(|editing| target.as_ref() != Some(&editing.target));
+        if self.model.read(cx).presets.list().is_empty()
+            && self.eq_presets.editing.take().is_some()
+            && self.eq_presets.list.contains_focused(window, cx)
+        {
+            window.focus(&self.eq_presets.save_button, cx);
+        }
+    }
+
+    fn open_edit(&mut self, target: &EqTarget, cx: &mut Context<Self>) {
+        self.eq_presets.saving = None;
+        self.eq_presets.editing = Some(Editing {
+            target: target.clone(),
+        });
+        cx.notify();
+    }
+
+    fn close_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.eq_presets.editing = None;
+        window.focus(&self.eq_presets.edit_button, cx);
+        cx.notify();
     }
 
     fn open_save(&mut self, target: &EqTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -158,6 +192,7 @@ impl MixerSection {
             .and_then(|id| model.presets.get(id))
             .map(|preset| preset.name.clone())
             .unwrap_or_default();
+        self.eq_presets.editing = None;
         self.eq_presets.saving = Some(Saving {
             target: target.clone(),
             note: None,
@@ -292,12 +327,14 @@ impl MixerSection {
     ) -> Vec<AnyElement> {
         let mut cells = vec![self.render_save_cell(target, shown, cx)];
         if !self.model.read(cx).presets.list().is_empty() {
-            cells.push(self.render_edit_cell());
+            cells.push(self.render_edit_cell(target, cx));
         }
         cells
     }
 
-    fn render_edit_cell(&self) -> AnyElement {
+    fn render_edit_cell(&self, target: &EqTarget, cx: &Context<Self>) -> AnyElement {
+        let editing = self.eq_presets.editing.as_ref();
+        let open = editing.is_some_and(|editing| editing.target == *target);
         let button = Button::new("eq-edit-presets")
             .debug_selector(|| "eq-edit-presets".into())
             .label(t!("audio.equalizer.presets.edit"))
@@ -307,7 +344,45 @@ impl MixerSection {
             .border_1()
             .track_focus(&self.eq_presets.edit_button)
             .tooltip(tooltip::text(t!("audio.equalizer.presets.edit_tooltip")));
-        chip_cell().child(button).into_any_element()
+        let (changed, content) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let target = target.clone();
+        let popover = Popover::new("eq-edit-popover")
+            .anchor(Anchor::TopLeft)
+            .trigger(button)
+            .trigger_style(StyleRefinement::default().w_full())
+            .track_focus(&self.eq_presets.list)
+            .w(px(POPOVER_WIDTH))
+            .open(open)
+            .on_open_change(move |open, window, cx| {
+                let _ = changed.update(cx, |this, cx| {
+                    if *open {
+                        this.open_edit(&target, cx);
+                    } else {
+                        this.close_edit(window, cx);
+                    }
+                });
+            })
+            .content(move |_, _, cx| {
+                content
+                    .update(cx, |this, cx| this.render_edit_list(cx).into_any_element())
+                    .unwrap_or_else(|_| div().into_any_element())
+            });
+        chip_cell().child(popover).into_any_element()
+    }
+
+    /// The popover of "Edit presets": its heading and a line per preset, in the order of the chips.
+    fn render_edit_list(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let heading = t!("audio.equalizer.presets.edit_tooltip");
+        let presets = self.model.read(cx).presets.list();
+        v_flex()
+            .debug_selector(|| "eq-edit-list".into())
+            .id("eq-edit-list")
+            .role(Role::List)
+            .aria_label(heading.clone())
+            .track_focus(&self.eq_presets.list)
+            .gap_1()
+            .child(div().text_size(px(tokens::TEXT_BODY)).child(heading))
+            .children(presets.iter().map(render_edit_line))
     }
 
     fn render_save_cell(
@@ -445,6 +520,30 @@ impl MixerSection {
     }
 }
 
+/// The line of `preset` in the list of "Edit presets". Its name gives way to what stands after it.
+fn render_edit_line(preset: &Preset) -> Stateful<Div> {
+    let id = preset.id;
+    let name = SharedString::from(preset.name.clone());
+    let whole = name.clone();
+    h_flex()
+        .debug_selector(move || format!("eq-edit-line-{id}"))
+        .id(("eq-edit-line", id))
+        .role(Role::ListItem)
+        .aria_label(name.clone())
+        .h(px(BALANCE_ROW_HEIGHT))
+        .gap_1()
+        .child(
+            div()
+                .id(("eq-edit-name", id))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::TEXT_BODY))
+                .tooltip(move |window, cx| Tooltip::new(tooltip::text(&whole)).build(window, cx))
+                .child(name),
+        )
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use toolcrab_ui::i18n::{LANGUAGES, text_in};
@@ -453,6 +552,7 @@ pub(super) mod tests {
     use crate::service::{EqSetting, SavedCurve, SavedEq};
     use crate::ui::graph_view::tests::width;
     use crate::ui::logic::EQ_CHIP_MIN_WIDTH;
+    use crate::ui::tests::node_of;
 
     impl EqPresets {
         pub(in crate::ui) fn typed(&self, cx: &gpui::App) -> String {
@@ -472,6 +572,10 @@ pub(super) mod tests {
         pub(in crate::ui) fn note_text(&self) -> Option<String> {
             self.saving.as_ref()?.note.as_ref().map(Note::text)
         }
+    }
+
+    pub(in crate::ui) fn at_edit_button(section: &MixerSection, window: &Window) -> bool {
+        section.eq_presets.edit_button.is_focused(window)
     }
 
     pub(in crate::ui) fn at_save_button(section: &MixerSection, window: &Window) -> bool {
@@ -556,6 +660,17 @@ pub(super) mod tests {
         ] {
             assert_eq!(source_preset(&shown, origin), from, "{shown:?}, {origin:?}");
         }
+    }
+
+    #[test]
+    fn a_line_of_the_list_is_an_item_named_by_the_whole_name() {
+        let name = "Evening headphones quiet";
+        let mut presets = crate::service::Presets::default();
+        let curve = SavedCurve::Bands([1; 10]);
+        presets.save(name, curve, &[]).unwrap();
+        let node = node_of(&render_edit_line(&presets.list()[0]));
+        assert_eq!(node.role(), Role::ListItem);
+        assert_eq!(node.label(), Some(name));
     }
 
     #[test]

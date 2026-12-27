@@ -3928,5 +3928,168 @@ mod tests {
                 }
             }
         }
+
+        mod edit {
+            use super::*;
+            use crate::ui::eq_presets::tests::{at_edit_button, at_save_button};
+
+            const CELL: &str = "eq-edit-presets";
+            const LIST: &str = "eq-edit-list";
+            const SAVE_CELL: &str = "eq-save-preset";
+            const SAVE_FORM: &str = "eq-save-form";
+
+            impl Shown<'_> {
+                fn at(&mut self, button: fn(&MixerSection, &Window) -> bool) -> bool {
+                    let section = self.section.clone();
+                    self.cx
+                        .update(|window, cx| button(section.read(cx), window))
+                }
+
+                fn delete(&mut self, id: u32) {
+                    self.setup.handle.delete_preset(id).unwrap();
+                    self.sync();
+                }
+            }
+
+            #[gpui::test]
+            fn the_list_has_the_order_of_the_chips(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of) =
+                        Shown::at_place("au-eq-edit-order", place, points(&[]), cx);
+                    let target = EqTarget::of_strip(of);
+                    for count in [1, MAX_PRESETS] {
+                        while shown.setup.handle.presets().list().len() < count {
+                            let left = MAX_PRESETS - shown.setup.handle.presets().list().len();
+                            shown.preset(&format!("P{left}"), NIGHT);
+                        }
+                        let chips: Vec<String> = shown.model.read_with(shown.cx, |model, _| {
+                            let equalizer = model.equalizer_shown(&target).unwrap();
+                            let chips = equalizer.chips(EqMode::Points, &model.presets);
+                            let ids = chips.into_iter().map(|(chip, _)| chip.id());
+                            ids.filter(|id| id.starts_with("saved-")).collect()
+                        });
+                        assert_eq!(chips.len(), count, "{place}");
+                        shown.click(CELL);
+                        let list = shown.cx.debug_bounds(LIST).expect("the list");
+                        let mut above = list.top();
+                        for chip in &chips {
+                            let line = chip.replace("saved", "eq-edit-line").leak();
+                            let line = shown.cx.debug_bounds(line).expect("a line");
+                            assert!(line.top() > above, "{place}, {count}: {chip}");
+                            above = line.top();
+                        }
+                        shown.press("escape");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn tab_goes_from_save_to_edit_and_enter_and_space_open_the_list(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    let (mut shown, of, ..) = Shown::with_two("au-eq-edit-tab", place, cx);
+                    shown.set_curve(of, &CURVE);
+                    shown.click(SAVE_CELL);
+                    shown.press("escape");
+                    assert!(shown.at(at_save_button), "{place}");
+                    shown.tab();
+                    assert!(shown.at(at_edit_button), "{place}");
+                    for key in ["enter", "space"] {
+                        shown.press(key);
+                        assert!(shown.drawn(LIST), "{place}: {key}");
+                        shown.press("escape");
+                        assert!(!shown.drawn(LIST), "{place}: {key}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn escape_closes_only_the_list(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, ..) = Shown::with_two("au-eq-edit-esc", place, cx);
+                    shown.click(CELL);
+                    assert!(shown.drawn(LIST), "{place}");
+                    shown.press("escape");
+                    assert!(!shown.drawn(LIST), "{place}");
+                    assert!(shown.at(at_edit_button), "{place}");
+                    assert_eq!(shown.escapes(), 0, "{place}");
+                    shown.press("escape");
+                    assert_eq!(shown.escapes(), 1, "{place}: the next one goes on");
+                }
+            }
+
+            #[gpui::test]
+            fn no_key_of_the_mixer_works_in_the_list(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    let (mut shown, of, ..) = Shown::with_two("au-eq-edit-keys", place, cx);
+                    let state = |shown: &mut Shown| {
+                        let app = music(&shown.setup);
+                        (app.volume, app.muted, shown.choice(of), shown.arranged())
+                    };
+                    let before = state(&mut shown);
+                    shown.click(CELL);
+                    for key in ["left", "up", "alt-shift-down", "m", "r", "backspace"] {
+                        shown.press(key);
+                        assert_eq!(state(&mut shown), before, "{place}: {key}");
+                        assert!(shown.drawn(LIST), "{place}: {key}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn the_list_closes_with_the_last_preset_only(cx: &mut TestAppContext) {
+                for place in PLACES {
+                    // "Save preset" is a disabled button while the curve is flat.
+                    for curve in [CURVE, [0; BANDS]] {
+                        let (mut shown, of, night, desk) =
+                            Shown::with_two("au-eq-edit-last", place, cx);
+                        shown.set_curve(of, &curve);
+                        shown.click(CELL);
+                        shown.delete(night.id);
+                        assert!(shown.drawn(LIST), "{place}: one is left");
+                        assert!(!shown.drawn("eq-edit-line-1"), "{place}");
+                        assert!(shown.drawn("eq-edit-line-2"), "{place}");
+                        shown.delete(desk.id);
+                        assert!(!shown.drawn(LIST) && !shown.drawn(CELL), "{place}");
+                        assert!(shown.at(at_save_button), "{place}: {curve:?}");
+                        shown.preset("Dusk", NIGHT);
+                        assert!(shown.drawn(CELL) && !shown.drawn(LIST), "{place}");
+                    }
+                }
+            }
+
+            #[gpui::test]
+            fn one_popover_is_open_at_a_time(cx: &mut TestAppContext) {
+                let (mut shown, of, ..) = Shown::with_two("au-eq-edit-one", "app", cx);
+                shown.set_curve(of, &CURVE);
+                shown.click(CELL);
+                // A click closes the open one first; the keyboard can leave it open.
+                for (button, open, closed) in [
+                    (at_save_button as fn(&_, &_) -> _, SAVE_FORM, LIST),
+                    (at_edit_button, LIST, SAVE_FORM),
+                ] {
+                    assert!(shown.drawn(closed), "{open}");
+                    let mut tabs = 0;
+                    while !shown.at(button) {
+                        shown.tab();
+                        tabs += 1;
+                        assert!(tabs < 100, "{open}: Tab does not reach its cell");
+                    }
+                    shown.press("enter");
+                    assert!(shown.drawn(open) && !shown.drawn(closed), "{open}");
+                }
+            }
+
+            #[gpui::test]
+            fn the_list_closes_when_its_equalizer_goes_away(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-edit-row", "app", cx);
+                shown.click(CELL);
+                shown.open(Some(ExtraRow::MasterEqualizer));
+                assert!(!shown.drawn(LIST));
+                shown.open(Some(row_of(MUSIC)));
+                assert!(!shown.drawn(LIST), "and stays closed");
+            }
+        }
     }
 }
