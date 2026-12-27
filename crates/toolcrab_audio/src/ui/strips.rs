@@ -822,7 +822,12 @@ impl MixerSection {
                 this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
             });
         });
-        with_processed_bar(button, key, !changes.is_empty(), cx)
+        with_changed_bar(
+            button,
+            format!("changed-panel-{key}"),
+            !changes.is_empty(),
+            cx,
+        )
     }
 }
 

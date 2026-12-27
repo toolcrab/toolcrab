@@ -2109,7 +2109,7 @@ fn balance_row(
                 .ghost()
                 .xsmall()
                 .flex_none()
-                .disabled(balance == 0)
+                .disabled(!logic::balance_changed(balance))
                 .tooltip(toolcrab_ui::tooltip::text(t!(
                     "audio.balance.reset_tooltip"
                 )))
@@ -2341,8 +2341,7 @@ fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
     changing_button(id, Lucide::SlidersVertical, tooltip)
 }
 
-/// [`with_changed_bar`] for the button that opens an equalizer, or a strip's panel; `id` is the
-/// row's or strip's.
+/// [`with_changed_bar`] for the button that opens an equalizer; `id` is the row's.
 fn with_processed_bar(button: Button, id: &str, processed: bool, cx: &App) -> gpui::Div {
     with_changed_bar(button, format!("processed-{id}"), processed, cx)
 }
@@ -3444,13 +3443,6 @@ mod tests {
     ) {
         use crate::service::{Lost, ReplayProblem};
         use toolcrab_platform::{BoostProblem, TapError};
-        const IDS: [&str; 5] = [
-            "eq-problem",
-            "eq-problem-text",
-            "problem-com.apple.Music",
-            "processed-com.apple.Music",
-            "mixer-control-com.apple.Music",
-        ];
         let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
         let (_setup, model) = running_model("au-ui-problem", rock, true, true, cx);
         let lost = |lost| {
@@ -3474,6 +3466,17 @@ mod tests {
             (Presentation::Window, 408.0),
             (Presentation::Window, 800.0),
         ] {
+            let ids = [
+                "eq-problem",
+                "eq-problem-text",
+                "problem-com.apple.Music",
+                if presentation == Presentation::Window {
+                    "changed-panel-com.apple.Music"
+                } else {
+                    "processed-com.apple.Music"
+                },
+                "mixer-control-com.apple.Music",
+            ];
             let set = |problem: (Option<TapError>, Option<ReplayProblem>),
                        open: bool,
                        cx: &mut gpui::TestAppContext| {
@@ -3491,7 +3494,7 @@ mod tests {
             set((None, None), true, cx);
             let fine = drawn_height(&model, presentation, width, true, cx)
                 - processing::line_space(Some(processing::Line::FollowsMaster));
-            let bounds = drawn_at(&model, presentation, width, &IDS, cx);
+            let bounds = drawn_at(&model, presentation, width, &ids, cx);
             let shown: Vec<bool> = bounds.iter().map(Option::is_some).collect();
             assert_eq!(
                 shown,
@@ -3503,7 +3506,7 @@ mod tests {
             for (problem, least) in &cases {
                 let at = format!("{at}: {problem:?}");
                 set(problem.clone(), false, cx);
-                let closed = drawn_at(&model, presentation, width, &IDS, cx);
+                let closed = drawn_at(&model, presentation, width, &ids, cx);
                 let shown: Vec<bool> = closed.iter().map(Option::is_some).collect();
                 assert_eq!(shown, [false, false, true, false, true], "{at}, closed");
                 // A refused tap also shows the permission notice above the rows.
@@ -3528,7 +3531,7 @@ mod tests {
 
                 set(problem.clone(), true, cx);
                 let wanted = drawn_height(&model, presentation, width, false, cx);
-                let bounds = drawn_at(&model, presentation, width, &IDS, cx);
+                let bounds = drawn_at(&model, presentation, width, &ids, cx);
                 assert!(bounds[2].is_some() && bounds[3].is_none(), "{at}, open");
                 let (line, text) = (bounds[0].unwrap(), bounds[1].unwrap());
                 let height = f32::from(line.size.height);
@@ -4409,12 +4412,12 @@ mod tests {
     ) {
         use toolcrab_platform::equalizer::EqPreset;
         const BROWSER: &str = "com.example.Browser";
-        const MARK: &str = "\nAn equalizer changes this sound";
+        const WORDS: &str = "\nAn equalizer changes this sound";
         const FLAT: EqPreset = EqPreset::Flat;
         const ROCK: EqPreset = EqPreset::Rock;
         let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
         let points = r#"{"version":1,"apps":{},"master_equalizer":"points","master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]}"#;
-        for (name, file) in [("au-ui-mark", rock), ("au-ui-mark-points", points)] {
+        for (name, file) in [("au-ui-eq-bar", rock), ("au-ui-eq-bar-points", points)] {
             let (setup, model) = running_model(name, file, false, true, cx);
             let handle = setup.handle.clone();
             // The browser last, so a bar is at the list's end.
@@ -4473,16 +4476,17 @@ mod tests {
                     let subjects = [speakers, app(MUSIC), app(BROWSER)];
                     for ((id, button), barred) in subjects.into_iter().zip(bars) {
                         let at = format!("{at}: {id}");
-                        let bar = cx.debug_bounds(String::leak(format!("processed-{id}")));
+                        let bar = if strips { "changed-panel" } else { "processed" };
+                        let bar = cx.debug_bounds(String::leak(format!("{bar}-{id}")));
                         assert_eq!(bar.is_some(), barred, "{at}");
                         let Some(bounds) = cx.debug_bounds(String::leak(button.clone())) else {
                             assert!(id == "master-speakers" && !on, "{at}: a button");
                             continue;
                         };
                         // A strip's button names the equalizer, a row's already does.
-                        let mark = if strips { "\nEqualizer" } else { MARK };
-                        assert_eq!(words[&button].contains(mark), barred, "{at}: {words:?}");
-                        assert_ne!(words[&button].trim(), MARK.trim(), "{at}: its own words");
+                        let line = if strips { "\nEqualizer" } else { WORDS };
+                        assert_eq!(words[&button].contains(line), barred, "{at}: {words:?}");
+                        assert_ne!(words[&button].trim(), WORDS.trim(), "{at}: its own words");
                         let place = (strips, width as u32, button);
                         assert_eq!(*places.entry(place).or_insert(bounds), bounds, "{at}");
                         let Some(bar) = bar else { continue };
@@ -4494,7 +4498,11 @@ mod tests {
                     let control = cx.debug_bounds("mixer-control-com.apple.Music").unwrap();
                     let place = (strips, width as u32, "control".into());
                     assert_eq!(*places.entry(place).or_insert(control), control, "{at}");
-                    for id in ["processed-us.zoom.xos", "equalizer-us.zoom.xos"] {
+                    for id in [
+                        "processed-us.zoom.xos",
+                        "changed-panel-us.zoom.xos",
+                        "equalizer-us.zoom.xos",
+                    ] {
                         assert!(
                             cx.debug_bounds(id).is_none(),
                             "{at}: a call app is never shaped"
@@ -4814,7 +4822,7 @@ mod tests {
                     let select = find(button).expect(&at);
                     let place = places.entry(key).or_insert((frame, select));
                     assert_eq!(*place, (frame, select), "{at}: nothing moves");
-                    let summary = find(format!("processed-{key}"));
+                    let summary = find(format!("changed-panel-{key}"));
                     assert_eq!(summary.is_some(), !lines.is_empty(), "{at}");
                     let loudness = find(format!("changed-volume-{key}"));
                     assert_eq!(
@@ -4939,7 +4947,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_app_the_master_leaves_on_its_own_device_says_so_and_has_no_mark_or_place_in_the_count(
+    fn an_app_the_master_leaves_on_its_own_device_says_so_and_has_no_bar_or_place_in_the_count(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::tests::plays_to;
@@ -4975,9 +4983,17 @@ mod tests {
                 for _ in 0..2 {
                     cx.update(|window, cx| window.draw(cx).clear(cx));
                 }
-                let mark = cx.debug_bounds("processed-com.example.Browser");
-                assert_eq!(mark.is_some(), shaped, "{presentation:?}");
-                assert!(cx.debug_bounds("processed-com.apple.Music").is_some());
+                let [browser, music] = if presentation == Presentation::Window {
+                    [
+                        "changed-panel-com.example.Browser",
+                        "changed-panel-com.apple.Music",
+                    ]
+                } else {
+                    ["processed-com.example.Browser", "processed-com.apple.Music"]
+                };
+                let bar = cx.debug_bounds(browser);
+                assert_eq!(bar.is_some(), shaped, "{presentation:?}");
+                assert!(cx.debug_bounds(music).is_some());
                 cx.update(|window, _| window.remove_window());
             }
         }
