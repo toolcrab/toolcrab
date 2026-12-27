@@ -1464,15 +1464,20 @@ impl MixerSection {
 
     /// The focused control left the window. The mixer takes the focus when the control was inside
     /// it, or its keys would do nothing until the next Tab or click. Keys still meant for the
-    /// control change no sound and no order (`KeyGuard`).
+    /// control change no sound and no order (`KeyGuard`). The open list of the user's presets
+    /// keeps the focus of its own controls.
     fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let inside = window
+        let Some(around) = window
             .focus_lost_restore_target(cx)
-            .is_some_and(|left| self.focus.contains(&left, window));
-        if inside {
-            window.focus(&self.focus, cx);
-            self.key_guard.start(cx.background_executor().now());
+            .filter(|around| self.focus.contains(around, window))
+        else {
+            return;
+        };
+        if self.eq_presets.keep_in_list(&around, window, cx) {
+            return;
         }
+        window.focus(&self.focus, cx);
+        self.key_guard.start(cx.background_executor().now());
     }
 
     /// Shows the master equalizer: the speakers' strip selected, or its row open under the
