@@ -9683,6 +9683,27 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_deleted_presets_id_stays_unused_after_the_module_is_off_and_on() {
+            let mut setup = running("au-presets-off-on");
+            let night = preset(&setup, "Night", NIGHT);
+            let desk = preset(&setup, "Desk", desk());
+            assert_eq!((night.id, desk.id), (1, 2));
+            setup.handle.delete_preset(desk.id).unwrap();
+            setup.registry.sync(&|_| false);
+            started(&mut setup);
+            assert_eq!(setup.handle.presets().list(), std::slice::from_ref(&night));
+            assert_eq!(preset(&setup, "Loud", LOUD).id, 3);
+            file_is_current(&setup);
+
+            setup.registry.sync(&|_| false);
+            let far = r#"{"version":1,"apps":{},"equalizer_presets":[{"id":9,"name":"Far","points":[]}]}"#;
+            std::fs::write(setup.dir.path().join("volumes.json"), far).unwrap();
+            started(&mut setup);
+            let more = preset(&setup, "More", LOUD);
+            assert_eq!(more.id, 10, "above a higher id of the file too");
+        }
+
+        #[test]
         fn an_app_plays_the_preset_saved_from_it_and_keeps_its_own_curves() {
             let setup = running("au-presets-save-app");
             let handle = &setup.handle;

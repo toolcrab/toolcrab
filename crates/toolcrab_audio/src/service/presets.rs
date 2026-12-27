@@ -20,6 +20,7 @@ pub const MAX_NAME_CHARS: usize = 24;
 pub enum SavedCurve {
     /// Whole dB per band (`BAND_HZ` order), each within ±12.
     Bands([i8; BANDS]),
+    /// The points of the curve; none is a flat one.
     Points(EqPoints),
 }
 
@@ -69,6 +70,7 @@ pub struct SavedEq {
 /// One preset of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Preset {
+    /// Never given to another preset in one run; an equalizer stores it as `saved:<id>`.
     pub id: u32,
     pub name: String,
     #[serde(flatten)]
@@ -105,7 +107,7 @@ impl Preset {
 /// Why a preset is not saved or renamed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresetError {
-    /// Nothing but whitespace.
+    /// Nothing but whitespace and invisible characters.
     Empty,
     /// Longer than `MAX_NAME_CHARS`.
     TooLong,
@@ -121,8 +123,26 @@ pub enum PresetError {
     Unknown,
 }
 
-/// `name` trimmed, with each run of whitespace inside made one space.
+/// Characters that draw nothing: zero-width ones, direction marks, the soft hyphen, the Hangul
+/// filler. Not the variation selectors, which end many emoji.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{61C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+    )
+}
+
+/// `name` without whitespace and invisible characters at its ends, with each run of whitespace
+/// inside made one space.
 fn clean(name: &str) -> Result<String, PresetError> {
+    let name = name.trim_matches(|c: char| c.is_whitespace() || is_invisible(c));
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         Err(PresetError::Empty)
@@ -135,9 +155,10 @@ fn clean(name: &str) -> Result<String, PresetError> {
     }
 }
 
-/// The form names are compared in.
+/// The form names are compared in: upper case first, so `ß` is `ss`, `ς` is `σ` and `ı` is `i`.
+/// The Turkish `İ` stays different from `i`.
 fn fold(name: &str) -> String {
-    name.to_lowercase()
+    name.to_uppercase().to_lowercase()
 }
 
 /// The user's presets in the order they were made; ids and names (ignoring case) are unique.
@@ -145,19 +166,28 @@ fn fold(name: &str) -> String {
 pub struct Presets {
     list: Vec<Preset>,
     /// The highest id ever in this list: a new preset gets a higher one, so an undo never meets
-    /// a deleted preset's id on another preset.
+    /// a deleted preset's id on another preset. Only after `u32::MAX` can a free id come back.
     last_id: u32,
 }
 
 impl Presets {
+    /// The presets in the order they were made.
     pub fn list(&self) -> &[Preset] {
         &self.list
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// No presets: the file is written without the key then.
+    pub(super) fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
 
+    /// This list, read from the file again, with no id free that `earlier` in this run gave.
+    pub(super) fn after(mut self, earlier: &Self) -> Self {
+        self.last_id = self.last_id.max(earlier.last_id);
+        self
+    }
+
+    /// The preset with this id; `None` once it is deleted.
     pub fn get(&self, id: u32) -> Option<&Preset> {
         self.list.iter().find(|preset| preset.id == id)
     }
@@ -345,6 +375,58 @@ pub(crate) mod tests {
             assert_eq!(saved, kept.clone().map(|_| 1), "{name:?}");
             let listed: Vec<_> = kept.iter().map(|name| (1, name.as_str())).collect();
             assert_eq!(names(&presets), listed, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn invisible_characters_are_no_name_and_are_trimmed_only_at_the_ends() {
+        let kept = |name: &str| clean(name).map(|name| name.escape_unicode().to_string());
+        let same = |name: &str| Ok(name.escape_unicode().to_string());
+        for blank in [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}", "\u{AD}", "\u{3164}",
+        ] {
+            assert_eq!(kept(blank), Err(PresetError::Empty), "{blank:?}");
+            let mixed = format!(" {blank} \u{200B}\t{blank}");
+            assert_eq!(kept(&mixed), Err(PresetError::Empty), "{mixed:?}");
+            let around = format!("{blank} Night \u{200B}{blank}");
+            assert_eq!(kept(&around), same("Night"), "{around:?}");
+        }
+        assert_eq!(kept("\u{200B}Night\u{200B}"), same("Night"));
+        let longest = "x".repeat(24);
+        assert_eq!(kept(&format!("\u{200B}{longest}\u{AD}")), same(&longest));
+        for whole in [
+            "My \u{1F469}\u{200D}\u{1F680} mix",
+            "\u{1F469}\u{200D}\u{1F680}",
+            "\u{2764}\u{FE0F}",
+        ] {
+            assert_eq!(kept(whole), same(whole), "{whole:?}");
+        }
+        assert_eq!(kept("\u{200B}\u{7}"), Err(PresetError::Control));
+    }
+
+    #[test]
+    fn names_of_other_alphabets_match_in_any_case() {
+        for (name, other, one_name) in [
+            ("Straße", "STRASSE", true),
+            ("ΣΑΣ", "σασ", true),
+            ("ΣΑΣ", "σας", true),
+            ("IŞIK", "ışık", true),
+            ("Мой", "МОЙ", true),
+            ("Night", "nIGHT", true),
+            ("Straße", "Strase", false),
+            ("Мой", "Мои", false),
+        ] {
+            for (name, other) in [(name, other), (other, name)] {
+                let mut presets = Presets::default();
+                presets.save(name, NIGHT, &[]).unwrap();
+                let saved = presets.save(other, NIGHT, &[]).map(|saved| saved.id);
+                let taken = Err(PresetError::Taken(name.into()));
+                assert_eq!(
+                    saved,
+                    if one_name { taken } else { Ok(2) },
+                    "{name} {other}"
+                );
+            }
         }
     }
 
