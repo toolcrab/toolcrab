@@ -3799,9 +3799,12 @@ mod tests {
                     ("", "Type a name."),
                     ("   ", "Type a name."),
                     (long.as_str(), "Use at most 24 characters."),
-                    ("rock", "This name belongs to a built-in preset."),
-                    ("Bass boost", "This name belongs to a built-in preset."),
-                    ("saved", "This name belongs to a built-in preset."),
+                    ("rock", "Toolcrab already uses this name. Choose another."),
+                    (
+                        "Bass boost",
+                        "Toolcrab already uses this name. Choose another.",
+                    ),
+                    ("saved", "Toolcrab already uses this name. Choose another."),
                     ("a\u{7}b", "The name has a hidden character. Type it again."),
                 ] {
                     shown.click(CELL);
@@ -4282,7 +4285,7 @@ mod tests {
                     ("", "Type a name."),
                     (long.as_str(), "Use at most 24 characters."),
                     ("dESK", "You already have a preset with this name."),
-                    ("rock", "This name belongs to a built-in preset."),
+                    ("rock", "Toolcrab already uses this name. Choose another."),
                 ] {
                     for by_enter in [true, false] {
                         shown.put_name(name);

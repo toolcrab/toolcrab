@@ -1373,8 +1373,8 @@ audio:
     reset_points_tooltip: "Alle Punkte entfernen"
     # The user's own presets.
     presets:
-      save: "Preset sichern"
-      save_tooltip: "Diese Kurve als eigenes Preset sichern"
+      save: "Speichern"
+      save_tooltip: "Diese Kurve als eigenes Preset speichern"
       save_flat_tooltip: "Ändere zuerst die Kurve"
       edit: "Bearbeiten"
       edit_tooltip: "Deine Presets umbenennen oder löschen"
@@ -1384,7 +1384,7 @@ audio:
       delete_of: "%{name} löschen"
       delete_question: "„%{name}“ löschen? Apps, die es nutzen, behalten den Klang als ihre Kurve „Eigene“."
       name: "Name des Presets"
-      save_button: "Sichern"
+      save_button: "Speichern"
       cancel: "Abbrechen"
       replace: "Ersetzen"
       replace_question: "„%{name}“ gibt es schon. Ersetzen? Es ändert sich in jeder App, die es nutzt."
@@ -1392,8 +1392,8 @@ audio:
       too_long: "Höchstens %{count} Zeichen."
       control: "Der Name enthält ein unsichtbares Zeichen. Gib ihn neu ein."
       taken: "Du hast schon ein Preset mit diesem Namen."
-      reserved: "Dieser Name gehört zu einem eingebauten Preset."
-      full: "Du hast %{count} Presets. Mehr geht nicht. Lösche eines, um ein neues zu sichern."
+      reserved: "Toolcrab verwendet diesen Namen schon. Wähle einen anderen."
+      full: "Du hast %{count} Presets. Mehr geht nicht. Lösche eines, um ein neues zu speichern."
       gone: "Dieses Preset gibt es nicht mehr."
   processing:
     master_flat: "Der Master-Equalizer ist linear. Er ändert nichts."

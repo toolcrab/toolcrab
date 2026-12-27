@@ -952,7 +952,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             preset(PresetError::Reserved),
-            "This name belongs to a built-in preset."
+            "Toolcrab already uses this name. Choose another."
         );
         assert_eq!(
             preset(PresetError::Full),
