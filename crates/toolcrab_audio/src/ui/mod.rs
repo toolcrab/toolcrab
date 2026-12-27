@@ -67,10 +67,22 @@ const IN_ROWS: &str = "MixerSection && !strips";
 const IN_STRIPS: &str = "MixerSection && strips";
 /// Icons are fetched at twice their size for Retina screens.
 const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
-/// The size of the mark on a row or strip whose sound an equalizer shapes; in a strip it fits
-/// the thumb's room above the fader's track.
-const PROCESSED_MARK: f32 = 12.0;
-const _: () = assert!(PROCESSED_MARK <= logic::FADER_THUMB_ROOM);
+/// The size of the warning on a row or strip with a problem; in a strip it fits the thumb's room
+/// above the fader's track.
+const PROBLEM_MARK: f32 = 12.0;
+const _: () = assert!(PROBLEM_MARK <= logic::FADER_THUMB_ROOM);
+/// The bar under an equalizer button while that equalizer changes the sound, and its gap to the
+/// button.
+const PROCESSED_BAR_WIDTH: f32 = 14.0;
+const PROCESSED_BAR_HEIGHT: f32 = 2.0;
+const PROCESSED_BAR_GAP: f32 = 1.0;
+/// The room the bar needs under a button; every row and strip has it, bar or not.
+const PROCESSED_BAR_ROOM: f32 = PROCESSED_BAR_GAP + PROCESSED_BAR_HEIGHT;
+const _: () = assert!(
+    PROCESSED_BAR_ROOM <= logic::STRIP_PADDING
+        && 2.0 * PROCESSED_BAR_ROOM <= tokens::MIXER_ROW_HEIGHT - tokens::ICON_BUTTON
+        && PROCESSED_BAR_ROOM <= tokens::GAP
+);
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
 /// How long the mixer's sound keys rest after it took the focus from a control that left: time
@@ -1496,46 +1508,25 @@ impl MixerSection {
         });
     }
 
-    /// The mark of a row or strip whose sound passes through an equalizer now (`subject`); `id`
-    /// is the row's or strip's.
-    fn processed_mark(
-        &self,
-        id: &str,
-        subject: processing::Subject,
-        cx: &Context<Self>,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
-        self.model.read(cx).processing().marks(subject).then(|| {
-            let id = format!("processed-{id}");
-            let name = SharedString::from(t!("audio.processing.mark"));
-            div()
-                .debug_selector(|| id.clone())
-                .id(SharedString::from(id))
-                .role(Role::Image)
-                .aria_label(name.clone())
-                .flex_none()
-                .child(
-                    gpui_component::Icon::from(Lucide::SlidersVertical)
-                        .size(px(PROCESSED_MARK))
-                        .text_color(cx.theme().info),
-                )
-                .tooltip(move |window, cx| {
-                    Tooltip::new(toolcrab_ui::tooltip::text(name.clone())).build(window, cx)
-                })
-        })
+    /// The sound of `subject` passes through an equalizer now.
+    fn processed(&self, subject: processing::Subject, cx: &App) -> bool {
+        self.model.read(cx).processing().marks(subject)
     }
 
-    /// `app`'s mark at its row or strip: a warning while a part of its setting is not heard, else
-    /// `processed_mark`.
-    fn app_mark(
+    /// `processed` for `app`; not while its row or strip shows `problem_mark`.
+    fn app_processed(&self, app: &AudioApp, cx: &App) -> bool {
+        let curve = processing::AppCurve::of(app);
+        logic::problem_label(app).is_none() && self.processed(processing::Subject::App(curve), cx)
+    }
+
+    /// The warning at `app`'s row or strip while a part of its setting is not heard.
+    fn problem_mark(
         &self,
         key: &str,
         app: &AudioApp,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
-        let Some(problem) = logic::problem_label(app) else {
-            let curve = processing::AppCurve::of(app);
-            return self.processed_mark(key, processing::Subject::App(curve), cx);
-        };
+        let problem = logic::problem_label(app)?;
         use toolcrab_ui::attention::{self, Tone};
         let id = format!("problem-{key}");
         let problem = SharedString::from(problem);
@@ -1548,7 +1539,7 @@ impl MixerSection {
                 .flex_none()
                 .child(
                     gpui_component::Icon::from(attention::icon(Tone::Warning))
-                        .size(px(PROCESSED_MARK))
+                        .size(px(PROBLEM_MARK))
                         .text_color(attention::colour(Tone::Warning, cx)),
                 )
                 .tooltip(move |window, cx| {
@@ -2312,6 +2303,40 @@ fn pressable_owner_group(
         })
 }
 
+/// A button that opens an equalizer, or the strip panel that holds it; its tooltip and its name
+/// for a screen reader also say that the equalizer changes the sound while `processed`.
+fn equalizer_button(id: String, tooltip: String, processed: bool) -> Button {
+    let tooltip = logic::processed_tooltip(tooltip, processed);
+    #[cfg(test)]
+    tests::EQUALIZER_BUTTONS.with_borrow_mut(|buttons| buttons.insert(id.clone(), tooltip.clone()));
+    let selector = id.clone();
+    icon_button(SharedString::from(id), Lucide::SlidersVertical, tooltip)
+        .debug_selector(move || selector)
+        .flex_none()
+}
+
+/// `button` with the bar under it while `processed`: over nothing, moving nothing and taking no
+/// clicks. `id` is the row's or strip's.
+fn with_processed_bar(button: Button, id: &str, processed: bool, cx: &App) -> gpui::Div {
+    div()
+        .relative()
+        .flex_none()
+        .child(button)
+        .when(processed, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| format!("processed-{id}"))
+                    .absolute()
+                    .top(px(tokens::ICON_BUTTON + PROCESSED_BAR_GAP))
+                    .left(px((tokens::ICON_BUTTON - PROCESSED_BAR_WIDTH) / 2.0))
+                    .w(px(PROCESSED_BAR_WIDTH))
+                    .h(px(PROCESSED_BAR_HEIGHT))
+                    .rounded_full()
+                    .bg(cx.theme().info),
+            )
+        })
+}
+
 /// A volume or balance slider; `name` tells a screen reader what it is and whose.
 fn named_slider(state: &Entity<SliderState>, name: String) -> Slider {
     #[cfg(test)]
@@ -2877,7 +2902,7 @@ impl MixerSection {
             }))
             .child(div().min_w_0().truncate().child(app.name.clone()))
             // Inside the name's fixed width: the slider and the buttons keep their places.
-            .children(self.app_mark(&key, app, cx))
+            .children(self.problem_mark(&key, app, cx))
             .when_some(
                 bar_heights(level, bar_time(self.epoch.elapsed()))
                     .filter(|_| layout == RowLayout::Wide),
@@ -2996,15 +3021,15 @@ impl MixerSection {
             logic::row_equalizer_button(app, equalizer_open).map_or_else(
                 empty_slot,
                 |highlighted| {
-                    icon_button(
-                        SharedString::from(format!("equalizer-{key}")),
-                        Lucide::SlidersVertical,
+                    let processed = self.app_processed(app, cx);
+                    let button = equalizer_button(
+                        format!("equalizer-{key}"),
                         logic::row_equalizer_tooltip(app, &self.model.read(cx).presets),
+                        processed,
                     )
-                    .flex_none()
                     .selected(highlighted)
-                    .on_click(toggle(AppExtra::Equalizer))
-                    .into_any_element()
+                    .on_click(toggle(AppExtra::Equalizer));
+                    with_processed_bar(button, &key, processed, cx).into_any_element()
                 },
             )
         });
@@ -3105,6 +3130,8 @@ impl MixerSection {
                 .child(
                     h_flex()
                         .h(px(BUTTON_LINE_HEIGHT))
+                        // The list cuts what is below its last row.
+                        .mt(px(-PROCESSED_BAR_ROOM))
                         .flex_none()
                         .justify_between()
                         .gap(px(METER_BUTTONS_GAP))
@@ -3445,6 +3472,13 @@ mod tests {
                     control.map(below),
                     "{at}: the mark moves no control"
                 );
+                if presentation == Presentation::Window {
+                    let (mark, fader) = (closed[2].unwrap(), closed[4].unwrap());
+                    let tick = fader.top() + px(logic::FADER_THUMB_ROOM - 1.0);
+                    assert!(mark.bottom() + px(2.0) <= tick, "{at}: clear of the scale");
+                    let name = fader.top() - px(logic::STRIP_GAP);
+                    assert!(mark.top() >= name, "{at}: under the name");
+                }
 
                 set(problem.clone(), true, cx);
                 let wanted = drawn_height(&model, presentation, width, false, cx);
@@ -3473,6 +3507,10 @@ mod tests {
         /// The names `named_slider` was called with.
         pub(super) static SLIDER_NAMES: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
+        };
+        /// The words of each `equalizer_button` drawn last, by its id.
+        pub(super) static EQUALIZER_BUTTONS: std::cell::RefCell<BTreeMap<String, String>> = const {
+            std::cell::RefCell::new(BTreeMap::new())
         };
         /// The chips `eq_chip` was called with, and whether each is reported as pressed.
         pub(super) static PRESSED_CHIPS: std::cell::RefCell<Vec<(EqChip, bool)>> = const {
@@ -4316,40 +4354,102 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_mark_shows_on_what_an_equalizer_shapes_and_moves_no_control(
+    fn the_bar_shows_under_the_button_of_what_an_equalizer_shapes_and_moves_no_button(
         cx: &mut gpui::TestAppContext,
     ) {
+        use toolcrab_platform::equalizer::EqPreset;
+        const BROWSER: &str = "com.example.Browser";
+        const MARK: &str = "\nAn equalizer changes this sound";
+        const FLAT: EqPreset = EqPreset::Flat;
+        const ROCK: EqPreset = EqPreset::Rock;
         let rock = r#"{"version":1,"apps":{},"master_equalizer":"rock"}"#;
         let points = r#"{"version":1,"apps":{},"master_equalizer":"points","master_equalizer_points":[{"hz":100,"db":3,"q":1,"kind":"peak"}]}"#;
         for (name, file) in [("au-ui-mark", rock), ("au-ui-mark-points", points)] {
             let (setup, model) = running_model(name, file, false, true, cx);
             let handle = setup.handle.clone();
-            for (presentation, width, speakers) in [
-                (Presentation::Popover, 308.0, "processed-master-speakers"),
-                (Presentation::Popover, 548.0, "processed-master-speakers"),
-                (Presentation::Window, 548.0, "processed-@speakers"),
-            ] {
-                let mut places = Vec::new();
-                for on in [false, true] {
-                    handle.set_master_equalizer_on(on);
-                    model.update(cx, |model, cx| model.refresh(cx));
+            // The browser last, so a bar is at the list's end.
+            let order = ["us.zoom.xos", MUSIC, BROWSER].map(str::to_string).to_vec();
+            model.update(cx, |model, cx| model.set_manual_order(order, cx));
+            // The master (`None`: as in the file) and whether it is on, Music's own choice, and
+            // the bars: speakers, Music, the browser. The last ones change the saved choices.
+            let cases = [
+                (None, false, None, [false, false, false]),
+                (None, true, None, [true, true, true]),
+                (None, false, Some(ROCK), [false, true, false]),
+                (None, true, Some(ROCK), [true, true, true]),
+                (None, true, Some(FLAT), [true, false, true]),
+                (Some(FLAT), true, Some(ROCK), [false, true, false]),
+                (Some(FLAT), true, Some(FLAT), [false, false, false]),
+            ];
+            let mut places = BTreeMap::new();
+            for (master, on, own, bars) in cases {
+                handle.set_master_equalizer_on(on);
+                if let Some(master) = master {
+                    handle.set_master_equalizer(master.into()).unwrap();
+                }
+                if let Some(own) = own {
+                    handle.set_equalizer(MUSIC, own.into()).unwrap();
+                }
+                model.update(cx, |model, cx| model.refresh(cx));
+                for (presentation, width) in [
+                    (Presentation::Popover, 308.0),
+                    (Presentation::Popover, 548.0),
+                    (Presentation::Window, 548.0),
+                ] {
+                    let at = format!("{name}, {master:?} {on} {own:?}, {presentation:?} {width}");
+                    let strips = presentation == Presentation::Window;
                     let shown = model.clone();
-                    let (_, cx) = cx.add_window_view(|window, cx| {
+                    let (view, cx) = cx.add_window_view(|window, cx| {
                         MixerSection::new(shown, width, presentation, window, cx)
                     });
-                    cx.simulate_resize(gpui::size(px(width), px(600.0)));
+                    let height = view.update(cx, |view, cx| {
+                        view.model.read(cx).wanted_height(width, presentation, cx)
+                    });
+                    cx.simulate_resize(gpui::size(px(width), px(height)));
+                    EQUALIZER_BUTTONS.take();
                     for _ in 0..2 {
                         cx.update(|window, cx| window.draw(cx).clear(cx));
                     }
-                    assert_eq!(cx.debug_bounds("processed-com.apple.Music").is_some(), on);
-                    assert_eq!(cx.debug_bounds(speakers).is_some(), on, "{speakers}");
-                    assert!(
-                        cx.debug_bounds("processed-us.zoom.xos").is_none(),
-                        "a call app is never shaped"
-                    );
-                    places.push(cx.debug_bounds("mixer-control-com.apple.Music").unwrap());
+                    let words = EQUALIZER_BUTTONS.take();
+                    let speakers = if strips {
+                        (logic::SPEAKERS_STRIP, "strip-select-@speakers".to_string())
+                    } else {
+                        ("master-speakers", "master-equalizer".to_string())
+                    };
+                    let app = |key: &'static str| {
+                        let button = if strips { "strip-select" } else { "equalizer" };
+                        (key, format!("{button}-{key}"))
+                    };
+                    let subjects = [speakers, app(MUSIC), app(BROWSER)];
+                    for ((id, button), barred) in subjects.into_iter().zip(bars) {
+                        let at = format!("{at}: {id}");
+                        let bar = cx.debug_bounds(String::leak(format!("processed-{id}")));
+                        assert_eq!(bar.is_some(), barred, "{at}");
+                        let Some(bounds) = cx.debug_bounds(String::leak(button.clone())) else {
+                            assert!(id == "master-speakers" && !on, "{at}: a button");
+                            continue;
+                        };
+                        assert_eq!(words[&button].ends_with(MARK), barred, "{at}: {words:?}");
+                        assert_ne!(words[&button].trim(), MARK.trim(), "{at}: its own words");
+                        let place = (strips, width as u32, button);
+                        assert_eq!(*places.entry(place).or_insert(bounds), bounds, "{at}");
+                        let Some(bar) = bar else { continue };
+                        assert_eq!(bar.size, gpui::size(px(14.0), px(2.0)), "{at}");
+                        assert_eq!(bar.center().x, bounds.center().x, "{at}: centred");
+                        assert_eq!(bar.top(), bounds.bottom() + px(1.0), "{at}: under it");
+                        assert!(bar.bottom() <= px(height), "{at}: not cut off");
+                    }
+                    let control = cx.debug_bounds("mixer-control-com.apple.Music").unwrap();
+                    let place = (strips, width as u32, "control".into());
+                    assert_eq!(*places.entry(place).or_insert(control), control, "{at}");
+                    for id in ["processed-us.zoom.xos", "equalizer-us.zoom.xos"] {
+                        assert!(
+                            cx.debug_bounds(id).is_none(),
+                            "{at}: a call app is never shaped"
+                        );
+                    }
+                    cx.update(|window, _| window.remove_window());
                 }
-                assert_eq!(places[0], places[1], "{width}");
             }
         }
     }
