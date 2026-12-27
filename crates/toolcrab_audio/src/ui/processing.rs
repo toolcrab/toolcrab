@@ -1,6 +1,7 @@
 //! What the mixer says about sound that passes through an equalizer: the state line at the end
-//! of an equalizer row, the mark on a row or strip, how many apps the master shapes, and the
-//! room of the line that says why a part of an app's setting is not heard.
+//! of an equalizer row, whether the bar under an equalizer button and its words show, how many apps
+//! the master shapes, and the room of the line that says why a part of an app's setting is not
+//! heard.
 
 use gpui::{Font, WindowTextSystem, px};
 use toolcrab_ui::{t, tokens};
@@ -59,7 +60,7 @@ pub enum Line {
     LeftOut,
 }
 
-/// What decides the lines and the marks.
+/// What decides the lines, and the bars under the equalizer buttons with their words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Processing {
     /// This system offers an app equalizer (`Capability::AppEqualizer`).

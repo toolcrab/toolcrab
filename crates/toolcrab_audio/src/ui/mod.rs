@@ -67,10 +67,10 @@ const IN_ROWS: &str = "MixerSection && !strips";
 const IN_STRIPS: &str = "MixerSection && strips";
 /// Icons are fetched at twice their size for Retina screens.
 const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
-/// The size of the warning on a row or strip with a problem; in a strip it fits the thumb's room
-/// above the fader's track.
+/// The size of the warning on a row or strip with a problem. In a strip it starts in the gap under
+/// the name (`strips::corner_mark`) and ends in the thumb's room, 2 pt clear of the highest tick.
 const PROBLEM_MARK: f32 = 12.0;
-const _: () = assert!(PROBLEM_MARK <= logic::FADER_THUMB_ROOM);
+const _: () = assert!(PROBLEM_MARK - logic::STRIP_GAP + 2.0 <= logic::FADER_THUMB_ROOM - 1.0);
 /// The bar under a mixer button while what the button sets changes the sound, and its gap to the
 /// button.
 const CHANGED_BAR_WIDTH: f32 = 14.0;
