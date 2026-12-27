@@ -134,6 +134,21 @@ impl EqPresets {
         }
     }
 
+    /// Gives the focus to the open list when the control that lost it was in there; `around` is
+    /// the nearest part around that control still on screen.
+    pub(super) fn keep_in_list(
+        &self,
+        around: &FocusHandle,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let inside = self.editing.is_some() && self.list.contains(around, window);
+        if inside {
+            window.focus(&self.list, cx);
+        }
+        inside
+    }
+
     /// The preset whose line in the list is open.
     fn open_line(&self) -> Option<u32> {
         Some(self.editing.as_ref()?.line.as_ref()?.0)
@@ -909,6 +924,11 @@ pub(super) mod tests {
 
     pub(in crate::ui) fn at_edit_button(section: &MixerSection, window: &Window) -> bool {
         section.eq_presets.edit_button.is_focused(window)
+    }
+
+    /// The focus is on the list itself, on none of its controls.
+    pub(in crate::ui) fn at_list(section: &MixerSection, window: &Window) -> bool {
+        section.eq_presets.list.is_focused(window)
     }
 
     /// The preset on whose "Rename" the focus is, of the lines that were open.

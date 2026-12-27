@@ -3932,7 +3932,7 @@ mod tests {
         mod edit {
             use super::*;
             use crate::ui::eq_presets::tests::{
-                at_delete, at_edit_button, at_keep, at_rename, at_save_button,
+                at_delete, at_edit_button, at_keep, at_list, at_rename, at_save_button,
             };
 
             const CELL: &str = "eq-edit-presets";
@@ -4398,6 +4398,51 @@ mod tests {
                 shown.press("escape");
                 assert!(!shown.drawn(LIST), "the list has the keys");
                 assert_eq!(shown.names(), ["Third"]);
+            }
+
+            #[gpui::test]
+            fn the_list_keeps_the_focus_when_the_preset_under_it_is_deleted(
+                cx: &mut TestAppContext,
+            ) {
+                for place in PLACES {
+                    for line_open in [false, true] {
+                        let at = format!("{place}, another line open: {line_open}");
+                        let (mut shown, of) = Shown::renaming("au-eq-ren-lost", place, cx);
+                        let gone = if line_open {
+                            for _ in 0..3 {
+                                shown.tab();
+                            }
+                            2
+                        } else {
+                            shown.press("escape");
+                            assert_eq!(shown.at_rename(), Some(1), "{at}");
+                            1
+                        };
+                        let state = |shown: &mut Shown| {
+                            let app = music(&shown.setup);
+                            (app.volume, app.muted, shown.choice(of), shown.arranged())
+                        };
+                        let before = state(&mut shown);
+                        assert!(!shown.at(at_list), "{at}: a button has the focus");
+                        shown.delete(gone);
+                        assert!(!shown.mixer_focused(), "{at}");
+                        assert!(shown.at(at_list), "{at}");
+                        assert_eq!(shown.drawn(FIELD), line_open, "{at}");
+                        shown.wait(FOCUS_GUARD + MS);
+                        for key in ["m", "r", "backspace", "left", "up"] {
+                            shown.press(key);
+                            assert_eq!(state(&mut shown), before, "{at}: {key}");
+                        }
+                        if line_open {
+                            shown.press("escape");
+                            assert!(shown.drawn(LIST) && !shown.drawn(FIELD), "{at}");
+                        }
+                        shown.press("escape");
+                        assert!(!shown.drawn(LIST), "{at}");
+                        assert!(shown.at(at_edit_button), "{at}");
+                        assert_eq!(shown.escapes(), 0, "{at}");
+                    }
+                }
             }
 
             #[gpui::test]
