@@ -37,6 +37,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Speech model is not downloaded"
+    downloading_label: "Downloading the speech model"
+    missing: "To speak, download the speech model (%{size})."
+    downloading: "Downloading the speech model… %{percent}"
+    ready: "The speech model is ready."
   toggle:
     "on": "On"
     "off": "Off"
@@ -143,6 +149,12 @@ settings:
       theme_dark:
         label: "Dark theme"
         description: "The colour theme in dark mode, by its name; empty for the default theme. An unknown name shows the default theme."
+      window_background:
+        label: "Window background"
+        description: "What is behind the content of Toolcrab's windows. Solid: a plain colour. Transparent: you see what is behind the window. Blur: the same, but blurred. Glass: frosted glass, on macOS 26 and later (blur before that)."
+      window_opacity:
+        label: "Background opacity"
+        description: "How dense the window background is, from 60 to 100 percent, in steps of 5. The lower it is, the more shows through and the harder text is to read. A solid background ignores it."
       hotkey:
         label: "Hotkey"
       launch_at_login:
@@ -243,6 +255,8 @@ settings:
         label: "Allow volume control for call apps"
       boost_above_100:
         label: "Allow volume above 100 %"
+      master_equalizer_on:
+        label: "Master equalizer"
       volumes:
         label: "Saved volumes"
     color:
@@ -459,6 +473,16 @@ settings:
       description: "Theme files (.json, in the gpui-component theme format) put here appear in the lists above at once."
       show: "Show themes folder"
       unknown: "Unknown"
+    window_background:
+      solid: "Solid"
+      transparent: "Transparent"
+      blur: "Blur"
+      glass: "Glass"
+      reduce_transparency: "Off now: Reduce Transparency is on in System Settings → Accessibility → Display, so windows stay solid."
+      increase_contrast: "Off now: Increase Contrast is on in System Settings → Accessibility → Display, so windows stay solid."
+      saved: "Saved. %{reason}"
+    window_opacity:
+      solid: "Off now: a solid background has no opacity. Choose another window background first."
     tray_icon:
       label: "Tray icon"
       description: "Windows hides new icons under the arrow. To keep the Toolcrab icon always visible, turn on Toolcrab in the taskbar settings."
@@ -536,6 +560,9 @@ settings:
     strip_scroll_to_panel_description: "Selecting a strip scrolls down to its panel with the balance and the equalizer. Off: the view stays where it is."
     allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app and are lowered while you dictate. This can break echo cancellation in calls. Off: they are never touched."
     boost_above_100_description: "An app can be made up to twice as loud. Its sound then comes about 20–40 ms late: lip sync drifts in videos, and you feel it in games and calls. While it is above 100 %, the Windows volume mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: at most 100 %."
+    master_equalizer_on_description:
+      macos: "One equalizer for every app without its own. While it is not flat, Toolcrab captures the sound of these apps and plays it again. A short delay is possible. The sound can crackle under heavy load. Call apps and apps that choose their own output device usually stay as they are. Off: the curve is kept but not played."
+      others: "One equalizer for every app without its own. While it is not flat, Toolcrab captures the sound of these apps and plays it again. The sound then comes 20–40 ms late. It can crackle under heavy load. The Windows volume mixer shows these apps at about 0 %. Call apps usually stay as they are. Off: the curve is kept but not played."
     volumes_description: Volumes you changed are remembered per app.
     volumes_description_off: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
     reset_volumes:
@@ -1309,8 +1336,13 @@ audio:
     unmute: Unmute (M)
     reset: Reset to 100 % (R)
     slider: "Volume (← → by 5, %{shift_key} by 1; ↑ ↓ select)"
+    # Read by a screen reader.
+    volume_of: "Volume of %{app}"
+    balance_of: "Balance of %{app}"
     balance: "Balance: %{balance}"
     equalizer: "Equalizer: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Equalizer of %{app}"
   strip:
     select: "Select this strip"
     deselect: "Clear the selection"
@@ -1334,10 +1366,70 @@ audio:
     treble_boost: "Treble boost"
     vocal: "Vocal"
     custom: "Custom"
+    mode: "Sliders or points"
+    sliders: "Sliders"
+    points: "Points"
+    # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "Point %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
+    add_point: "Add point"
+    remove_point: "Remove point"
+    points_full: "You have %{count} points. That is the limit. Remove one to add another."
+    kind:
+      peak: "Peak"
+      low_shelf: "Low shelf"
+      high_shelf: "High shelf"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Point %{number}: %{kind}"
+    select_point: "Add or select a point first."
+    width: "Width"
+    # Read by a screen reader.
+    width_of: "Width of point %{number}"
     default: "Default"
     default_tooltip: "Follow the equalizer for all apps"
     reset: "Reset"
     reset_tooltip: "Set every band to 0 dB"
+    reset_points_tooltip: "Remove every point"
+    # The user's own presets.
+    presets:
+      save: "Save preset"
+      save_tooltip: "Save this curve as your own preset"
+      save_flat_tooltip: "Change the curve first"
+      edit: "Edit presets"
+      edit_tooltip: "Rename or delete your presets"
+      rename: "Rename"
+      rename_of: "Rename %{name}"
+      delete: "Delete"
+      delete_of: "Delete %{name}"
+      delete_question: "Delete “%{name}”? Apps that use it keep its sound as their Custom curve."
+      name: "Preset name"
+      save_button: "Save"
+      cancel: "Cancel"
+      replace: "Replace"
+      replace_question: "“%{name}” already exists. Replace it? It changes in every app that uses it."
+      empty: "Type a name."
+      too_long: "Use at most %{count} characters."
+      control: "The name has a hidden character. Type it again."
+      taken: "You already have a preset with this name."
+      reserved: "Toolcrab already uses this name. Choose another."
+      full: "You have %{count} presets. That is the limit. Delete one to save another."
+      gone: "This preset does not exist any more."
+      refused: "Toolcrab could not do this. Try again."
+  processing:
+    master_flat: "The master equalizer is flat. It changes nothing."
+    master_plays: "Apps without their own equalizer play through this one. A short delay or crackle is possible."
+    own_curve: "This app's sound passes through its own equalizer."
+    follows_master: "This app plays through the master equalizer."
+    left_out: "The master equalizer does not change this app: it does not play on the default device."
+    open_master: "Open master"
+    master_off: "The master equalizer is off. You can turn it on in Settings."
+    open_settings: "Open Settings"
+    apps_now: "Apps playing through it now: %{apps}"
+    mark: "An equalizer changes this sound"
+    volume: "Toolcrab changes this app's volume"
+    balance: "The balance is off centre"
   device:
     system_default: System default
     not_connected: "%{name} (not connected)"
@@ -1357,9 +1449,15 @@ audio:
   master:
     speakers: "Speakers"
     microphone: "Microphone"
+    # Read by a screen reader.
+    volume: "Master volume"
+    microphone_volume: "Microphone volume"
+    balance: "Master balance"
     listen: "Listen to the microphone level"
     stop_listening: "Stop listening"
     equalizer: "Equalizer for all apps: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Master equalizer"
   input:
     none: "No input"
     tooltip: "Input: %{name} — click to switch"
@@ -1376,6 +1474,11 @@ audio:
       devices: "Plays at %{percent}: it plays on several devices at once, and a boost needs one."
       toolcrab: "Plays at %{percent}: Toolcrab was started from this app, so a boost would capture Toolcrab's own sound."
       capture: "Plays at %{percent} for now: the system stopped the boosted copy of its sound. Toolcrab tries again every few seconds."
+    equalizer:
+      helper: "The equalizer cannot play for this app: its sound comes from a helper process that cannot be captured safely."
+      devices: "The equalizer cannot play for this app: it plays on several devices at once, and the equalizer needs one."
+      toolcrab: "The equalizer cannot play for this app: Toolcrab was started from it, so Toolcrab's own sound would be captured too."
+      capture: "The equalizer cannot play for this app for now: the system stopped the copy of its sound. Toolcrab tries again every few seconds."
     failed: "The sound system failed a step (%{step}, error %{status})."
     no_microphone_access: "Toolcrab is not allowed to use the microphone."
     refused:
@@ -1889,7 +1992,6 @@ launcher:
     search_files: "Search files"
     mic_say: "Say what to find"
     mic_stop: "Stop listening"
-    mic_set_up: "Set up dictation"
     filter_all: "All"
     filter_apps: "Apps"
     filter_actions: "Actions"

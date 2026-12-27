@@ -591,7 +591,7 @@ impl Render for Popover {
             .size_full()
             .p(px(tokens::PANEL_PADDING))
             .gap(px(tokens::GAP))
-            .bg(cx.theme().background)
+            .map(|panel| panel_window::surface(panel, cx))
             .text_color(cx.theme().foreground)
             .children(attention_row)
             .children(toolcrab_ui::quick_strip(

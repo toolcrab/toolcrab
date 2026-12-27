@@ -360,4 +360,48 @@ mod tests {
             assert_eq!(v(&version.to_string()), version, "{text}");
         }
     }
+
+    #[test]
+    fn a_numeric_part_is_digits_only() {
+        assert_eq!(number("0"), Some(0));
+        assert_eq!(number("7"), Some(7));
+        assert_eq!(number("10"), Some(10));
+        for text in ["", "+", "+1", "-1", "00", "07", "1a", "a", " 1", "1_0", "٣"] {
+            assert_eq!(number(text), None, "must be rejected: {text:?}");
+        }
+        for text in ["+1.2.3", "1.+2.3", "1.2.+3"] {
+            assert_eq!(Version::parse(text), None, "must be rejected: {text:?}");
+        }
+    }
+
+    #[test]
+    fn numeric_identifiers_sort_before_words_and_by_value() {
+        let word = |text: &str| Identifier::Alphanumeric(text.to_owned());
+        let ordered = [
+            Identifier::Numeric(0),
+            Identifier::Numeric(2),
+            Identifier::Numeric(11),
+            Identifier::Numeric(u64::MAX),
+            word("-"),
+            word("1a"),
+            word("Beta"),
+            word("beta"),
+        ];
+        for (i, a) in ordered.iter().enumerate() {
+            for (j, b) in ordered.iter().enumerate() {
+                assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)), "{a:?} vs {b:?}");
+            }
+        }
+        assert!(ordered[1] < ordered[2]);
+    }
+
+    #[test]
+    fn versions_are_equal_exactly_when_neither_is_newer() {
+        let versions: Vec<Version> = generated().iter().map(|text| v(text)).collect();
+        for a in &versions {
+            for b in &versions {
+                assert_eq!(a == b, a.cmp(b) == Ordering::Equal, "{a} vs {b}");
+            }
+        }
+    }
 }

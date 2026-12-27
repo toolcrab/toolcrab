@@ -710,6 +710,20 @@ pub fn painted_bounds(paint: &Paint, window_width: f32) -> Vec<Rect> {
     bounds
 }
 
+/// The black shapes of `paint` that show in the translucent look, lowest first, with their
+/// opacity: those the island paints and the blur lies under.
+/// The ears go when the card comes, except under a Reduce Motion fade.
+pub fn black_shapes(paint: &Paint) -> Vec<(Shape, f32)> {
+    paint
+        .ears
+        .filter(|_| paint.content.is_none() || paint.base.is_some())
+        .into_iter()
+        .chain(paint.base)
+        .chain([(paint.shape, paint.shape_alpha)])
+        .filter(|(shape, alpha)| *alpha > 0.0 && shape.height > 0.0)
+        .collect()
+}
+
 /// Where the activities show on a strip `line` (see `strip_marks`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripMarks {
@@ -1912,6 +1926,39 @@ mod tests {
         assert_eq!(half.base, Some((Shape::closed(&screen), 1.0)));
         assert_eq!(half.shape_alpha, 0.5);
         assert_eq!(half.content.map(|(_, opacity)| opacity), Some(0.5));
+    }
+
+    #[test]
+    fn black_shapes_are_the_visible_ones() {
+        let width = window_frame(&notched()).width;
+        let count = |screen: &Screen, state| black_shapes(&paint(screen, width, state)).len();
+        let notched = notched();
+        for reduce_motion in [false, true] {
+            assert_eq!(count(&notched, state(0.0, 0.0, reduce_motion)), 1, "closed");
+            let item = ears(state(0.0, 0.0, reduce_motion), both(40.0), 1.0);
+            assert_eq!(count(&notched, item), 2, "with an item");
+        }
+        assert_eq!(
+            count(&notched, state(0.5, 1.0, false)),
+            1,
+            "one shape grows"
+        );
+        let fading = paint(&notched, width, state(0.5, 1.0, true));
+        assert_eq!(
+            black_shapes(&fading),
+            [(Shape::closed(&notched), 1.0), (fading.shape, 0.5)]
+        );
+        let opening = |reduce_motion| ears(state(0.9, 1.0, reduce_motion), both(40.0), 1.0);
+        assert_eq!(count(&notched, opening(false)), 1, "the card took the ears");
+        assert_eq!(count(&notched, opening(true)), 3);
+        let strip = Screen {
+            notch: None,
+            over_foreign_content: true,
+            ..notched
+        };
+        assert!(strip.strip());
+        assert_eq!(count(&strip, state(0.0, 0.0, false)), 0, "only the strip");
+        assert_eq!(count(&strip, state(1.0, 1.0, false)), 1);
     }
 
     fn both(side: f32) -> Sides {

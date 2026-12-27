@@ -43,6 +43,8 @@ pub(super) enum PanelScroll {
 struct Fader {
     id: SharedString,
     slider: Option<Entity<SliderState>>,
+    /// The slider's name for a screen reader.
+    name: String,
     disabled: bool,
     boosted: bool,
     /// The level (0–1) beside it; `None` leaves the meter's column empty.
@@ -307,7 +309,8 @@ impl MixerSection {
     }
 
     /// The panel under the strips for the selected strip (`None` without one shown): a top line,
-    /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`.
+    /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`
+    /// (an equalizer with a line at its end is `AudioModel::state_space` higher).
     pub(super) fn render_strip_panel(
         &self,
         apps: &[AudioApp],
@@ -315,7 +318,8 @@ impl MixerSection {
     ) -> Option<gpui::AnyElement> {
         let model = self.model.read(cx);
         let key = model.shown_strip(&self.order)?;
-        let lines = logic::strip_panel(model.panel_subject(&self.order));
+        let lines =
+            logic::strip_panel(model.panel_subject(&self.order), model.presets.list().len());
         let app = apps
             .iter()
             .find(|app| is_listed(app) && row_key(app) == key);
@@ -324,9 +328,9 @@ impl MixerSection {
             .into_iter()
             .filter_map(|line| self.panel_line(line, &key, app, width, cx))
             .collect();
+        let owner = app.map_or_else(|| t!("audio.master.speakers"), logic::spoken_name);
         Some(
-            div()
-                .id("strip-panel")
+            owner_group(div().id("strip-panel"), owner)
                 .flex_none()
                 .w_full()
                 .pt(px(PANEL_GAP))
@@ -413,6 +417,7 @@ impl MixerSection {
                 Some(app) => tracking_press(
                     balance_row(
                         "strip-panel-app-balance",
+                        logic::app_balance_name(app),
                         &self.app_balance_slider,
                         app.balance,
                         move |cx| entity.update(cx, |this, cx| this.set_app_balance(0, cx)),
@@ -423,6 +428,7 @@ impl MixerSection {
                 .into_any_element(),
                 None => balance_row(
                     "strip-panel-balance",
+                    logic::device_balance_name(),
                     &self.balance_slider,
                     self.model.read(cx).output_balance.unwrap_or(0),
                     move |cx| entity.update(cx, |this, cx| this.set_balance(0, cx)),
@@ -430,7 +436,11 @@ impl MixerSection {
                 )
                 .into_any_element(),
             },
-            PanelLine::Equalizer(_) => self
+            PanelLine::MasterOff => self
+                .render_processing_line(processing::Line::MasterOff, cx)
+                .px_1()
+                .into_any_element(),
+            PanelLine::Equalizer(..) => self
                 .render_equalizer(&EqTarget::of_strip(key), width, cx)?
                 .into_any_element(),
         };
@@ -454,10 +464,10 @@ impl MixerSection {
             .is_some_and(|(dragged, _)| *dragged == key);
         let is_selected = selected == Some(key.as_str());
         let controllable = app.controllable;
-        let boost_lost = app.boost_problem.is_some();
+        let boost_lost = logic::boost_lost(app);
         let icon = self.app_icon(app, cx);
         let reason = logic::reason_label(app).map(SharedString::from);
-        let tooltip = match reason.filter(|_| !controllable || boost_lost) {
+        let tooltip = match reason.filter(|_| !controllable || app.boost_problem.is_some()) {
             Some(reason) => reason,
             None => SharedString::from(t!("audio.strip.fader")),
         };
@@ -465,6 +475,7 @@ impl MixerSection {
         let fader = Fader {
             id: SharedString::from(format!("fader-{key}")),
             slider: self.sliders.get(&key).map(|slider| slider.state.clone()),
+            name: logic::app_volume_name(app),
             disabled: !controllable,
             boosted: shows_boost(app),
             level: Some(self.levels.get(&key).copied().unwrap_or(0.0)),
@@ -488,7 +499,13 @@ impl MixerSection {
             .filter_map(|button| match button {
                 StripButton::Mute => Some(self.mute_button(app, cx).into_any_element()),
                 StripButton::Select => {
-                    Some(self.select_button(&key, is_selected, cx).into_any_element())
+                    let changes = logic::app_panel_changes(
+                        app,
+                        self.app_processed(app, cx),
+                        &self.model.read(cx).presets,
+                    );
+                    let button = self.select_button(&key, is_selected, &changes, cx);
+                    Some(button.into_any_element())
                 }
                 StripButton::Listen => None,
             });
@@ -501,12 +518,15 @@ impl MixerSection {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus, cx)
             });
-        self.strip_frame(&key, is_selected, cx)
+        self.strip_frame(&key, logic::spoken_name(app), is_selected, cx)
             .relative()
             .when(!controllable, |this| this.opacity(0.5))
             .when(dragged, |this| this.opacity(DRAGGED_OPACITY))
             .child(name)
-            .child(self.fader_column(fader, cx))
+            .child(
+                self.fader_column(fader, cx)
+                    .children(self.problem_mark(&key, app, cx).map(corner_mark)),
+            )
             .child(value)
             .child(button_line(buttons))
             .children(order.drop_zones(&id, cx))
@@ -540,6 +560,7 @@ impl MixerSection {
         let fader = Fader {
             id: SharedString::from(format!("fader{key}")),
             slider: Some(self.master.state(side).clone()),
+            name: logic::device_volume_name(side),
             disabled: volume.is_none(),
             boosted: false,
             level: shows_meter.then(|| self.device_levels.get(&side).copied().unwrap_or(0.0)),
@@ -558,7 +579,15 @@ impl MixerSection {
             .filter_map(|button| match button {
                 StripButton::Mute => mute.take().map(IntoElement::into_any_element),
                 StripButton::Select => {
-                    Some(self.select_button(key, is_selected, cx).into_any_element())
+                    let model = self.model.read(cx);
+                    let changes = logic::speakers_panel_changes(
+                        model.output_balance,
+                        model.master_equalizer.choice,
+                        self.processed(processing::Subject::Master, cx),
+                        &model.presets,
+                    );
+                    let button = self.select_button(key, is_selected, &changes, cx);
+                    Some(button.into_any_element())
                 }
                 // Lit like a selected strip's select button, not with the rows' highlight.
                 StripButton::Listen => Some(
@@ -569,7 +598,7 @@ impl MixerSection {
                 ),
             })
             .collect::<Vec<_>>();
-        self.strip_frame(key, is_selected, cx)
+        self.strip_frame(key, label.clone(), is_selected, cx)
             .child(self.strip_name(
                 key,
                 None,
@@ -585,17 +614,26 @@ impl MixerSection {
     }
 
     /// A strip's frame: thicker and green while `selected`. A click in it gives the mixer the
-    /// keys; the pointer held on it keeps the strips in place.
+    /// keys; the pointer held on it keeps the strips in place. `owner` tells a screen reader
+    /// whose the controls inside are.
     fn strip_frame(
         &self,
         key: &str,
+        owner: String,
         selected: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = cx.theme();
         let frame = if selected { STRIP_FRAME } else { 1.0 };
         let entity = cx.entity();
-        tracking_press(div().id(SharedString::from(format!("strip-{key}"))), cx)
+        let id = format!("strip-{key}");
+        let frame_element = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id);
+        let group = pressable_owner_group(frame_element, owner, move |window, cx| {
+            entity.update(cx, |this, cx| window.focus(&this.focus, cx));
+        });
+        tracking_press(group, cx)
             .w(px(STRIP_WIDTH))
             .h(px(STRIP_HEIGHT))
             .flex_none()
@@ -610,9 +648,6 @@ impl MixerSection {
                 theme.border
             })
             .rounded(px(tokens::RADIUS_CONTROL))
-            .on_click(move |_, window, cx| {
-                entity.update(cx, |this, cx| window.focus(&this.focus, cx));
-            })
     }
 
     /// The name line: the icon and the name cut with an ellipsis, `tip` (the whole name) in its
@@ -692,7 +727,8 @@ impl MixerSection {
             });
         let tooltip = fader.tooltip;
         let slider = div()
-            .id(fader.id)
+            .debug_selector(|| fader.id.replacen("fader", "mixer-control", 1))
+            .id(fader.id.clone())
             .w(px(FADER_WIDTH))
             .h_full()
             .flex_none()
@@ -701,7 +737,7 @@ impl MixerSection {
             .justify_center()
             .when_some(fader.slider, |this, state| {
                 this.child(
-                    Slider::new(&state)
+                    named_slider(&state, fader.name)
                         .vertical()
                         .h(px(FADER_TRACK_HEIGHT))
                         .disabled(fader.disabled)
@@ -733,6 +769,7 @@ impl MixerSection {
                     })
             }));
         h_flex()
+            .relative()
             .h(px(FADER_HEIGHT))
             .flex_none()
             .w_full()
@@ -763,23 +800,41 @@ impl MixerSection {
     }
 
     /// The select button of strip `key`: green while `selected`; a click selects it or clears
-    /// the selection.
-    fn select_button(&self, key: &str, selected: bool, cx: &Context<Self>) -> Button {
+    /// the selection. A bar under it, and a line in its words for each, while the panel it opens
+    /// has `changes` of the strip's sound.
+    fn select_button(
+        &self,
+        key: &str,
+        selected: bool,
+        changes: &[String],
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let entity = cx.entity();
         let toggle_key = key.to_string();
-        icon_button(
-            SharedString::from(format!("strip-select-{key}")),
+        let button = changing_button(
+            format!("strip-select-{key}"),
             Lucide::SlidersVertical,
-            logic::strip_select_tooltip(selected),
+            logic::strip_select_tooltip(selected, changes),
         )
-        .flex_none()
         .when(selected, |this| this.success())
         .on_click(move |_, _, cx| {
             entity.update(cx, |this, cx| {
                 this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
             });
-        })
+        });
+        with_changed_bar(
+            button,
+            format!("changed-panel-{key}"),
+            !changes.is_empty(),
+            cx,
+        )
     }
+}
+
+/// `mark` in the fader column's top right corner, moving nothing; raised into the gap under the
+/// name, clear of the highest tick.
+fn corner_mark(mark: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    mark.absolute().top(px(-STRIP_GAP)).right_0()
 }
 
 /// The strip's icon buttons, centred.

@@ -86,6 +86,15 @@ language = "system"              # "system" (the first system language Toolcrab 
                                  # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
                                  # fr-FR, it, ja, pt-BR, tr
 launch_at_login = true           # start at login with only the tray icon
+window_background = "glass"      # macOS only: what is behind the content of the windows:
+                                 # "solid", "transparent", "blur" or "glass" (the default,
+                                 # also for a value Toolcrab does not know); "glass" shows
+                                 # as "blur" before macOS 26; always solid while the
+                                 # system's Reduce Transparency or Increase Contrast is on
+window_opacity = 70              # macOS only: how dense that background is, in percent:
+                                 # 60 to 100 in steps of 5, 70 by default; a whole number
+                                 # between two steps counts as the nearest step, one
+                                 # outside as 60 or 100; "solid" ignores it
 
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
@@ -206,6 +215,16 @@ allow_call_apps = false        # Zoom, Teams, FaceTime and other call apps can b
                                # break echo cancellation); off: never touched
 boost_above_100 = false        # Windows: allow per-app volume above 100 % (delays the app's
                                # sound by 20–40 ms; needs build 20348 or later)
+master_equalizer_on = false    # one equalizer for every app without its own (macOS 14.4,
+                               # Windows from build 20348). While it is not flat, Toolcrab
+                               # captures the sound of these apps and plays it again: the
+                               # sound can crackle under heavy load, and it can come a little
+                               # late (20–40 ms on Windows, where the volume mixer also shows
+                               # these apps at about 0 %). A line in the master's equalizer
+                               # row says so while it plays.
+                               # Off: the master's curve is kept but not played. When this
+                               # line is missing and a master that is not flat is saved from
+                               # an older version, Toolcrab turns it on at the start
 layout = "strips"              # the mixer in the island and the main window: "strips"
                                # (vertical faders side by side) or "rows" (one line per
                                # app); the tray panel always shows rows
@@ -213,7 +232,22 @@ strip_scroll_to_panel = true   # strips: selecting a strip scrolls to its panel 
                                # balance and the equalizer
                                # The equalizers are not in this file: they are kept in
                                # audio/volumes.json and set with audio.equalizer and
-                               # audio.master_equalizer (macOS only)
+                               # audio.master_equalizer (macOS 14.4, Windows from build
+                               # 20348; not on Linux)
+                               # Per app: equalizer (a preset id, "custom" or "points";
+                               # absent: follows the master), equalizer_custom (10 whole dB
+                               # values) and equalizer_points (at most 10 of { hz, db, q,
+                               # kind }). At the top the same for the master:
+                               # master_equalizer, master_equalizer_custom and
+                               # master_equalizer_points. Also at the top, your own
+                               # presets: equalizer_presets, each { id, name, bands } or
+                               # { id, name, points }; who plays one has "saved:<id>" as
+                               # its equalizer. Set them with audio.preset_save,
+                               # audio.preset_rename and audio.preset_delete
+                               # The points of the equalizer's Points mode: hz 20 to 20000
+                               # (whole Hz), db -12 to 12 in steps of 0.5, q 0.3 to 6 (higher
+                               # is narrower; a shelf at most 0.71), kind "peak", "low_shelf"
+                               # or "high_shelf"
 
 [processes]
 agent_stop = false             # let MCP agents stop processes (processes.stop)
@@ -245,7 +279,8 @@ languages = ["en", "uk"]       # the languages you dictate in (default: en)
 model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"; a new
                                # install picks turbo-q5_0 on Apple silicon with 8 GB or
                                # more, small-q5_1 elsewhere
-after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
+after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first);
+                               # decided when you stop, a later change is for the next one
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
                                # deleted whole, text included, "1", "7", "30" days after

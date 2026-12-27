@@ -1,9 +1,10 @@
-//! The boost above 100 %: one thread per captured process tree takes the app's sound with a
-//! process loopback (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it
-//! again on the device the app's sessions are on, × gain / the session volume it was captured
-//! at. Below that the same capture runs without playback, only for the spectrum's samples, and
-//! starts playing in place when the app is boosted. The thread runs under MMCSS "Pro Audio" and
-//! has its own COM apartment; the rules live in `session_model`.
+//! The boost, for a volume above 100 % and for an equalizer (`session_model::boosted`): one
+//! thread per captured process tree takes the app's sound with a process loopback
+//! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the
+//! device the app's sessions are on, divided by the session volume it was captured at, through
+//! the equalizer and × gain. Without a boost the same capture runs without playback, only for
+//! the spectrum's samples, and starts playing in place when the app is boosted. The thread runs
+//! under MMCSS "Pro Audio" and has its own COM apartment; the rules live in `session_model`.
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -37,7 +38,7 @@ use ::windows::Win32::System::Variant::VT_BLOB;
 use ::windows::core::{HRESULT, HSTRING, IUnknown, Interface, Ref, w};
 
 use super::imaging::Com;
-use super::session_model as model;
+use super::session_model::{self as model, ChangedApps};
 use crate::audio::{ChannelGains, TapError, TapMeter, peak_of};
 
 /// The format both streams use; Windows converts to and from the device's own.
@@ -96,22 +97,42 @@ pub(super) fn ticks(time: Duration) -> u64 {
 pub(super) struct Level {
     before: AtomicU32,
     quiet: AtomicU32,
+    /// The app's own volume, which a relative tap's gain scales (`session_model::heard_gain`).
+    own: AtomicU32,
     from: AtomicU64,
     gone: AtomicU64,
     /// When the first block not hushed was handed to the playback (`clock`); 0 before.
     first: AtomicU64,
+    hush: Arc<model::Hush>,
 }
 
 impl Level {
-    /// Plays blocks taken before the lowering on top of the app, which plays at up to `before`.
-    pub(super) fn new(before: f32) -> Arc<Self> {
+    /// Plays blocks taken before the lowering on top of the app, which plays at up to `before`
+    /// and had the volume `own` before the tap; silent while `hush` says so.
+    pub(super) fn new(before: f32, own: f32, hush: Arc<model::Hush>) -> Arc<Self> {
         Arc::new(Self {
             before: AtomicU32::new(before.to_bits()),
             quiet: AtomicU32::new(0.0f32.to_bits()),
+            own: AtomicU32::new(own.to_bits()),
             from: AtomicU64::new(u64::MAX),
             gone: AtomicU64::new(u64::MAX),
             first: AtomicU64::new(0),
+            hush,
         })
+    }
+
+    /// Blocks taken before the lowering were taken at up to `before`, from now on.
+    pub(super) fn hold(&self, before: f32) {
+        self.before.store(before.to_bits(), Ordering::SeqCst);
+    }
+
+    /// The app's own volume is `own` from now on.
+    pub(super) fn set_own(&self, own: f32) {
+        self.own.store(own.to_bits(), Ordering::SeqCst);
+    }
+
+    fn own(&self) -> f32 {
+        f32::from_bits(self.own.load(Ordering::SeqCst))
     }
 
     /// When the copy handed its first block not hushed to the playback (`clock`).
@@ -143,48 +164,31 @@ impl Level {
     }
 }
 
-/// Set by the session callbacks on a change Toolcrab did not make (a boosted session raised
-/// from elsewhere, a new session of a boosted app): every copy plays silence until the worker
-/// has caught up.
-static HUSH: AtomicBool = AtomicBool::new(false);
-/// Set by the worker after a `HUSH`: blocks captured before this `clock` time may carry the
-/// volumes from before it applied them again, and are not played.
-static HUSH_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// The processes whose sessions the callbacks saw change without Toolcrab (a boosted session
+/// raised from elsewhere, a new session of a boosted app): their apps' copies play silence
+/// until the worker has caught up.
+static CHANGED: model::Changed = model::Changed::new();
 
-/// Silences every copy; safe in a COM callback (one atomic store).
-pub(super) fn hush() {
-    HUSH.store(true, Ordering::SeqCst);
+/// Silences the copy of the app `pid` belongs to (`None`: unknown, every copy); safe in a COM
+/// callback (atomics only).
+pub(super) fn hush(pid: Option<u32>) {
+    CHANGED.mark(pid);
 }
 
 /// Whether a `hush` waits for the worker.
 pub(super) fn hush_pending() -> bool {
-    HUSH.load(Ordering::SeqCst)
+    CHANGED.pending()
 }
 
-/// Takes a pending `hush` for the worker, which re-applies the volumes next and then calls
-/// `caught_up`; the copies stay silent in between. True when one was pending.
-pub(super) fn take_hush() -> bool {
-    if !HUSH.load(Ordering::SeqCst) {
-        return false;
-    }
-    HUSH_UNTIL.store(u64::MAX, Ordering::SeqCst);
-    HUSH.store(false, Ordering::SeqCst);
-    true
+/// Takes the pending hushes for the worker, which re-applies the volumes next and then releases
+/// them; those of `copies` they touch stay silent in between.
+pub(super) fn take_hush<'a>(copies: impl IntoIterator<Item = &'a model::Hush>) -> ChangedApps {
+    CHANGED.take(|changed| changed.hold(copies))
 }
 
-/// Lets the copies play the blocks captured from `from` (`clock`) on after `take_hush` (a
-/// newer `hush` still silences them).
-pub(super) fn caught_up(from: u64) {
-    HUSH_UNTIL.store(from, Ordering::SeqCst);
-}
-
-/// Whether a block captured now would not be played (`hush`).
-pub(super) fn hushing() -> bool {
-    hushed(clock())
-}
-
-fn hushed(captured: u64) -> bool {
-    HUSH.load(Ordering::SeqCst) || captured < HUSH_UNTIL.load(Ordering::SeqCst)
+/// Whether the copy of `hush` would not play a block captured now.
+pub(super) fn hushing(hush: &model::Hush) -> bool {
+    hush.hushes(&CHANGED, clock())
 }
 
 /// How many pids a `PidSet` tells apart.
@@ -399,14 +403,15 @@ struct Capture {
     client: IAudioCaptureClient,
 }
 
-/// A link's playback, with the session volume its captured sound was taken at and where its
-/// copy left off.
+/// A link's playback, with the session volume its captured sound was taken at, its equalizer and
+/// where its copy left off.
 struct Render {
     _running: Running,
     client: IAudioClient,
     render: IAudioRenderClient,
     frames: u32,
     level: Arc<Level>,
+    filter: model::ReplayFilter,
     glide: model::ReplayGlide,
 }
 
@@ -559,6 +564,7 @@ fn open_render(output: &HSTRING, level: Arc<Level>) -> Result<Render, TapError> 
         render,
         frames,
         level,
+        filter: model::ReplayFilter::new(MOST_FRAMES * CHANNELS),
         glide: model::ReplayGlide::START,
     })
 }
@@ -613,13 +619,14 @@ fn pump(
     }
 }
 
-/// Plays one block, captured at `captured` (`clock`): as much of it as the playback has room
-/// for, gliding on from where the last block played left off (`ReplayGlide`); a block not
-/// played leaves the glide there. A hushed block is cut to silence at once.
+/// Plays one block, captured at `captured` (`clock`), through the meter's equalizer: as much of
+/// it as the playback has room for, gliding on from where the last block played left off
+/// (`ReplayGlide`); a block not played leaves the glide there. A hushed block is cut to silence
+/// at once.
 fn play(
     render: &mut Render,
     meter: &TapMeter,
-    block: &[f32],
+    block: &mut [f32],
     captured: u64,
 ) -> ::windows::core::Result<()> {
     let now = Instant::now();
@@ -627,35 +634,36 @@ fn play(
     let peak = peak_of(block);
     // SAFETY: a live render client.
     let queued = unsafe { render.client.GetCurrentPadding() }?;
-    let hushed = hushed(captured);
+    let hushed = render.level.hush.hushes(&CHANGED, captured);
+    let level = meter.level();
     let session = replay.session(captured);
-    let factor = if hushed {
-        0.0
-    } else {
+    let fits = model::fits_session(session, peak, hushed);
+    // On the app's own sound, as `filter` hands it over.
+    let gain = if fits {
         // The block is heard after the frames already queued.
         let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
-        replay.factor(meter.gain(), captured, mixed, peak)
+        let gain = model::heard_gain(level.gain, level.relative, render.level.own());
+        replay.factor(gain, captured, mixed, peak) * session
+    } else {
+        0.0
     };
+    let (_, curve) = meter.equalizer();
+    let sound = render
+        .filter
+        .filter(block, CHANNELS, RATE as f32, curve, session, fits);
     let room = render.frames.saturating_sub(queued);
-    let frames = ((block.len() / CHANNELS) as u32).min(room);
+    let frames = ((sound.len() / CHANNELS) as u32).min(room);
     let mut peak_out = 0.0;
     if queued <= frames_in(MOST_QUEUED) && frames > 0 {
         // SAFETY: `frames` fit the free part of the buffer; it is released right after.
         let target = unsafe { render.render.GetBuffer(frames) }? as *mut f32;
         // SAFETY: the buffer holds `frames` frames of the float stereo format asked for.
         let target = unsafe { std::slice::from_raw_parts_mut(target, frames as usize * CHANNELS) };
-        let gains = ChannelGains::new(factor, meter.balance(), CHANNELS);
-        let mix = render.glide.mix(
-            block,
-            CHANNELS,
-            gains,
-            session,
-            peak,
-            hushed,
-            frames as usize,
-            RATE as f32,
-        );
-        peak_out = mix.render(block, target, 0, CHANNELS);
+        let gains = ChannelGains::new(gain, level.balance, CHANNELS);
+        let mix = render
+            .glide
+            .mix(sound, CHANNELS, gains, fits, frames as usize, RATE as f32);
+        peak_out = mix.render(sound, target, 0, CHANNELS);
         // SAFETY: releases the frames `GetBuffer` gave.
         unsafe { render.render.ReleaseBuffer(frames, 0) }?;
         if !hushed {
@@ -668,8 +676,9 @@ fn play(
         }
     }
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
+    let peak_in = model::heard_gain(peak_in, level.relative, render.level.own());
     meter.record(peak_in, peak_out, now);
-    meter.keep_samples(block, CHANNELS, factor, now);
+    meter.keep_samples(sound, CHANNELS, gain, now);
     Ok(())
 }
 

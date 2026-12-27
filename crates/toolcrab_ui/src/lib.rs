@@ -3,8 +3,8 @@
 //! description of a popover section, reorder by drag (`sortable`), the user's plain copy of a
 //! text (`copy`), pasting what a choice copied (`paste`), a feature's floating panel window
 //! (`panel`), who asked for what a window shows (`opener`), the state row of a downloaded model
-//! (`model_block`), days for lists grouped by day (`calendar`), and the UI texts in the user's
-//! language (`i18n`, with the `t!` and `tn!` macros).
+//! (`model_block`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
+//! macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -28,12 +28,12 @@ macro_rules! primary {
 
 pub mod action_row;
 pub mod attention;
-pub mod calendar;
 pub mod capture;
 pub mod copy;
 pub mod escape;
 pub mod feature;
 pub mod follow;
+pub mod glass;
 pub mod host;
 pub mod hotkeys;
 pub mod i18n;
@@ -319,15 +319,22 @@ pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedStrin
 }
 
 /// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the
-/// theme's popover colours for its background and text.
-pub fn popup_surface<E: Styled>(element: E, radius: Pixels, cx: &App) -> E {
+/// theme's popover colours for its background, at the chosen opacity, and its text. Only for a
+/// `Place::Shaped` window: it adds an unseen child that lays the blur or glass under the surface.
+pub fn popup_surface<E: Styled + ParentElement>(element: E, radius: Pixels, cx: &App) -> E {
     let theme = cx.theme();
     element
         .rounded(radius)
         .border_1()
         .border_color(theme.border)
-        .bg(theme.popover)
+        .bg(glass::look(glass::Place::Shaped, cx).paint(theme.popover))
         .text_color(theme.popover_foreground)
+        .children(glass::material(
+            glass::Place::Shaped,
+            Some(radius),
+            px(1.0),
+            cx,
+        ))
 }
 
 /// How tall a section's content wants to be now.

@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Root};
 use toolcrab_platform::{PanelWindow, ScreenRect};
+use toolcrab_ui::glass::{self, Place};
 
 /// An open panel, kept so a later request can close or change it. It may already be closed by
 /// losing focus.
@@ -38,6 +39,7 @@ impl<V: Render> OpenPanel<V> {
             is_resizable: false,
             is_minimizable: false,
             app_id: Some(crate::APP_ID.into()),
+            window_background: glass::look(Place::Filled, cx).window,
             ..Default::default()
         };
         let mut created = None;
@@ -46,7 +48,8 @@ impl<V: Render> OpenPanel<V> {
             created = Some(view.clone());
             cx.new(|cx| {
                 toolcrab_ui::paste::report_focus(window, cx);
-                Root::new(view, window, cx)
+                glass::follow(Place::Filled, window, cx);
+                glass::clear_root(Root::new(view, window, cx), cx)
             })
         })?;
         let view = created.ok_or_else(|| anyhow::anyhow!("the {name} view was not created"))?;
@@ -82,6 +85,14 @@ fn window_kind(panel: PanelWindow) -> WindowKind {
     }
 }
 
+/// `element`, which fills the panel, painted with the theme background at the chosen opacity,
+/// over the blur or glass its unseen child lays.
+pub(crate) fn surface<E: Styled + ParentElement>(element: E, cx: &App) -> E {
+    element
+        .bg(glass::look(Place::Filled, cx).paint(cx.theme().background))
+        .children(glass::material(Place::Filled, None, px(0.0), cx))
+}
+
 /// The panel's own edge where the system draws none. An overlay, so the content keeps its size.
 pub(crate) fn edge(cx: &App) -> Option<Div> {
     (!toolcrab_platform::SYSTEM_FRAMES_PANELS).then(|| {
@@ -96,6 +107,59 @@ pub(crate) fn edge(cx: &App) -> Option<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{AnyElement, StyleRefinement, TestAppContext};
+    use toolcrab_ui::glass::{Backdrop, System};
+
+    /// Keeps what `surface` gives an element.
+    #[derive(Default)]
+    struct Probe {
+        style: StyleRefinement,
+        children: Vec<AnyElement>,
+    }
+
+    impl Styled for Probe {
+        fn style(&mut self) -> &mut StyleRefinement {
+            &mut self.style
+        }
+    }
+
+    impl ParentElement for Probe {
+        fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+            self.children.extend(elements);
+        }
+    }
+
+    #[gpui::test]
+    fn a_panel_is_opaque_when_solid_and_else_lets_the_material_under_it_through(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(System {
+                translucent: true,
+                glass: true,
+                ..System::default()
+            });
+            let page = cx.theme().background;
+            assert_eq!(page.a, 1.0);
+            for (kind, opacity, alpha, materials) in [
+                (Backdrop::Solid, 60, 1.0, 0),
+                (Backdrop::Transparent, 60, 0.6, 0),
+                (Backdrop::Glass, 40, 0.4, 1),
+                (Backdrop::Glass, 100, 1.0, 1),
+            ] {
+                glass::set(kind, opacity, cx);
+                let painted = surface(Probe::default(), cx);
+                let case = format!("{kind:?} {opacity}");
+                assert_eq!(
+                    painted.style.background,
+                    Some(page.opacity(alpha).into()),
+                    "{case}"
+                );
+                assert_eq!(painted.children.len(), materials, "{case}");
+            }
+        });
+    }
 
     #[test]
     fn each_panel_window_is_created_as_its_gpui_kind() {

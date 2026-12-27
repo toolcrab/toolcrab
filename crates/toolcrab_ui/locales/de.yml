@@ -33,6 +33,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Sprachmodell ist nicht heruntergeladen"
+    downloading_label: "Sprachmodell wird heruntergeladen"
+    missing: "Laden Sie zum Sprechen das Sprachmodell herunter (%{size})."
+    downloading: "Sprachmodell wird heruntergeladen … %{percent}"
+    ready: "Das Sprachmodell ist bereit."
   toggle:
     "on": "Ein"
     "off": "Aus"
@@ -135,6 +141,12 @@ settings:
       theme_dark:
         label: "Dunkles Farbschema"
         description: "Das Farbschema im dunklen Modus, nach Namen; leer für das Standardschema. Ein unbekannter Name zeigt das Standardschema."
+      window_background:
+        label: "Fensterhintergrund"
+        description: "Was hinter dem Inhalt der Toolcrab-Fenster liegt. Deckend: eine einfache Farbe. Transparent: Du siehst, was hinter dem Fenster ist. Unschärfe: dasselbe, aber unscharf. Glas: Milchglas, ab macOS 26 (davor Unschärfe)."
+      window_opacity:
+        label: "Deckkraft des Hintergrunds"
+        description: "Wie dicht der Fensterhintergrund ist, von 60 bis 100 Prozent in Schritten von 5. Je niedriger, desto mehr scheint durch und desto schwerer ist Text zu lesen. Bei deckendem Hintergrund ohne Wirkung."
       hotkey:
         label: "Tastaturkurzbefehl"
       launch_at_login:
@@ -235,6 +247,8 @@ settings:
         label: "Lautstärkeregelung für Anruf-Apps erlauben"
       boost_above_100:
         label: "Lautstärke über 100 % erlauben"
+      master_equalizer_on:
+        label: "Master-Equalizer"
       volumes:
         label: "Gespeicherte Lautstärken"
     color:
@@ -451,6 +465,16 @@ settings:
       description: "Farbschema-Dateien (.json im Format von gpui-component) in diesem Ordner erscheinen sofort in den Listen oben."
       show: "Ordner für Farbschemata zeigen"
       unknown: "Unbekannt"
+    window_background:
+      solid: "Deckend"
+      transparent: "Transparent"
+      blur: "Unschärfe"
+      glass: "Glas"
+      reduce_transparency: "Zurzeit aus: „Transparenz reduzieren“ ist in Systemeinstellungen → Bedienungshilfen → Anzeige eingeschaltet, daher bleiben die Fenster deckend."
+      increase_contrast: "Zurzeit aus: „Kontrast erhöhen“ ist in Systemeinstellungen → Bedienungshilfen → Anzeige eingeschaltet, daher bleiben die Fenster deckend."
+      saved: "Gespeichert. %{reason}"
+    window_opacity:
+      solid: "Zurzeit aus: Ein deckender Hintergrund hat keine einstellbare Deckkraft. Wähle zuerst einen anderen Fensterhintergrund."
     tray_icon:
       label: "Infobereichssymbol"
       description: "Windows blendet neue Symbole unter dem Pfeil aus. Damit das Toolcrab-Symbol immer sichtbar bleibt, Toolcrab in den Taskleisteneinstellungen einschalten."
@@ -528,6 +552,9 @@ settings:
     strip_scroll_to_panel_description: "Das Auswählen eines Kanalzugs scrollt nach unten zu seinem Bereich mit Balance und Equalizer. Aus: Die Ansicht bleibt, wo sie ist."
     allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln und werden beim Diktieren leiser. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
     boost_above_100_description: "Eine App kann bis zu doppelt so laut werden. Ihr Ton kommt dann etwa 20–40 ms später: In Videos laufen Bild und Ton auseinander, in Spielen und Anrufen spürt man es. Solange sie über 100 % liegt, zeigt der Windows-Lautstärkemixer sie bei fast 0 %, und wenn Toolcrab unerwartet beendet wird, bleibt die App leise, bis Toolcrab wieder startet. Apps bei 100 % oder weniger sind nicht betroffen. Aus: höchstens 100 %."
+    master_equalizer_on_description:
+      macos: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton dieser Apps auf und gibt ihn neu wieder. Eine kurze Verzögerung ist möglich. Unter hoher Last kann der Ton knistern. Anruf-Apps und Apps, die ihr Ausgabegerät selbst wählen, bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
+      others: "Ein Equalizer für alle Apps ohne eigenen. Solange er nicht linear ist, nimmt Toolcrab den Ton dieser Apps auf und gibt ihn neu wieder. Der Ton kommt dann 20–40 ms später. Unter hoher Last kann er knistern. Der Windows-Lautstärkemixer zeigt diese Apps bei etwa 0 %. Anruf-Apps bleiben in der Regel unverändert. Aus: Die Kurve bleibt gespeichert, wird aber nicht gespielt."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt."
     volumes_description_off: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
     reset_volumes:
@@ -1288,8 +1315,13 @@ audio:
     unmute: "Ton an (M)"
     reset: "Auf 100 % (R)"
     slider: "Lautstärke (← → um 5, %{shift_key} um 1; ↑ ↓ auswählen)"
+    # Read by a screen reader.
+    volume_of: "Lautstärke von %{app}"
+    balance_of: "Balance von %{app}"
     balance: "Balance: %{balance}"
     equalizer: "Equalizer: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Equalizer von %{app}"
   strip:
     select: "Diesen Kanalzug auswählen"
     deselect: "Auswahl aufheben"
@@ -1313,10 +1345,70 @@ audio:
     treble_boost: "Mehr Höhen"
     vocal: "Gesang"
     custom: "Eigene"
+    mode: "Regler oder Punkte"
+    sliders: "Regler"
+    points: "Punkte"
+    # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "Punkt %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
+    add_point: "Punkt hinzufügen"
+    remove_point: "Punkt entfernen"
+    points_full: "Du hast %{count} Punkte. Mehr geht nicht. Entferne einen, um einen neuen hinzuzufügen."
+    kind:
+      peak: "Glocke"
+      low_shelf: "Tiefen-Shelf"
+      high_shelf: "Höhen-Shelf"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Punkt %{number}: %{kind}"
+    select_point: "Füge zuerst einen Punkt hinzu oder wähle einen aus."
+    width: "Breite"
+    # Read by a screen reader.
+    width_of: "Breite von Punkt %{number}"
     default: "Standard"
     default_tooltip: "Dem Equalizer für alle Apps folgen"
     reset: "Zurücksetzen"
     reset_tooltip: "Alle Bänder auf 0 dB setzen"
+    reset_points_tooltip: "Alle Punkte entfernen"
+    # The user's own presets.
+    presets:
+      save: "Speichern"
+      save_tooltip: "Diese Kurve als eigenes Preset speichern"
+      save_flat_tooltip: "Ändere zuerst die Kurve"
+      edit: "Bearbeiten"
+      edit_tooltip: "Deine Presets umbenennen oder löschen"
+      rename: "Umbenennen"
+      rename_of: "%{name} umbenennen"
+      delete: "Löschen"
+      delete_of: "%{name} löschen"
+      delete_question: "„%{name}“ löschen? Apps, die es nutzen, behalten den Klang als ihre Kurve „Eigene“."
+      name: "Name des Presets"
+      save_button: "Speichern"
+      cancel: "Abbrechen"
+      replace: "Ersetzen"
+      replace_question: "„%{name}“ gibt es schon. Ersetzen? Es ändert sich in jeder App, die es nutzt."
+      empty: "Gib einen Namen ein."
+      too_long: "Höchstens %{count} Zeichen."
+      control: "Der Name enthält ein unsichtbares Zeichen. Gib ihn neu ein."
+      taken: "Du hast schon ein Preset mit diesem Namen."
+      reserved: "Toolcrab verwendet diesen Namen schon. Wähle einen anderen."
+      full: "Du hast %{count} Presets. Mehr geht nicht. Lösche eines, um ein neues zu speichern."
+      gone: "Dieses Preset gibt es nicht mehr."
+      refused: "Toolcrab konnte das nicht tun. Versuche es noch einmal."
+  processing:
+    master_flat: "Der Master-Equalizer ist linear. Er ändert nichts."
+    master_plays: "Apps ohne eigenen Equalizer spielen über diesen. Kurze Verzögerung oder Knistern möglich."
+    own_curve: "Der Ton dieser App läuft durch ihren eigenen Equalizer."
+    follows_master: "Diese App spielt über den Master-Equalizer."
+    left_out: "Der Master-Equalizer ändert diese App nicht: Sie spielt nicht auf dem Standardgerät."
+    open_master: "Master öffnen"
+    master_off: "Der Master-Equalizer ist aus. Du kannst ihn in den Einstellungen einschalten."
+    open_settings: "Einstellungen öffnen"
+    apps_now: "Apps, die gerade darüber spielen: %{apps}"
+    mark: "Ein Equalizer verändert diesen Ton"
+    volume: "Toolcrab verändert die Lautstärke dieser App"
+    balance: "Die Balance ist nicht in der Mitte"
   device:
     system_default: "Systemstandard"
     not_connected: "%{name} (nicht verbunden)"
@@ -1336,9 +1428,15 @@ audio:
   master:
     speakers: "Lautsprecher"
     microphone: "Mikrofon"
+    # Read by a screen reader.
+    volume: "Master-Lautstärke"
+    microphone_volume: "Mikrofonlautstärke"
+    balance: "Master-Balance"
     listen: "Mikrofonpegel anzeigen"
     stop_listening: "Nicht mehr zuhören"
     equalizer: "Equalizer für alle Apps: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Master-Equalizer"
   input:
     none: "Kein Eingang"
     tooltip: "Eingang: %{name} – zum Wechseln klicken"
@@ -1355,6 +1453,11 @@ audio:
       devices: "Spielt mit %{percent}: Die App spielt auf mehreren Geräten gleichzeitig, eine Verstärkung braucht genau eines."
       toolcrab: "Spielt mit %{percent}: Toolcrab wurde aus dieser App gestartet, eine Verstärkung würde Toolcrabs eigenen Ton mitaufnehmen."
       capture: "Spielt vorerst mit %{percent}: Das System hat die verstärkte Kopie seines Tons beendet. Toolcrab versucht es alle paar Sekunden erneut."
+    equalizer:
+      helper: "Der Equalizer kann für diese App nicht spielen: Ihr Ton kommt aus einem Hilfsprozess, der sich nicht sicher aufnehmen lässt."
+      devices: "Der Equalizer kann für diese App nicht spielen: Sie spielt auf mehreren Geräten gleichzeitig, der Equalizer braucht genau eines."
+      toolcrab: "Der Equalizer kann für diese App nicht spielen: Toolcrab wurde aus ihr gestartet, daher würde auch Toolcrabs eigener Ton aufgenommen."
+      capture: "Der Equalizer kann für diese App vorerst nicht spielen: Das System hat die Kopie ihres Tons beendet. Toolcrab versucht es alle paar Sekunden erneut."
     failed: "Das Audiosystem hat einen Schritt nicht geschafft (%{step}, Fehler %{status})."
     no_microphone_access: "Toolcrab darf das Mikrofon nicht verwenden."
     refused:
@@ -1862,7 +1965,6 @@ launcher:
     search_files: "Dateien durchsuchen"
     mic_say: "Suchbegriff sprechen"
     mic_stop: "Zuhören beenden"
-    mic_set_up: "Diktat einrichten"
     filter_all: "Alle"
     filter_apps: "Apps"
     filter_actions: "Aktionen"

@@ -4837,7 +4837,8 @@ mod tests {
         d.text = text.into();
         d.resume(field, at, 100).unwrap();
         if !added.is_empty() {
-            d.append(dictation::tests::chunk(100, 200, added)).unwrap();
+            d.append(crate::service::testing::chunk(100, 200, added))
+                .unwrap();
         }
         snapshot.recording = Some("a".into());
         snapshot.preview = preview.into();
@@ -5630,7 +5631,8 @@ mod tests {
         match words {
             Some(words) => {
                 if !words.is_empty() {
-                    d.append(dictation::tests::chunk(100, 200, words)).unwrap();
+                    d.append(crate::service::testing::chunk(100, 200, words))
+                        .unwrap();
                 }
                 d.stop(2_000, None).unwrap();
                 d.take("model").unwrap();

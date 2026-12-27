@@ -453,6 +453,23 @@ mod tests {
     }
 
     #[test]
+    fn call_apps_are_lowered_only_when_allowed_and_music_production_never() {
+        for (app, as_default, with_calls) in [
+            ("com.apple.Music", true, true),
+            ("exe:/usr/bin/mpv", true, true),
+            ("us.zoom.xos", false, true),
+            ("desktop:us.zoom.Zoom", false, true),
+            (r"exe:C:\Apps\Discord.exe", false, true),
+            ("com.apple.logic10", false, false),
+            ("exe:/opt/REAPER/reaper", false, false),
+            ("org.toolcrab.Toolcrab", false, false),
+        ] {
+            assert_eq!(duckable(app, false), as_default, "{app}, calls kept");
+            assert_eq!(duckable(app, true), with_calls, "{app}, calls allowed");
+        }
+    }
+
+    #[test]
     fn ducked_gain_follows_the_volume_curve() {
         for volume in [0, 1, 20, 50, 99, 100, 101, 150, 200] {
             let setting = Setting::new(volume, false);

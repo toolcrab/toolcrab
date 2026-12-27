@@ -6,12 +6,16 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 
-use crate::service::{EqChoice, EqSetting};
-use toolcrab_platform::{BoostProblem, TapError};
+use super::eq_mode::EqMode;
+use super::processing::LINE_HEIGHT;
+use crate::service::{EqChoice, EqPoints, EqSetting, Presets};
+use toolcrab_platform::{AudioSide, BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
-use toolcrab_ui::{Lucide, Presentation, i18n, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 
-use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, gain_of_percent, snap_balance};
+use crate::service::{
+    AudioApp, Denial, Lost, MAX_BALANCE, MAX_VOLUME, ReplayProblem, gain_of_percent, snap_balance,
+};
 use crate::{MixerLayout, SortMode};
 
 /// The drag after a slider change on `row`: a drag of `row` goes on, else one begins with
@@ -64,6 +68,50 @@ pub const MAX_VISIBLE_ROWS: usize = 8;
 /// The key that identifies a row: the app id's text, or the pid for an app without one.
 pub fn row_key(app: &AudioApp) -> String {
     app.key().unwrap_or_else(|| format!("pid:{}", app.pid))
+}
+
+/// The name of `app` for a screen reader, which its row, strip and panel are groups of: the
+/// shown one, or without one the app id or the process (`service::apps::group` names an app the
+/// same way).
+pub fn spoken_name(app: &AudioApp) -> String {
+    if app.name.trim().is_empty() {
+        app.key().unwrap_or_else(|| format!("Process {}", app.pid))
+    } else {
+        app.name.clone()
+    }
+}
+
+/// The name of `app`'s volume slider for a screen reader.
+pub fn app_volume_name(app: &AudioApp) -> String {
+    t!("audio.row.volume_of", app = spoken_name(app))
+}
+
+/// The name of `side`'s volume slider for a screen reader.
+pub fn device_volume_name(side: AudioSide) -> String {
+    match side {
+        AudioSide::Output => t!("audio.master.volume"),
+        AudioSide::Input => t!("audio.master.microphone_volume"),
+    }
+}
+
+/// The name of `app`'s balance slider for a screen reader.
+pub fn app_balance_name(app: &AudioApp) -> String {
+    t!("audio.row.balance_of", app = spoken_name(app))
+}
+
+/// The name of the output device's balance slider for a screen reader.
+pub fn device_balance_name() -> String {
+    t!("audio.master.balance")
+}
+
+/// The name of `app`'s equalizer block for a screen reader.
+pub fn app_equalizer_name(app: &AudioApp) -> String {
+    t!("audio.row.equalizer_of", app = spoken_name(app))
+}
+
+/// The name of the master's equalizer block for a screen reader.
+pub fn master_equalizer_name() -> String {
+    t!("audio.master.equalizer_name")
 }
 
 /// The icon of a device's transport.
@@ -146,8 +194,8 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
     }
 }
 
-/// Why `app` cannot be controlled, why its tap failed, or why its volume above 100 % is not in
-/// effect, in the user's language (the commands return the English `AudioApp::reason`).
+/// Why `app` cannot be controlled, why its tap failed, or why its equalizer or its volume above
+/// 100 % is not heard, in the user's language (the commands return the English `AudioApp::reason`).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
     if let Some(denial) = app.denial {
         return Some(match denial {
@@ -178,13 +226,38 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
     });
     tap.or_else(|| {
         let percent = percent_text(100);
-        Some(match app.boost_problem? {
-            BoostProblem::Helper => t!("audio.reason.boost.helper", percent = percent),
-            BoostProblem::SeveralDevices => t!("audio.reason.boost.devices", percent = percent),
-            BoostProblem::StartedToolcrab => t!("audio.reason.boost.toolcrab", percent = percent),
-            BoostProblem::CaptureFailed => t!("audio.reason.boost.capture", percent = percent),
+        let ReplayProblem { lost, why } = app.boost_problem?;
+        Some(match (lost, why) {
+            (Lost::Boost, BoostProblem::Helper) => {
+                t!("audio.reason.boost.helper", percent = percent)
+            }
+            (Lost::Boost, BoostProblem::SeveralDevices) => {
+                t!("audio.reason.boost.devices", percent = percent)
+            }
+            (Lost::Boost, BoostProblem::StartedToolcrab) => {
+                t!("audio.reason.boost.toolcrab", percent = percent)
+            }
+            (Lost::Boost, BoostProblem::CaptureFailed) => {
+                t!("audio.reason.boost.capture", percent = percent)
+            }
+            (Lost::Equalizer, BoostProblem::Helper) => t!("audio.reason.equalizer.helper"),
+            (Lost::Equalizer, BoostProblem::SeveralDevices) => {
+                t!("audio.reason.equalizer.devices")
+            }
+            (Lost::Equalizer, BoostProblem::StartedToolcrab) => {
+                t!("audio.reason.equalizer.toolcrab")
+            }
+            (Lost::Equalizer, BoostProblem::CaptureFailed) => {
+                t!("audio.reason.equalizer.capture")
+            }
         })
     })
+}
+
+/// What of `app`'s setting is not heard and why, to be shown as visible text; `None` when all of
+/// it is, and for an app that cannot be controlled (nothing of it is set here).
+pub fn problem_label(app: &AudioApp) -> Option<String> {
+    app.controllable.then(|| reason_label(app)).flatten()
 }
 
 /// The output picker's tooltip for the current device's `name` (`None`: no output); without
@@ -266,7 +339,7 @@ pub fn is_listed(app: &AudioApp) -> bool {
 /// True when the app's setting differs from the default (volume changed, muted, off centre
 /// or not flat).
 fn is_changed(app: &AudioApp) -> bool {
-    app.volume != 100 || app.muted || app.balance != 0 || equalizer_on(app)
+    volume_changed(app) || balance_changed(app.balance) || EqShown::of_app(app).on()
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their
@@ -466,9 +539,50 @@ pub fn shows_boost(app: &AudioApp) -> bool {
     is_boosted(app.volume) && app.boost_problem.is_none()
 }
 
+/// The volume above 100 % is not in effect, so its number is struck through; one up to 100 %
+/// stays in effect when only the equalizer is lost.
+pub fn boost_lost(app: &AudioApp) -> bool {
+    is_boosted(app.volume) && app.boost_problem.is_some()
+}
+
 /// The reset button shows only when there is something to reset.
 pub fn shows_reset(app: &AudioApp) -> bool {
+    volume_changed(app)
+}
+
+/// `app`'s volume is set to change its sound: it is not at 100 %, or the app is muted. A device's
+/// volume has no such neutral value, so it never counts as a change.
+pub fn volume_changed(app: &AudioApp) -> bool {
     app.volume != 100 || app.muted
+}
+
+/// An app's or a device's `balance` is set to change the sound: it is off the centre.
+pub fn balance_changed(balance: i32) -> bool {
+    balance != 0
+}
+
+/// `app` has its own output device, also while that device is away.
+pub fn output_changed(app: &AudioApp) -> bool {
+    app.output.is_some()
+}
+
+/// `volume_changed`, and it is heard now: not while the app's tap failed (it plays untouched), nor
+/// at a volume above 100 % that plays at 100 %.
+pub fn volume_heard(app: &AudioApp) -> bool {
+    volume_changed(app) && app.tap_error.is_none() && !boost_lost(app)
+}
+
+/// `app`'s `balance_changed`, and it is heard now: not while the app's tap failed.
+pub fn balance_heard(app: &AudioApp) -> bool {
+    balance_changed(app.balance) && app.tap_error.is_none()
+}
+
+/// `output_changed`, and `app` plays there now: while its device is away or its tap failed, it
+/// plays on the system default.
+pub fn output_heard(app: &AudioApp) -> bool {
+    output_changed(app)
+        && app.tap_error.is_none()
+        && app.output.as_ref().is_some_and(|output| output.connected)
 }
 
 pub fn mute_tooltip(muted: bool) -> String {
@@ -738,10 +852,10 @@ pub fn balance_row_space(shown: bool) -> f32 {
     }
 }
 
-/// The balance button for the device's `balance`: `None` hides it (the device has none),
-/// `Some(true)` marks it active (the balance is off centre).
-pub fn balance_button(balance: Option<i32>) -> Option<bool> {
-    balance.map(|balance| balance != 0)
+/// The balance button for the device's `balance`, `open` when its balance row is shown: `None`
+/// hides it (the device has none), `Some(true)` lights it (open).
+pub fn balance_button(balance: Option<i32>, open: bool) -> Option<bool> {
+    balance.map(|_| open)
 }
 
 /// The height an app's balance row adds to the list of rows in `layout` (with the gap above
@@ -755,10 +869,9 @@ pub fn app_balance_row_space(shown: bool, layout: RowLayout) -> f32 {
 }
 
 /// The balance button of `app`'s row, `open` when its balance row is shown: `None` when the
-/// app cannot be controlled (like its device button), `Some(true)` highlighted (off centre or
-/// open).
+/// app cannot be controlled (like its device button), `Some(true)` lit (open).
 pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<bool> {
-    app.controllable.then_some(app.balance != 0 || open)
+    app.controllable.then_some(open)
 }
 
 /// The extra row that opens under an app's row.
@@ -806,7 +919,7 @@ pub fn toggle_extra(open: Option<ExtraRow>, clicked: ExtraRow) -> Option<ExtraRo
 
 /// Whose equalizer a row or a panel shows: the master (what every following app plays) or one
 /// app, by its row key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EqTarget {
     Master,
     App(String),
@@ -831,25 +944,41 @@ pub enum EqChip {
 }
 
 impl EqChip {
-    /// A short id for element ids: `default`, or the choice's id.
-    pub fn id(self) -> &'static str {
+    /// A short id for element ids: `default`, the choice's id, or `saved-3` for the user's
+    /// preset 3, whatever its curve.
+    pub fn id(self) -> String {
         match self {
-            Self::Default => "default",
-            Self::Choice(choice) => choice.id(),
+            Self::Default => "default".into(),
+            Self::Choice(EqChoice::Saved(saved)) => format!("saved-{}", saved.id),
+            Self::Choice(choice) => choice.id().into(),
         }
     }
 
-    /// The chip's name on screen.
-    pub fn label(self) -> String {
+    /// The chip's whole name, on screen and for a screen reader; `presets` has the user's.
+    pub fn label(self, presets: &Presets) -> String {
         match self {
             Self::Default => t!("audio.equalizer.default"),
-            Self::Choice(choice) => preset_label(choice),
+            Self::Choice(choice) => preset_label(choice, presets),
         }
     }
 
-    /// The chip's tooltip; only "Default" has one.
-    pub fn tooltip(self) -> Option<String> {
-        (self == Self::Default).then(|| t!("audio.equalizer.default_tooltip"))
+    /// What "Default" does, as its tooltip and for a screen reader; the others have none.
+    pub fn description(self) -> Option<String> {
+        matches!(self, Self::Default).then(|| t!("audio.equalizer.default_tooltip"))
+    }
+
+    /// The whole name of a user's preset, which the chip may cut, as a tooltip only: a screen
+    /// reader has it already as the chip's name. The others have none.
+    pub fn name_tooltip(self, presets: &Presets) -> Option<String> {
+        matches!(self, Self::Choice(EqChoice::Saved(_))).then(|| self.label(presets))
+    }
+
+    /// The chip with the curve `presets` has for it now; `None` for a preset that is deleted.
+    pub fn current(self, presets: &Presets) -> Option<Self> {
+        match self {
+            Self::Default => Some(self),
+            Self::Choice(choice) => presets.resolve(choice).map(Self::Choice),
+        }
     }
 }
 
@@ -858,8 +987,12 @@ impl EqChip {
 pub struct EqShown {
     /// The target's own choice; `None` while an app follows the master.
     pub own: Option<EqChoice>,
+    /// The choice that plays: the own one, or the master's while an app follows it.
+    pub playing: EqChoice,
     /// The curve that plays, dB per band.
     pub bands: [i8; BANDS],
+    /// The points that play; none under a preset or the custom curve.
+    pub points: EqPoints,
     /// The row offers "Default": an app's does, the master's not.
     pub follow_offered: bool,
 }
@@ -869,7 +1002,9 @@ impl EqShown {
     pub fn of_app(app: &AudioApp) -> Self {
         Self {
             own: app.equalizer_own,
+            playing: app.equalizer,
             bands: app.equalizer_bands,
+            points: app.equalizer_points,
             follow_offered: true,
         }
     }
@@ -878,79 +1013,94 @@ impl EqShown {
     pub fn of_master(master: EqSetting) -> Self {
         Self {
             own: Some(master.choice),
+            playing: master.choice,
             bands: master.bands(),
+            points: master.playing_points(),
             follow_offered: false,
         }
     }
 
-    /// The chips in order ("Default" where offered, the presets, "Custom"), each with whether
-    /// it is selected: "Default" while following, else the own choice's.
-    pub fn chips(&self) -> Vec<(EqChip, bool)> {
+    /// The chip of what the target chose; its own points have none by themselves.
+    pub fn picked(&self) -> EqChip {
+        self.own.map_or(EqChip::Default, EqChip::Choice)
+    }
+
+    /// The chips in order ("Default" where offered, the built-in presets, "Custom", the user's
+    /// `presets`), each with whether it is selected: "Default" while following, else the own
+    /// choice's. "Custom" stands for the own curve of `mode`.
+    pub fn chips(&self, mode: EqMode, presets: &Presets) -> Vec<(EqChip, bool)> {
+        let picked = if self.own == Some(mode.own_choice()) {
+            EqChip::Choice(EqChoice::Custom)
+        } else {
+            self.picked()
+        };
+        // By id: a preset replaced just now may play its earlier curve for a moment.
+        let picked = picked.id();
+        let saved = presets.list().iter().map(|preset| preset.saved().into());
         let choices = EqPreset::ALL
             .into_iter()
             .map(EqChoice::Preset)
             .chain([EqChoice::Custom])
+            .chain(saved)
             .map(EqChip::Choice);
         self.follow_offered
             .then_some(EqChip::Default)
             .into_iter()
             .chain(choices)
-            .map(|chip| {
-                let selected = match chip {
-                    EqChip::Default => self.own.is_none(),
-                    EqChip::Choice(choice) => self.own == Some(choice),
-                };
-                (chip, selected)
-            })
+            .map(|chip| (chip, chip.id() == picked))
             .collect()
     }
 
-    /// The row's cells: the chips, then "Reset".
-    pub fn cells(&self) -> usize {
+    /// The row's cells while the user has this many `presets`: the chips, "Save preset",
+    /// "Edit presets" once there is one, then "Reset".
+    pub fn cells(&self, presets: usize) -> usize {
         if self.follow_offered {
-            APP_EQ_CELLS
+            app_eq_cells(presets)
         } else {
-            MASTER_EQ_CELLS
+            master_eq_cells(presets)
         }
     }
 
     /// True when the curve that plays is not flat.
     pub fn on(&self) -> bool {
-        self.bands.iter().any(|&db| db != 0)
+        self.bands.iter().any(|&db| db != 0) || !self.points.curve().is_flat()
     }
 
-    /// True when "Reset" has work: the target plays its own custom curve and a band is off
-    /// 0 dB. Under a preset, or while following the master, it never has.
-    pub fn reset_enabled(&self) -> bool {
-        self.own == Some(EqChoice::Custom) && self.on()
+    /// True when "Reset" has work: the target plays its own curve of `mode`, and a band is off
+    /// 0 dB or there is a point, at 0 dB too. Under a preset, or while following the master, it
+    /// never has.
+    pub fn reset_enabled(&self, mode: EqMode) -> bool {
+        self.own == Some(mode.own_choice())
+            && match mode {
+                EqMode::Sliders => self.on(),
+                EqMode::Points => !self.points.is_empty(),
+            }
     }
 }
 
 /// The equalizer button of `app`'s row on a system that offers an app equalizer, `open` when
-/// its equalizer row is shown: `None` when the app cannot be controlled, `Some(true)`
-/// highlighted (not flat, or open).
+/// its equalizer row is shown: `None` when the app cannot be controlled, `Some(true)` lit (open).
 pub fn row_equalizer_button(app: &AudioApp, open: bool) -> Option<bool> {
-    app.controllable.then_some(equalizer_on(app) || open)
+    app.controllable.then_some(open)
 }
 
 /// The speakers row's equalizer button for the master: `None` hides it (`offered` false: no app
-/// equalizer here), `Some(true)` highlighted (the master is not flat, or its row is open).
-pub fn master_equalizer_button(offered: bool, master: EqSetting, open: bool) -> Option<bool> {
-    offered.then(|| EqShown::of_master(master).on() || open)
+/// equalizer here, or the master is turned off), `Some(true)` lit (its row is open).
+pub fn master_equalizer_button(offered: bool, open: bool) -> Option<bool> {
+    offered.then_some(open)
 }
 
 /// The tooltip of the speakers row's equalizer button: "Equalizer for all apps: Rock".
-pub fn master_equalizer_tooltip(choice: EqChoice) -> String {
-    t!("audio.master.equalizer", preset = preset_label(choice))
+pub fn master_equalizer_tooltip(choice: EqChoice, presets: &Presets) -> String {
+    t!(
+        "audio.master.equalizer",
+        preset = preset_label(choice, presets)
+    )
 }
 
-/// True when the app's playing curve is not flat.
-fn equalizer_on(app: &AudioApp) -> bool {
-    EqShown::of_app(app).on()
-}
-
-/// The choice's name on screen: "Flat", "Bass boost", "Custom".
-pub fn preset_label(choice: EqChoice) -> String {
+/// The choice's name on screen: "Flat", "Bass boost", "Custom", or the name `presets` has for a
+/// user's preset ("Custom" for a deleted one, whose sound its users keep as that).
+pub fn preset_label(choice: EqChoice, presets: &Presets) -> String {
     match choice {
         EqChoice::Preset(EqPreset::Flat) => t!("audio.equalizer.flat"),
         EqChoice::Preset(EqPreset::Rock) => t!("audio.equalizer.rock"),
@@ -960,24 +1110,41 @@ pub fn preset_label(choice: EqChoice) -> String {
         EqChoice::Preset(EqPreset::BassBoost) => t!("audio.equalizer.bass_boost"),
         EqChoice::Preset(EqPreset::TrebleBoost) => t!("audio.equalizer.treble_boost"),
         EqChoice::Preset(EqPreset::Vocal) => t!("audio.equalizer.vocal"),
+        EqChoice::Saved(saved) => presets.get(saved.id).map_or_else(
+            || t!("audio.equalizer.custom"),
+            |preset| preset.name.clone(),
+        ),
         EqChoice::Custom => t!("audio.equalizer.custom"),
+        EqChoice::Points => t!("audio.equalizer.points"),
     }
 }
 
-/// The equalizer row's choices: the presets and "Custom".
-pub const EQ_CHOICES: usize = EqPreset::ALL.len() + 1;
-/// An app's equalizer row's cells: "Default", the choices, then "Reset".
-pub const APP_EQ_CELLS: usize = EQ_CHOICES + 2;
-/// The master's equalizer row's cells: the choices, then "Reset" (no "Default").
-pub const MASTER_EQ_CELLS: usize = EQ_CHOICES + 1;
-
-/// The tooltip of a row's equalizer button: "Equalizer: Rock".
-pub fn row_equalizer_tooltip(choice: EqChoice) -> String {
-    t!("audio.row.equalizer", preset = preset_label(choice))
+/// The master's equalizer row's cells while the user has this many `presets`: the built-in
+/// presets, "Custom", the user's, "Save preset", "Edit presets" once there is one, then "Reset"
+/// (no "Default").
+pub fn master_eq_cells(presets: usize) -> usize {
+    EqPreset::ALL.len() + 1 + presets + 2 + usize::from(presets > 0)
 }
 
-/// An equalizer cell (a chip or "Reset") is never narrower than this, so the longest names
-/// still fit.
+/// An app's equalizer row's cells while the user has this many `presets`: "Default", then the
+/// master's cells.
+pub fn app_eq_cells(presets: usize) -> usize {
+    1 + master_eq_cells(presets)
+}
+
+/// The tooltip of `app`'s equalizer button: "Equalizer: Rock"; "Default" for an app the master
+/// does not reach, not the master's choice.
+pub fn row_equalizer_tooltip(app: &AudioApp, presets: &Presets) -> String {
+    let chip = if app.follows_in_vain() {
+        EqChip::Default
+    } else {
+        EqChip::Choice(app.equalizer)
+    };
+    t!("audio.row.equalizer", preset = chip.label(presets))
+}
+
+/// An equalizer cell (a chip or "Reset") is never narrower than this, so the longest built-in
+/// names still fit; a user's longer one is cut.
 pub const EQ_CHIP_MIN_WIDTH: f32 = 96.0;
 
 /// An equalizer row's lines for `cells` cells in a mixer `width` points wide, and the cells
@@ -993,30 +1160,40 @@ pub fn equalizer_lines(cells: usize, width: f32) -> (usize, usize) {
 }
 
 /// An equalizer row's own height with `cells` cells in a mixer `width` points wide: its cell
-/// lines and the band sliders.
+/// lines and the band sliders. Its state line comes on top (`processing::line_space`).
 pub fn equalizer_row_height(cells: usize, width: f32) -> f32 {
     let (lines, _) = equalizer_lines(cells, width);
     lines as f32 * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
 }
 
+/// The own height of an equalizer row with the switch `Sliders | Points`, showing `mode`: the
+/// switch's line, then as `equalizer_row_height` with the sliders or the graph.
+pub fn switched_equalizer_row_height(mode: EqMode, cells: usize, width: f32) -> f32 {
+    BALANCE_ROW_HEIGHT + ROW_PART_GAP + equalizer_row_height(cells, width) - EQ_SLIDERS_HEIGHT
+        + mode.body_height()
+}
+
 /// The height an app's equalizer row adds to the list of rows in `layout` for a mixer
-/// `width` points wide (the row and the gap above it) while it is shown.
-pub fn app_equalizer_row_space(shown: bool, layout: RowLayout, width: f32) -> f32 {
-    if shown {
-        equalizer_row_height(APP_EQ_CELLS, width) + row_gap(layout)
-    } else {
-        0.0
-    }
+/// `width` points wide (the row and the gap above it) while it shows `mode` and the user has
+/// this many `presets`; `None`: no row.
+pub fn app_equalizer_row_space(
+    mode: Option<EqMode>,
+    presets: usize,
+    layout: RowLayout,
+    width: f32,
+) -> f32 {
+    mode.map_or(0.0, |mode| {
+        switched_equalizer_row_height(mode, app_eq_cells(presets), width) + row_gap(layout)
+    })
 }
 
 /// The height the master's equalizer row adds under the speakers row for a mixer `width`
-/// points wide (the row and the gap below it) while it is shown.
-pub fn master_equalizer_row_space(shown: bool, width: f32) -> f32 {
-    if shown {
-        equalizer_row_height(MASTER_EQ_CELLS, width) + tokens::GAP
-    } else {
-        0.0
-    }
+/// points wide (the row and the gap below it) while it shows `mode` and the user has this many
+/// `presets`; `None`: no row.
+pub fn master_equalizer_row_space(mode: Option<EqMode>, presets: usize, width: f32) -> f32 {
+    mode.map_or(0.0, |mode| {
+        switched_equalizer_row_height(mode, master_eq_cells(presets), width) + tokens::GAP
+    })
 }
 
 /// Height of a band's value text above its slider and of its frequency under it.
@@ -1027,38 +1204,46 @@ pub const EQ_TRACK_HEIGHT: f32 = 96.0;
 const _: () = assert!(EQ_TRACK_HEIGHT >= 96.0);
 /// Room above and below a band's track: the thumb and its hover ring overhang the track's ends.
 pub const EQ_THUMB_ROOM: f32 = 12.0;
-/// Width of a band's value text box, enough for "-12".
+/// Width of a band's value text box, enough for "−12".
 pub const EQ_VALUE_WIDTH: f32 = 28.0;
 /// Height of the equalizer row's band sliders: values, tracks with their thumbs' room, frequencies.
 pub const EQ_SLIDERS_HEIGHT: f32 = 2.0 * EQ_LABEL_HEIGHT + EQ_TRACK_HEIGHT + 2.0 * EQ_THUMB_ROOM;
 
 /// A band's frequency under its slider: "31", "500", "1k", "16k".
 pub fn band_label(hz: f32) -> String {
-    band_text(hz, "k", "")
+    match whole_band(hz) {
+        (khz, true) => format!("{khz}k"),
+        (hz, false) => hz.to_string(),
+    }
 }
 
 /// A band slider's accessibility label: "31 Hz", "1 kHz", "16 kHz".
 pub fn band_accessibility_label(hz: f32) -> String {
-    band_text(hz, " kHz", " Hz")
+    band_accessibility_label_in(&i18n::locale(), hz)
 }
 
-/// `hz` in whole hertz with `unit`, or from 1000 Hz on in whole kilohertz with `kilo`.
-fn band_text(hz: f32, kilo: &str, unit: &str) -> String {
+/// `band_accessibility_label` in `locale`.
+fn band_accessibility_label_in(locale: &str, hz: f32) -> String {
+    let (value, key) = match whole_band(hz) {
+        (khz, true) => (khz, key!("audio.equalizer.khz")),
+        (hz, false) => (hz, key!("audio.equalizer.hz")),
+    };
+    i18n::text_in(locale, key, &[("value", &value)])
+}
+
+/// `hz` in whole hertz (`false`), or from 1000 Hz on in whole kilohertz (`true`).
+fn whole_band(hz: f32) -> (u32, bool) {
     // `as` truncates, so 31.25 and 62.5 Hz read as the usual "31" and "62".
     if hz >= 1000.0 {
-        format!("{}{kilo}", (hz / 1000.0) as u32)
+        ((hz / 1000.0) as u32, true)
     } else {
-        format!("{}{unit}", hz as u32)
+        (hz as u32, false)
     }
 }
 
-/// A band's gain as text above its slider: "+3", "0", "-2".
+/// A band's gain as text above its slider and beside the graph: "+3", "0", "−2".
 pub fn band_value_text(db: i8) -> String {
-    if db > 0 {
-        format!("+{db}")
-    } else {
-        db.to_string()
-    }
+    signed(f64::from(db), WHOLE)
 }
 
 /// The gain for a dragged band slider value, whole dB within ±`MAX_BAND_DB`.
@@ -1228,19 +1413,41 @@ pub fn shown_layout(chosen: MixerLayout, presentation: Presentation) -> MixerLay
 pub fn db_text(volume: u16) -> String {
     let gain = f64::from(gain_of_percent(f32::from(volume)));
     if gain <= 0.0 {
-        return "−∞ dB".to_string();
+        return silent_db();
     }
     whole_db(20.0 * gain.log10())
 }
 
-/// `db` whole (half away from zero) with a real minus sign: "0 dB", "−6 dB", "+4 dB".
+/// The steps per dB of whole decibels.
+const WHOLE: f64 = 1.0;
+
+/// `db` in whole decibels: "0 dB", "−6 dB", "+4 dB".
 fn whole_db(db: f64) -> String {
-    // Adding 0.0 turns a rounded -0 into 0.
-    match db.round() + 0.0 {
-        db if db > 0.0 => format!("+{db} dB"),
-        db if db < 0.0 => format!("−{} dB", -db),
-        _ => "0 dB".to_string(),
-    }
+    signed_db_in(&i18n::locale(), db, WHOLE)
+}
+
+/// The decibels of silence: "−∞ dB".
+fn silent_db() -> String {
+    t!("audio.equalizer.db", value = "−∞")
+}
+
+/// `db` rounded to `1 / steps_per_db` with its sign and the unit of `locale`: "+4.5 dB",
+/// "0 dB", "−6 дБ".
+pub fn signed_db_in(locale: &str, db: f64, steps_per_db: f64) -> String {
+    let value = signed(db, steps_per_db);
+    i18n::text_in(locale, key!("audio.equalizer.db"), &[("value", &value)])
+}
+
+/// `db` rounded to `1 / steps_per_db` (half away from zero), with "+" or a real minus sign:
+/// "+4.5", "0", "−6".
+fn signed(db: f64, steps_per_db: f64) -> String {
+    let db = (db * steps_per_db).round() / steps_per_db;
+    let sign = match db {
+        db if db > 0.0 => "+",
+        db if db < 0.0 => "−",
+        _ => "",
+    };
+    format!("{sign}{}", db.abs())
 }
 
 /// The dB after an app's percent: "(−12 dB)".
@@ -1253,7 +1460,7 @@ pub fn db_note(volume: u16) -> String {
 pub fn device_db_note(percent: u16, db: Option<f32>) -> Option<String> {
     let db = db.filter(|db| !db.is_nan() && *db != f32::INFINITY)?;
     if percent == 0 || db == f32::NEG_INFINITY {
-        return Some("(−∞ dB)".to_string());
+        return Some(format!("({})", silent_db()));
     }
     Some(format!("({})", whole_db(f64::from(db))))
 }
@@ -1386,27 +1593,32 @@ pub fn strip_buttons(kind: StripKind) -> &'static [StripButton] {
 }
 
 /// What decides the panel under the strips: whose strip is selected and which of its optional
-/// controls are offered there.
+/// controls are offered there; an equalizer by the mode it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelSubject {
-    /// The speakers: the device balance (the device has one) and the master equalizer.
-    Speakers { balance: bool, equalizer: bool },
+    /// The speakers: the device balance (the device has one) and the master equalizer, or the
+    /// line that says it is off (`master_off`).
+    Speakers {
+        balance: bool,
+        equalizer: Option<EqMode>,
+        master_off: bool,
+    },
     /// An app: play / pause, its output device, its balance and its equalizer.
     App {
         playback: bool,
         output: bool,
         balance: bool,
-        equalizer: bool,
+        equalizer: Option<EqMode>,
     },
 }
 
 /// The panel subject of `app` where per-app play / pause (`playback`) and per-app output
-/// (`routable`) are offered and its equalizer shows (`equalizer`); the same checks as its row.
+/// (`routable`) are offered and its equalizer shows in the mode `equalizer`; the same checks as its row.
 pub fn app_panel_subject(
     app: &AudioApp,
     playback: bool,
     routable: bool,
-    equalizer: bool,
+    equalizer: Option<EqMode>,
 ) -> PanelSubject {
     PanelSubject::App {
         playback: playback && app.playback.is_some(),
@@ -1434,21 +1646,29 @@ pub enum PanelLine {
     /// The system output picker.
     OutputPicker,
     Balance,
-    /// An equalizer block with this many cells (`APP_EQ_CELLS` or `MASTER_EQ_CELLS`).
-    Equalizer(usize),
+    /// An equalizer block in this mode with this many cells (`app_eq_cells` or `master_eq_cells`).
+    Equalizer(EqMode, usize),
+    /// The master equalizer is off, with a button to its setting (`processing::Line::MasterOff`).
+    MasterOff,
 }
 
 /// The panel's lines for `subject` (`None`: no strip shows selected, no panel): the title, the
-/// line always there, then the balance and the equalizer where offered.
-pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
+/// line always there, then the balance and the equalizer where offered, or the line that the
+/// master is off. `presets`: how many the user has.
+pub fn strip_panel(subject: Option<PanelSubject>, presets: usize) -> Vec<PanelLine> {
     let Some(subject) = subject else {
         return Vec::new();
     };
-    let (always, balance, cells) = match subject {
-        PanelSubject::Speakers { balance, equalizer } => (
+    let (always, balance, shown, off) = match subject {
+        PanelSubject::Speakers {
+            balance,
+            equalizer,
+            master_off,
+        } => (
             PanelLine::OutputPicker,
             balance,
-            equalizer.then_some(MASTER_EQ_CELLS),
+            equalizer.map(|mode| (mode, master_eq_cells(presets))),
+            master_off,
         ),
         PanelSubject::App {
             playback,
@@ -1458,14 +1678,16 @@ pub fn strip_panel(subject: Option<PanelSubject>) -> Vec<PanelLine> {
         } => (
             PanelLine::AppButtons { playback, output },
             balance,
-            equalizer.then_some(APP_EQ_CELLS),
+            equalizer.map(|mode| (mode, app_eq_cells(presets))),
+            false,
         ),
     };
     [
         Some(PanelLine::Title),
         Some(always),
         balance.then_some(PanelLine::Balance),
-        cells.map(PanelLine::Equalizer),
+        shown.map(|(mode, cells)| PanelLine::Equalizer(mode, cells)),
+        off.then_some(PanelLine::MasterOff),
     ]
     .into_iter()
     .flatten()
@@ -1489,7 +1711,8 @@ pub fn panel_line_height(line: PanelLine, width: f32) -> f32 {
             tokens::ICON_BUTTON
         }
         PanelLine::Balance => BALANCE_ROW_HEIGHT,
-        PanelLine::Equalizer(cells) => equalizer_row_height(cells, width),
+        PanelLine::Equalizer(mode, cells) => switched_equalizer_row_height(mode, cells, width),
+        PanelLine::MasterOff => LINE_HEIGHT,
     }
 }
 
@@ -1623,12 +1846,59 @@ pub fn edge_scrolled(scrolled: f32, speed: f32, max: f32) -> f32 {
     (scrolled + speed).clamp(0.0, max.max(0.0))
 }
 
-/// The tooltip of a strip's select button while it is `selected` or not.
-pub fn strip_select_tooltip(selected: bool) -> String {
-    if selected {
+/// The tooltip of a strip's select button while it is `selected` or not, with a line for each of
+/// `changes` (`app_panel_changes` or `speakers_panel_changes`).
+pub fn strip_select_tooltip(selected: bool, changes: &[String]) -> String {
+    let click = if selected {
         t!("audio.strip.deselect")
     } else {
         t!("audio.strip.select")
+    };
+    changes.iter().fold(click, |tooltip, words| {
+        changed_tooltip(tooltip, true, words.clone())
+    })
+}
+
+/// What `app`'s strip panel sets that changes its sound now, in the panel's order and in the words of
+/// its row's buttons: its own device, its balance, and its equalizer while the sound passes
+/// through one (`equalized`). Not the volume, which the strip itself sets.
+pub fn app_panel_changes(app: &AudioApp, equalized: bool, presets: &Presets) -> Vec<String> {
+    [
+        output_heard(app).then(|| app_device_tooltip(app.output.as_ref())),
+        balance_heard(app).then(|| row_balance_tooltip(app.balance)),
+        equalized.then(|| row_equalizer_tooltip(app, presets)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// [`app_panel_changes`] for the speakers: the device's `balance` (`None`: it has none) and the
+/// master equalizer's `choice` while it plays (`equalized`).
+pub fn speakers_panel_changes(
+    balance: Option<i32>,
+    choice: EqChoice,
+    equalized: bool,
+    presets: &Presets,
+) -> Vec<String> {
+    [
+        balance
+            .filter(|balance| balance_changed(*balance))
+            .map(row_balance_tooltip),
+        equalized.then(|| master_equalizer_tooltip(choice, presets)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// A button's `tooltip`, with `words` as a second line while what it sets changes the sound
+/// (`changed`).
+pub fn changed_tooltip(tooltip: String, changed: bool, words: String) -> String {
+    if changed {
+        format!("{tooltip}\n{words}")
+    } else {
+        tooltip
     }
 }
 
@@ -1637,6 +1907,8 @@ mod tests {
     use super::*;
     use toolcrab_platform::equalizer::BAND_HZ;
     use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, PANEL_WIDTHS};
+
+    const SLIDERS: Option<EqMode> = Some(EqMode::Sliders);
 
     /// The popover's content width when the popover is `panel` wide.
     fn popover(panel: f32) -> f32 {
@@ -1735,12 +2007,14 @@ mod tests {
             equalizer: EqChoice::default(),
             equalizer_own: None,
             equalizer_bands: [0; toolcrab_platform::equalizer::BANDS],
+            equalizer_points: EqPoints::default(),
             controllable: true,
             denial: None,
             reason: None,
             tap_error: None,
             boost_problem: None,
             has_owner: true,
+            master_left_out: false,
             output: None,
             playback: None,
         }
@@ -2626,13 +2900,138 @@ mod tests {
     }
 
     #[test]
-    fn the_balance_button_hides_without_a_balance_and_marks_off_centre() {
-        assert_eq!(balance_button(None), None);
-        assert_eq!(balance_button(Some(0)), Some(false));
-        assert_eq!(balance_button(Some(5)), Some(true));
-        assert_eq!(balance_button(Some(-5)), Some(true));
-        assert_eq!(balance_button(Some(-100)), Some(true));
-        assert_eq!(balance_button(Some(100)), Some(true));
+    fn the_balance_button_hides_without_a_balance_and_is_lit_only_while_open() {
+        for open in [false, true] {
+            assert_eq!(balance_button(None, open), None);
+            for balance in [-100, -1, 0, 1, 100] {
+                assert_eq!(balance_button(Some(balance), open), Some(open), "{balance}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_volume_changes_the_sound_off_100_or_while_muted() {
+        for (volume, muted, changed) in [
+            (100, false, false),
+            (99, false, true),
+            (101, false, true),
+            (0, false, true),
+            (200, false, true),
+            (100, true, true),
+            (50, true, true),
+        ] {
+            let mut app = app("A", Some("a"));
+            (app.volume, app.muted) = (volume, muted);
+            assert_eq!(volume_changed(&app), changed, "{volume} {muted}");
+        }
+    }
+
+    #[test]
+    fn a_balance_changes_the_sound_only_off_the_centre() {
+        for (balance, changed) in [(-100, true), (-1, true), (0, false), (1, true), (100, true)] {
+            assert_eq!(balance_changed(balance), changed, "{balance}");
+        }
+    }
+
+    #[test]
+    fn an_output_of_its_own_is_a_change_also_while_the_device_is_away() {
+        let mut app = app("A", Some("a"));
+        assert!(!output_changed(&app), "the system default");
+        for connected in [true, false] {
+            app.output = Some(crate::service::AppOutput {
+                uid: "hdmi".into(),
+                name: "HDMI".into(),
+                connected,
+            });
+            assert!(output_changed(&app), "connected: {connected}");
+        }
+    }
+
+    #[test]
+    fn a_change_is_heard_only_while_the_tap_works_and_the_boost_plays() {
+        use crate::service::{AppOutput, Lost};
+        let failed = Some(TapError::ProcessesGone);
+        let lost = |lost| {
+            let why = BoostProblem::Helper;
+            Some(ReplayProblem { lost, why })
+        };
+        let (boost, equalizer) = (lost(Lost::Boost), lost(Lost::Equalizer));
+        for (volume, muted, tap_error, boost_problem, heard) in [
+            (100, false, None, None, false),
+            (50, false, None, None, true),
+            (150, false, None, None, true),
+            (100, true, None, None, true),
+            (50, false, failed.clone(), None, false),
+            (150, false, failed.clone(), None, false),
+            (100, true, failed.clone(), None, false),
+            (101, false, None, boost, false),
+            (150, false, None, boost, false),
+            (150, false, None, equalizer, false),
+            (80, false, None, equalizer, true),
+            (99, false, None, equalizer, true),
+            (100, false, None, equalizer, false),
+            (80, false, failed.clone(), equalizer, false),
+        ] {
+            let at = format!("{volume} {muted} {tap_error:?} {boost_problem:?}");
+            let mut app = app("A", Some("a"));
+            (app.volume, app.muted) = (volume, muted);
+            (app.tap_error, app.boost_problem) = (tap_error, boost_problem);
+            assert_eq!(volume_heard(&app), heard, "{at}");
+        }
+        for (balance, connected, tap_error, heard) in [
+            (0, None, None, [false, false]),
+            (-1, Some(true), None, [true, true]),
+            (1, Some(false), None, [true, false]),
+            (0, Some(true), None, [false, true]),
+            (30, Some(true), failed.clone(), [false, false]),
+            (30, Some(false), failed, [false, false]),
+        ] {
+            let at = format!("{balance} {connected:?} {tap_error:?}");
+            let mut app = app("A", Some("a"));
+            app.balance = balance;
+            app.output = connected.map(|connected| AppOutput {
+                uid: "hdmi".into(),
+                name: "HDMI".into(),
+                connected,
+            });
+            app.tap_error = tap_error;
+            // The balance needs no copy of the sound, so a lost boost leaves both.
+            for problem in [None, boost, equalizer] {
+                app.boost_problem = problem;
+                let now = [balance_heard(&app), output_heard(&app)];
+                assert_eq!(now, heard, "{at} {problem:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_tap_leaves_the_reset_and_the_sort_order_to_the_setting() {
+        let mut half = app("Half", Some("a"));
+        half.volume = 50;
+        let mut left = app("Left", Some("b"));
+        left.balance = -30;
+        for (mut app, resets) in [(half, true), (left, false)] {
+            let before = (
+                shows_reset(&app),
+                is_changed(&app),
+                active_group(false, &app),
+            );
+            assert_eq!((before.0, before.1), (resets, true), "{}", app.name);
+            app.tap_error = Some(TapError::ProcessesGone);
+            let after = (
+                shows_reset(&app),
+                is_changed(&app),
+                active_group(false, &app),
+            );
+            assert_eq!(after, before, "{}", app.name);
+        }
+    }
+
+    #[test]
+    fn a_change_adds_its_words_as_a_second_line() {
+        let tooltip = |changed| changed_tooltip("Mute".into(), changed, "Changed".into());
+        assert_eq!(tooltip(false), "Mute");
+        assert_eq!(tooltip(true), "Mute\nChanged");
     }
 
     #[test]
@@ -2651,7 +3050,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_balance_button_is_highlighted_off_centre_or_open() {
+    fn the_row_balance_button_is_lit_only_while_open() {
         let plain = app("A", Some("a"));
         assert_eq!(row_balance_button(&plain, false), Some(false), "centred");
         assert_eq!(
@@ -2662,7 +3061,7 @@ mod tests {
         for balance in [-100, -1, 1, 100] {
             let mut off = plain.clone();
             off.balance = balance;
-            assert_eq!(row_balance_button(&off, false), Some(true), "{balance}");
+            assert_eq!(row_balance_button(&off, false), Some(false), "{balance}");
             assert_eq!(row_balance_button(&off, true), Some(true), "{balance}");
         }
         let mut denied = plain;
@@ -2677,6 +3076,7 @@ mod tests {
         app.equalizer = setting.equalizer.unwrap_or_default();
         app.equalizer_own = setting.equalizer;
         app.equalizer_bands = setting.equalizer_bands();
+        app.equalizer_points = setting.playing_points();
         app
     }
 
@@ -2688,26 +3088,101 @@ mod tests {
         assert_eq!(row_equalizer_button(&plain, true), Some(true), "open");
         for preset in &EqPreset::ALL[1..] {
             let tuned = tuned(plain.clone(), Setting::default().with_equalizer(*preset));
-            assert_eq!(row_equalizer_button(&tuned, false), Some(true));
+            assert_eq!(row_equalizer_button(&tuned, false), Some(false), "closed");
+            assert_eq!(row_equalizer_button(&tuned, true), Some(true), "open");
         }
-        let custom = |curve| {
-            tuned(
-                plain.clone(),
-                Setting::default().with_equalizer_curve(curve),
-            )
-        };
-        let mut one_band = [0; toolcrab_platform::equalizer::BANDS];
-        one_band[9] = -1;
-        assert_eq!(row_equalizer_button(&custom(one_band), false), Some(true));
-        assert_eq!(
-            row_equalizer_button(&custom([0; 10]), false),
-            Some(false),
-            "a flat custom curve plays flat"
-        );
         let mut denied = tuned(plain, Setting::default().with_equalizer(EqPreset::Rock));
         denied.controllable = false;
         assert_eq!(row_equalizer_button(&denied, false), None);
         assert_eq!(row_equalizer_button(&denied, true), None);
+    }
+
+    #[test]
+    fn a_problem_is_a_visible_text_only_for_an_app_that_can_be_controlled() {
+        let fine = app("A", Some("a"));
+        assert_eq!(problem_label(&fine), None);
+        let mut left_out = fine.clone();
+        left_out.master_left_out = true;
+        assert_eq!(problem_label(&left_out), None, "that is no failure");
+        let mut failed = fine.clone();
+        failed.tap_error = Some(TapError::ProcessesGone);
+        assert_eq!(
+            problem_label(&failed).as_deref(),
+            Some("The app's audio processes are gone.")
+        );
+        for lost in [Lost::Boost, Lost::Equalizer] {
+            let mut app = fine.clone();
+            let why = BoostProblem::SeveralDevices;
+            app.boost_problem = Some(ReplayProblem { lost, why });
+            assert!(problem_label(&app).is_some());
+            assert_eq!(problem_label(&app), reason_label(&app), "{lost:?}");
+        }
+        let mut denied = fine;
+        (denied.controllable, denied.denial) = (false, Some(Denial::CallApp));
+        assert_eq!(problem_label(&denied), None);
+        assert!(reason_label(&denied).is_some());
+    }
+
+    #[test]
+    fn the_equalizer_tooltip_names_the_masters_choice_only_while_it_shapes_the_app() {
+        use crate::service::Setting;
+        let follower = {
+            let mut app = app("A", Some("a"));
+            app.equalizer = EqPreset::Rock.into();
+            app.equalizer_bands = [3; BANDS];
+            app
+        };
+        let own = tuned(
+            follower.clone(),
+            Setting::default().with_equalizer(EqPreset::Pop),
+        );
+        let lost = |lost| {
+            Some(ReplayProblem {
+                lost,
+                why: BoostProblem::Helper,
+            })
+        };
+        let failed = Some(TapError::ProcessesGone);
+        // The state, then what the button says: a follower's, an own one's.
+        type Change = Box<dyn Fn(&mut AudioApp)>;
+        let cases: [(&str, Change, _, _); 5] = [
+            ("fine", Box::new(|_| ()), "Rock", "Pop"),
+            (
+                "left out",
+                Box::new(|app| app.master_left_out = true),
+                "Default",
+                "Pop",
+            ),
+            (
+                "failed",
+                Box::new(move |app| app.tap_error = failed.clone()),
+                "Default",
+                "Pop",
+            ),
+            (
+                "lost",
+                Box::new(move |app| app.boost_problem = lost(Lost::Equalizer)),
+                "Default",
+                "Pop",
+            ),
+            (
+                "a boost lost",
+                Box::new(move |app| app.boost_problem = lost(Lost::Boost)),
+                "Rock",
+                "Pop",
+            ),
+        ];
+        for (what, change, follows, owns) in cases {
+            for (app, name) in [(&follower, follows), (&own, owns)] {
+                let mut app = app.clone();
+                change(&mut app);
+                assert_eq!(
+                    row_equalizer_tooltip(&app, &Presets::default()),
+                    format!("Equalizer: {name}"),
+                    "{what}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2782,7 +3257,7 @@ mod tests {
     /// The selected chips of `shown`.
     fn selected(shown: EqShown) -> Vec<EqChip> {
         shown
-            .chips()
+            .chips(EqMode::Sliders, &Presets::default())
             .into_iter()
             .filter(|(_, on)| *on)
             .map(|(chip, _)| chip)
@@ -2800,7 +3275,7 @@ mod tests {
         let following = EqShown::of_app(&plain);
         assert_eq!(
             following
-                .chips()
+                .chips(EqMode::Sliders, &Presets::default())
                 .into_iter()
                 .map(|(chip, _)| chip)
                 .collect::<Vec<_>>(),
@@ -2836,7 +3311,7 @@ mod tests {
             let shown = EqShown::of_master(master);
             assert_eq!(
                 shown
-                    .chips()
+                    .chips(EqMode::Sliders, &Presets::default())
                     .into_iter()
                     .map(|(chip, _)| chip)
                     .collect::<Vec<_>>(),
@@ -2853,24 +3328,30 @@ mod tests {
     #[test]
     fn the_cell_counts_match_the_chips_and_reset() {
         assert_eq!(
-            (EQ_CHOICES, APP_EQ_CELLS, MASTER_EQ_CELLS),
-            (9, 11, 10),
-            "the choices; Default, the choices and Reset; the choices and Reset"
+            (app_eq_cells(0), master_eq_cells(0)),
+            (12, 11),
+            "Default, nine choices, Save preset and Reset; the same without Default"
         );
         let app_shown = EqShown::of_app(&app("A", Some("a")));
-        assert_eq!(app_shown.cells(), app_shown.chips().len() + 1);
-        assert_eq!(app_shown.cells(), APP_EQ_CELLS);
+        assert_eq!(
+            app_shown.cells(0),
+            app_shown.chips(EqMode::Sliders, &Presets::default()).len() + 2
+        );
+        assert_eq!(app_shown.cells(0), app_eq_cells(0));
         let master = EqShown::of_master(EqSetting::default());
-        assert_eq!(master.cells(), master.chips().len() + 1);
-        assert_eq!(master.cells(), MASTER_EQ_CELLS);
+        assert_eq!(
+            master.cells(0),
+            master.chips(EqMode::Sliders, &Presets::default()).len() + 2
+        );
+        assert_eq!(master.cells(0), master_eq_cells(0));
     }
 
     #[test]
     fn choice_names_and_the_equalizer_tooltips() {
         let names: Vec<String> = EqShown::of_app(&app("A", Some("a")))
-            .chips()
+            .chips(EqMode::Sliders, &Presets::default())
             .into_iter()
-            .map(|(chip, _)| chip.label())
+            .map(|(chip, _)| chip.label(&Presets::default()))
             .collect();
         assert_eq!(
             names,
@@ -2888,11 +3369,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            EqChip::Default.tooltip().as_deref(),
+            EqChip::Default.description().as_deref(),
             Some("Follow the equalizer for all apps")
         );
         for choice in choices() {
-            assert_eq!(EqChip::Choice(choice).tooltip(), None);
+            assert_eq!(EqChip::Choice(choice).description(), None);
+            assert_eq!(
+                EqChip::Choice(choice).name_tooltip(&Presets::default()),
+                None
+            );
             assert_eq!(EqChip::Choice(choice).id(), choice.id());
         }
         assert_eq!(EqChip::Default.id(), "default");
@@ -2900,52 +3385,33 @@ mod tests {
             choices().iter().all(|choice| choice.id() != "default"),
             "the chips' ids differ"
         );
+        let tooltip = |choice| {
+            let mut app = app("A", Some("a"));
+            app.equalizer = choice;
+            row_equalizer_tooltip(&app, &Presets::default())
+        };
+        assert_eq!(tooltip(EqChoice::default()), "Equalizer: Flat");
         assert_eq!(
-            row_equalizer_tooltip(EqChoice::default()),
-            "Equalizer: Flat"
-        );
-        assert_eq!(
-            row_equalizer_tooltip(EqPreset::TrebleBoost.into()),
+            tooltip(EqPreset::TrebleBoost.into()),
             "Equalizer: Treble boost"
         );
-        assert_eq!(row_equalizer_tooltip(EqChoice::Custom), "Equalizer: Custom");
+        assert_eq!(tooltip(EqChoice::Custom), "Equalizer: Custom");
         assert_eq!(
-            master_equalizer_tooltip(EqPreset::Rock.into()),
+            master_equalizer_tooltip(EqPreset::Rock.into(), &Presets::default()),
             "Equalizer for all apps: Rock"
         );
         assert_eq!(
-            master_equalizer_tooltip(EqChoice::Custom),
+            master_equalizer_tooltip(EqChoice::Custom, &Presets::default()),
             "Equalizer for all apps: Custom"
         );
     }
 
     #[test]
-    fn the_master_button_shows_only_where_offered_and_lights_when_not_flat_or_open() {
-        let flat = EqSetting::default();
-        for master in [
-            flat,
-            flat.with_curve([0; BANDS]),
-            flat.with_choice(EqChoice::Custom),
-        ] {
-            assert_eq!(master_equalizer_button(true, master, false), Some(false));
-            assert_eq!(master_equalizer_button(true, master, true), Some(true));
-            assert_eq!(master_equalizer_button(false, master, true), None);
+    fn the_master_button_shows_only_where_offered_and_is_lit_only_while_open() {
+        for open in [false, true] {
+            assert_eq!(master_equalizer_button(true, open), Some(open));
+            assert_eq!(master_equalizer_button(false, open), None);
         }
-        for preset in &EqPreset::ALL[1..] {
-            let master = flat.with_choice(*preset);
-            assert_eq!(master_equalizer_button(true, master, false), Some(true));
-            assert_eq!(master_equalizer_button(false, master, false), None);
-        }
-        let mut one_band = [0; BANDS];
-        one_band[0] = 1;
-        let custom = flat.with_curve(one_band);
-        assert_eq!(master_equalizer_button(true, custom, false), Some(true));
-        assert_eq!(
-            master_equalizer_button(true, custom.with_choice(EqPreset::Flat), false),
-            Some(false),
-            "a kept curve under Flat plays flat"
-        );
-        assert_eq!(master_equalizer_button(false, custom, false), None);
     }
 
     /// The least mixer width for `cells` equalizer cells on one line.
@@ -2964,7 +3430,20 @@ mod tests {
         // 11 cells and the master's 10.
         for (cells, shapes) in [
             (
-                APP_EQ_CELLS,
+                app_eq_cells(0),
+                &[
+                    (12, (1, 12)),
+                    (11, (2, 6)),
+                    (6, (2, 6)),
+                    (5, (3, 4)),
+                    (4, (3, 4)),
+                    (3, (4, 3)),
+                    (2, (6, 2)),
+                    (1, (12, 1)),
+                ][..],
+            ),
+            (
+                master_eq_cells(0),
                 &[
                     (11, (1, 11)),
                     (10, (2, 6)),
@@ -2974,18 +3453,6 @@ mod tests {
                     (3, (4, 3)),
                     (2, (6, 2)),
                     (1, (11, 1)),
-                ][..],
-            ),
-            (
-                MASTER_EQ_CELLS,
-                &[
-                    (10, (1, 10)),
-                    (9, (2, 5)),
-                    (5, (2, 5)),
-                    (4, (3, 4)),
-                    (3, (4, 3)),
-                    (2, (5, 2)),
-                    (1, (10, 1)),
                 ][..],
             ),
         ] {
@@ -3018,17 +3485,17 @@ mod tests {
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
         assert_eq!(window, 548.0);
         assert_eq!(
-            equalizer_lines(APP_EQ_CELLS, window),
+            equalizer_lines(app_eq_cells(0), window),
             (3, 4),
-            "main window, an app: 4, 4 and 3"
+            "main window, an app: 4, 4 and 4"
         );
         assert_eq!(
-            equalizer_lines(MASTER_EQ_CELLS, window),
-            (2, 5),
-            "main window, the master: 5 and 5"
+            equalizer_lines(master_eq_cells(0), window),
+            (3, 4),
+            "main window, the master: 4, 4 and 3"
         );
         for panel in PANEL_WIDTHS {
-            for (cells, last) in [(APP_EQ_CELLS, 2), (MASTER_EQ_CELLS, 1)] {
+            for (cells, last) in [(app_eq_cells(0), 3), (master_eq_cells(0), 2)] {
                 let (lines, per_line) = equalizer_lines(cells, popover(panel));
                 assert_eq!((lines, per_line), (4, 3), "{panel}, {cells}");
                 assert_eq!(
@@ -3046,7 +3513,7 @@ mod tests {
 
     #[test]
     fn every_width_draws_exactly_the_lines_measured_and_the_cells_fit() {
-        for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
+        for cells in [app_eq_cells(0), master_eq_cells(0)] {
             for step in 0..=3000 {
                 let width = step as f32 * 0.5;
                 let (lines, per_line) = equalizer_lines(cells, width);
@@ -3071,22 +3538,22 @@ mod tests {
         let line = tokens::ICON_BUTTON + ROW_PART_GAP;
         for layout in [RowLayout::Narrow, RowLayout::Wide] {
             for width in [0.0, 332.0, 548.0, 600.0, f32::INFINITY] {
-                assert_eq!(app_equalizer_row_space(false, layout, width), 0.0);
-                assert_eq!(master_equalizer_row_space(false, width), 0.0);
+                assert_eq!(app_equalizer_row_space(None, 0, layout, width), 0.0);
+                assert_eq!(master_equalizer_row_space(None, 0, width), 0.0);
             }
             assert_eq!(
-                app_equalizer_row_space(true, layout, cells_width(11.0)),
-                app_balance_row_space(true, layout) + ROW_PART_GAP + sliders,
-                "one cell line is as tall as a balance row"
+                app_equalizer_row_space(SLIDERS, 0, layout, cells_width(12.0)),
+                app_balance_row_space(true, layout) + ROW_PART_GAP + line + sliders,
+                "the switch and one cell line are each as tall as a balance row"
             );
             assert_eq!(
-                app_equalizer_row_space(true, layout, cells_width(11.0) - 0.5),
-                2.0 * line + sliders + row_gap(layout),
+                app_equalizer_row_space(SLIDERS, 0, layout, cells_width(12.0) - 0.5),
+                3.0 * line + sliders + row_gap(layout),
                 "just under one line"
             );
             assert_eq!(
-                app_equalizer_row_space(true, layout, 548.0),
-                3.0 * line + sliders + row_gap(layout)
+                app_equalizer_row_space(SLIDERS, 0, layout, 548.0),
+                4.0 * line + sliders + row_gap(layout)
             );
             for width in [
                 popover(MACOS_PANEL_WIDTH),
@@ -3094,28 +3561,28 @@ mod tests {
                 332.0,
             ] {
                 assert_eq!(
-                    app_equalizer_row_space(true, layout, width),
-                    4.0 * line + sliders + row_gap(layout),
+                    app_equalizer_row_space(SLIDERS, 0, layout, width),
+                    5.0 * line + sliders + row_gap(layout),
                     "{width}"
                 );
             }
             assert_eq!(
-                app_equalizer_row_space(true, layout, 0.0),
-                11.0 * line + sliders + row_gap(layout),
+                app_equalizer_row_space(SLIDERS, 0, layout, 0.0),
+                13.0 * line + sliders + row_gap(layout),
                 "one cell per line"
             );
         }
         assert_eq!(
-            master_equalizer_row_space(true, cells_width(10.0)),
-            line + sliders + tokens::GAP
-        );
-        assert_eq!(
-            master_equalizer_row_space(true, cells_width(10.0) - 0.5),
+            master_equalizer_row_space(SLIDERS, 0, cells_width(11.0)),
             2.0 * line + sliders + tokens::GAP
         );
         assert_eq!(
-            master_equalizer_row_space(true, 548.0),
-            2.0 * 26.0 + 152.0 + 8.0
+            master_equalizer_row_space(SLIDERS, 0, cells_width(11.0) - 0.5),
+            3.0 * line + sliders + tokens::GAP
+        );
+        assert_eq!(
+            master_equalizer_row_space(SLIDERS, 0, 548.0),
+            4.0 * 26.0 + 152.0 + 8.0
         );
         for width in [
             popover(MACOS_PANEL_WIDTH),
@@ -3123,39 +3590,39 @@ mod tests {
             332.0,
         ] {
             assert_eq!(
-                master_equalizer_row_space(true, width),
-                4.0 * line + sliders + tokens::GAP,
+                master_equalizer_row_space(SLIDERS, 0, width),
+                5.0 * line + sliders + tokens::GAP,
                 "{width}"
             );
         }
         assert_eq!(
-            master_equalizer_row_space(true, 0.0),
-            10.0 * line + sliders + tokens::GAP
+            master_equalizer_row_space(SLIDERS, 0, 0.0),
+            12.0 * line + sliders + tokens::GAP
         );
         let wide = row_layout(548.0);
         assert_eq!(wide, RowLayout::Wide);
         assert_eq!(
-            app_equalizer_row_space(true, wide, 548.0),
-            3.0 * 26.0 + 152.0 + 2.0
+            app_equalizer_row_space(SLIDERS, 0, wide, 548.0),
+            4.0 * 26.0 + 152.0 + 2.0
         );
         let narrow = row_layout(332.0);
         assert_eq!(narrow, RowLayout::Narrow);
         assert_eq!(
-            app_equalizer_row_space(true, narrow, 332.0),
-            4.0 * 26.0 + 152.0 + NARROW_ROW_GAP
+            app_equalizer_row_space(SLIDERS, 0, narrow, 332.0),
+            5.0 * 26.0 + 152.0 + NARROW_ROW_GAP
         );
         // At the layout threshold only the gap above the row changes.
         for width in [WIDE_ROW_MIN_WIDTH - 0.5, WIDE_ROW_MIN_WIDTH] {
             let layout = row_layout(width);
             assert_eq!(
-                app_equalizer_row_space(true, layout, width),
-                equalizer_row_height(APP_EQ_CELLS, width) + row_gap(layout),
+                app_equalizer_row_space(SLIDERS, 0, layout, width),
+                line + equalizer_row_height(app_eq_cells(0), width) + row_gap(layout),
                 "{width}"
             );
         }
         // Each drawn line is one cell line high, plus the gap under it.
         for width in [0.0, 200.0, 332.0, 548.0, 1200.0] {
-            for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
+            for cells in [app_eq_cells(0), master_eq_cells(0)] {
                 let (_, per_line) = equalizer_lines(cells, width);
                 assert_eq!(
                     equalizer_row_height(cells, width),
@@ -3167,12 +3634,73 @@ mod tests {
     }
 
     #[test]
+    fn the_graph_makes_the_row_higher_by_the_difference_to_the_sliders() {
+        use crate::ui::graph::{CONTROL_LINES, GRAPH_BODY_HEIGHT, GRAPH_HEIGHT};
+        for width in [0.0, 332.0, 548.0, 1200.0] {
+            for cells in [app_eq_cells(0), master_eq_cells(0)] {
+                let row = |mode| switched_equalizer_row_height(mode, cells, width);
+                let switch = BALANCE_ROW_HEIGHT + ROW_PART_GAP;
+                assert_eq!(
+                    row(EqMode::Sliders),
+                    switch + equalizer_row_height(cells, width)
+                );
+                assert_eq!(
+                    row(EqMode::Points) - row(EqMode::Sliders),
+                    GRAPH_BODY_HEIGHT - EQ_SLIDERS_HEIGHT
+                );
+            }
+            for layout in [RowLayout::Narrow, RowLayout::Wide] {
+                assert_eq!(
+                    app_equalizer_row_space(Some(EqMode::Points), 0, layout, width),
+                    switched_equalizer_row_height(EqMode::Points, app_eq_cells(0), width)
+                        + row_gap(layout)
+                );
+            }
+            assert_eq!(
+                master_equalizer_row_space(Some(EqMode::Points), 0, width),
+                switched_equalizer_row_height(EqMode::Points, master_eq_cells(0), width)
+                    + tokens::GAP
+            );
+        }
+        assert_eq!(
+            app_equalizer_row_space(Some(EqMode::Points), 0, RowLayout::Wide, 548.0),
+            (4.0 + CONTROL_LINES) * 26.0 + GRAPH_HEIGHT + 2.0
+        );
+        assert_eq!(
+            master_equalizer_row_space(Some(EqMode::Points), 0, 548.0),
+            (4.0 + CONTROL_LINES) * 26.0 + GRAPH_HEIGHT + 8.0
+        );
+    }
+
+    #[test]
+    fn own_points_select_custom_in_the_graph_only() {
+        let points = EqSetting::default().with_choice(EqChoice::Points);
+        let custom = EqSetting::default().with_choice(EqChoice::Custom);
+        let on = |setting, mode| {
+            let chips = EqShown::of_master(setting)
+                .chips(mode, &Presets::default())
+                .into_iter();
+            chips
+                .filter_map(|(chip, on)| on.then_some(chip))
+                .collect::<Vec<_>>()
+        };
+        let own = [EqChip::Choice(EqChoice::Custom)];
+        assert_eq!(on(points, EqMode::Points), own);
+        assert_eq!(on(points, EqMode::Sliders), []);
+        assert_eq!(on(custom, EqMode::Sliders), own);
+        let rock = EqSetting::default().with_choice(EqPreset::Rock);
+        for mode in EqMode::ALL {
+            assert_eq!(on(rock, mode), [EqChip::Choice(EqPreset::Rock.into())]);
+        }
+    }
+
+    #[test]
     fn reset_has_work_only_for_an_own_custom_curve_off_zero() {
         let mut music = app("Music", Some("com.apple.Music"));
         music.equalizer = EqChoice::Custom;
         music.equalizer_own = Some(EqChoice::Custom);
         assert!(
-            !EqShown::of_app(&music).reset_enabled(),
+            !EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
             "custom, all zeros"
         );
         for band in [0, 4, 9] {
@@ -3181,17 +3709,18 @@ mod tests {
                 bands[band] = db;
                 music.equalizer_bands = bands;
                 assert!(
-                    EqShown::of_app(&music).reset_enabled(),
+                    EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
                     "band {band} at {db}"
                 );
                 let master = EqSetting::default().with_curve(bands.map(i64::from));
                 assert!(
-                    EqShown::of_master(master).reset_enabled(),
+                    EqShown::of_master(master).reset_enabled(EqMode::Sliders),
                     "master {band} {db}"
                 );
                 // The master's kept curve under a preset has none.
                 assert!(
-                    !EqShown::of_master(master.with_choice(EqPreset::Rock)).reset_enabled(),
+                    !EqShown::of_master(master.with_choice(EqPreset::Rock))
+                        .reset_enabled(EqMode::Sliders),
                     "master Rock, kept {band} {db}"
                 );
             }
@@ -3199,7 +3728,7 @@ mod tests {
         for db in [12, -12] {
             music.equalizer_bands = [db; BANDS];
             assert!(
-                EqShown::of_app(&music).reset_enabled(),
+                EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
                 "every band at {db}"
             );
         }
@@ -3207,7 +3736,7 @@ mod tests {
         music.equalizer_own = None;
         music.equalizer_bands = [5; BANDS];
         assert!(
-            !EqShown::of_app(&music).reset_enabled(),
+            !EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
             "following a custom master"
         );
         for preset in EqPreset::ALL {
@@ -3216,17 +3745,18 @@ mod tests {
             for bands in [[0; 10], [3; 10], [-12; 10]] {
                 music.equalizer_bands = bands;
                 assert!(
-                    !EqShown::of_app(&music).reset_enabled(),
+                    !EqShown::of_app(&music).reset_enabled(EqMode::Sliders),
                     "{preset:?} {bands:?}"
                 );
             }
         }
         assert!(
-            !EqShown::of_master(EqSetting::default()).reset_enabled(),
+            !EqShown::of_master(EqSetting::default()).reset_enabled(EqMode::Sliders),
             "flat master"
         );
         assert!(
-            !EqShown::of_master(EqSetting::default().with_curve([0; BANDS])).reset_enabled(),
+            !EqShown::of_master(EqSetting::default().with_curve([0; BANDS]))
+                .reset_enabled(EqMode::Sliders),
             "flat custom master"
         );
     }
@@ -3249,8 +3779,8 @@ mod tests {
 
     #[test]
     fn band_values_show_a_sign_only_off_zero() {
-        assert_eq!(band_value_text(-12), "-12");
-        assert_eq!(band_value_text(-1), "-1");
+        assert_eq!(band_value_text(-12), "−12");
+        assert_eq!(band_value_text(-1), "−1");
         assert_eq!(band_value_text(0), "0");
         assert_eq!(band_value_text(1), "+1");
         assert_eq!(band_value_text(12), "+12");
@@ -3425,6 +3955,83 @@ mod tests {
     }
 
     #[test]
+    fn a_name_for_a_screen_reader_holds_the_apps_whole_name() {
+        let long = "A Very Long Application Name ".repeat(8) + "End";
+        for name in [
+            "Music",
+            long.as_str(),
+            "Tom & \"Jerry\"",
+            "L’app <b>'x'</b>",
+            "100 %{os} %{app}",
+            "音楽",
+        ] {
+            let app = app(name, Some("com.example.app"));
+            assert_eq!(app_volume_name(&app), format!("Volume of {name}"));
+            assert_eq!(app_equalizer_name(&app), format!("Equalizer of {name}"));
+            assert_eq!(app_balance_name(&app), format!("Balance of {name}"));
+        }
+    }
+
+    #[test]
+    fn an_app_without_a_name_is_named_by_its_id_or_its_process() {
+        for blank in ["", " ", "\t\n"] {
+            let known = app(blank, Some("com.example.app"));
+            assert_eq!(app_volume_name(&known), "Volume of com.example.app");
+            assert_eq!(app_equalizer_name(&known), "Equalizer of com.example.app");
+            assert_eq!(app_balance_name(&known), "Balance of com.example.app");
+            let unknown = app(blank, None);
+            assert_eq!(app_volume_name(&unknown), "Volume of Process 100");
+            assert_eq!(app_equalizer_name(&unknown), "Equalizer of Process 100");
+            assert_eq!(app_balance_name(&unknown), "Balance of Process 100");
+        }
+        let short = app("X", None);
+        assert_eq!(app_volume_name(&short), "Volume of X");
+    }
+
+    #[test]
+    fn the_masters_names_say_which_one() {
+        assert_eq!(device_volume_name(AudioSide::Output), "Master volume");
+        assert_eq!(device_volume_name(AudioSide::Input), "Microphone volume");
+        assert_eq!(master_equalizer_name(), "Master equalizer");
+        assert_eq!(device_balance_name(), "Master balance");
+    }
+
+    #[test]
+    fn the_names_tell_owners_and_controls_apart_in_every_language() {
+        let app = "Tom & \"Jerry\"";
+        for locale in i18n::available() {
+            let of_app = [
+                "audio.row.volume_of",
+                "audio.row.balance_of",
+                "audio.row.equalizer_of",
+            ]
+            .map(|key| i18n::text_in(locale, key, &[("app", &app)]));
+            for name in &of_app {
+                assert_eq!(name.matches(app).count(), 1, "{locale}: {name}");
+                assert!(
+                    name.len() > app.len() && !name.contains("%{"),
+                    "{locale}: {name}"
+                );
+            }
+            let of_master = [
+                "audio.master.volume",
+                "audio.master.microphone_volume",
+                "audio.master.equalizer_name",
+                "audio.master.balance",
+            ]
+            .map(|key| i18n::text_in(locale, key, &[]));
+            let names: BTreeSet<_> = of_app.iter().chain(&of_master).collect();
+            assert_eq!(names.len(), 7, "{locale}: {names:?}");
+            let setting = i18n::text_in(
+                locale,
+                "settings.specs.audio.master_equalizer_on.label",
+                &[],
+            );
+            assert_eq!(of_master[2], setting, "{locale}: one word for the master");
+        }
+    }
+
+    #[test]
     fn the_ui_reason_is_a_sentence_and_the_command_reason_stays_english() {
         let denied = |bundle: Option<&str>| {
             let denial =
@@ -3539,7 +4146,10 @@ mod tests {
     fn a_boost_not_in_effect_names_why_and_drops_the_boost_colour() {
         let at = |volume: u16, problem: Option<BoostProblem>| AudioApp {
             volume,
-            boost_problem: problem,
+            boost_problem: problem.map(|why| ReplayProblem {
+                lost: Lost::Boost,
+                why,
+            }),
             ..app("Edge", Some("exe:c:/edge.exe"))
         };
         assert!(shows_boost(&at(150, None)));
@@ -3891,6 +4501,36 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_gain_is_rounded_to_its_step() {
+        for (db, whole, tenths) in [
+            (-12.0, "−12", "−12"),
+            (-0.5, "−1", "−0.5"),
+            (-0.04, "0", "0"),
+            (0.0, "0", "0"),
+            (0.3, "0", "+0.3"),
+            (0.5, "+1", "+0.5"),
+            (12.0, "+12", "+12"),
+        ] {
+            assert_eq!(signed(db, 1.0), whole, "{db} whole");
+            assert_eq!(signed(db, 10.0), tenths, "{db} in tenths");
+        }
+    }
+
+    #[test]
+    fn decibels_and_band_names_take_their_unit_from_the_language() {
+        for (locale, db, low, high) in [
+            ("en", "−0.5 dB", "500 Hz", "16 kHz"),
+            ("ru", "−0.5 дБ", "500 Гц", "16 кГц"),
+            ("uk", "−0.5 дБ", "500 Гц", "16 кГц"),
+            ("ja", "−0.5 dB", "500 Hz", "16 kHz"),
+        ] {
+            assert_eq!(signed_db_in(locale, -0.5, 10.0), db);
+            assert_eq!(band_accessibility_label_in(locale, 500.0), low);
+            assert_eq!(band_accessibility_label_in(locale, 16_000.0), high);
+        }
+    }
+
+    #[test]
     fn the_popover_always_shows_rows_and_the_others_the_choice() {
         for chosen in MixerLayout::ALL {
             assert_eq!(
@@ -4140,8 +4780,78 @@ mod tests {
 
     #[test]
     fn the_select_tooltip_says_what_a_click_does() {
-        assert_eq!(strip_select_tooltip(false), "Select this strip");
-        assert_eq!(strip_select_tooltip(true), "Clear the selection");
+        assert_eq!(strip_select_tooltip(false, &[]), "Select this strip");
+        assert_eq!(strip_select_tooltip(true, &[]), "Clear the selection");
+        let changes = ["Balance: L 1".to_string(), "Equalizer: Rock".to_string()];
+        assert_eq!(
+            strip_select_tooltip(false, &changes[..1]),
+            "Select this strip\nBalance: L 1"
+        );
+        assert_eq!(
+            strip_select_tooltip(true, &changes),
+            "Clear the selection\nBalance: L 1\nEqualizer: Rock"
+        );
+    }
+
+    #[test]
+    fn the_panels_changes_are_the_ones_off_neutral_in_the_panels_order() {
+        let presets = Presets::default();
+        let mut app = app("Music", Some("com.apple.Music"));
+        app.equalizer = EqPreset::Rock.into();
+        let own = |connected| crate::service::AppOutput {
+            uid: "hdmi".into(),
+            name: "HDMI".into(),
+            connected,
+        };
+        let device = "Plays on HDMI";
+        for (output, balance, equalized, expected) in [
+            (None, 0, false, vec![]),
+            (None, 0, true, vec!["Equalizer: Rock"]),
+            (None, -1, false, vec!["Balance: L 1"]),
+            (None, 1, false, vec!["Balance: R 1"]),
+            (Some(true), 0, false, vec![device]),
+            (Some(false), 0, false, vec![]),
+            (
+                Some(true),
+                -30,
+                true,
+                vec![device, "Balance: L 30", "Equalizer: Rock"],
+            ),
+        ] {
+            app.output = output.map(own);
+            app.balance = balance;
+            // The volume has its own button, so it is never among them.
+            for (volume, muted) in [(100, false), (40, false), (100, true)] {
+                (app.volume, app.muted) = (volume, muted);
+                let changes = app_panel_changes(&app, equalized, &presets);
+                assert_eq!(changes, expected, "{volume} {muted}");
+            }
+            let failed = AudioApp {
+                tap_error: Some(TapError::ProcessesGone),
+                ..app.clone()
+            };
+            let changes = app_panel_changes(&failed, false, &presets);
+            assert_eq!(
+                changes,
+                Vec::<String>::new(),
+                "a failed tap changes nothing"
+            );
+        }
+        let rock = EqPreset::Rock.into();
+        for (balance, equalized, expected) in [
+            (None, false, vec![]),
+            (Some(0), false, vec![]),
+            (Some(-1), false, vec!["Balance: L 1"]),
+            (None, true, vec!["Equalizer for all apps: Rock"]),
+            (
+                Some(100),
+                true,
+                vec!["Balance: R 100", "Equalizer for all apps: Rock"],
+            ),
+        ] {
+            let changes = speakers_panel_changes(balance, rock, equalized, &presets);
+            assert_eq!(changes, expected, "{balance:?} {equalized}");
+        }
     }
 
     #[test]
@@ -4182,44 +4892,44 @@ mod tests {
     fn an_app_panel_offers_what_its_row_offers() {
         let music = app("Music", Some("com.apple.Music"));
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), true, true, true),
+            app_panel_subject(&playing(music.clone()), true, true, SLIDERS),
             PanelSubject::App {
                 playback: true,
                 output: true,
                 balance: true,
-                equalizer: true
+                equalizer: SLIDERS
             },
             "everything offered"
         );
         assert_eq!(
-            app_panel_subject(&music, true, true, false),
+            app_panel_subject(&music, true, true, None),
             PanelSubject::App {
                 playback: false,
                 output: true,
                 balance: true,
-                equalizer: false
+                equalizer: None
             },
             "no player: no play button; no equalizer here"
         );
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), false, false, false),
+            app_panel_subject(&playing(music.clone()), false, false, None),
             PanelSubject::App {
                 playback: false,
                 output: false,
                 balance: true,
-                equalizer: false
+                equalizer: None
             },
             "an OS without per-app play and output"
         );
         let mut locked = playing(music.clone());
         locked.controllable = false;
         assert_eq!(
-            app_panel_subject(&locked, true, true, false),
+            app_panel_subject(&locked, true, true, None),
             PanelSubject::App {
                 playback: true,
                 output: false,
                 balance: false,
-                equalizer: false
+                equalizer: None
             },
             "not controllable: no balance and no output, play stays as on its row"
         );
@@ -4231,17 +4941,23 @@ mod tests {
     #[test]
     fn the_panel_shows_the_title_the_fixed_line_then_the_offered_ones() {
         use PanelLine::*;
-        assert!(strip_panel(None).is_empty(), "nothing selected: no panel");
+        assert!(
+            strip_panel(None, 0).is_empty(),
+            "nothing selected: no panel"
+        );
         let app = |playback, output, balance, equalizer| {
-            strip_panel(Some(PanelSubject::App {
-                playback,
-                output,
-                balance,
-                equalizer,
-            }))
+            strip_panel(
+                Some(PanelSubject::App {
+                    playback,
+                    output,
+                    balance,
+                    equalizer,
+                }),
+                0,
+            )
         };
         assert_eq!(
-            app(true, true, true, true),
+            app(true, true, true, SLIDERS),
             [
                 Title,
                 AppButtons {
@@ -4249,11 +4965,11 @@ mod tests {
                     output: true
                 },
                 Balance,
-                Equalizer(APP_EQ_CELLS)
+                Equalizer(EqMode::Sliders, app_eq_cells(0))
             ]
         );
         assert_eq!(
-            app(false, false, false, false),
+            app(false, false, false, None),
             [
                 Title,
                 AppButtons {
@@ -4264,29 +4980,56 @@ mod tests {
             "the reset always stays"
         );
         assert_eq!(
-            app(false, true, false, true),
+            app(false, true, false, Some(EqMode::Points)),
             [
                 Title,
                 AppButtons {
                     playback: false,
                     output: true
                 },
-                Equalizer(APP_EQ_CELLS)
+                Equalizer(EqMode::Points, app_eq_cells(0))
             ],
             "no balance: the equalizer moves up"
         );
-        let speakers =
-            |balance, equalizer| strip_panel(Some(PanelSubject::Speakers { balance, equalizer }));
+        let speakers_of = |balance, equalizer, master_off| {
+            strip_panel(
+                Some(PanelSubject::Speakers {
+                    balance,
+                    equalizer,
+                    master_off,
+                }),
+                0,
+            )
+        };
+        let speakers = |balance, equalizer| speakers_of(balance, equalizer, false);
         assert_eq!(
-            speakers(true, true),
-            [Title, OutputPicker, Balance, Equalizer(MASTER_EQ_CELLS)]
+            speakers(true, SLIDERS),
+            [
+                Title,
+                OutputPicker,
+                Balance,
+                Equalizer(EqMode::Sliders, master_eq_cells(0))
+            ]
         );
         assert_eq!(
-            speakers(false, true),
-            [Title, OutputPicker, Equalizer(MASTER_EQ_CELLS)]
+            speakers(false, Some(EqMode::Points)),
+            [
+                Title,
+                OutputPicker,
+                Equalizer(EqMode::Points, master_eq_cells(0))
+            ]
         );
-        assert_eq!(speakers(true, false), [Title, OutputPicker, Balance]);
-        assert_eq!(speakers(false, false), [Title, OutputPicker]);
+        assert_eq!(speakers(true, None), [Title, OutputPicker, Balance]);
+        assert_eq!(speakers(false, None), [Title, OutputPicker]);
+        assert_eq!(
+            speakers_of(true, None, true),
+            [Title, OutputPicker, Balance, MasterOff],
+            "in the equalizer's place"
+        );
+        assert_eq!(
+            speakers_of(false, None, true),
+            [Title, OutputPicker, MasterOff]
+        );
     }
 
     #[test]
@@ -4297,7 +5040,10 @@ mod tests {
         let wide = 1200.0;
         // The top line and the gaps around the lines: one gap above the panel, one per line.
         let frame = |lines: f32| tokens::GAP + tokens::DIVIDER + lines * PANEL_GAP;
-        let eq = |eq_lines: f32| eq_lines * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
+        // The switch's line, the chip lines and the sliders.
+        let eq = |chip_lines: f32| {
+            (1.0 + chip_lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
+        };
         let fixed = |playback, output| AppButtons { playback, output };
         for width in [island, window, wide] {
             assert_eq!(strip_panel_space(&[], width), 0.0, "{width}: no panel");
@@ -4316,20 +5062,37 @@ mod tests {
                 frame(3.0) + 2.0 * tokens::ICON_BUTTON + BALANCE_ROW_HEIGHT,
                 "{width}: the speakers without an equalizer"
             );
-            for cells in [APP_EQ_CELLS, MASTER_EQ_CELLS] {
-                assert_eq!(
-                    panel_line_height(Equalizer(cells), width),
-                    equalizer_row_height(cells, width),
-                    "{width}, {cells}: the block as drawn"
-                );
+            assert_eq!(
+                strip_panel_space(&[Title, OutputPicker, Balance, MasterOff], width),
+                frame(4.0) + 2.0 * tokens::ICON_BUTTON + BALANCE_ROW_HEIGHT + 32.0,
+                "{width}: two text lines say that the master is off"
+            );
+            for cells in [app_eq_cells(0), master_eq_cells(0)] {
+                for mode in EqMode::ALL {
+                    assert_eq!(
+                        panel_line_height(Equalizer(mode, cells), width),
+                        switched_equalizer_row_height(mode, cells, width),
+                        "{width}, {cells}, {mode:?}: the block as drawn"
+                    );
+                }
             }
         }
         // The chip lines follow the width up to the content's cap: the island 3 and 3, the main
         // window 3 and 2, a wide window 2 and 2 (app and master).
-        let full_app = [Title, fixed(true, true), Balance, Equalizer(APP_EQ_CELLS)];
-        let full_speakers = [Title, OutputPicker, Balance, Equalizer(MASTER_EQ_CELLS)];
+        let full_app = [
+            Title,
+            fixed(true, true),
+            Balance,
+            Equalizer(EqMode::Sliders, app_eq_cells(0)),
+        ];
+        let full_speakers = [
+            Title,
+            OutputPicker,
+            Balance,
+            Equalizer(EqMode::Sliders, master_eq_cells(0)),
+        ];
         for (width, app_lines, master_lines) in
-            [(island, 3.0, 3.0), (window, 3.0, 2.0), (wide, 2.0, 2.0)]
+            [(island, 3.0, 3.0), (window, 3.0, 3.0), (wide, 2.0, 2.0)]
         {
             let base = frame(4.0) + 2.0 * tokens::ICON_BUTTON + BALANCE_ROW_HEIGHT;
             assert_eq!(
@@ -4369,19 +5132,25 @@ mod tests {
                 output: true,
             },
             Balance,
-            Equalizer(APP_EQ_CELLS),
+            Equalizer(EqMode::Sliders, app_eq_cells(0)),
         ];
-        let speakers = [Title, OutputPicker, Balance, Equalizer(MASTER_EQ_CELLS)];
+        let speakers = [
+            Title,
+            OutputPicker,
+            Balance,
+            Equalizer(EqMode::Sliders, master_eq_cells(0)),
+        ];
         let base = tokens::GAP
             + tokens::DIVIDER
             + 4.0 * PANEL_GAP
             + 2.0 * tokens::ICON_BUTTON
             + BALANCE_ROW_HEIGHT;
-        let eq = |lines: f32| lines * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
+        let eq =
+            |lines: f32| (1.0 + lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
         // (width, the app's chip lines, the speakers' chip lines)
         for (width, app_lines, speakers_lines) in [
             (436.0, 3.0, 3.0),
-            (548.0, 3.0, 2.0),
+            (548.0, 3.0, 3.0),
             (720.0, 2.0, 2.0),
             (721.0, 2.0, 2.0),
             (2000.0, 2.0, 2.0),
@@ -4399,7 +5168,7 @@ mod tests {
             let drawn = panel_content_width(width);
             assert_eq!(
                 strip_panel_space(&app, width),
-                base + equalizer_row_height(APP_EQ_CELLS, drawn),
+                base + switched_equalizer_row_height(EqMode::Sliders, app_eq_cells(0), drawn),
                 "{width}: the block as drawn"
             );
         }
@@ -4431,7 +5200,7 @@ mod tests {
                 output: true,
             },
             Balance,
-            Equalizer(APP_EQ_CELLS),
+            Equalizer(EqMode::Sliders, app_eq_cells(0)),
         ];
         let small = [
             Title,
@@ -4633,5 +5402,229 @@ mod tests {
         assert_eq!(edge_scrolled(295.0, 12.0, 300.0), 300.0, "at the end");
         assert_eq!(edge_scrolled(0.0, 12.0, 0.0), 0.0, "nothing to scroll");
         assert_eq!(edge_scrolled(0.0, 12.0, -3.0), 0.0);
+    }
+
+    #[test]
+    fn reset_has_work_in_the_graph_while_an_own_point_plays() {
+        use crate::service::points::tests::points;
+        let setting = |set| EqSetting {
+            points: set,
+            ..EqSetting::default().with_choice(EqChoice::Points)
+        };
+        let enabled = |setting| {
+            let shown = EqShown::of_master(setting);
+            EqMode::ALL.map(|mode| shown.reset_enabled(mode))
+        };
+        // By mode: sliders, points.
+        assert_eq!(enabled(setting(points(&[(500.0, 3.0)]))), [false, true]);
+        assert_eq!(enabled(setting(points(&[(500.0, 0.0)]))), [false, true]);
+        assert_eq!(enabled(setting(points(&[]))), [false, false]);
+        let kept = setting(points(&[(500.0, 3.0)]));
+        let rock = kept.with_choice(EqPreset::Rock);
+        assert_eq!(enabled(rock), [false, false], "a preset plays");
+        let custom = EqSetting::default().with_curve([1; BANDS]);
+        assert_eq!(enabled(custom), [true, false]);
+        let follower = EqShown {
+            own: None,
+            ..EqShown::of_master(kept)
+        };
+        assert!(
+            !follower.reset_enabled(EqMode::Points),
+            "the master's points"
+        );
+    }
+
+    #[test]
+    fn a_lost_equalizer_names_why_in_every_language_and_leaves_the_volume_alone() {
+        let at = |volume: u16, why: BoostProblem| AudioApp {
+            volume,
+            boost_problem: Some(ReplayProblem {
+                lost: Lost::Equalizer,
+                why,
+            }),
+            ..app("Edge", Some("exe:c:/edge.exe"))
+        };
+        let cases = [
+            (BoostProblem::Helper, "helper", "a helper process"),
+            (BoostProblem::SeveralDevices, "devices", "several devices"),
+            (
+                BoostProblem::StartedToolcrab,
+                "toolcrab",
+                "Toolcrab was started from it",
+            ),
+            (
+                BoostProblem::CaptureFailed,
+                "capture",
+                "the system stopped the copy",
+            ),
+        ];
+        for (why, key, words) in cases {
+            for volume in [80, 100, 101] {
+                let reason = reason_label(&at(volume, why)).unwrap();
+                assert!(
+                    reason.starts_with("The equalizer cannot play for this app"),
+                    "{reason}"
+                );
+                assert!(reason.contains(words), "{reason}");
+                assert!(!reason.contains('%'), "{reason}");
+            }
+            let key = format!("audio.reason.equalizer.{key}");
+            let english = i18n::text_in("en", &key, &[]);
+            for locale in i18n::available() {
+                let text = i18n::text_in(locale, &key, &[]);
+                assert!(!text.contains(&key), "{locale}: {text}");
+                assert!(!text.contains('%'), "{locale}: {text}");
+                assert_eq!(text == english, locale == "en", "{locale}: {text}");
+            }
+        }
+        for (volume, lost) in [(80, false), (100, false), (101, true), (150, true)] {
+            let app = at(volume, BoostProblem::Helper);
+            assert_eq!(boost_lost(&app), lost, "{volume}");
+            assert!(!shows_boost(&app), "{volume}");
+        }
+        assert!(!boost_lost(&AudioApp {
+            volume: 150,
+            ..app("Edge", None)
+        }));
+        let failed = AudioApp {
+            tap_error: Some(TapError::ProcessesGone),
+            ..at(80, BoostProblem::Helper)
+        };
+        assert_eq!(
+            reason_label(&failed).unwrap(),
+            "The app's audio processes are gone.",
+            "a failed tap comes first"
+        );
+    }
+
+    /// The user's presets "P1", "P2" and so on, every second one with points.
+    fn presets(count: usize) -> Presets {
+        use crate::service::SavedCurve;
+        use crate::service::points::tests::points;
+        let mut presets = Presets::default();
+        for at in 1..=count {
+            let curve = if at % 2 == 0 {
+                SavedCurve::Points(points(&[(1000.0, at as f32)]))
+            } else {
+                SavedCurve::Bands([at as i8; BANDS])
+            };
+            presets.save(&format!("P{at}"), curve, &[]).unwrap();
+        }
+        presets
+    }
+
+    #[test]
+    fn the_users_presets_are_chips_after_custom_in_the_order_they_were_made() {
+        let built_in = [
+            "flat",
+            "rock",
+            "pop",
+            "jazz",
+            "classical",
+            "bass_boost",
+            "treble_boost",
+            "vocal",
+            "custom",
+        ];
+        for count in [0, 1, 12] {
+            let mut presets = presets(count);
+            if count > 0 {
+                presets.rename(1, "Zoo", &[]).unwrap();
+            }
+            let saved: Vec<String> = (1..=count).map(|id| format!("saved-{id}")).collect();
+            let wanted: Vec<&str> = built_in
+                .into_iter()
+                .chain(saved.iter().map(String::as_str))
+                .collect();
+            // "Save preset" and "Reset"; "Edit presets" has nothing to edit without a preset.
+            let others = if count == 0 { 2 } else { 3 };
+            for mode in EqMode::ALL {
+                let ids = |shown: EqShown| -> Vec<String> {
+                    let chips = shown.chips(mode, &presets).into_iter();
+                    chips.map(|(chip, _)| chip.id()).collect()
+                };
+                let master = EqShown::of_master(EqSetting::default());
+                assert_eq!(ids(master), wanted);
+                assert_eq!(master.cells(count), wanted.len() + others, "{count}");
+                let app = EqShown::of_app(&app("A", Some("a")));
+                assert_eq!(ids(app)[0], "default");
+                assert_eq!(ids(app)[1..], wanted);
+                assert_eq!(app.cells(count), wanted.len() + 1 + others);
+            }
+        }
+    }
+
+    #[test]
+    fn a_users_preset_lights_its_own_chip_only_also_with_an_earlier_curve() {
+        use crate::service::SavedCurve;
+        let mut presets = presets(3);
+        let old = presets.get(2).unwrap().saved();
+        presets.replace(2, SavedCurve::Bands([7; BANDS])).unwrap();
+        let lit = |choice: EqChoice, mode| -> Vec<String> {
+            let shown = EqShown::of_master(EqSetting::default().with_choice(choice));
+            let chips = shown.chips(mode, &presets).into_iter();
+            chips
+                .filter(|(_, on)| *on)
+                .map(|(chip, _)| chip.id())
+                .collect()
+        };
+        for mode in EqMode::ALL {
+            for id in 1..=3 {
+                let now = presets.get(id).unwrap().saved();
+                assert_eq!(lit(now.into(), mode), [format!("saved-{id}")]);
+            }
+            assert_eq!(lit(old.into(), mode), ["saved-2"]);
+            assert_eq!(lit(mode.own_choice(), mode), ["custom"]);
+        }
+    }
+
+    #[test]
+    fn a_users_preset_has_its_whole_name_on_the_chip_and_in_every_tooltip() {
+        use crate::service::{MAX_NAME_CHARS, SavedCurve};
+        let long = "Evening headphones quiet";
+        assert_eq!(long.chars().count(), MAX_NAME_CHARS);
+        let mut presets = Presets::default();
+        for name in ["N", long] {
+            let saved = presets.save(name, SavedCurve::Bands([1; BANDS]), &[]);
+            let choice: EqChoice = saved.unwrap().into();
+            let chip = EqChip::Choice(choice);
+            assert_eq!(chip.label(&presets), name);
+            assert_eq!(chip.name_tooltip(&presets).as_deref(), Some(name));
+            assert_eq!(chip.description(), None, "its name is not read twice");
+            // An app that follows a master with this preset says so too.
+            let mut follower = app("A", Some("a"));
+            follower.equalizer = choice;
+            assert_eq!(follower.equalizer_own, None);
+            assert_eq!(
+                row_equalizer_tooltip(&follower, &presets),
+                format!("Equalizer: {name}")
+            );
+            assert_eq!(
+                master_equalizer_tooltip(choice, &presets),
+                format!("Equalizer for all apps: {name}")
+            );
+        }
+        let first = EqChip::Choice(presets.get(1).unwrap().saved().into());
+        presets.rename(1, "Night", &[]).unwrap();
+        assert_eq!(first.label(&presets), "Night");
+        presets.remove(1);
+        assert_eq!(first.label(&presets), "Custom", "what its users keep");
+    }
+
+    #[test]
+    fn a_remembered_chip_has_the_curve_of_now_and_is_gone_with_its_preset() {
+        use crate::service::SavedCurve;
+        let mut presets = presets(2);
+        let chip = |presets: &Presets| EqChip::Choice(presets.get(1).unwrap().saved().into());
+        let before = chip(&presets);
+        assert_eq!(before.current(&presets), Some(before));
+        presets.replace(1, SavedCurve::Bands([9; BANDS])).unwrap();
+        assert_ne!(chip(&presets), before);
+        assert_eq!(before.current(&presets), Some(chip(&presets)));
+        presets.remove(1);
+        assert_eq!(before.current(&presets), None);
+        for chip in [EqChip::Default, EqChip::Choice(EqPreset::Rock.into())] {
+            assert_eq!(chip.current(&presets), Some(chip));
+        }
     }
 }

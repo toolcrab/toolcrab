@@ -39,6 +39,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "Le modèle vocal n’est pas téléchargé"
+    downloading_label: "Téléchargement du modèle vocal"
+    missing: "Pour parler, téléchargez le modèle vocal (%{size})."
+    downloading: "Téléchargement du modèle vocal… %{percent}"
+    ready: "Le modèle vocal est prêt."
   toggle:
     "on": "Activé"
     "off": "Désactivé"
@@ -141,6 +147,12 @@ settings:
       theme_dark:
         label: "Thème sombre"
         description: "Le thème de couleurs en mode sombre, par son nom; vide pour le thème par défaut. Un nom inconnu affiche le thème par défaut."
+      window_background:
+        label: "Fond des fenêtres"
+        description: "Ce qu’il y a derrière le contenu des fenêtres de Toolcrab. Uni: une simple couleur. Transparent: on voit ce qui est derrière la fenêtre. Flou: la même chose, mais floutée. Verre: verre dépoli, à partir de macOS 26 (flou avant)."
+      window_opacity:
+        label: "Opacité du fond"
+        description: "La densité du fond des fenêtres, de 60 à 100 pour cent, par pas de 5. Plus elle est basse, plus on voit au travers et plus le texte est difficile à lire. Un fond uni l’ignore."
       hotkey:
         label: "Raccourci clavier"
       launch_at_login:
@@ -241,6 +253,8 @@ settings:
         label: "Autoriser le réglage du volume des apps d’appels"
       boost_above_100:
         label: "Permettre un volume au-delà de 100 %"
+      master_equalizer_on:
+        label: "Égaliseur général"
       volumes:
         label: "Volumes enregistrés"
     color:
@@ -457,6 +471,16 @@ settings:
       description: "Les fichiers de thème (.json, au format gpui-component) placés ici apparaissent aussitôt dans les listes ci-dessus."
       show: "Afficher le dossier des thèmes"
       unknown: "Inconnu"
+    window_background:
+      solid: "Uni"
+      transparent: "Transparent"
+      blur: "Flou"
+      glass: "Verre"
+      reduce_transparency: "Désactivé pour l’instant: « Réduire la transparence » est activé dans Réglages Système → Accessibilité → Affichage, les fenêtres restent donc unies."
+      increase_contrast: "Désactivé pour l’instant: « Augmenter le contraste » est activé dans Réglages Système → Accessibilité → Affichage, les fenêtres restent donc unies."
+      saved: "Enregistré. %{reason}"
+    window_opacity:
+      solid: "Désactivé pour l’instant: un fond uni n’a pas d’opacité. Choisissez d’abord un autre fond des fenêtres."
     tray_icon:
       label: "Icône de la zone de notification"
       description: "Windows masque les nouvelles icônes sous la flèche. Pour que l'icône de Toolcrab reste toujours visible, activez Toolcrab dans les paramètres de la barre des tâches."
@@ -534,6 +558,9 @@ settings:
     strip_scroll_to_panel_description: "Sélectionner une tranche fait défiler jusqu’à son panneau avec la balance et l’égaliseur. Désactivé : la vue reste où elle est."
     allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app et baissent pendant que vous dictez. Cela peut nuire à l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
     boost_above_100_description: "Une app peut devenir jusqu’à deux fois plus forte. Son son arrive alors avec environ 20 à 40 ms de retard : dans les vidéos, l’image et le son se décalent, et on le sent dans les jeux et les appels. Tant qu’elle dépasse 100 %, le mélangeur de volume de Windows l’affiche à presque 0 %, et si Toolcrab s’arrête de façon inattendue, l’app reste presque inaudible jusqu’au prochain démarrage de Toolcrab. Les apps à 100 % ou moins ne sont pas touchées. Désactivé : 100 % au maximum."
+    master_equalizer_on_description:
+      macos: "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte le son de ces apps et le rejoue. Un court retard est possible. Le son peut grésiller en cas de forte charge. Les apps d’appels et celles qui choisissent leur propre appareil de sortie restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
+      others: "Un égaliseur pour toutes les apps qui n’ont pas le leur. Tant qu’il n’est pas neutre, Toolcrab capte le son de ces apps et le rejoue. Le son arrive alors avec 20 à 40 ms de retard. Il peut grésiller en cas de forte charge. Le mélangeur de volume de Windows affiche ces apps à environ 0 %. Les apps d’appels restent en général inchangées. Désactivé : la courbe est conservée, mais pas jouée."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app."
     volumes_description_off: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
     reset_volumes:
@@ -1324,8 +1351,13 @@ audio:
     unmute: "Rétablir le son (M)"
     reset: "Remettre à 100 % (R)"
     slider: "Volume (← → par 5, %{shift_key} par 1; ↑ ↓ pour sélectionner)"
+    # Read by a screen reader.
+    volume_of: "Volume de l’app %{app}"
+    balance_of: "Balance de l’app %{app}"
     balance: "Balance : %{balance}"
     equalizer: "Égaliseur : %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Égaliseur de l’app %{app}"
   strip:
     select: "Sélectionner cette tranche"
     deselect: "Retirer la sélection"
@@ -1349,10 +1381,70 @@ audio:
     treble_boost: "Plus d’aigus"
     vocal: "Voix"
     custom: "Personnalisé"
+    mode: "Curseurs ou points"
+    sliders: "Curseurs"
+    points: "Points"
+    # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "Point %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
+    add_point: "Ajouter un point"
+    remove_point: "Retirer le point"
+    points_full: "Vous avez %{count} points. C’est le maximum. Retirez-en un pour en ajouter un autre."
+    kind:
+      peak: "Cloche"
+      low_shelf: "Plateau grave"
+      high_shelf: "Plateau aigu"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Point %{number} : %{kind}"
+    select_point: "Ajoutez ou sélectionnez d'abord un point."
+    width: "Largeur"
+    # Read by a screen reader.
+    width_of: "Largeur du point %{number}"
     default: "Par défaut"
     default_tooltip: "Suivre l'égaliseur pour toutes les apps"
     reset: "Réinitialiser"
     reset_tooltip: "Mettre toutes les bandes à 0 dB"
+    reset_points_tooltip: "Retirer tous les points"
+    # The user's own presets.
+    presets:
+      save: "Enregistrer"
+      save_tooltip: "Enregistrer cette courbe comme préréglage personnel"
+      save_flat_tooltip: "Modifiez d’abord la courbe"
+      edit: "Modifier"
+      edit_tooltip: "Renommer ou supprimer vos préréglages"
+      rename: "Renommer"
+      rename_of: "Renommer %{name}"
+      delete: "Supprimer"
+      delete_of: "Supprimer %{name}"
+      delete_question: "Supprimer « %{name} » ? Les apps qui l’utilisent gardent le même son avec leur courbe Personnalisé."
+      name: "Nom du préréglage"
+      save_button: "Enregistrer"
+      cancel: "Annuler"
+      replace: "Remplacer"
+      replace_question: "« %{name} » existe déjà. Le remplacer ? Il change dans toutes les apps qui l’utilisent."
+      empty: "Saisissez un nom."
+      too_long: "%{count} caractères au maximum."
+      control: "Le nom contient un caractère invisible. Saisissez-le à nouveau."
+      taken: "Vous avez déjà un préréglage de ce nom."
+      reserved: "Toolcrab utilise déjà ce nom. Choisissez-en un autre."
+      full: "Vous avez %{count} préréglages. C’est le maximum. Supprimez-en un pour en enregistrer un autre."
+      gone: "Ce préréglage n’existe plus."
+      refused: "Toolcrab n’a pas pu le faire. Réessayez."
+  processing:
+    master_flat: "L’égaliseur général est neutre. Il ne change rien."
+    master_plays: "Les apps sans égaliseur propre passent par celui-ci. Court retard ou grésillements possibles."
+    own_curve: "Le son de cette app passe par son propre égaliseur."
+    follows_master: "Cette app utilise l’égaliseur général."
+    left_out: "L’égaliseur général ne change pas cette app : elle ne joue pas sur l’appareil par défaut."
+    open_master: "Ouvrir le général"
+    master_off: "L’égaliseur général est désactivé. Vous pouvez l’activer dans les Réglages."
+    open_settings: "Ouvrir les Réglages"
+    apps_now: "Apps qui jouent à travers lui en ce moment : %{apps}"
+    mark: "Un égaliseur modifie ce son"
+    volume: "Toolcrab modifie le volume de cette app"
+    balance: "La balance n’est pas au centre"
   device:
     system_default: "Sortie par défaut du système"
     not_connected: "%{name} (non connecté)"
@@ -1372,9 +1464,15 @@ audio:
   master:
     speakers: "Haut-parleurs"
     microphone: "Micro"
+    # Read by a screen reader.
+    volume: "Volume général"
+    microphone_volume: "Volume du micro"
+    balance: "Balance générale"
     listen: "Écouter le niveau du micro"
     stop_listening: "Arrêter d'écouter"
     equalizer: "Égaliseur pour toutes les apps : %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Égaliseur général"
   input:
     none: "Aucune entrée"
     tooltip: "Entrée : %{name} — cliquez pour changer"
@@ -1391,6 +1489,11 @@ audio:
       devices: "Joue à %{percent} : elle joue sur plusieurs appareils à la fois, et une amplification n'en accepte qu'un."
       toolcrab: "Joue à %{percent} : Toolcrab a été lancé depuis cette app, une amplification capterait donc le son de Toolcrab lui-même."
       capture: "Joue à %{percent} pour l'instant : le système a interrompu la copie amplifiée de son audio. Toolcrab réessaie régulièrement."
+    equalizer:
+      helper: "L'égaliseur ne peut pas fonctionner pour cette app : son audio vient d'un processus auxiliaire qu'on ne peut pas capter sans risque."
+      devices: "L'égaliseur ne peut pas fonctionner pour cette app : elle joue sur plusieurs appareils à la fois, et l'égaliseur n'en accepte qu'un."
+      toolcrab: "L'égaliseur ne peut pas fonctionner pour cette app : Toolcrab a été lancé depuis celle-ci, le son de Toolcrab lui-même serait donc aussi capté."
+      capture: "L'égaliseur ne peut pas fonctionner pour cette app pour l'instant : le système a interrompu la copie de son audio. Toolcrab réessaie régulièrement."
     failed: "Le système audio n’a pas pu terminer une étape (%{step}, erreur %{status})."
     no_microphone_access: "Toolcrab n’est pas autorisé à utiliser le micro."
     refused:
@@ -1908,7 +2011,6 @@ launcher:
     search_files: "Rechercher un fichier"
     mic_say: "Dire quoi chercher"
     mic_stop: "Arrêter l’écoute"
-    mic_set_up: "Configurer la dictée"
     filter_all: "Tout"
     filter_apps: "Apps"
     filter_actions: "Actions"

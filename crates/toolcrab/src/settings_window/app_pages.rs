@@ -1,7 +1,8 @@
-//! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
-//! launch at login, the hotkey that opens it and, where the tray hides new icons, a way to keep
-//! Toolcrab's visible), Island (its quick strip, the sections it shows, its notices and its behaviour)
-//! and Selection (what happens by itself when text is selected, and the buttons shown by it).
+//! The app's own declared pages: General (the menu-bar panel's quick strip, theme, window
+//! background, language, launch at login, the hotkey that opens it and, where the tray hides new
+//! icons, a way to keep Toolcrab's visible), Island (its quick strip, the sections it shows, its
+//! notices and its behaviour) and Selection (what happens by itself when text is selected, and
+//! the buttons shown by it).
 
 use std::rc::Rc;
 
@@ -306,6 +307,7 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
                     .row(theme_name_row("general.theme_light", Mode::Light))
                     .row(theme_name_row("general.theme_dark", Mode::Dark))
                     .row(themes_folder_row())
+                    .rows(super::backdrop_rows::rows())
                     .row(
                         Row::new(
                             Text::SettingLabel("general.language"),

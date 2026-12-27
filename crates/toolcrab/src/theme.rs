@@ -282,6 +282,11 @@ fn registry_changed(cx: &mut App) {
         return;
     }
     relist(cx);
+    reshow(cx);
+}
+
+/// Shows the saved theme and window background again in every open window.
+pub(crate) fn reshow(cx: &mut App) {
     show(cx.window_appearance(), cx);
     cx.refresh_windows();
 }
@@ -341,6 +346,8 @@ fn show(system: WindowAppearance, cx: &mut App) {
     theme.light_theme = light;
     theme.dark_theme = dark;
     Theme::change(decision.mode, None, cx);
+    crate::backdrop::show(cx);
+    toolcrab_ui::glass::apply_theme(cx);
     toolcrab_ui::tooltip::apply_theme(cx);
 }
 

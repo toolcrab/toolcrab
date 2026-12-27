@@ -77,8 +77,8 @@ pub struct Capabilities {
     /// Choosing the default output device (`AudioSource::set_default_output`); offered only
     /// with `per_app_volume`.
     pub output_choice: Support,
-    /// An equalizer preset on one app's sound, played by its volume tap
-    /// (`TapMeter::set_equalizer`); offered only with `per_app_volume`.
+    /// An equalizer on one app's sound, played by its volume tap (`TapMeter::set_equalizer`);
+    /// offered only with `per_app_volume` (on Windows from build 20348, as `app_boost`).
     pub app_equalizer: Support,
     /// Where the text caret of the focused app is (`caret`), for placing a window by it.
     pub caret_position: Support,
@@ -98,6 +98,9 @@ pub struct Capabilities {
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
     pub model_gpu: Support,
+    /// Windows that show what is behind them, with a blur or without (`display_needs`,
+    /// `set_blur_mask`, `set_glass`).
+    pub translucency: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -138,11 +141,12 @@ pub enum Capability {
     SelectionCopy,
     DragOut,
     ModelGpu,
+    Translucency,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 34] = [
+    pub const ALL: [Capability; 35] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -177,6 +181,7 @@ impl Capability {
         Capability::SelectionCopy,
         Capability::DragOut,
         Capability::ModelGpu,
+        Capability::Translucency,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -216,6 +221,7 @@ impl Capability {
             Capability::SelectionCopy => "selection_copy",
             Capability::DragOut => "drag_out",
             Capability::ModelGpu => "model_gpu",
+            Capability::Translucency => "translucency",
         }
     }
 
@@ -402,8 +408,6 @@ fn probe() -> Capabilities {
         app_output: crate::windows::audio::app_output_support(),
         output_level: crate::windows::audio::support(),
         input_level: crate::windows::audio::support(),
-        app_boost: crate::windows::audio::boost_support(),
-        delayed_boost: crate::windows::audio::boost_support(),
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
@@ -426,11 +430,23 @@ fn probe() -> Capabilities {
         system_sound: crate::windows::sound_support(),
         selection_copy: crate::windows::selection::support(),
         drag_out: Support::Absent,
-        ..Capabilities::NONE
+        ..windows_boost(crate::windows::audio::boost_support())
     };
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Capabilities::NONE
+}
+
+/// The functions a Windows app gets only through its boost, each offered as far as `boost`
+/// itself, and nothing else.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_boost(boost: Support) -> Capabilities {
+    Capabilities {
+        app_boost: boost,
+        delayed_boost: boost,
+        app_equalizer: boost,
+        ..Capabilities::NONE
+    }
 }
 
 impl Capabilities {
@@ -475,6 +491,7 @@ impl Capabilities {
             selection_copy: support,
             drag_out: support,
             model_gpu: support,
+            translucency: support,
         }
     }
 
@@ -515,6 +532,7 @@ impl Capabilities {
             Capability::SelectionCopy => self.selection_copy,
             Capability::DragOut => self.drag_out,
             Capability::ModelGpu => self.model_gpu,
+            Capability::Translucency => self.translucency,
         }
     }
 
@@ -564,13 +582,14 @@ impl Capabilities {
             Capability::SelectionCopy => &mut self.selection_copy,
             Capability::DragOut => &mut self.drag_out,
             Capability::ModelGpu => &mut self.model_gpu,
+            Capability::Translucency => &mut self.translucency,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 34] {
+    pub fn entries(&self) -> [(&'static str, Support); 35] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -607,6 +626,7 @@ impl Capabilities {
             selection_copy,
             drag_out,
             model_gpu,
+            translucency,
         } = *self;
         [
             ("tray", tray),
@@ -643,6 +663,7 @@ impl Capabilities {
             ("selection_copy", selection_copy),
             ("drag_out", drag_out),
             ("model_gpu", model_gpu),
+            ("translucency", translucency),
         ]
     }
 }
@@ -869,7 +890,22 @@ mod tests {
     }
 
     #[test]
-    fn an_app_equalizer_is_offered_only_on_macos_and_only_with_per_app_volume() {
+    fn on_windows_the_app_equalizer_comes_with_the_boost_and_nothing_else_does() {
+        for boost in [Support::Available, Support::Absent] {
+            let found = windows_boost(boost);
+            assert_eq!(found.app_equalizer, boost);
+            assert_eq!(found.app_boost, boost);
+            assert_eq!(found.delayed_boost, boost);
+            let rest = found
+                .with(Capability::AppEqualizer, Support::Absent)
+                .with(Capability::AppBoost, Support::Absent)
+                .with(Capability::DelayedBoost, Support::Absent);
+            assert_eq!(rest, Capabilities::NONE);
+        }
+    }
+
+    #[test]
+    fn an_app_equalizer_needs_per_app_volume_and_is_absent_in_a_windows_test_build() {
         assert_eq!(
             capabilities().offers(Some(Capability::AppEqualizer)),
             cfg!(target_os = "macos")
@@ -909,6 +945,18 @@ mod tests {
             apple_silicon
         );
         assert_eq!(Capability::ModelGpu.requires(), None);
+    }
+
+    #[test]
+    fn windows_can_be_translucent_only_on_macos() {
+        assert_eq!(
+            capabilities().offers(Some(Capability::Translucency)),
+            cfg!(target_os = "macos")
+        );
+        if !cfg!(target_os = "macos") {
+            assert!(!crate::glass_available());
+            assert_eq!(crate::display_needs(), crate::DisplayNeeds::default());
+        }
     }
 
     #[test]

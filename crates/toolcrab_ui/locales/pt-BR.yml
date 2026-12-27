@@ -39,6 +39,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "O modelo de voz não foi baixado"
+    downloading_label: "Baixando o modelo de voz"
+    missing: "Para falar, baixe o modelo de voz (%{size})."
+    downloading: "Baixando o modelo de voz… %{percent}"
+    ready: "O modelo de voz está pronto."
   toggle:
     "on": "Ativado"
     "off": "Desativado"
@@ -141,6 +147,12 @@ settings:
       theme_dark:
         label: "Tema escuro"
         description: "O tema de cores no modo escuro, pelo nome; vazio para o tema padrão. Um nome desconhecido mostra o tema padrão."
+      window_background:
+        label: "Fundo das janelas"
+        description: "O que há atrás do conteúdo das janelas do Toolcrab. Sólido: uma cor simples. Transparente: você vê o que está atrás da janela. Desfoque: o mesmo, mas desfocado. Vidro: vidro fosco, no macOS 26 e posteriores (antes, desfoque)."
+      window_opacity:
+        label: "Opacidade do fundo"
+        description: "O quanto o fundo das janelas é denso, de 60 a 100 por cento, em passos de 5. Quanto menor, mais se vê através dele e mais difícil fica ler o texto. Um fundo sólido a ignora."
       hotkey:
         label: "Atalho"
       launch_at_login:
@@ -241,6 +253,8 @@ settings:
         label: "Permitir o controle de volume de apps de chamadas"
       boost_above_100:
         label: "Permitir volume acima de 100 %"
+      master_equalizer_on:
+        label: "Equalizador geral"
       volumes:
         label: "Volumes salvos"
     color:
@@ -457,6 +471,16 @@ settings:
       description: "Arquivos de tema (.json, no formato do gpui-component) colocados aqui aparecem na hora nas listas acima."
       show: "Mostrar pasta de temas"
       unknown: "Desconhecida"
+    window_background:
+      solid: "Sólido"
+      transparent: "Transparente"
+      blur: "Desfoque"
+      glass: "Vidro"
+      reduce_transparency: "Desativado agora: “Reduzir Transparência” está ativado em Ajustes do Sistema → Acessibilidade → Tela, por isso as janelas continuam sólidas."
+      increase_contrast: "Desativado agora: “Aumentar Contraste” está ativado em Ajustes do Sistema → Acessibilidade → Tela, por isso as janelas continuam sólidas."
+      saved: "Salvo. %{reason}"
+    window_opacity:
+      solid: "Desativado agora: um fundo sólido não tem opacidade. Escolha antes outro fundo das janelas."
     tray_icon:
       label: "Ícone da bandeja"
       description: "O Windows oculta os ícones novos sob a seta. Para manter o ícone do Toolcrab sempre visível, ative o Toolcrab nas configurações da barra de tarefas."
@@ -534,6 +558,9 @@ settings:
     strip_scroll_to_panel_description: "Selecionar um canal rola até o painel dele, com o balanço e o equalizador. Desligado: a visualização fica onde está."
     allow_call_apps_description: "Zoom, Teams, FaceTime e outros apps de chamadas podem ser controlados como qualquer app e ficam mais baixos enquanto você dita. Isso pode prejudicar o cancelamento de eco nas chamadas. Desligado: eles nunca são alterados."
     boost_above_100_description: "Um app pode ficar até duas vezes mais alto. O som dele passa a chegar uns 20–40 ms atrasado: em vídeos, imagem e som saem de sincronia, e dá para sentir em jogos e chamadas. Enquanto ele estiver acima de 100 %, o mixer de volume do Windows o mostra em quase 0 %, e se o Toolcrab parar inesperadamente, o app fica quase mudo até o Toolcrab abrir de novo. Apps em 100 % ou menos não são afetados. Desligado: no máximo 100 %."
+    master_equalizer_on_description:
+      macos: "Um equalizador para todos os apps que não têm o próprio. Enquanto ele não estiver plano, o Toolcrab captura o som desses apps e o reproduz de novo. Pode haver um pequeno atraso. O som pode estalar com carga alta. Apps de chamadas e apps que escolhem o próprio dispositivo de saída normalmente ficam como estão. Desligado: a curva fica salva, mas não é aplicada."
+      others: "Um equalizador para todos os apps que não têm o próprio. Enquanto ele não estiver plano, o Toolcrab captura o som desses apps e o reproduz de novo. O som chega então 20–40 ms atrasado. Ele pode estalar com carga alta. O mixer de volume do Windows mostra esses apps em cerca de 0 %. Apps de chamadas normalmente ficam como estão. Desligado: a curva fica salva, mas não é aplicada."
     volumes_description: "Os volumes que você alterou são lembrados por app."
     volumes_description_off: "Os volumes que você alterou são lembrados por app. Ative Áudio por app em Módulos para redefini-los."
     reset_volumes:
@@ -1324,8 +1351,13 @@ audio:
     unmute: "Ativar som (M)"
     reset: "Redefinir para 100% (R)"
     slider: "Volume (← → de 5 em 5, %{shift_key} de 1 em 1; ↑ ↓ selecionam)"
+    # Read by a screen reader.
+    volume_of: "Volume de %{app}"
+    balance_of: "Balanço de %{app}"
     balance: "Balanço: %{balance}"
     equalizer: "Equalizador: %{preset}"
+    # Read by a screen reader.
+    equalizer_of: "Equalizador de %{app}"
   strip:
     select: "Selecionar este canal"
     deselect: "Limpar a seleção"
@@ -1349,10 +1381,70 @@ audio:
     treble_boost: "Mais agudos"
     vocal: "Voz"
     custom: "Personalizado"
+    mode: "Controles ou pontos"
+    sliders: "Controles"
+    points: "Pontos"
+    # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "Ponto %{number}, %{kind}, %{hz}, %{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
+    add_point: "Adicionar ponto"
+    remove_point: "Remover ponto"
+    points_full: "Você tem %{count} pontos. É o máximo. Remova um para adicionar outro."
+    kind:
+      peak: "Sino"
+      low_shelf: "Prateleira de graves"
+      high_shelf: "Prateleira de agudos"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "Ponto %{number}: %{kind}"
+    select_point: "Primeiro adicione ou selecione um ponto."
+    width: "Largura"
+    # Read by a screen reader.
+    width_of: "Largura do ponto %{number}"
     default: "Padrão"
     default_tooltip: "Seguir o equalizador para todos os apps"
     reset: "Redefinir"
     reset_tooltip: "Colocar todas as bandas em 0 dB"
+    reset_points_tooltip: "Remover todos os pontos"
+    # The user's own presets.
+    presets:
+      save: "Salvar"
+      save_tooltip: "Salvar esta curva como uma predefinição sua"
+      save_flat_tooltip: "Mude a curva primeiro"
+      edit: "Editar"
+      edit_tooltip: "Renomear ou excluir suas predefinições"
+      rename: "Renomear"
+      rename_of: "Renomear %{name}"
+      delete: "Excluir"
+      delete_of: "Excluir %{name}"
+      delete_question: "Excluir “%{name}”? Os apps que a usam mantêm o som dela como a curva Personalizado."
+      name: "Nome da predefinição"
+      save_button: "Salvar"
+      cancel: "Cancelar"
+      replace: "Substituir"
+      replace_question: "“%{name}” já existe. Substituir? Ela muda em todos os apps que a usam."
+      empty: "Digite um nome."
+      too_long: "Use no máximo %{count} caracteres."
+      control: "O nome tem um caractere invisível. Digite de novo."
+      taken: "Você já tem uma predefinição com este nome."
+      reserved: "O Toolcrab já usa este nome. Escolha outro."
+      full: "Você tem %{count} predefinições. É o máximo. Exclua uma para salvar outra."
+      gone: "Esta predefinição não existe mais."
+      refused: "O Toolcrab não conseguiu fazer isso. Tente de novo."
+  processing:
+    master_flat: "O equalizador geral está plano. Ele não muda nada."
+    master_plays: "Os apps sem equalizador próprio usam este. Pode haver um pequeno atraso ou estalos."
+    own_curve: "O som deste app passa pelo próprio equalizador."
+    follows_master: "Este app usa o equalizador geral."
+    left_out: "O equalizador geral não muda este app: ele não toca no dispositivo padrão."
+    open_master: "Abrir geral"
+    master_off: "O equalizador geral está desativado. Você pode ativá-lo nos Ajustes."
+    open_settings: "Abrir Ajustes"
+    apps_now: "Apps tocando por ele agora: %{apps}"
+    mark: "Um equalizador altera este som"
+    volume: "O Toolcrab altera o volume deste app"
+    balance: "O balanço não está no centro"
   device:
     system_default: "Padrão do sistema"
     not_connected: "%{name} (não conectado)"
@@ -1372,9 +1464,15 @@ audio:
   master:
     speakers: "Alto-falantes"
     microphone: "Microfone"
+    # Read by a screen reader.
+    volume: "Volume geral"
+    microphone_volume: "Volume do microfone"
+    balance: "Balanço geral"
     listen: "Ouvir o nível do microfone"
     stop_listening: "Parar de ouvir"
     equalizer: "Equalizador para todos os apps: %{preset}"
+    # Read by a screen reader.
+    equalizer_name: "Equalizador geral"
   input:
     none: "Sem entrada"
     tooltip: "Entrada: %{name} — clique para alternar"
@@ -1391,6 +1489,11 @@ audio:
       devices: "Toca a %{percent}: toca em vários dispositivos ao mesmo tempo, e a amplificação precisa de um só."
       toolcrab: "Toca a %{percent}: o Toolcrab foi aberto a partir deste app, então a amplificação captaria o som do próprio Toolcrab."
       capture: "Por enquanto toca a %{percent}: o sistema interrompeu a cópia amplificada do som. O Toolcrab tenta de novo a cada poucos segundos."
+    equalizer:
+      helper: "O equalizador não pode funcionar neste app: o som vem de um processo auxiliar que não pode ser captado com segurança."
+      devices: "O equalizador não pode funcionar neste app: ele toca em vários dispositivos ao mesmo tempo, e o equalizador precisa de um só."
+      toolcrab: "O equalizador não pode funcionar neste app: o Toolcrab foi aberto a partir dele, então o som do próprio Toolcrab também seria captado."
+      capture: "Por enquanto o equalizador não pode funcionar neste app: o sistema interrompeu a cópia do som. O Toolcrab tenta de novo a cada poucos segundos."
     failed: "O sistema de som não conseguiu concluir uma etapa (%{step}, erro %{status})."
     no_microphone_access: "O Toolcrab não tem permissão para usar o microfone."
     refused:
@@ -1908,7 +2011,6 @@ launcher:
     search_files: "Buscar arquivos"
     mic_say: "Dizer o que buscar"
     mic_stop: "Parar de ouvir"
-    mic_set_up: "Configurar o ditado"
     filter_all: "Tudo"
     filter_apps: "Apps"
     filter_actions: "Ações"

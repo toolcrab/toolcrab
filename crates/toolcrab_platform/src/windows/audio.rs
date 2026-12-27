@@ -6,14 +6,15 @@
 //! through the undocumented `IAudioPolicyConfig` (listed by exe path in the same ledger as the
 //! volumes and given back the same way). One worker thread in the multithreaded apartment owns
 //! every COM object; the `AudioSource` methods send it jobs and wait for the answer, and the
-//! change callbacks (on COM threads) only send it a token. Every session volume changed is
-//! listed with what it had (`session_model::Ledger`), in a file while the list is not empty,
-//! and given back when its tap ends; a boosted session also gets it back while it plays
-//! nothing, as Windows keeps that for the app's next run. What a crash or an app closed
-//! mid-sound left is given back when the app plays again while Toolcrab runs
-//! (`give_back_at_start` starts the worker for it). A volume above 100 % plays through
-//! `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
-//! `session_model`.
+//! change callbacks (on COM threads) only send it a token. Every session volume changed is listed
+//! with what it had (`session_model::Ledger`), in a file while the list is not empty, and given
+//! back when its tap ends, unless the user changed it since: that change is kept
+//! (`session_model::kept_write` says when). An app above 100 % also has it back while it plays
+//! nothing, its boost running or stopped for that (`session_model::LastPlayed`), as Windows keeps
+//! that for the app's next run. What a crash or an app closed mid-sound left is given back, or
+//! kept where changed since, when the app plays again while Toolcrab runs (`give_back_at_start`
+//! starts the worker for it). A volume above 100 % and an equalizer play through `audio_boost`.
+//! Nothing runs in a test build. The rules live in `audio_model` and `session_model`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,11 +63,15 @@ use super::audio_model::{
     SessionRecord,
 };
 use super::imaging::Com;
-use super::session_model::{self as sessions, AppDevice, Ledger, Original, Written};
+use super::session_model::{
+    self as sessions, AppDevice, ChangedApps, HeldLevel, Hush, LastPlayed, Ledger, LeftWith,
+    Lowering, Original, Playing, Restored, Written,
+};
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
-    TapError, TapMeter, VolumeTap, peak_of,
+    TapError, TapGain, TapMeter, VolumeTap, peak_of,
 };
+use crate::equalizer::EqCurve;
 use crate::{Capability, Support, Unsupported};
 
 /// How long a caller waits for the worker's answer.
@@ -114,13 +119,10 @@ pub(crate) fn support() -> Support {
     }
 }
 
-/// The boost above 100 %: where process loopback capture exists (Windows build 20348 and later).
+/// The boost above 100 % and the per-app equalizer: where process loopback capture exists
+/// (Windows build 20348 and later).
 pub(crate) fn boost_support() -> Support {
-    if support().usable() && sessions::has_process_loopback(build_number()) {
-        Support::Available
-    } else {
-        Support::Absent
-    }
+    sessions::boost_support(support(), build_number())
 }
 
 /// The Windows build number from the registry (`None` when it cannot be read).
@@ -687,7 +689,7 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
             Ok(Message::Job(job)) => job(&mut state),
             Ok(Message::Changed) => {
                 let now = Instant::now();
-                // A hush keeps the boosted copies silent until the next refresh.
+                // A hush keeps its app's copy silent until the next refresh.
                 let prompt = PROMPT.swap(false, Ordering::SeqCst);
                 let tapped = NEW_TAPPED.swap(false, Ordering::SeqCst);
                 if tapped
@@ -737,11 +739,13 @@ struct Session {
     events: Option<IAudioSessionEvents>,
     /// Whether a boosted tap holds it, shared with its notifications.
     boosted: Arc<AtomicBool>,
-    /// Whether Toolcrab last left it lowered for a boost (or could not tell that it got its
-    /// volume back before it ended).
-    lowered: Cell<bool>,
-    /// What a relative tap last wrote on it (`None` after any other write).
+    /// The volumes the app starts with next time, as far as Toolcrab knows.
+    left: RefCell<LeftWith>,
+    /// What a tap last wrote on it, where a later change from outside is the app's own
+    /// (`session_model::kept_write`).
     written: RefCell<Option<Written>>,
+    /// The master volume it holds and since when, noted by `observe`.
+    level: Cell<HeldLevel>,
 }
 
 impl Session {
@@ -763,6 +767,7 @@ impl Session {
         let boosted = Arc::new(AtomicBool::new(audio_boost::is_boosted(pid)));
         let callback: IAudioSessionEvents = SessionEvents {
             events: events.clone(),
+            pid,
             boosted: boosted.clone(),
         }
         .into();
@@ -771,6 +776,8 @@ impl Session {
         // Read after registering, so a change in between is not missed.
         // SAFETY: a live session control.
         let state = unsafe { control.GetState() }.map_or(model::SESSION_INACTIVE, |state| state.0);
+        // SAFETY: a live session volume.
+        let volume = unsafe { simple.GetMasterVolume() }.unwrap_or(1.0);
         Some(Self {
             pid,
             endpoint: endpoint.to_owned(),
@@ -781,16 +788,30 @@ impl Session {
             simple,
             events: registered.then_some(callback),
             boosted,
-            lowered: Cell::new(false),
+            left: RefCell::default(),
             written: RefCell::new(None),
+            level: Cell::new(HeldLevel::new(volume, audio_boost::clock())),
             control,
         })
     }
 
+    /// The master volume now, noted in `level`; one that cannot be read counts there as full.
+    fn observe(&self) -> Option<f32> {
+        // SAFETY: a live session volume.
+        let volume = unsafe { self.simple.GetMasterVolume() }.ok();
+        let mut level = self.level.get();
+        level.hold(
+            volume.unwrap_or(1.0),
+            audio_boost::clock(),
+            audio_boost::ticks(SETTLE),
+        );
+        self.level.set(level);
+        volume
+    }
+
     /// The session's volumes now.
     fn read(&self) -> Option<Original> {
-        // SAFETY: a live session volume.
-        let volume = unsafe { self.simple.GetMasterVolume() }.ok()?;
+        let volume = self.observe()?;
         Some(Original {
             volume: crate::clamp_volume(volume),
             channels: self.read_channels().unwrap_or_default(),
@@ -809,18 +830,20 @@ impl Session {
     }
 
     /// Sets the master volume and, when given and the count fits, each channel's volume; only
-    /// what differs is written.
-    fn set(&self, volume: f32, channel_levels: Option<&[f32]>) -> bool {
-        // SAFETY: a live session volume; our event context outlives the call.
-        let mut done = unsafe {
-            let now = self.simple.GetMasterVolume().ok();
-            now == Some(volume) || self.simple.SetMasterVolume(volume, &OUR_CHANGE).is_ok()
+    /// what differs is written, or all of it with `must_write`.
+    fn set(&self, volume: f32, channel_levels: Option<&[f32]>, must_write: bool) -> bool {
+        let same = self.observe() == Some(volume);
+        let mut done = (same && !must_write) || {
+            // SAFETY: a live session volume; our event context outlives the call.
+            let written = unsafe { self.simple.SetMasterVolume(volume, &OUR_CHANGE) }.is_ok();
+            self.observe();
+            written
         };
         if let (Some(channels), Some(levels)) = (&self.channels, channel_levels) {
             let now = self.read_channels().unwrap_or_default();
             if now.len() == levels.len() {
                 for (index, (&level, &was)) in levels.iter().zip(&now).enumerate() {
-                    if level != was {
+                    if must_write || level != was {
                         // SAFETY: a live channel volume; the channel is below its count.
                         done &=
                             unsafe { channels.SetChannelVolume(index as u32, level, &OUR_CHANGE) }
@@ -829,13 +852,59 @@ impl Session {
                 }
             }
         }
+        let expired = self.expired();
+        self.left
+            .borrow_mut()
+            .wrote(volume, channel_levels, done && !expired);
         done
     }
 
-    fn restore(&self, original: &Original) -> bool {
+    /// Whether it expired by now, read from the session; one that cannot be read counts as such.
+    fn expired(&self) -> bool {
+        // SAFETY: a live session control.
+        unsafe { self.control.GetState() }.map_or(true, |state| state.0 == model::SESSION_EXPIRED)
+    }
+
+    /// Whether setting it to `volumes` changes nothing, as far as known (`LeftWith::stays`).
+    fn stays(&self, volumes: &Original) -> bool {
+        self.left.borrow().stays(volumes.volume, &volumes.channels)
+    }
+
+    /// Gives `original` back, with `must_write` also where the session has it already.
+    fn restore(&self, original: &Original, must_write: bool) -> Restored {
         self.written.replace(None);
         let channels = (!original.channels.is_empty()).then_some(original.channels.as_slice());
-        self.set(original.volume, channels)
+        let done = self.set(original.volume, channels, must_write);
+        Restored {
+            own: self.left.borrow().is(original),
+            wrote: must_write && done,
+            open: !self.expired(),
+        }
+    }
+
+    /// Writes `write`, or gives `original` back when it is `None`, as `session_write` says for a
+    /// tap (`relative` or not) that goes on; `idle`: no session of its app plays. `must_write`:
+    /// also where the session has them already.
+    fn write(
+        &self,
+        original: &Original,
+        write: Option<Written>,
+        relative: bool,
+        idle: bool,
+        must_write: bool,
+    ) -> bool {
+        let volumes = write.as_ref().map_or(original, |write| &write.volumes);
+        let channels = &volumes.channels;
+        let done = self.set(
+            volumes.volume,
+            (!channels.is_empty()).then_some(channels.as_slice()),
+            must_write,
+        );
+        self.written.replace(
+            done.then(|| sessions::kept_write(original, write, relative, idle))
+                .flatten(),
+        );
+        done
     }
 
     fn peak(&self) -> Option<f32> {
@@ -900,16 +969,19 @@ struct Claim {
 /// A volume tap or a passive meter on some processes.
 struct Hold {
     pids: Vec<u32>,
+    /// When its copy is silent, over all its boosts.
+    hush: Arc<Hush>,
     meter: Arc<TapMeter>,
     /// A volume tap (else it only measures).
     volume: bool,
-    /// The gain, balance, boost and relative mode last applied (`None`: apply on the next
-    /// tick).
-    applied: Option<(f32, f32, bool, bool)>,
+    /// The volume its sessions had before it (`session_model::loudest_own`), as last applied.
+    own: f32,
+    /// What its sessions were last written for (`None`: apply on the next tick).
+    applied: Option<Playing>,
     boost: Option<Boost>,
     /// After a boost failed or ended by itself: when it may be tried again.
     boost_retry_at: Option<Instant>,
-    /// Why that boost failed or ended; the meter shows it while a boost is wanted and not running.
+    /// Why that boost failed or ended; the meter shows it while `session_model::shown_boost_problem`.
     boost_problem: Option<BoostProblem>,
     /// The output id the tap sends its apps to (`None`: they play where they play).
     routed: Option<String>,
@@ -917,6 +989,8 @@ struct Hold {
     moved_at: Option<Instant>,
     /// Since when its apps' sound may be moving between devices (`session_model::MOVE_SETTLE`).
     unsettled: Option<Instant>,
+    /// When its apps last played: its boost and captures run only until a while after that.
+    last_played: LastPlayed,
     /// The captures that only feed the spectrum while not boosted.
     sampling: Option<Sampling>,
     /// When those last failed to start.
@@ -924,9 +998,11 @@ struct Hold {
 }
 
 impl Hold {
-    /// Whether it is a volume tap whose gain asks for a boost that `can_boost`.
+    /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
-        self.volume && sessions::boosted(self.meter.gain(), can_boost)
+        let TapGain { gain, relative, .. } = self.meter.level();
+        let gain = sessions::heard_gain(gain, relative, self.own);
+        self.volume && sessions::boosted(gain, &self.meter.equalizer().1, can_boost)
     }
 
     /// Notes at `now` that its boost could not start or stopped (`error`; `None`: its capture
@@ -1095,9 +1171,12 @@ struct State {
     routes: BTreeMap<String, RouteClaim>,
     ledger: Ledger,
     ledger_file: Option<PathBuf>,
+    /// When the ledger notes the volumes the taps set (`note_left`); `None`: it did.
+    note_at: Option<Instant>,
     can_boost: bool,
-    /// A hush was taken from `audio_boost` and the volumes were not applied again yet.
-    catching_up: bool,
+    /// The apps whose hush was taken from `audio_boost` and whose volumes were not applied
+    /// again yet.
+    catching_up: ChangedApps,
     /// The pids last told to `audio_boost::set_boosted`.
     boosted_pids: Vec<u32>,
     /// The pids last put in `TAPPED`.
@@ -1128,8 +1207,9 @@ impl State {
             routes: BTreeMap::new(),
             ledger,
             ledger_file,
+            note_at: None,
             can_boost: boost_support().usable(),
-            catching_up: false,
+            catching_up: ChangedApps::default(),
             boosted_pids: Vec::new(),
             tapped_pids: Vec::new(),
         }
@@ -1196,7 +1276,10 @@ impl State {
     }
 
     /// Reads the sessions of every active render endpoint again: new ones are added (with
-    /// their notifications), gone and expired ones dropped, the others keep their objects.
+    /// their notifications), gone and expired ones dropped, the others keep their objects. When
+    /// the last session of an app that a tap holds is gone, the app's open ones that no tap took
+    /// yet get their volume (`give_back_never_held`) before its entry goes; it stays for those a
+    /// live tap takes next.
     fn read_sessions(&mut self) -> Result<()> {
         let mut found = BTreeMap::new();
         let mut endpoints = BTreeMap::new();
@@ -1261,30 +1344,27 @@ impl State {
             }
             endpoints.insert(id, endpoint);
         }
-        // A boosted session that ended with its own volume back needs nothing at the next run.
-        let settled: Vec<String> = self
+        let gone: Vec<(String, bool)> = self
             .sessions
             .iter()
-            .filter(|(_, gone)| gone.boosted.load(Ordering::SeqCst) && !gone.lowered.get())
-            .filter_map(|(instance, _)| Some(self.claims.get(instance)?.identifier.clone()))
+            .filter_map(|(instance, gone)| {
+                let claim = self.claims.get(instance)?;
+                let own = gone.left.borrow().is(&claim.original);
+                Some((claim.identifier.clone(), own))
+            })
             .collect();
         self.sessions = found;
         self.endpoints = endpoints;
         self.claims
             .retain(|instance, _| self.sessions.contains_key(instance));
-        let mut forgotten = false;
-        for identifier in settled {
-            if !self
-                .claims
-                .values()
-                .any(|claim| claim.identifier == identifier)
-            {
-                forgotten |= self.ledger.remove(&identifier);
-            }
-        }
-        if forgotten {
-            self.save_ledger();
-        }
+        let mut ended: Vec<(String, bool)> = gone
+            .into_iter()
+            .map(|(identifier, own)| self.ledger.closed(&identifier, own))
+            .collect();
+        let last = sessions::last_closed(&ended, |id| self.holds_app(id));
+        let (given, awaited) = self.give_back_never_held(&last);
+        ended.extend(given);
+        self.forget_ended(&ended, &awaited);
         Ok(())
     }
 
@@ -1310,8 +1390,8 @@ impl State {
 
     /// Reads the sessions again, lets every tap take its new sessions, gives back what a
     /// crashed run left, puts the taps' volumes back where they were changed from outside (a
-    /// relative tap keeps the change as the app's own, `rebase`), and pushes the snapshot when
-    /// it changed.
+    /// change of a relative tap's or of an idle app that waits at its own volume is kept as the
+    /// app's own, `rebase`), and pushes the snapshot when it changed.
     fn refresh(&mut self) {
         self.take_hush();
         let read = self.read_sessions();
@@ -1325,9 +1405,24 @@ impl State {
         }
     }
 
-    /// Lets every tap take its new sessions and writes all their volumes again.
+    /// Lets every tap take its new sessions and writes all their volumes again, the boosts that
+    /// must stop first (`session_model::apply_order`).
     fn reapply(&mut self) {
-        let ids: Vec<u64> = self.holds.keys().copied().collect();
+        let copied = |hold: &Hold| hold.boost.is_some();
+        let ids: Vec<u64> = if self.holds.values().any(copied) {
+            let playing: Vec<u32> = self.sessions.values().map(|session| session.pid).collect();
+            let parents = super::processes::parent_pids();
+            sessions::apply_order(
+                self.holds
+                    .iter()
+                    .map(|(&id, hold)| (id, copied(hold).then_some(hold.pids.as_slice()))),
+                &playing,
+                |pid| parents.get(&pid).copied(),
+                std::process::id(),
+            )
+        } else {
+            self.holds.keys().copied().collect()
+        };
         for id in ids {
             self.claim(id);
             self.apply(id, Instant::now(), true);
@@ -1402,7 +1497,50 @@ impl State {
         }
     }
 
-    /// Gives every listed session no tap holds what it had, and forgets it.
+    /// Before a tap sets other volumes on sessions with the identifiers `changing`.
+    fn unnote(&mut self, changing: &[String]) {
+        if changing.is_empty() {
+            return;
+        }
+        self.note_at = Some(Instant::now() + sessions::NOTE_SETTLE);
+        let mut noted = false;
+        for identifier in changing {
+            noted |= self.ledger.unnote(identifier);
+        }
+        if noted {
+            self.save_ledger();
+        }
+    }
+
+    /// Notes in the ledger what the taps' sessions were left at, once that is due at `now`.
+    fn note_left(&mut self, now: Instant) {
+        if self.note_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.note_at = None;
+        let held: BTreeSet<&str> = self
+            .claims
+            .values()
+            .map(|claim| claim.identifier.as_str())
+            .collect();
+        let mut noted = false;
+        for identifier in held {
+            let left: Vec<LeftWith> = self
+                .sessions
+                .values()
+                .filter(|session| session.identifier == identifier)
+                .map(|session| session.left.borrow().clone())
+                .collect();
+            noted |= self
+                .ledger
+                .note(identifier, left.iter().map(LeftWith::volumes));
+        }
+        if noted {
+            self.save_ledger();
+        }
+    }
+
+    /// Gives every listed session no tap holds what it had (`Ledger::give_back`), and forgets it.
     fn give_back_left_over(&mut self) {
         let held: BTreeSet<&str> = self
             .claims
@@ -1414,15 +1552,17 @@ impl State {
             if held.contains(id.as_str()) {
                 continue;
             }
-            let Some(original) = self.ledger.get(&id) else {
-                continue;
+            let give_back = |session: &Session| {
+                let volumes = self.ledger.give_back(&id, session.read().as_ref());
+                // An equal one is written too: Windows may last have been given a lowered one.
+                volumes.is_some_and(|volumes| session.restore(&volumes, true).settles())
             };
             let found: Vec<&Session> = self
                 .sessions
                 .values()
                 .filter(|session| session.identifier == id)
                 .collect();
-            if !found.is_empty() && found.iter().all(|session| session.restore(original)) {
+            if !found.is_empty() && found.into_iter().all(give_back) {
                 given.push(id);
             }
         }
@@ -1475,9 +1615,8 @@ impl State {
         changed
     }
 
-    /// Lets hold `id` take every live session of its processes, keeping what each had (from
-    /// the list when it is there: an earlier tap or run changed it). A boost of an older hold
-    /// that loses a session to it stops.
+    /// Lets hold `id` take every live session of its processes, keeping what each had
+    /// (`Ledger::claim`). A boost of an older hold that loses a session to it stops.
     fn claim(&mut self, id: u64) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1486,8 +1625,9 @@ impl State {
             return;
         }
         let pids = hold.pids.clone();
-        let mut noted = false;
+        let mut new = Vec::new();
         let mut taken = false;
+        let mut claimed = false;
         let mut superseded = BTreeSet::new();
         for (instance, session) in &self.sessions {
             if !pids.contains(&session.pid) {
@@ -1502,33 +1642,42 @@ impl State {
                 }
                 Some(_) => {}
                 None => {
-                    let Some(original) = self
-                        .ledger
-                        .get(&session.identifier)
-                        .cloned()
-                        .or_else(|| session.read())
-                    else {
-                        continue;
-                    };
-                    noted |= self.ledger.note(&session.identifier, original.clone());
+                    let found = session.read();
+                    if let Some(found) = &found {
+                        session.left.borrow_mut().found(found.clone());
+                    }
                     session.written.replace(None);
-                    self.claims.insert(
-                        instance.clone(),
-                        Claim {
-                            owner: id,
-                            identifier: session.identifier.clone(),
-                            original,
-                        },
-                    );
-                    taken = true;
+                    new.push((instance.clone(), session.identifier.clone(), found));
                 }
             }
         }
-        if noted {
+        let found = new
+            .iter()
+            .map(|(_, identifier, found)| (identifier.clone(), found.clone()))
+            .collect();
+        for ((instance, identifier, _), original) in new.into_iter().zip(self.ledger.claim(found)) {
+            let Some(original) = original else {
+                continue;
+            };
+            self.claims.insert(
+                instance,
+                Claim {
+                    owner: id,
+                    identifier,
+                    original,
+                },
+            );
+            claimed = true;
+        }
+        if claimed {
             self.save_ledger();
         }
-        if taken && let Some(hold) = self.holds.get_mut(&id) {
-            hold.applied = None;
+        taken |= claimed;
+        if taken {
+            self.note_at = Some(Instant::now() + sessions::NOTE_SETTLE);
+            if let Some(hold) = self.holds.get_mut(&id) {
+                hold.applied = None;
+            }
         }
         for older in superseded {
             if let Some(hold) = self.holds.get_mut(&older) {
@@ -1546,20 +1695,40 @@ impl State {
             .filter_map(|(instance, claim)| Some((self.sessions.get(instance)?, claim)))
     }
 
-    /// Takes a pending hush before the sessions are read and their volumes applied again; true
-    /// when one was pending.
-    fn take_hush(&mut self) -> bool {
-        let taken = audio_boost::take_hush();
-        self.catching_up |= taken;
-        taken
+    /// The loudest hold `id`'s sessions may be captured at now (`session_model::volume_before`).
+    fn volume_before(&self, id: u64) -> f32 {
+        sessions::volume_before(
+            self.held(id).map(|(session, _)| session.level.get()),
+            audio_boost::clock(),
+            audio_boost::ticks(SETTLE),
+        )
     }
 
-    /// Lets the copies play again after a hush, from the blocks that carry the volumes just
-    /// applied.
+    /// Whether the streams of hold `id`'s apps may run at `now` (`session_model::LastPlayed`).
+    fn streams_run(&mut self, id: u64, now: Instant) -> bool {
+        let Some(hold) = self.holds.get_mut(&id) else {
+            return false;
+        };
+        let playing = self
+            .sessions
+            .values()
+            .filter(|session| hold.pids.contains(&session.pid))
+            .map(Session::playing);
+        hold.last_played.streams_run(playing, now)
+    }
+
+    /// Takes the pending hushes before the sessions are read and their volumes applied again.
+    fn take_hush(&mut self) {
+        let taken = audio_boost::take_hush(self.holds.values().map(|hold| &*hold.hush));
+        self.catching_up.add(taken);
+    }
+
+    /// Lets the hushed copies play again, from the blocks that carry the volumes just applied.
     fn caught_up(&mut self) {
-        if std::mem::take(&mut self.catching_up) {
-            audio_boost::caught_up(audio_boost::clock() + audio_boost::ticks(SETTLE));
-        }
+        std::mem::take(&mut self.catching_up).release(
+            self.holds.values().map(|hold| &*hold.hush),
+            audio_boost::clock() + audio_boost::ticks(SETTLE),
+        );
     }
 
     /// Tells the session callbacks the pids of the apps that are boosted or about to be, and
@@ -1588,8 +1757,10 @@ impl State {
         }
     }
 
-    /// Brings hold `id`'s sessions and boost in line with its gain and balance; `force` writes
-    /// the volumes even when they did not change (one may have been changed from outside).
+    /// Brings hold `id`'s sessions and boost in line with its gain, balance and equalizer (a
+    /// running boost follows a new curve by itself); `force` writes the volumes even when they
+    /// did not change (one may have been changed from outside). An app that plays nothing has no
+    /// boost (`streams_run`) and waits at the volume it has without one, above 100 % at its own.
     fn apply(&mut self, id: u64, now: Instant, force: bool) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1605,18 +1776,47 @@ impl State {
             }
             return;
         }
+        let streams_run = self.streams_run(id, now);
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
-        let gain = hold.meter.gain();
-        let balance = hold.meter.balance();
-        let relative = hold.meter.relative();
+        let TapGain {
+            gain,
+            relative,
+            balance,
+        } = hold.meter.level();
         let retry_wait = hold.boost_retry_at.is_some_and(|at| now < at);
         let dead = hold
             .boost
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
-        let want = hold.wants_boost(self.can_boost);
+        // As far as known without a plan; a dead boost is always due.
+        let (boosted, resting) = sessions::boost_state(
+            hold.wants_boost(self.can_boost),
+            streams_run,
+            hold.boost.is_some() || !retry_wait,
+        );
+        let next = Playing {
+            gain,
+            balance,
+            relative,
+            boosted,
+            resting,
+            own: hold.own,
+        };
+        let leading = sessions::leading(
+            hold.boost.as_ref().map(|boost| boost.lowered),
+            self.held(id).map(|(session, _)| session.playing()),
+        );
+        if !sessions::outdated(hold.applied.as_ref(), &next) && !force && !dead && !leading {
+            return;
+        }
+        let mut own = self.take_own(id);
+        let Some(hold) = self.holds.get(&id) else {
+            return;
+        };
+        let (want, resting) =
+            sessions::boost_state(hold.wants_boost(self.can_boost), streams_run, true);
         // The sessions or the processes changed since the boost started: it may no longer
         // capture what it should, or play where it should.
         let replan = match &hold.boost {
@@ -1630,19 +1830,13 @@ impl State {
         if let Some(Err(error)) = &replan
             && !sessions::settling(error)
         {
-            log::warn!("a boosted app plays at 100 % for now: {error}");
+            log::warn!("an app plays without its boost or equalizer for now: {error}");
         }
         let mut boosted = hold.boost.is_some() && !dead && !refused && !moved;
         if dead {
-            log::warn!("a boosted app's capture ended; it plays at 100 % for now");
+            log::warn!("an app's capture ended; it plays without its boost or equalizer for now");
         }
         let starting = want && !boosted && !retry_wait && !dead && !refused;
-        let state = (gain, balance, want && (boosted || starting), relative);
-        let changed = hold.applied != Some(state);
-        let leading = hold.boost.as_ref().is_some_and(|boost| !boost.lowered);
-        if !changed && !force && !dead && !leading {
-            return;
-        }
         if (!want || matches!(replan, Some(Ok(false))))
             && let Some(hold) = self.holds.get_mut(&id)
         {
@@ -1670,14 +1864,45 @@ impl State {
         }
         if starting {
             self.publish_pids();
-            // A volume from elsewhere hushes from here on, so `before` stays the most it plays at.
-            let mut before = 0.0f32;
-            for (session, _) in self.held(id) {
+            // The capture can take a while: until then no session waits louder than its gain.
+            let waiting = Playing {
+                gain,
+                balance,
+                relative,
+                boosted: true,
+                resting: false,
+                own,
+            };
+            let writes: Vec<Option<Written>> = self
+                .held(id)
+                .map(|(_, claim)| {
+                    let mut write = sessions::session_write(&claim.original, &waiting, false)?;
+                    // The app is still heard itself, so its channels keep the balance.
+                    write.volumes.channels.clear();
+                    Some(write)
+                })
+                .collect();
+            let changing: Vec<String> = self
+                .held(id)
+                .zip(&writes)
+                .filter(|((session, _), write)| {
+                    write
+                        .as_ref()
+                        .is_some_and(|write| !session.stays(&write.volumes))
+                })
+                .map(|((_, claim), _)| claim.identifier.clone())
+                .collect();
+            self.unnote(&changing);
+            for ((session, claim), write) in self.held(id).zip(writes) {
+                // A volume from elsewhere hushes from here on, until it is observed.
                 session.boosted.store(true, Ordering::SeqCst);
-                // SAFETY: a live session volume.
-                before = before.max(unsafe { session.simple.GetMasterVolume() }.unwrap_or(1.0));
+                if let Some(write) = write {
+                    session.write(&claim.original, Some(write), relative, false, false);
+                } else {
+                    session.observe();
+                }
             }
-            match self.start_boost(id, before, now) {
+            match self.start_boost(id, now) {
                 Ok(boost) => {
                     if let Some(hold) = self.holds.get_mut(&id) {
                         hold.boost = Some(boost);
@@ -1689,7 +1914,7 @@ impl State {
                 }
                 Err(error) => {
                     if !sessions::settling(&error) {
-                        log::warn!("no boost above 100 % for this app: {error}");
+                        log::warn!("no boost or equalizer for this app: {error}");
                     }
                     if let Some(hold) = self.holds.get_mut(&id) {
                         // After the attempt, which can take seconds.
@@ -1698,11 +1923,15 @@ impl State {
                 }
             }
         }
+        if starting {
+            // The user may have moved the Windows mixer while the capture started.
+            own = self.take_own(id);
+        }
         let ready = self
             .holds
             .get(&id)
-            .and_then(|hold| hold.boost.as_ref())
-            .is_none_or(|boost| {
+            .and_then(|hold| Some((hold.boost.as_ref()?, &hold.hush)))
+            .is_none_or(|(boost, hush)| {
                 boost.lowered
                     || sessions::lowers(
                         boost.level.first(),
@@ -1710,67 +1939,63 @@ impl State {
                         audio_boost::ticks(LEAD),
                         boost.started.elapsed(),
                         MOST_LEAD,
-                        audio_boost::hushing(),
+                        audio_boost::hushing(hush),
                     )
             });
-        if relative && !boosted {
-            self.rebase(id);
-        }
-        let mut quiet = None;
-        let mut lowering = Vec::new();
+        let playing = Playing {
+            gain,
+            balance,
+            relative,
+            boosted,
+            resting,
+            own,
+        };
+        let idle = !self.held(id).any(|(session, _)| session.playing());
+        let mut lowering = Lowering::default();
+        let mut writes = Vec::new();
+        let mut changing = Vec::new();
         for (session, claim) in self.held(id) {
             session.boosted.store(boosted, Ordering::SeqCst);
-            if boosted && !ready {
-                // The copy is not heard yet: the app keeps playing itself meanwhile.
+            let active = session.playing();
+            let keeps = sessions::keeps_volume(boosted, ready, active);
+            let write = sessions::session_write(&claim.original, &playing, active);
+            let volumes = write
+                .as_ref()
+                .map_or(&claim.original, |write| &write.volumes);
+            if !keeps && !session.stays(volumes) {
+                changing.push(claim.identifier.clone());
+            }
+            writes.push((active, keeps, write));
+        }
+        self.unnote(&changing);
+        let mut rewritten = Vec::new();
+        for ((session, claim), (active, keeps, write)) in self.held(id).zip(writes) {
+            if keeps {
+                session.observe();
                 continue;
             }
-            let active = session.playing();
-            let Some(volume) = sessions::held_volume(gain, boosted, active) else {
-                // Only a write before the session expired is kept for the app's next run.
-                // SAFETY: a live session control.
-                let kept = session.restore(&claim.original)
-                    && unsafe { session.control.GetState() }
-                        .is_ok_and(|state| state.0 != model::SESSION_EXPIRED);
-                session.lowered.set(!kept);
-                continue;
-            };
-            let count = claim.original.channels.len();
-            // While boosted the copy carries the balance, so the channels keep theirs.
-            let levels = if boosted {
-                claim.original.channels.clone()
-            } else {
-                sessions::channel_volumes(count, balance)
-            };
-            let (volume, levels) = if relative && !boosted {
-                sessions::relative_volumes(&claim.original, gain, balance)
-            } else {
-                (volume, levels)
-            };
-            let written = session.set(volume, (count > 0).then_some(levels.as_slice()));
-            session
-                .written
-                .replace((relative && !boosted && written).then(|| Written {
-                    gain,
-                    balance,
-                    volumes: Original {
-                        volume,
-                        channels: levels.clone(),
-                    },
-                }));
-            session.lowered.set(boosted);
-            if boosted {
-                lowering.push((active, written));
-                if written && quiet.is_none() {
-                    // SAFETY: a live session volume.
-                    quiet = unsafe { session.simple.GetMasterVolume() }.ok();
-                }
+            let target = write.as_ref().map(|write| write.volumes.volume);
+            let must_write = self.ledger.must_write(&claim.identifier);
+            let written = session.write(&claim.original, write, relative, idle, must_write);
+            if must_write {
+                rewritten.push((claim.identifier.clone(), written, !session.expired()));
+            }
+            if boosted && let Some(target) = target {
+                let share = playing.share(claim.original.volume);
+                lowering.wrote(active, written, share, target, || session.observe());
             }
         }
+        for (identifier, wrote, open) in rewritten {
+            self.ledger.rewritten(&identifier, wrote, open);
+        }
+        let before = self.volume_before(id);
         if let Some(hold) = self.holds.get_mut(&id) {
-            hold.applied = Some((gain, balance, boosted, relative));
-            if let (Some(boost), Some(quiet)) = (&mut hold.boost, quiet)
+            hold.applied = Some(playing);
+            if let Some(boost) = hold.boost.as_ref().filter(|boost| !boost.lowered) {
+                boost.level.hold(before);
+            }
+            if let (Some(boost), Some(quiet)) = (&mut hold.boost, lowering.quiet())
                 && !boost.lowered
-                && sessions::all_lowered(lowering)
             {
                 let now = audio_boost::clock();
                 let (from, gone) = (
@@ -1783,10 +2008,24 @@ impl State {
         }
     }
 
-    /// Keeps a volume changed from outside on a session hold `id` lowered relatively as the
-    /// session's own (`session_model::rebased_original`), in its claim and in the list.
+    /// The volume hold `id`'s app has of its own (`session_model::loudest_own`), after a change
+    /// from outside was kept (`rebase`); its boost plays with it.
+    fn take_own(&mut self, id: u64) -> f32 {
+        self.rebase(id);
+        let own = sessions::loudest_own(self.held(id).map(|(_, claim)| claim.original.volume));
+        if let Some(hold) = self.holds.get_mut(&id) {
+            hold.own = own;
+            if let Some(boost) = &hold.boost {
+                boost.level.set_own(own);
+            }
+        }
+        own
+    }
+
+    /// Keeps a volume changed from outside on a session of hold `id` as the session's own, where
+    /// `session_model::kept_write` says so (`rebased_original`), in its claim and in the list.
     fn rebase(&mut self, id: u64) {
-        let mut noted = false;
+        let mut changed = Vec::new();
         for (instance, claim) in &mut self.claims {
             let Some(session) = self.sessions.get(instance).filter(|_| claim.owner == id) else {
                 continue;
@@ -1797,9 +2036,20 @@ impl State {
             };
             let original = sessions::rebased_original(&claim.original, &written, &observed);
             if original != claim.original {
-                noted |= self.ledger.replace(&claim.identifier, original.clone());
+                changed.push(claim.identifier.clone());
                 claim.original = original;
+                session.left.borrow_mut().found(observed);
             }
+        }
+        self.unnote(&changed);
+        let mut noted = false;
+        for identifier in changed {
+            let originals = self
+                .claims
+                .values()
+                .filter(|claim| claim.identifier == identifier)
+                .map(|claim| &claim.original);
+            noted |= self.ledger.replace(&identifier, originals);
         }
         if noted {
             self.save_ledger();
@@ -1836,12 +2086,13 @@ impl State {
         Ok(Plan { roots, endpoint })
     }
 
-    /// Starts the playback of hold `id`'s process trees, whose sessions play at up to `before`
-    /// until they are lowered, on its running captures for the spectrum when they capture the
-    /// same trees, else on new ones.
-    fn start_boost(&mut self, id: u64, before: f32, now: Instant) -> Result<Boost, TapError> {
+    /// Starts the playback of hold `id`'s process trees, whose sessions are not lowered yet, on
+    /// its running captures for the spectrum when they capture the same trees, else on new ones.
+    fn start_boost(&mut self, id: u64, now: Instant) -> Result<Boost, TapError> {
         let plan = self.boost_plan(id, now)?;
         let hold = self.holds.get_mut(&id).ok_or(TapError::ProcessesGone)?;
+        let own = hold.own;
+        let hush = hold.hush.clone();
         let links = match hold.sampling.take() {
             Some(sampling)
                 if sampling.roots == plan.roots && sampling.links.iter().all(Link::alive) =>
@@ -1854,7 +2105,7 @@ impl State {
                 .map(|&root| Link::start(root, hold.meter.clone()))
                 .collect::<Result<Vec<Link>, TapError>>()?,
         };
-        let level = Level::new(before);
+        let level = Level::new(self.volume_before(id), own, hush);
         for link in &links {
             link.play(&plan.endpoint, level.clone())?;
         }
@@ -1870,6 +2121,14 @@ impl State {
     /// Runs or stops hold `id`'s captures for the spectrum while it is not boosted (a boost's
     /// captures keep the samples then).
     fn sample(&mut self, id: u64, now: Instant) {
+        let asked = self
+            .holds
+            .get(&id)
+            .is_some_and(|hold| hold.sampling.is_some() || hold.meter.samples_until().is_some());
+        if !asked {
+            return;
+        }
+        let streams_run = self.streams_run(id, now);
         let Some(hold) = self.holds.get(&id) else {
             return;
         };
@@ -1880,7 +2139,7 @@ impl State {
             .sampling
             .as_ref()
             .is_some_and(|sampling| sampling.links.iter().all(Link::alive));
-        let playing = self
+        let listed = self
             .sessions
             .values()
             .any(|session| hold.pids.contains(&session.pid));
@@ -1888,7 +2147,7 @@ impl State {
             running,
             hold.meter.samples_until(),
             now,
-            self.can_boost && playing,
+            self.can_boost && listed && streams_run,
             hold.sampling_failed,
         );
         if running == wanted {
@@ -1934,6 +2193,7 @@ impl State {
     /// Applies the taps' gains and reads every level.
     fn tick(&mut self, now: Instant) {
         self.publish_pids();
+        self.note_left(now);
         let ids: Vec<u64> = self.holds.keys().copied().collect();
         for id in ids {
             self.judge_route(id, now);
@@ -1944,6 +2204,7 @@ impl State {
             };
             hold.meter.set_boost_problem(sessions::shown_boost_problem(
                 hold.wants_boost(self.can_boost),
+                hold.last_played.may_run(now),
                 hold.boost.is_some(),
                 hold.boost_problem,
             ));
@@ -1952,20 +2213,21 @@ impl State {
             }
             let mut peak_in = 0.0f32;
             let mut peak_out = 0.0f32;
-            for session in self
+            for (instance, session) in self
                 .sessions
-                .values()
-                .filter(|session| hold.pids.contains(&session.pid))
+                .iter()
+                .filter(|(_, session)| hold.pids.contains(&session.pid))
             {
                 let Some(peak) = session.peak() else {
                     continue;
                 };
-                let volume = if hold.volume {
-                    sessions::session_volume(hold.meter.gain(), false)
+                let (own, heard) = if hold.volume {
+                    let claimed = self.claims.get(instance).map(|claim| &claim.original);
+                    let level = hold.meter.level();
+                    sessions::direct_peaks(peak, level, claimed, hold.own, METER_AFTER_VOLUME)
                 } else {
-                    1.0
+                    sessions::meter_peaks(peak, 1.0, METER_AFTER_VOLUME)
                 };
-                let (own, heard) = sessions::meter_peaks(peak, volume, METER_AFTER_VOLUME);
                 peak_in = peak_in.max(own);
                 peak_out = peak_out.max(heard);
             }
@@ -1981,17 +2243,18 @@ impl State {
         }
     }
 
-    /// Starts a volume tap (`volume`) or a passive meter on `pids`; a tap whose `output` is
-    /// not the default output sends its apps there; `relative` as `TapMeter::relative`.
+    /// Starts a volume tap (`volume`), which plays `equalizer`, or a passive meter on `pids`; a
+    /// tap whose `output` is not the default output sends its apps there. A volume tap plays at
+    /// `level` from its first pass on.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
-        gain: f32,
+        level: TapGain,
+        equalizer: EqCurve,
         volume: bool,
-        relative: bool,
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
-        let hushed = self.take_hush();
+        self.take_hush();
         self.read_sessions().map_err(|_| TapError::Failed {
             step: "read the app's sessions",
             status: 0,
@@ -2006,14 +2269,21 @@ impl State {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let meter = Arc::new(TapMeter::new(gain));
-        meter.set_relative(relative);
+        let meter = Arc::new(TapMeter::at(level));
+        meter.set_equalizer(equalizer);
+        let hush = Hush::new(
+            &pids,
+            &self.catching_up,
+            self.holds.values().map(|hold| &*hold.hush),
+        );
         self.holds.insert(
             id,
             Hold {
                 pids,
+                hush: Arc::new(hush),
                 meter: meter.clone(),
                 volume,
+                own: 1.0,
                 applied: None,
                 boost: None,
                 boost_retry_at: None,
@@ -2021,6 +2291,7 @@ impl State {
                 routed: None,
                 moved_at: None,
                 unsettled: None,
+                last_played: LastPlayed::default(),
                 sampling: None,
                 sampling_failed: None,
             },
@@ -2036,58 +2307,110 @@ impl State {
                 None => self.give_back_played_here(id),
             }
         }
-        if hushed {
-            // The hush silenced every copy: all of them catch up, not only this one.
-            self.reapply();
-        } else {
+        if self.catching_up.is_empty() {
             self.claim(id);
             self.apply(id, Instant::now(), true);
+        } else {
+            // The app that changed may be another one: its copy catches up too.
+            self.reapply();
         }
         self.caught_up();
         Ok((id, meter))
     }
 
     /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
-    /// they had, and its routes are released (`release_routes`).
+    /// they had or were set to from outside, as do those of its apps that no tap took yet
+    /// (`give_back_never_held`), and its routes are released (`release_routes`).
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
+        // A change in the Windows mixer may not be handled yet.
+        self.rebase(id);
         let Some(hold) = self.holds.remove(&id) else {
             return;
         };
         // The copy goes silent before the sessions come back up.
         drop(hold);
         self.publish_pids();
+        if self.claims.values().any(|claim| claim.owner == id) {
+            // One that expired unnoticed is owed its volume before the open ones are written.
+            let _ = self.read_sessions();
+        }
         let mine: Vec<String> = self
             .claims
             .iter()
             .filter(|(_, claim)| claim.owner == id)
             .map(|(instance, _)| instance.clone())
             .collect();
-        let mut given = BTreeSet::new();
+        let mut ended = Vec::new();
         for instance in mine {
-            let Some(claim) = self.claims.remove(&instance) else {
+            let Some(claim) = self.claims.get(&instance) else {
                 continue;
             };
             // A session that is gone keeps its entry, for when the app plays again.
-            if let Some(session) = self.sessions.get(&instance) {
+            let must_write = self.ledger.must_write(&claim.identifier);
+            let restored = self.sessions.get(&instance).map(|session| {
                 session.boosted.store(false, Ordering::SeqCst);
-                if session.restore(&claim.original) {
-                    given.insert(claim.identifier);
-                }
+                session.restore(&claim.original, must_write)
+            });
+            ended.push(self.ledger.given_back(&claim.identifier, restored));
+            if restored.is_none_or(|restored| !restored.open) {
+                // Counted here: the look below must not count it after a sibling made up for it.
+                self.claims.remove(&instance);
             }
         }
+        if !ended.is_empty() {
+            // Another session of the app may have opened since the last look.
+            let _ = self.read_sessions();
+        }
+        let (given, awaited) = self.give_back_never_held(&ended);
+        ended.extend(given);
+        self.claims.retain(|_, claim| claim.owner != id);
         self.release_routes(id, false);
-        let mut changed = false;
-        for identifier in given {
-            if !self
-                .claims
-                .values()
-                .any(|claim| claim.identifier == identifier)
-            {
-                changed |= self.ledger.remove(&identifier);
-            }
+        self.forget_ended(&ended, &awaited);
+    }
+
+    /// Gives the open sessions no tap holds or takes next of the apps in `ended` what they had
+    /// (`session_model::never_held`). Returns their items and the identifiers of those a tap
+    /// takes next, both for `forget_ended`.
+    fn give_back_never_held(
+        &mut self,
+        ended: &[(String, bool)],
+    ) -> (Vec<(String, bool)>, BTreeSet<String>) {
+        let open = self.sessions.iter().map(|(instance, session)| {
+            (instance.as_str(), session.identifier.as_str(), session.pid)
+        });
+        let held = |instance: &str| self.claims.contains_key(instance);
+        let tapped = |pid: u32| self.tapped_pids.contains(&pid);
+        let (never_held, awaited) = sessions::never_held(open, ended, held, tapped);
+        let mut given = Vec::new();
+        for (instance, identifier) in never_held {
+            let Some(session) = self.sessions.get(&instance) else {
+                continue;
+            };
+            let found = session.read();
+            let Some(volumes) = self.ledger.give_back(&identifier, found.as_ref()) else {
+                continue;
+            };
+            let restored = session.restore(&volumes, self.ledger.must_write(&identifier));
+            given.push(self.ledger.given_back(&identifier, Some(restored)));
         }
-        if changed {
+        (given, awaited)
+    }
+
+    /// Whether a tap holds a session with `identifier`.
+    fn holds_app(&self, identifier: &str) -> bool {
+        self.claims
+            .values()
+            .any(|claim| claim.identifier == identifier)
+    }
+
+    /// Forgets the entries `ended` sessions no longer need (`Ledger::forget_ended`), but for the
+    /// `awaited` identifiers (`give_back_never_held`).
+    fn forget_ended(&mut self, ended: &[(String, bool)], awaited: &BTreeSet<String>) {
+        let claims = &self.claims;
+        let held =
+            |id: &str| awaited.contains(id) || claims.values().any(|claim| claim.identifier == id);
+        if self.ledger.forget_ended(ended, held) {
             self.save_ledger();
         }
     }
@@ -2677,7 +3000,7 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeEvents_Impl {
     }
 }
 
-/// A new session on an endpoint: a boosted app's hushes the boosted copies (it plays at its own
+/// A new session on an endpoint: a boosted app's hushes that app's copy (it plays at its own
 /// volume until the worker lowers it); a tapped app's has the worker read the sessions at once,
 /// and while a boost runs any but Toolcrab's own (a copy) does; it wakes the worker.
 #[::windows::core::implement(IAudioSessionNotification)]
@@ -2692,7 +3015,7 @@ impl IAudioSessionNotification_Impl for NewSessions_Impl {
             .and_then(|session| unsafe { session.GetProcessId() }.ok());
         let own = std::process::id();
         if sessions::new_session_of(pid, own, audio_boost::is_boosted) {
-            audio_boost::hush();
+            audio_boost::hush(pid);
         }
         if sessions::new_session_of(pid, own, |pid| TAPPED.contains(pid)) {
             NEW_TAPPED.store(true, Ordering::SeqCst);
@@ -2712,11 +3035,13 @@ fn ours(context: *const GUID) -> bool {
 }
 
 /// One session's changes (state, volume from elsewhere, end): they wake the worker. On a
-/// session a boost holds, a volume from elsewhere or the start of playing also hushes the
-/// boosted copies, and a change of state has the worker read the sessions at once.
+/// session a boost holds, a volume from elsewhere or the start of playing also hushes its
+/// app's copy, and a change of state has the worker read the sessions at once.
 #[::windows::core::implement(IAudioSessionEvents)]
 struct SessionEvents {
     events: mpsc::Sender<Message>,
+    /// The session's process.
+    pid: u32,
     boosted: Arc<AtomicBool>,
 }
 
@@ -2731,7 +3056,7 @@ impl SessionEvents_Impl {
             return Ok(());
         }
         if self.boosted.load(Ordering::SeqCst) {
-            audio_boost::hush();
+            audio_boost::hush(Some(self.pid));
         }
         self.changed()
     }
@@ -2776,7 +3101,7 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
     fn OnStateChanged(&self, state: AudioSessionState) -> ::windows::core::Result<()> {
         let boosted = self.boosted.load(Ordering::SeqCst);
         if sessions::state_hushes(boosted, state.0) {
-            audio_boost::hush();
+            audio_boost::hush(Some(self.pid));
         }
         if boosted {
             PROMPT.store(true, Ordering::SeqCst);
@@ -2854,25 +3179,14 @@ impl AudioSource for WindowsAudioSource {
     fn start_tap(
         &self,
         pids: &[crate::Pid],
-        gain: f32,
-        _equalizer: crate::equalizer::EqGains,
+        level: TapGain,
+        equalizer: EqCurve,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
         let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, true, false, Some(&output))).map(tap)
-    }
-
-    fn start_relative_tap(
-        &self,
-        pids: &[crate::Pid],
-        gain: f32,
-        _equalizer: crate::equalizer::EqGains,
-        output: &str,
-    ) -> Result<Box<dyn VolumeTap>, TapError> {
-        let pids = pids.to_vec();
-        let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, true, true, Some(&output))).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, level, equalizer, true, Some(&output)))
+            .map(tap)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -2882,7 +3196,8 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, 1.0, false, false, None)).map(tap)
+        let level = TapGain::centred(1.0);
+        ask_tap(move |state| state.start_hold(&pids, level, EqCurve::flat(), false, None)).map(tap)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {

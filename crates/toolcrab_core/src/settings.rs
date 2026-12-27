@@ -605,6 +605,60 @@ mod tests {
     }
 
     #[test]
+    fn load_with_tells_a_migration_a_stamp_and_a_dropped_version_apart() {
+        fn nothing(_: &mut toml::Table) {}
+        let none: &[Step] = &[];
+        let renames: &[Step] = &[rename_old_to_new];
+        let renames_last: &[Step] = &[nothing, rename_old_to_new];
+        for (text, steps, migrated_from, stamped, version_dropped) in [
+            ("[demo]\nold = 5\n", none, None, false, false),
+            ("theme = \"purple\"\n", none, None, false, false),
+            ("[demo]\ncount = 5\n", renames, None, true, false),
+            ("[demo]\nold = 5\n", renames, Some(0), false, false),
+            (
+                "config_version = 1\n[demo]\nold = 5\n",
+                renames_last,
+                Some(1),
+                false,
+                false,
+            ),
+            (
+                "config_version = 2\n[demo]\nold = 5\n",
+                renames_last,
+                None,
+                false,
+                false,
+            ),
+            ("config_version = -1\n", none, None, true, true),
+            (
+                "config_version = -1\n[demo]\ncount = 5\n",
+                renames,
+                None,
+                true,
+                true,
+            ),
+            (
+                "config_version = -1\n[demo]\nold = 5\n",
+                renames,
+                Some(0),
+                false,
+                true,
+            ),
+        ] {
+            let tmp = test_dir("load-flags");
+            let path = tmp.join("config.toml");
+            fs::write(&path, text).unwrap();
+            let loaded = Settings::load_with(&path, steps).unwrap();
+            assert_eq!(
+                (loaded.migrated_from, loaded.stamped, loaded.version_dropped),
+                (migrated_from, stamped, version_dropped),
+                "{} steps on {text}",
+                steps.len()
+            );
+        }
+    }
+
+    #[test]
     fn config_version_survives_load_then_save_before_the_tables() {
         let tmp = test_dir("version-round-trip");
         let path = tmp.join("config.toml");

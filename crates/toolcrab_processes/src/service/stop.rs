@@ -14,6 +14,7 @@ pub const STOPPED_SHOWN: Duration = Duration::from_millis(1500);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub pid: i32,
+    pub started_us: i64,
     pub uid: u32,
     pub name: String,
 }
@@ -23,7 +24,8 @@ pub struct Target {
 pub struct Me {
     pub pid: i32,
     pub uid: u32,
-    pub ancestors: Vec<i32>,
+    /// The pid and the start time of each; `None` while they cannot be read.
+    pub ancestors: Option<Vec<(i32, i64)>>,
     /// The names the session needs, never stopped (`OsWords::session_critical`).
     pub protected: &'static [&'static str],
 }
@@ -79,7 +81,8 @@ impl std::fmt::Display for Reason {
 
 impl std::error::Error for Reason {}
 
-/// Whether `target` may be stopped by `me`.
+/// Whether `target` may be stopped by `me`. Does not judge unknown (`None`) `ancestors`: the
+/// caller refuses then.
 pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
     if target.pid <= 1 {
         return Err(Reason::System(target.pid));
@@ -87,7 +90,8 @@ pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
     if target.pid == me.pid {
         return Err(Reason::Ourselves);
     }
-    if me.ancestors.contains(&target.pid) {
+    let run = (target.pid, target.started_us);
+    if (me.ancestors.iter().flatten()).any(|ancestor| *ancestor == run) {
         return Err(Reason::OurParent);
     }
     if target.uid != me.uid {
@@ -242,7 +246,7 @@ mod tests {
         Me {
             pid: 500,
             uid: 501,
-            ancestors: vec![400, 300],
+            ancestors: Some(vec![(400, 1_400), (300, 1_300)]),
             protected: toolcrab_platform::os_words::MACOS.session_critical,
         }
     }
@@ -250,6 +254,7 @@ mod tests {
     fn target(pid: i32, uid: u32, name: &str) -> Target {
         Target {
             pid,
+            started_us: 1_000 + i64::from(pid),
             uid,
             name: name.into(),
         }
@@ -269,6 +274,10 @@ mod tests {
             may_stop(&target(-5, 501, "x"), &me()),
             Err(Reason::System(-5)),
             "a group"
+        );
+        assert_eq!(
+            may_stop(&target(i32::MIN, 501, "x"), &me()),
+            Err(Reason::System(i32::MIN))
         );
         assert_eq!(
             may_stop(&target(500, 501, "toolcrab"), &me()),
@@ -292,18 +301,38 @@ mod tests {
             Ok(()),
             "next to our pid"
         );
+        for pid in [299, 301, 399, 401, 499, i32::MAX] {
+            assert_eq!(may_stop(&target(pid, 501, "x"), &me()), Ok(()), "{pid}");
+        }
+    }
+
+    #[test]
+    fn a_parent_is_known_by_its_pid_and_its_start_time() {
+        for (pid, started_us, expected) in [
+            (400, 1_400, Err(Reason::OurParent)),
+            (400, 1_399, Ok(())),
+            (400, 1_401, Ok(())),
+            (400, 1_300, Ok(())),
+            (300, 1_300, Err(Reason::OurParent)),
+            (401, 1_400, Ok(())),
+        ] {
+            let run = Target {
+                started_us,
+                ..target(pid, 501, "zsh")
+            };
+            assert_eq!(may_stop(&run, &me()), expected, "{pid} at {started_us}");
+        }
     }
 
     #[test]
     fn another_users_process_is_refused() {
-        assert_eq!(
-            may_stop(&target(77, 0, "node"), &me()),
-            Err(Reason::NotYours)
-        );
-        assert_eq!(
-            may_stop(&target(77, 502, "node"), &me()),
-            Err(Reason::NotYours)
-        );
+        for uid in [0, 500, 502, u32::MAX] {
+            assert_eq!(
+                may_stop(&target(77, uid, "node"), &me()),
+                Err(Reason::NotYours),
+                "{uid}"
+            );
+        }
         assert_eq!(may_stop(&target(77, 501, "node"), &me()), Ok(()));
     }
 
@@ -637,5 +666,126 @@ mod tests {
         flow.confirm(start, &fake);
         flow.confirm(start, &fake);
         assert_eq!(fake.signals.borrow().len(), 1);
+    }
+
+    #[test]
+    fn running_as_root_lifts_no_other_protection() {
+        let root = Me { uid: 0, ..me() };
+        assert_eq!(may_stop(&target(77, 0, "node"), &root), Ok(()));
+        assert_eq!(
+            may_stop(&target(77, 501, "node"), &root),
+            Err(Reason::NotYours)
+        );
+        assert_eq!(
+            may_stop(&target(1, 0, "launchd"), &root),
+            Err(Reason::System(1))
+        );
+        assert_eq!(
+            may_stop(&target(77, 0, "WindowServer"), &root),
+            Err(Reason::Protected("WindowServer".into()))
+        );
+    }
+
+    /// Runs forever and records which run each call named.
+    #[derive(Default)]
+    struct RunRecorder {
+        stopped: RefCell<Vec<(i32, Option<i64>, bool)>>,
+        looked_at: RefCell<Vec<(i32, i64)>>,
+    }
+
+    impl Stopper for RunRecorder {
+        fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason> {
+            self.stopped.borrow_mut().push((pid, started_us, force));
+            Ok("node".into())
+        }
+
+        fn alive(&self, pid: i32, started_us: i64) -> bool {
+            self.looked_at.borrow_mut().push((pid, started_us));
+            true
+        }
+    }
+
+    #[test]
+    fn both_signals_and_every_look_name_the_run_that_was_asked_about() {
+        let start = Instant::now();
+        let fake = RunRecorder::default();
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        flow.offer_force();
+        flow.confirm(start + FORCE_AFTER, &fake);
+        assert_eq!(
+            *fake.stopped.borrow(),
+            [(123, Some(9), false), (123, Some(9), true)],
+            "a new process with the same pid is not stopped"
+        );
+        assert_eq!(*fake.looked_at.borrow(), [(123, 9), (123, 9)]);
+    }
+
+    #[test]
+    fn the_wait_after_a_force_stop_starts_at_the_force_stop() {
+        let start = Instant::now();
+        let fake = RunRecorder::default();
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        flow.offer_force();
+        let forced = start + Duration::from_secs(10);
+        flow.confirm(forced, &fake);
+        let waiting = Phase::Waiting {
+            force: true,
+            since: forced,
+        };
+        assert_eq!(flow.phase, waiting);
+        flow.tick(start, &fake);
+        assert_eq!(flow.phase, waiting, "a clock reading from before");
+        flow.tick(forced + FORCE_AFTER - Duration::from_millis(1), &fake);
+        assert_eq!(flow.phase, waiting);
+        flow.tick(forced + FORCE_AFTER, &fake);
+        assert_eq!(flow.phase, Phase::Failed(Reason::SurvivedForce));
+        assert!(!flow.watching(), "nothing more to look at");
+    }
+
+    #[test]
+    fn only_a_stopped_row_goes_and_later_looks_do_not_keep_it() {
+        let start = Instant::now();
+        let much_later = start + Duration::from_secs(3600);
+        for phase in [
+            Phase::Confirm { force: false },
+            Phase::Confirm { force: true },
+            Phase::Waiting {
+                force: true,
+                since: start,
+            },
+            Phase::StillRunning(None),
+            Phase::Failed(Reason::Ended),
+        ] {
+            let flow = StopFlow {
+                phase,
+                ..StopFlow::ask(5, 9, "node")
+            };
+            assert!(!flow.finished(much_later), "{:?}", flow.phase);
+        }
+        let mut stopped = StopFlow {
+            phase: Phase::Stopped { at: start },
+            ..StopFlow::ask(5, 9, "node")
+        };
+        let ended = FakeStopper::default();
+        stopped.tick(start + STOPPED_SHOWN, &ended);
+        assert_eq!(stopped.phase, Phase::Stopped { at: start });
+        assert!(stopped.finished(start + STOPPED_SHOWN));
+    }
+
+    #[test]
+    fn a_process_is_not_named_for_a_neighbouring_port() {
+        let ports = [
+            listening(2999, 10),
+            listening(3000, 11),
+            listening(3001, 12),
+        ];
+        assert_eq!(listener_on(&ports, 3000, None), Ok((11, 1_011)));
+        assert!(listener_on(&ports, 3000, Some(10)).is_err());
+        assert!(listener_on(&ports, 3002, Some(12)).is_err());
     }
 }

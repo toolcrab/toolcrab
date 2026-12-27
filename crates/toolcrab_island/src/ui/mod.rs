@@ -19,28 +19,30 @@ use futures::channel::mpsc;
 use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyBinding, Task, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
-    canvas, div, point, px, size,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, canvas, div, point, px, size,
 };
 use gpui_component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{
     Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Target, Tone,
 };
-use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
+use toolcrab_platform::{
+    BlurMask, BlurOutline, BlurStep, ModifierKey, PointerEvent, PointerWatch, ScreenWatch,
+    is_unsupported,
+};
 use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
-    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, opener,
+    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, glass, opener,
     quick_strip_height, tokens,
 };
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, Sides, card_edge,
-    card_outline, closed_zone, ear_side, ears_target, expanded_width, outline, paint,
-    painted_bounds, pointer_zone, press_place, ring_arc, strip_edge, strip_marks, top_clearance,
-    window_frame,
+    EarContent, EarLayout, FrameState, Paint, PathStep, Place, Rect, Screen, Shape, Sides,
+    black_shapes, card_edge, card_outline, closed_zone, ear_side, ears_target, expanded_width,
+    outline, paint, painted_bounds, pointer_zone, press_place, ring_arc, strip_edge, strip_marks,
+    top_clearance, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring, Time};
@@ -158,7 +160,7 @@ impl Island {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: glass::look(glass::Place::Island, cx).window,
             // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
             // make the motion stutter.
             inactive_frame_interval: None,
@@ -178,6 +180,7 @@ impl Island {
                 )
             });
             created = Some(view.downgrade());
+            glass::follow(glass::Place::Island, window, cx);
             // gpui-component's root fills the window with the theme background (with rounded
             // corners); the island's window must stay transparent outside the shape.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
@@ -1919,6 +1922,10 @@ impl Render for IslandView {
                 cx.theme().border.opacity(opacity),
             )
         });
+        let look = glass::look(glass::Place::Island, cx);
+        if glass::mask::on(glass::Place::Island, cx) {
+            glass::mask::show(blur_mask(&frame, width), window, cx);
+        }
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -1944,17 +1951,7 @@ impl Render for IslandView {
                         Some(line) => gpui::PathBuilder::stroke(px(line)),
                         None => gpui::PathBuilder::fill(),
                     };
-                    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
-                    for step in steps {
-                        match *step {
-                            PathStep::Move(x, y) => path.move_to(at(x, y)),
-                            PathStep::Line(x, y) => path.line_to(at(x, y)),
-                            PathStep::Quad((x, y), (cx, cy)) => path.curve_to(at(x, y), at(cx, cy)),
-                            PathStep::Arc((x, y), r) => {
-                                path.arc_to(point(px(r), px(r)), px(0.0), false, true, at(x, y))
-                            }
-                        }
-                    }
+                    trace(steps, origin, &mut path);
                     if stroke.is_none() {
                         path.close();
                     }
@@ -1972,6 +1969,26 @@ impl Render for IslandView {
                         );
                     }
                 };
+                if look.translucent {
+                    let card = card
+                        .as_ref()
+                        .map(|(steps, colour, ..)| (&steps[..], *colour));
+                    for coat in coats(&frame, width, card, look) {
+                        let options = gpui::FillOptions::default().with_fill_rule(coat.rule);
+                        let mut path =
+                            gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(options));
+                        for part in &coat.parts {
+                            trace(part, origin, &mut path);
+                            path.close();
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, coat.colour);
+                        }
+                    }
+                    // No card border: it starts at the card's corner, so beside the band above,
+                    // which shows what is behind it, the line breaks off.
+                    return;
+                }
                 if let Some((ears, alpha)) = &frame.ears {
                     fill(ears, *alpha, window);
                 }
@@ -2058,10 +2075,13 @@ impl Render for IslandView {
                     )
             });
 
-        let ears = frame
-            .ear_content
-            .zip(self.ear_item.as_ref())
-            .map(|((layout, opacity), item)| render_ears(item, layout, opacity, &ear_looks));
+        let ears =
+            frame
+                .ear_content
+                .zip(self.ear_item.as_ref())
+                .map(|((layout, opacity), item)| {
+                    render_ears(item, layout, opacity, &ear_looks, ear_detail_colour(look))
+                });
 
         div()
             .key_context(CONTEXT)
@@ -2206,6 +2226,109 @@ fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
     activities.chain(notice).collect()
 }
 
+/// One fill of the translucent look: closed outlines, filled together by `rule`.
+struct Coat {
+    parts: Vec<Vec<PathStep>>,
+    rule: gpui::FillRule,
+    /// With the look's opacity in it.
+    colour: gpui::Hsla,
+}
+
+/// What the translucent look paints for `frame` in a window `width` wide, lowest first; `card`
+/// is the content card's outline and colour. Where shapes overlap, all coats together cover as
+/// much as the strongest shape there alone, or they would add up and hide what is behind.
+fn coats(
+    frame: &Paint,
+    width: f32,
+    card: Option<(&[PathStep], gpui::Hsla)>,
+    look: glass::Look,
+) -> Vec<Coat> {
+    use gpui::FillRule::{EvenOdd, NonZero};
+    let coat = |parts, rule, alpha: f32, colour: gpui::Hsla| Coat {
+        parts,
+        rule,
+        colour: look.paint(colour.opacity(alpha)),
+    };
+    let black = gpui::black();
+    let mut shapes = black_shapes(frame);
+    // The open shape comes last; its card takes a part out of it.
+    let with_card = card.and_then(|card| shapes.pop().zip(Some(card)));
+    let mut covered = with_card.map_or(0.0, |((_, alpha), _)| alpha);
+    let mut levels: Vec<f32> = shapes.iter().map(|(_, alpha)| *alpha).collect();
+    levels.sort_by(f32::total_cmp);
+    let mut coats = Vec::new();
+    // Each level's coat adds to those before it what its shapes lack.
+    for level in levels {
+        let alpha = look.under(level, covered);
+        if alpha > 0.0 {
+            let parts = shapes.iter().filter(|(_, alpha)| *alpha >= level);
+            let parts = parts.map(|(shape, _)| outline(shape, width)).collect();
+            coats.push(coat(parts, NonZero, alpha, black));
+            covered = level;
+        }
+    }
+    if let Some(((shape, alpha), (steps, colour))) = with_card {
+        let steps = steps.to_vec();
+        let shape = outline(&shape, width);
+        coats.push(coat(vec![shape, steps.clone()], EvenOdd, alpha, black));
+        coats.push(coat(vec![steps], EvenOdd, alpha, black.blend(colour)));
+    }
+    coats
+}
+
+/// The blur under the black shapes of `frame`, in a window `width` wide.
+fn blur_mask(frame: &Paint, width: f32) -> BlurMask {
+    let outlines: Vec<_> = black_shapes(frame)
+        .iter()
+        .map(|(shape, alpha)| BlurOutline {
+            steps: blur_steps(&outline(shape, width)),
+            alpha: f64::from(*alpha),
+        })
+        .collect();
+    if outlines.is_empty() {
+        BlurMask::Hidden
+    } else {
+        BlurMask::Outlines(outlines)
+    }
+}
+
+/// `outline`'s steps for the blur's mask; it has no `Arc`, which would become a straight line.
+fn blur_steps(steps: &[PathStep]) -> Vec<BlurStep> {
+    let wide = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
+    let mut from = (0.0, 0.0);
+    steps
+        .iter()
+        .map(|step| {
+            let (to, step) = match *step {
+                PathStep::Move(x, y) => (wide((x, y)), BlurStep::Move(wide((x, y)))),
+                PathStep::Line(x, y) => (wide((x, y)), BlurStep::Line(wide((x, y)))),
+                PathStep::Quad(to, control) => (
+                    wide(to),
+                    glass::mask::quadratic(from, wide(to), wide(control)),
+                ),
+                PathStep::Arc(to, _) => (wide(to), BlurStep::Line(wide(to))),
+            };
+            from = to;
+            step
+        })
+        .collect()
+}
+
+/// Adds `steps` (window-local, the window at `origin`) to `path`.
+fn trace(steps: &[PathStep], origin: gpui::Point<gpui::Pixels>, path: &mut gpui::PathBuilder) {
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for step in steps {
+        match *step {
+            PathStep::Move(x, y) => path.move_to(at(x, y)),
+            PathStep::Line(x, y) => path.line_to(at(x, y)),
+            PathStep::Quad((x, y), (cx, cy)) => path.curve_to(at(x, y), at(cx, cy)),
+            PathStep::Arc((x, y), r) => {
+                path.arc_to(point(px(r), px(r)), px(0.0), false, true, at(x, y))
+            }
+        }
+    }
+}
+
 /// What the ears show for `item`.
 fn ear_item(item: &Item<'_>) -> EarItem {
     let clean = |label: &Label| -> Option<gpui::SharedString> {
@@ -2326,13 +2449,23 @@ fn ring_element(left: f32, foreground: gpui::Hsla) -> gpui::AnyElement {
     .into_any_element()
 }
 
+/// The colour of an ear item's detail text: a quiet grey on the island's black, stronger where
+/// `look` lets a light background through.
+fn ear_detail_colour(look: glass::Look) -> gpui::Hsla {
+    // Opaque: `readable_muted` does not see a text's own opacity.
+    let quiet = gpui::hsla(0.0, 0.0, 0.7, 1.0);
+    glass::readable_muted(quiet, gpui::white(), &[gpui::black()], look)
+}
+
 /// The icons and text (left part) and the detail or meter (right part) of an ear item; each
-/// glyph as its look in `looks` (one per glyph, in order) says.
+/// glyph as its look in `looks` (one per glyph, in order) says, a detail text in
+/// `detail_colour`.
 fn render_ears(
     item: &EarItem,
     layout: EarLayout,
     opacity: f32,
     looks: &[MarkLook],
+    detail_colour: gpui::Hsla,
 ) -> gpui::AnyElement {
     let foreground = gpui::white();
     let icons: Vec<_> = item
@@ -2377,7 +2510,7 @@ fn render_ears(
             .min_w_0()
             .truncate()
             .text_size(px(NOTICE_TEXT_SIZE))
-            .text_color(foreground.opacity(0.7))
+            .text_color(detail_colour)
             .child(text)
             .into_any_element(),
         EarDetail::Meter(level) => div()
@@ -2429,6 +2562,380 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn the_blur_mask_follows_the_outline_and_is_hidden_without_a_shape() {
+        let shape = Shape {
+            height: 0.0,
+            ..Shape::closed(&Screen {
+                frame: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1728.0,
+                    height: 1117.0,
+                },
+                menu_bar_height: 33.0,
+                notch: Some((185.0, 32.0)),
+                centre_x: None,
+                over_foreign_content: false,
+                strip_thickness: 4.0,
+            })
+        };
+        let frame = |shape, shape_alpha| Paint {
+            strip: None,
+            base: None,
+            shape,
+            shape_alpha,
+            content: None,
+            ears: None,
+            ear_content: None,
+        };
+        let tall = Shape {
+            height: 32.0,
+            ..shape
+        };
+        assert_eq!(blur_mask(&frame(shape, 1.0), 600.0), BlurMask::Hidden);
+        assert_eq!(blur_mask(&frame(tall, 0.0), 600.0), BlurMask::Hidden);
+        let BlurMask::Outlines(outlines) = blur_mask(&frame(tall, 0.25), 600.0) else {
+            panic!("a shape has an outline");
+        };
+        assert_eq!(outlines.len(), 1);
+        assert_eq!(outlines[0].alpha, 0.25);
+        let end = |step: &BlurStep| match *step {
+            BlurStep::Move(to) | BlurStep::Line(to) | BlurStep::Curve { to, .. } => to,
+        };
+        let wanted: Vec<(f64, f64)> = outline(&tall, 600.0)
+            .iter()
+            .map(|step| match *step {
+                PathStep::Move(x, y) | PathStep::Line(x, y) => (x, y),
+                PathStep::Quad(to, _) | PathStep::Arc(to, _) => to,
+            })
+            .map(|(x, y)| (f64::from(x), f64::from(y)))
+            .collect();
+        assert_eq!(
+            outlines[0].steps.iter().map(end).collect::<Vec<_>>(),
+            wanted
+        );
+        // The first curve starts where the line before it ends.
+        let (from, control) = (wanted[1], (wanted[2].0, wanted[1].1));
+        assert_eq!(
+            outlines[0].steps[2],
+            glass::mask::quadratic(from, wanted[2], control)
+        );
+    }
+
+    const WINDOW: f32 = 684.0;
+
+    fn mac_screen(notch: Option<(f32, f32)>) -> Screen {
+        Screen {
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1728.0,
+                height: 1117.0,
+            },
+            menu_bar_height: 33.0,
+            notch,
+            centre_x: None,
+            over_foreign_content: notch.is_none(),
+            strip_thickness: 4.0,
+        }
+    }
+
+    const NOTCH: Option<(f32, f32)> = Some((185.0, 32.0));
+
+    fn frame_state(progress: f32, target: f32, reduce_motion: bool) -> FrameState {
+        FrameState {
+            progress,
+            target,
+            peek: 0.0,
+            content_width: 572.0,
+            content_height: 300.0,
+            reduce_motion,
+            has_content: true,
+            ears: Sides::default(),
+            ears_out: 0.0,
+            ears_alpha: 0.0,
+        }
+    }
+
+    /// `state` with an item fully out, as opaque as `alpha`.
+    fn with_item(state: FrameState, alpha: f32) -> FrameState {
+        FrameState {
+            ears: Sides {
+                left: 40.0,
+                right: 40.0,
+            },
+            ears_out: 1.0,
+            ears_alpha: alpha,
+            ..state
+        }
+    }
+
+    fn see_through(alpha: f32) -> glass::Look {
+        glass::Look {
+            window: gpui::WindowBackgroundAppearance::Transparent,
+            alpha,
+            translucent: true,
+        }
+    }
+
+    /// Whether `at` is in the closed outlines `parts`, filled together by `rule`.
+    fn filled(parts: &[Vec<PathStep>], rule: gpui::FillRule, at: (f32, f32)) -> bool {
+        let mut winding = 0;
+        for part in parts {
+            let mut corners: Vec<(f32, f32)> = Vec::new();
+            for step in part {
+                match *step {
+                    PathStep::Move(x, y) | PathStep::Line(x, y) | PathStep::Arc((x, y), _) => {
+                        corners.push((x, y));
+                    }
+                    PathStep::Quad(to, control) => {
+                        let from = *corners.last().expect("a curve has a start");
+                        corners.extend((1..=16).map(|step| {
+                            let t = step as f32 / 16.0;
+                            let mix = |a: f32, b: f32, c: f32| {
+                                (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c
+                            };
+                            (mix(from.0, control.0, to.0), mix(from.1, control.1, to.1))
+                        }));
+                    }
+                }
+            }
+            for (index, a) in corners.iter().enumerate() {
+                let b = corners[(index + 1) % corners.len()];
+                if (a.1 <= at.1) != (b.1 <= at.1)
+                    && a.0 + (at.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) > at.0
+                {
+                    winding += if b.1 > a.1 { 1 } else { -1 };
+                }
+            }
+        }
+        match rule {
+            gpui::FillRule::EvenOdd => winding % 2 != 0,
+            gpui::FillRule::NonZero => winding != 0,
+        }
+    }
+
+    /// How much of what is behind the island all coats of `state` together hide, by point.
+    fn cover(screen: &Screen, state: FrameState, look: glass::Look) -> impl Fn((f32, f32)) -> f32 {
+        let frame = paint(screen, WINDOW, state);
+        let card = frame
+            .content
+            .map(|(rect, _)| card_outline(rect, &frame.shape, 0.0));
+        let card = card.as_ref().map(|steps| (&steps[..], gpui::white()));
+        let coats = coats(&frame, WINDOW, card, look);
+        move |at| {
+            let clear = coats
+                .iter()
+                .filter(|coat| filled(&coat.parts, coat.rule, at))
+                .fold(1.0, |clear, coat| clear * (1.0 - coat.colour.a));
+            1.0 - clear
+        }
+    }
+
+    #[track_caller]
+    fn assert_near(is: f32, wanted: f32, what: &str) {
+        assert!((is - wanted).abs() < 0.001, "{what}: {is}, not {wanted}");
+    }
+
+    #[test]
+    fn a_notice_beside_a_closed_strip_leaves_the_strip_uncovered() {
+        let screen = mac_screen(None);
+        assert!(screen.strip());
+        let line = Shape::closed(&screen).body(WINDOW);
+        let capsule = Shape::capsule(&screen).body(WINDOW);
+        let on_strip = [0.05, 0.25, 0.5, 0.75, 0.95]
+            .map(|share| (line.x + line.width * share, line.height / 2.0));
+        let in_capsule = (WINDOW / 2.0, capsule.y + capsule.height / 2.0);
+        assert!(line.height / 2.0 < capsule.y, "the capsule is below it");
+        for opacity in [0.4, 0.7, 1.0] {
+            let look = see_through(opacity);
+            for reduce_motion in [false, true] {
+                let closed = frame_state(0.0, 0.0, reduce_motion);
+                let item = with_item(closed, 1.0);
+                for at in on_strip {
+                    assert_eq!(cover(&screen, closed, look)(at), 0.0, "without an item");
+                    assert_eq!(cover(&screen, item, look)(at), 0.0, "{at:?}");
+                }
+                assert_near(cover(&screen, item, look)(in_capsule), opacity, "notice");
+                let peeked = FrameState { peek: 1.0, ..item };
+                assert_near(cover(&screen, peeked, look)(on_strip[2]), opacity, "peek");
+            }
+        }
+    }
+
+    #[test]
+    fn with_reduce_motion_the_ears_fade_at_their_own_opacity_beside_a_steady_notch() {
+        let screen = mac_screen(NOTCH);
+        let sides = Sides {
+            left: 40.0,
+            right: 40.0,
+        };
+        let (notch, ear) = ((WINDOW / 2.0, 10.0), (WINDOW / 2.0 - 110.0, 10.0));
+        let comes = ears_target(Some(sides), true, Sides::default(), 0.0);
+        let goes = ears_target(None, true, comes.sides, comes.out);
+        for opacity in [0.4, 0.7, 1.0] {
+            let look = see_through(opacity);
+            for (from, to) in [(goes, comes), (comes, goes)] {
+                for share in [0.0, 0.25, 0.5, 0.9, 1.0] {
+                    let alpha = from.alpha + (to.alpha - from.alpha) * share;
+                    let state = FrameState {
+                        ears: to.sides,
+                        ears_out: to.out,
+                        ears_alpha: alpha,
+                        ..frame_state(0.0, 0.0, true)
+                    };
+                    let cover = cover(&screen, state, look);
+                    assert_near(cover(ear), opacity * alpha, "ear");
+                    assert_near(cover(notch), opacity, "notch");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shapes_of_different_opacity_cover_each_point_once_as_the_strongest_one() {
+        let look = see_through(0.7);
+        let notched = mac_screen(NOTCH);
+        let (notch, ear, open) = (
+            (WINDOW / 2.0, 10.0),
+            (WINDOW / 2.0 - 110.0, 10.0),
+            (WINDOW / 2.0 - 200.0, 10.0),
+        );
+        for has_content in [false, true] {
+            for (fade, ears) in [(0.2, 0.6), (0.6, 0.2), (0.5, 0.5), (1.0, 0.5)] {
+                let state = FrameState {
+                    has_content,
+                    ..with_item(frame_state(fade, 1.0, true), ears)
+                };
+                let cover = cover(&notched, state, look);
+                assert_near(cover(open), 0.7 * fade, "open");
+                assert_near(cover(ear), 0.7 * fade.max(ears), "ear");
+                assert_near(cover(notch), 0.7, "notch");
+            }
+        }
+        let strip = mac_screen(None);
+        let line = Shape::closed(&strip).body(WINDOW);
+        for reduce_motion in [false, true] {
+            let state = FrameState {
+                peek: 0.3,
+                ..with_item(frame_state(0.0, 0.0, reduce_motion), 1.0)
+            };
+            let cover = cover(&strip, state, look);
+            assert_near(cover((line.x + 10.0, 2.0)), 0.7 * 0.3, "peeking strip");
+            assert_near(cover((WINDOW / 2.0, 15.0)), 0.7, "notice");
+        }
+    }
+
+    #[test]
+    fn the_ears_detail_text_reads_over_a_white_window_as_far_as_white_can() {
+        // Greys only: the contrast on the island's black over white, mixed in sRGB.
+        let contrast = |text: gpui::Hsla, opacity: f32| {
+            let luminance = |grey: f32| {
+                if grey <= 0.04045 {
+                    grey / 12.92
+                } else {
+                    ((grey + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            (luminance(text.l) + 0.05) / (luminance(1.0 - opacity) + 0.05)
+        };
+        let quiet = gpui::white().opacity(0.7);
+        let on_black = gpui::black().blend(quiet);
+        let at = |opacity| ear_detail_colour(see_through(opacity));
+        assert_near(at(1.0).l, on_black.l, "nothing shows through");
+        let solid = glass::Look {
+            translucent: false,
+            ..see_through(1.0)
+        };
+        assert_near(ear_detail_colour(solid).l, on_black.l, "solid");
+
+        assert!(contrast(on_black, 0.7) < 4.5, "too weak without help");
+        assert!(contrast(at(0.7), 0.7) >= 4.5);
+        let lowest = f32::from(glass::MIN_OPACITY) / 100.0;
+        assert!(contrast(at(lowest), lowest) >= 4.5, "the lowest opacity");
+        assert!(at(0.7).l < 1.0, "still quieter than the text beside it");
+        assert!(contrast(gpui::white(), 0.4) < 4.5, "nothing is enough");
+        assert_near(at(0.4).l, 1.0, "the strongest there is");
+        for opacity in [0.4, 0.7, 1.0] {
+            assert_eq!((at(opacity).s, at(opacity).a), (0.0, 1.0));
+        }
+    }
+
+    #[test]
+    fn the_painter_covers_exactly_the_shapes_the_blur_lies_under() {
+        for screen in [mac_screen(NOTCH), mac_screen(None)] {
+            for reduce_motion in [false, true] {
+                for (progress, target) in [(0.0, 0.0), (0.5, 1.0), (0.9, 1.0), (1.0, 1.0)] {
+                    let state = frame_state(progress, target, reduce_motion);
+                    let empty = FrameState {
+                        has_content: false,
+                        ..state
+                    };
+                    for state in [
+                        state,
+                        with_item(state, 1.0),
+                        empty,
+                        with_item(empty, 1.0),
+                        FrameState { peek: 0.5, ..state },
+                    ] {
+                        let shapes = black_shapes(&paint(&screen, WINDOW, state));
+                        let outlines: Vec<_> = shapes
+                            .iter()
+                            .map(|(shape, _)| outline(shape, WINDOW))
+                            .collect();
+                        let cover = cover(&screen, state, see_through(0.7));
+                        for x in (0..WINDOW as u32).step_by(11) {
+                            for y in (0..360).step_by(9) {
+                                let at = (x as f32 + 0.3, y as f32 + 0.4);
+                                assert_eq!(
+                                    cover(at) > 0.0,
+                                    filled(&outlines, gpui::FillRule::NonZero, at),
+                                    "{at:?} in {state:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_blur_is_as_large_as_the_open_shape_and_its_card_all_through_the_motion() {
+        for screen in [mac_screen(NOTCH), mac_screen(None)] {
+            for (target, progress) in [(1.0, 0.1), (1.0, 0.7), (1.0, 1.0), (1.0, 1.05), (0.0, 0.8)]
+            {
+                let frame = paint(&screen, WINDOW, frame_state(progress, target, false));
+                let BlurMask::Outlines(outlines) = blur_mask(&frame, WINDOW) else {
+                    panic!("no blur at {progress}");
+                };
+                assert_eq!(outlines.len(), 1);
+                let ends = outlines[0].steps.iter().map(|step| match *step {
+                    BlurStep::Move(to) | BlurStep::Line(to) | BlurStep::Curve { to, .. } => to,
+                });
+                let (mut left, mut right, mut bottom) = (f64::MAX, f64::MIN, f64::MIN);
+                for (x, y) in ends {
+                    (left, right, bottom) = (left.min(x), right.max(x), bottom.max(y));
+                }
+                let close = |a: f64, b: f32| (a - f64::from(b)).abs() < 0.01;
+                let body = frame.shape.body(WINDOW);
+                let ear = frame.shape.ear;
+                assert!(close(left, body.x - ear), "{progress}: {left}");
+                assert!(
+                    close(right, body.x + body.width + ear),
+                    "{progress}: {right}"
+                );
+                assert!(close(bottom, body.y + body.height), "{progress}: {bottom}");
+                assert_eq!(frame.content.is_some(), progress > CONTENT_FADE_IN_FROM);
+                if let Some((card, _)) = frame.content {
+                    assert_eq!((card.x, card.width), (body.x, body.width));
+                    assert!(close(bottom, card.y + card.height));
+                }
+            }
+        }
+    }
 
     /// A tab that notes at each drawing whether an agent asked for it and whether the island opened
     /// by hover.

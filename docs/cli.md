@@ -51,10 +51,15 @@ toolcrab launcher open com.apple.Safari            # open an app by its id (on m
 # Audio, timer, keep awake, dictation, read aloud, text, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
-toolcrab audio equalizer Music bass_boost          # more bass for Music (macOS; `flat` turns it off)
-toolcrab audio equalizer Music --bands 4,3,2,0,0,0,0,1,2,3  # Music's own curve, dB from 31 Hz up (macOS)
-toolcrab audio equalizer Music default             # Music follows the master equalizer again (macOS)
-toolcrab audio master-equalizer rock               # every app without its own equalizer plays Rock (macOS)
+toolcrab audio equalizer Music bass_boost          # more bass for Music (`flat` turns it off)
+toolcrab audio equalizer Music --bands 4,3,2,0,0,0,0,1,2,3  # Music's own curve, dB from 31 Hz up
+toolcrab audio equalizer Music --points 100:3:1.0,2500:-4:2.0  # up to 10 points, each hz:db[:q[:kind]]; kind is peak, low_shelf or high_shelf
+toolcrab audio equalizer Music default             # Music follows the master equalizer again
+toolcrab settings set audio.master_equalizer_on true  # let the master equalizer play (off by default)
+toolcrab audio master-equalizer rock               # every app without its own equalizer plays Rock
+toolcrab audio preset-save Night --app Music       # save what Music plays as your own preset "Night"
+toolcrab audio equalizer Spotify --saved Night     # Spotify plays your preset "Night"
+toolcrab audio presets                             # your own presets, their kind and who uses them
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
 toolcrab timer pin 1                               # keep timer 1 in the list once it is done
 toolcrab awake on                                  # keep the computer awake
@@ -110,6 +115,51 @@ toolcrab update install                            # download it (or skip, later
 toolcrab update restart                            # quit and start the downloaded version
                                                    # (macOS: swaps the app bundle in place)
 ```
+
+### Equalizer commands
+
+`audio equalizer`, `audio master-equalizer` and the preset commands work on macOS 14.4 and later and on Windows from
+build 20348. Elsewhere, as on Linux, they answer that the command is not available.
+
+- `--points` takes up to 10 points: 20 to 20000 Hz, -12 to 12 dB in steps of 0.5, and `q`, the
+  width, from 0.3 to 6 (higher is narrower; a shelf goes up to 0.71). `--bands` and `--points`
+  cannot go together.
+- `audio master-equalizer` is refused while the setting `audio.master_equalizer_on` is off.
+- Your own presets have names, and the commands take a name in any case:
+  - `audio preset-save <name>` takes exactly one source: `--app <app>` (the curve the app's row
+    shows in the mixer), `--master` (what the master plays), `--bands` or `--points`. The curve of
+    an app or the master must not be flat, and it plays the new preset afterwards. For an app that
+    the master leaves out (`master_left_out`), the row shows the master's curve as a starting
+    point, so that curve is saved. An empty `--points` saves a flat preset.
+    A name that is taken is refused, unless you add `--replace`: then every app that uses the
+    preset plays the new curve at once. An answer means that the preset is stored. If the app or
+    the master does not play it, the answer has `not_playing`: `why`, and `in_use`, which is `true`
+    when it still chose the preset and plays it once it can.
+  - `audio preset-rename <preset> <name>` changes only the name.
+  - `audio preset-delete <preset>` deletes it. The apps and the master that use it keep its sound
+    as their own curve or points, which replaces the ones they had. Agents need `run_action` for
+    it.
+  - Saving, renaming and deleting answer `"written": false` when the change could not be saved to
+    disk: a restart of Toolcrab may undo it. Otherwise the field is absent.
+  - `--saved <name>` on `audio equalizer` and `audio master-equalizer` plays a preset. It cannot
+    go together with a preset id, `--bands` or `--points`.
+  - You can save up to 12 presets. A name has 1 to 24 characters and cannot be the name of a
+    built-in choice, such as `rock` or `custom`.
+- `audio list --json` gives for each app:
+  - `equalizer`: the app's own choice, `default` while it follows the master, or `saved` for one
+    of your own presets.
+  - `equalizer_saved`: the name of that preset, else `null`.
+  - `equalizer_bands` and `equalizer_points`: what it plays. For an app that follows the master
+    they are the master's, or flat while the master does not reach the app.
+  - `equalizer_points_left_out`: points that are too high for the sample rate of the app's output,
+    so they are not played.
+  - `master_left_out`: `true` when the app follows the master, but the master leaves its sound as
+    it is, because the app does not play on the default output device or there is no output device.
+  - `reason`: why the app cannot be controlled, or why a part of its setting is not heard.
+- `audio status --json` shows the master as saved (`master_equalizer`, `master_equalizer_bands`,
+  `master_equalizer_points`, and `master_equalizer_saved`, the name of your own preset if it
+  plays one), and whether it plays (`master_equalizer_on`). All five are `null` where there is no
+  equalizer.
 
 ### Settings from the CLI
 

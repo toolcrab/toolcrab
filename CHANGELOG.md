@@ -60,7 +60,10 @@ pre-release.
   you opened in the launcher, not from the system's list of recent files. The crossed-out eye beside
   Continue turns this off, and so does Files to continue with in Settings → Launcher.
 - Launcher: a microphone button in the search field takes one spoken phrase as the search text,
-  when Dictation is on and its speech model is downloaded. It opens nothing by itself.
+  when Dictation is on. It opens nothing by itself.
+- Launcher: while the speech model is not downloaded, a click on the microphone says so under the
+  search field, with the size of the download and a Download button. The line then shows how far
+  the download is, with Cancel, and Try again after a failure.
 - Launcher: a button with a magnifying glass opens the launcher window in the centre of the screen.
   It is the first one above the tabs, also when you chose your own buttons there, and it stands on
   the Launcher page of the main window; the tray icon's menu has a Launcher entry. Each shows the
@@ -104,6 +107,50 @@ pre-release.
   the list shows, as after you chose all times. A click on either one puts its words in quotes in
   the search field, and they are searched in the names instead. You can type the quotes yourself:
   `"last week" pdf`. One word alone, such as `december`, is always a name.
+- Per-app audio (Windows): the equalizer for one app and the master equalizer now work on Windows
+  too, from build 20348 (Windows 11). While an equalizer is not flat, the app's sound comes 20–40 ms
+  late, and the Windows volume mixer shows the app at about 0 %. It does not play below 10 % volume,
+  for an app that plays on two devices at once, or for one whose sound comes from a helper process.
+- Per-app audio (macOS, Windows): a new equalizer mode, Points. Choose Points instead of Sliders in
+  an equalizer's row to get a graph with up to 10 points. Double-click an empty place, or press Add
+  point, to add one, and drag it to change its frequency (20 Hz to 20 kHz) and its gain (-12 to
+  +12 dB, in steps of 0.5 dB). A point is a peak, a low shelf or a high shelf, and you can set its
+  width. From the keyboard, Tab reaches a point, the arrows move it, Delete removes it, Enter goes
+  to its controls and Escape goes back to the point. Agents and the command line can use `points`
+  (`toolcrab audio equalizer Music --points 100:3,2500:-4:2`).
+- Per-app audio (macOS, Windows): your own equalizer presets, up to 12. Save preset in an
+  equalizer's row keeps its curve, from Sliders or Points, under a name you choose, and the preset
+  becomes a chip beside the built-in ones in every equalizer. Save under the same name again to
+  replace it: it then changes in every app that uses it. Edit presets renames and deletes them; an
+  app that used a deleted preset keeps its sound as its Custom curve. Agents and the command line
+  can use `audio.presets`, `audio.preset_save`, `audio.preset_rename` and `audio.preset_delete`,
+  and `saved` on `audio.equalizer` and `audio.master_equalizer` plays one
+  (`toolcrab audio equalizer Music --saved Night`).
+- Per-app audio (macOS, Windows): when an equalizer or a volume above 100 % cannot play for an app,
+  the app's open equalizer row or panel says why, and a warning mark shows on its closed row or
+  strip. Before, the reason was only in a tooltip.
+
+### Changed
+
+- Per-app audio: the master equalizer is now a setting, Settings → Audio → Master equalizer, off by
+  default. The setting explains what it costs: while the master is not flat, Toolcrab captures the
+  sound of every app without its own equalizer and plays it again, so a short delay or a crackle is
+  possible. A line in the master's equalizer row says so while it plays. If you already use a master
+  equalizer that is not flat, it stays on after the update.
+- Per-app audio: a thin bar under a mixer button shows that its setting changes the sound now: the
+  volume, the balance, the output device or the equalizer. In the strips, the bar under the button
+  that opens the panel sums up what the panel changes, and its tooltip lists it. A lit button now
+  means only that its row is open.
+- Window background (macOS): choose what is behind the content of Toolcrab's windows, in Settings →
+  General → Window background. Solid is a plain colour. Transparent shows what is behind the window.
+  Blur shows it blurred. Glass is the frosted glass of macOS 26 and later; an older macOS does not
+  offer it and shows Blur instead. Background opacity, below it, goes from 60 to 100 % in steps
+  of 5. A change shows at once in every window. While Reduce Transparency or Increase Contrast is on
+  in System Settings, the windows stay solid, and your choice is kept for later.
+- The windows look different by default (macOS): their background is now Glass at 70 % opacity, or
+  Blur before macOS 26, so what is behind them shows through. To get the old look back, choose Solid
+  in Settings → General → Window background. On Windows and Linux nothing changes: the windows stay
+  solid.
 
 ### Fixed
 
@@ -111,6 +158,83 @@ pre-release.
   slider in a browser no longer shows the buttons when no text was selected.
 - Tray icon: a click on it closes the open panel again after a mark (keep awake, a timer, a
   recording) appeared beside the icon. Before, the panel closed and opened again at once.
+- Per-app audio (Windows): an app boosted above 100 % that plays nothing no longer keeps the
+  computer from going to sleep. Toolcrab stops its copy of the sound after 10 seconds.
+- Per-app audio (Windows): a volume you set in the Windows mixer is no longer overwritten with an
+  older one when you change it while a boosted app plays nothing, or after Toolcrab ended
+  unexpectedly.
+- Per-app audio (Windows): two running copies of one program each get their own volume back.
+- Per-app audio (Windows): the sound of a boosted app no longer drops out when another app starts
+  to play or its volume changes.
+- Per-app audio: inside an open equalizer the mixer's keys (the arrows, M, R, Backspace) no longer
+  change the app's volume, mute it or select another app.
+- Per-app audio: a screen reader now says which app or device the mixer's sliders and buttons belong
+  to, and its press on an app's row or strip no longer moves the volume.
+- Updates: Cancel ends a download at once when the network hangs. Before, it went on until the
+  network gave up, 30 to 60 seconds later, and then showed as failed.
+- Updates: Cancel now also counts in the last moments, while the download is checked or, on a Mac,
+  unpacked. Before, the update still ended as ready to install. The downloaded installer is removed,
+  and the version is offered again.
+- Updates: Cancel, Install and Cancel again in quick succession now leaves the download cancelled.
+  Before, the second Cancel could get lost.
+- Clipboard history: a copied line of code such as `password: config.get()`, `token: null` or
+  `let password = env.PASSWORD` no longer counts as a likely password, and neither does a key with
+  no value (`password= host=db`) or a long name of a branch or a picture. Code that could be a real
+  password, such as `password: input.value`, still counts.
+- Clipboard history: more passwords and keys are recognised: one with more text behind it on the
+  line (`psql password=hunter2 host=db`), one after `:=` or `=>`, names such as `PGPASSWORD` and
+  `encryption_key`, a known token right before the full stop of a sentence, and more kinds of
+  Stripe, Slack and GitLab tokens.
+- Clipboard history: a long text gets the same answer every time it is checked for a password, and
+  a line that ends in very many closing brackets is checked in milliseconds instead of seconds.
+- Processes: Stop works again on a process that got the number of an ended program that had started
+  Toolcrab. Before, Toolcrab took it for that program and refused until a restart. The programs
+  Toolcrab really was started from stay protected, also when the system does not name them at first.
+- Model downloads: a download you cancel no longer ends as “Download failed” some time later when
+  the connection hangs. When you download another model while one still downloads, the first stops
+  and the new one shows as downloading at once, with Cancel. Before, it looked as if nothing had
+  started until the first had stopped.
+- Dictation: recordings that wait for the speech model are now transcribed as soon as it is there,
+  also when you cancelled its download and started it again. Before, they could go on waiting.
+- Dictation: after you chose a speech model that is not downloaded while recordings were being
+  transcribed, “Say the phrase” now says that the model is missing instead of that a dictation is
+  being transcribed, and the recordings that wait are transcribed oldest first once it is there.
+- Dictation: a recording you stopped while its first words were being transcribed now says that it
+  waits for the speech model when you then choose one that is not downloaded. It keeps the words it
+  has, and the rest is transcribed once the model is there. Before, it said “Transcribing…” though
+  nothing ran.
+- Dictation: a recording you stopped with Escape stays only in the list, also when Toolcrab was
+  restarted before its words were transcribed. Before, its text could be copied or pasted once the
+  speech model was there.
+- Dictation: after Escape the panel no longer goes on showing “Saving…” while the recording waits
+  for the speech model. It says that the recording is saved and closes after the usual time.
+- Dictation: with “Show the text first”, a text whose review panel is no longer open is only saved in
+  the list, and a notice says so. This happens when Toolcrab was restarted before the words were
+  transcribed, when a newer dictation took the panel, or when you retry a failed one. Before, it
+  was copied and could be pasted without you seeing it.
+- Dictation: “After stopping” is now decided when you stop. If you change the setting while a
+  recording is still being turned into text, the change applies to the next dictation, not to that
+  one. Before, a text you wanted to see first could be pasted, and a text to be pasted could be
+  only saved.
+- Dictation: a recording started in Toolcrab’s own window no longer replaces what is on the
+  clipboard when its review panel is gone, for example after a restart. It is saved in the list.
+- Dictation: when an older recording gets its text while you review a newer one, its text actions no
+  longer take the panel away from the newer text. The older text is saved in the list, and a
+  notice says so, also when its text actions were skipped because another one was running.
+- Dictation: words you added to a text now give the notice “Dictation saved” when the review panel is
+  gone by the time they are ready, for example after a restart. Before, nothing was said. This also
+  holds for a text that an earlier restart had interrupted.
+- Dictation: when a recording stopped with Escape turns out to have no words, the panel now says
+  “Nothing heard”, also when it already said that the recording is saved, even minutes ago. It says
+  nothing if you closed that message yourself, are already recording again, or if another
+  dictation is still being turned into text or is in review.
+- Dictation: a recording stopped with Escape that you try again after a failure stays in the list,
+  also when no words are found. Before, it was deleted without a word.
+- Dictation: when you close the review panel before the text is ready and that cannot be saved, for
+  example because the disk is full, the panel closes and a notice says why. The text is not pasted
+  or copied; it stays in the list.
+- Dictation: in the form of a voice command of your own, Space and Enter now choose “Insert a text”
+  or “Stop the recording”. Before, only a click did.
 
 ## [0.4.1] - 2026-12-19
 
@@ -643,7 +767,8 @@ pre-release.
 - Dictation: a dictation tagged Prompt is now kept for its days counting from its last paste
   into another app, also a paste from the list, instead of from when it was recorded.
 - Dictation: without the review panel, a dictation continued from the list is now sent, or not,
-  as its own stop says, not as the first stop did.
+  as its own stop says, not as the first stop did. When you added no words, nothing is pasted,
+  copied or sent.
 - Dictation (Linux, KDE and sway on Wayland): where the dictation panel cannot show, the Review
   ending, its hotkey and the live draft are hidden, and a saved Review pastes instead. Automatic
   text actions and Continue recording paste their result instead of leaving it in a review

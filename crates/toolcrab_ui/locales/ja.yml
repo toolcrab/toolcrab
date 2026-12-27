@@ -27,6 +27,12 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
+  phrase:
+    missing_label: "音声モデルがダウンロードされていません"
+    downloading_label: "音声モデルをダウンロード中"
+    missing: "話して入力するには、音声モデルをダウンロードしてください（%{size}）。"
+    downloading: "音声モデルをダウンロード中… %{percent}"
+    ready: "音声モデルの準備ができました。"
   toggle:
     "on": "オン"
     "off": "オフ"
@@ -129,6 +135,12 @@ settings:
       theme_dark:
         label: "ダークテーマ"
         description: "ダークモードで使うカラーテーマの名前。空欄ならデフォルトのテーマです。不明な名前のときもデフォルトのテーマになります。"
+      window_background:
+        label: "ウインドウの背景"
+        description: "Toolcrab のウインドウの内容の後ろに見えるもの。単色：普通の色。透明：ウインドウの後ろがそのまま見えます。ぼかし：後ろがぼけて見えます。ガラス：すりガラス（macOS 26 以降。それより前はぼかし）。"
+      window_opacity:
+        label: "背景の不透明度"
+        description: "ウインドウの背景の濃さ。60～100 パーセント、5 刻みです。低いほど後ろがよく見え、文字は読みにくくなります。単色の背景では使われません。"
       hotkey:
         label: "ホットキー"
       launch_at_login:
@@ -229,6 +241,8 @@ settings:
         label: "通話アプリの音量調整を許可"
       boost_above_100:
         label: "100 %を超える音量を許可"
+      master_equalizer_on:
+        label: "マスターイコライザー"
       volumes:
         label: "保存された音量"
     color:
@@ -445,6 +459,16 @@ settings:
       description: "ここに置いたテーマファイル（gpui-component 形式の .json）は、すぐに上のリストに表示されます。"
       show: "テーマフォルダを表示"
       unknown: "不明"
+    window_background:
+      solid: "単色"
+      transparent: "透明"
+      blur: "ぼかし"
+      glass: "ガラス"
+      reduce_transparency: "現在は使えません：システム設定 → アクセシビリティ → ディスプレイの「透明度を下げる」がオンのため、ウインドウは単色のままです。"
+      increase_contrast: "現在は使えません：システム設定 → アクセシビリティ → ディスプレイの「コントラストを上げる」がオンのため、ウインドウは単色のままです。"
+      saved: "保存しました。%{reason}"
+    window_opacity:
+      solid: "現在は使えません：単色の背景に不透明度はありません。先に別のウインドウの背景を選んでください。"
     tray_icon:
       label: "トレイアイコン"
       description: "Windowsは新しいアイコンを矢印の下に隠します。Toolcrabのアイコンを常に表示するには、タスクバーの設定でToolcrabをオンにしてください。"
@@ -522,6 +546,9 @@ settings:
     strip_scroll_to_panel_description: "チャンネルを選択すると、バランスとイコライザーのあるパネルまで下にスクロールします。オフ：表示はその位置のままです。"
     allow_call_apps_description: "Zoom、Teams、FaceTime などの通話アプリをほかのアプリと同じように調整でき、音声入力中は音が小さくなります。通話のエコーキャンセルが正しく働かなくなるおそれがあります。オフ：一切変更しません。"
     boost_above_100_description: "アプリを最大 2 倍の音量にできます。その場合、音が約 20〜40 ms 遅れます（動画では映像と音がずれ、ゲームや通話でも遅れを感じます）。100 %を超えている間、Windows の音量ミキサーではそのアプリがほぼ 0 %と表示され、Toolcrab が予期せず終了すると、Toolcrab を再び起動するまでそのアプリの音はほとんど聞こえません。100 %以下のアプリには影響しません。オフ：最大 100 %。"
+    master_equalizer_on_description:
+      macos: "個別のイコライザーがないすべてのアプリに使うイコライザーです。フラットでない間、Toolcrab はそれらのアプリの音を取り込んで再生し直します。音が少し遅れることがあります。負荷が高いと、音が途切れたり雑音が入ったりすることがあります。通話アプリと、出力装置を自分で選ぶアプリの音は、通常そのままです。オフ：カーブは保存されますが、適用されません。"
+      others: "個別のイコライザーがないすべてのアプリに使うイコライザーです。フラットでない間、Toolcrab はそれらのアプリの音を取り込んで再生し直します。その間、音は 20〜40 ms 遅れます。負荷が高いと、雑音が入ることがあります。Windows の音量ミキサーでは、これらのアプリが約 0 %と表示されます。通話アプリの音は、通常そのままです。オフ：カーブは保存されますが、適用されません。"
     volumes_description: "変更した音量はアプリごとに記憶されます。"
     volumes_description_off: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
     reset_volumes:
@@ -1252,8 +1279,13 @@ audio:
     unmute: "消音解除（M）"
     reset: "100 %に戻す（R）"
     slider: "音量（← →で5ずつ、%{shift_key}で1ずつ。↑ ↓で選択）"
+    # Read by a screen reader.
+    volume_of: "%{app} の音量"
+    balance_of: "%{app} のバランス"
     balance: "バランス：%{balance}"
     equalizer: "イコライザー：%{preset}"
+    # Read by a screen reader.
+    equalizer_of: "%{app} のイコライザー"
   strip:
     select: "このチャンネルを選択"
     deselect: "選択を解除"
@@ -1277,10 +1309,70 @@ audio:
     treble_boost: "高音強調"
     vocal: "ボーカル"
     custom: "カスタム"
+    mode: "スライダーまたはポイント"
+    sliders: "スライダー"
+    points: "ポイント"
+    # Shown under the graph and read by a screen reader, e.g. "Point 2, High shelf, 1.2 kHz, +4.5 dB".
+    point: "ポイント %{number}、%{kind}、%{hz}、%{db}"
+    hz: "%{value} Hz"
+    khz: "%{value} kHz"
+    db: "%{value} dB"
+    add_point: "ポイントを追加"
+    remove_point: "ポイントを削除"
+    points_full: "ポイントは %{count} 個あります。これが上限です。追加するには、1 つ削除してください。"
+    kind:
+      peak: "ピーク"
+      low_shelf: "ローシェルフ"
+      high_shelf: "ハイシェルフ"
+    # Read by a screen reader, e.g. "Point 2: High shelf".
+    kind_of: "ポイント %{number}：%{kind}"
+    select_point: "先にポイントを追加するか選択してください。"
+    width: "幅"
+    # Read by a screen reader.
+    width_of: "ポイント %{number} の幅"
     default: "デフォルト"
     default_tooltip: "すべてのアプリのイコライザーに従う"
     reset: "リセット"
     reset_tooltip: "すべての帯域を 0 dB にする"
+    reset_points_tooltip: "すべてのポイントを削除"
+    # The user's own presets.
+    presets:
+      save: "プリセット保存"
+      save_tooltip: "このカーブを自分のプリセットとして保存"
+      save_flat_tooltip: "先にカーブを変更してください"
+      edit: "プリセット編集"
+      edit_tooltip: "自分のプリセットの名前を変更または削除"
+      rename: "名前を変更"
+      rename_of: "%{name}の名前を変更"
+      delete: "削除"
+      delete_of: "%{name}を削除"
+      delete_question: "「%{name}」を削除しますか？これを使うアプリの音は変わらず、「カスタム」のカーブとして残ります。"
+      name: "プリセット名"
+      save_button: "保存"
+      cancel: "キャンセル"
+      replace: "置き換える"
+      replace_question: "「%{name}」はすでにあります。置き換えますか？これを使うすべてのアプリで変わります。"
+      empty: "名前を入力してください。"
+      too_long: "%{count} 文字以内にしてください。"
+      control: "名前に見えない文字が含まれています。もう一度入力してください。"
+      taken: "同じ名前のプリセットがすでにあります。"
+      reserved: "この名前は Toolcrab がすでに使っています。別の名前にしてください。"
+      full: "プリセットは %{count} 個あります。これが上限です。保存するには、1 つ削除してください。"
+      gone: "このプリセットはもうありません。"
+      refused: "Toolcrab はこの操作を実行できませんでした。もう一度お試しください。"
+  processing:
+    master_flat: "マスターイコライザーはフラットです。何も変えません。"
+    master_plays: "専用イコライザーのないアプリはここを通ります。少しの遅れや雑音が出ることがあります。"
+    own_curve: "このアプリの音は専用のイコライザーを通ります。"
+    follows_master: "このアプリはマスターイコライザーを使います。"
+    left_out: "このアプリにマスターイコライザーは効きません。デフォルトの装置で再生していないためです。"
+    open_master: "マスターを開く"
+    master_off: "マスターイコライザーはオフです。設定でオンにできます。"
+    open_settings: "設定を開く"
+    apps_now: "現在これを通して再生中のアプリ：%{apps}"
+    mark: "イコライザーがこの音を変えています"
+    volume: "Toolcrabがこのアプリの音量を変えています"
+    balance: "バランスが中央からずれています"
   device:
     system_default: "システムのデフォルト"
     not_connected: "%{name}（未接続）"
@@ -1300,9 +1392,15 @@ audio:
   master:
     speakers: "スピーカー"
     microphone: "マイク"
+    # Read by a screen reader.
+    volume: "マスター音量"
+    microphone_volume: "マイクの音量"
+    balance: "マスターバランス"
     listen: "マイクのレベルを聞く"
     stop_listening: "聞くのをやめる"
     equalizer: "すべてのアプリのイコライザー：%{preset}"
+    # Read by a screen reader.
+    equalizer_name: "マスターイコライザー"
   input:
     none: "入力なし"
     tooltip: "入力：%{name} — クリックして切り替え"
@@ -1319,6 +1417,11 @@ audio:
       devices: "%{percent} で再生中：複数の装置で同時に再生しています。増幅できるのは 1 つの装置だけです。"
       toolcrab: "%{percent} で再生中：Toolcrab がこのアプリから起動されたため、増幅すると Toolcrab 自身の音も取り込んでしまいます。"
       capture: "今は %{percent} で再生中：システムが増幅した音のコピーを止めました。Toolcrab は数秒ごとに再試行します。"
+    equalizer:
+      helper: "このアプリではイコライザーを使えません：音が補助プロセスから出ているため、安全に取り込めません。"
+      devices: "このアプリではイコライザーを使えません：複数の装置で同時に再生しています。イコライザーを使えるのは 1 つの装置だけです。"
+      toolcrab: "このアプリではイコライザーを使えません：Toolcrab がこのアプリから起動されたため、Toolcrab 自身の音も取り込んでしまいます。"
+      capture: "今はこのアプリでイコライザーを使えません：システムが音のコピーを止めました。Toolcrab は数秒ごとに再試行します。"
     failed: "サウンドシステムが処理を完了できませんでした（%{step}、エラー %{status}）。"
     no_microphone_access: "Toolcrab にはマイクの使用が許可されていません。"
     refused:
@@ -1816,7 +1919,6 @@ launcher:
     search_files: "ファイルを検索"
     mic_say: "探すものを話す"
     mic_stop: "聞き取りを停止"
-    mic_set_up: "音声入力を設定"
     filter_all: "すべて"
     filter_apps: "アプリ"
     filter_actions: "操作"

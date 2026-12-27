@@ -14,7 +14,7 @@
 //!    through a HAL listener); a meter tap only measures the peak and writes silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain, the balance and
-//! the equalizer gains and writes the levels, and while the UI asks for them the latest mono
+//! the equalizer curve and writes the levels, and while the UI asks for them the latest mono
 //! samples, through atomics and one try-only lock (`TapMeter`, `Glide`), and never allocates or
 //! waits. A volume tap's input that keeps ending in zeros raises `TapMeter::take_starved_run`.
 //! `Drop` asks a volume tap to fade out at once; a short-lived thread then waits for that
@@ -53,9 +53,10 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 use super::audio::{address, default_output, process_object, read_scoped, read_value, write_value};
 use super::tap_dump::{self, Cycle, TapDump};
 use crate::audio::{
-    ChannelGains, Mixdown, TapCounters, TapError, TapMeter, VolumeTap, fade_frames, peak_of,
+    ChannelGains, Mixdown, TapCounters, TapError, TapGain, TapMeter, VolumeTap, fade_frames,
+    peak_of,
 };
-use crate::equalizer::{EqGains, Equalizer};
+use crate::equalizer::{EqCurve, Equalizer};
 
 /// A running tap. `Drop` hands its `Parts` to a short-lived thread to release.
 struct MacVolumeTap {
@@ -137,16 +138,16 @@ impl TapEqualizer {
         }
     }
 
-    /// Tunes the filters to the meter's equalizer gains and sample rate when either changed
+    /// Tunes the filters to the meter's equalizer curve and sample rate when either changed
     /// since the last call: gliding there (`Equalizer::set`), or at once when `at_once`.
     fn follow(&mut self, meter: &TapMeter, at_once: bool) {
-        let (generation, gains) = meter.equalizer();
+        let (generation, curve) = meter.equalizer();
         let rate = meter.sample_rate().unwrap_or(0.0);
         if generation != self.generation || rate != self.sample_rate {
             if at_once {
-                self.equalizer = Equalizer::tuned(gains, rate);
+                self.equalizer = Equalizer::tuned(curve, rate);
             } else {
-                self.equalizer.set(gains, rate);
+                self.equalizer.set(curve, rate);
             }
             self.generation = generation;
             self.sample_rate = rate;
@@ -533,11 +534,11 @@ fn refused(step: &'static str, status: i32) -> TapError {
 }
 
 /// `output`: the device UID to play to; `None` for the current default (meters). A volume tap
-/// plays `equalizer` from its first buffer on.
+/// plays at `level` and with `equalizer` from its first buffer on.
 pub(crate) fn start(
     pids: &[crate::Pid],
-    gain: f32,
-    equalizer: EqGains,
+    level: TapGain,
+    equalizer: EqCurve,
     kind: Kind,
     output: Option<&str>,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -563,7 +564,7 @@ pub(crate) fn start(
             (true, true) => "on (forced)",
             (false, true) => "off (forced)",
         };
-        let meter = Arc::new(TapMeter::new(gain));
+        let meter = Arc::new(TapMeter::at(level));
         meter.set_equalizer(equalizer);
         let glide = Arc::new(Glide::new());
         let mut parts = Parts {
@@ -857,8 +858,9 @@ unsafe fn copy_with_gain(
         .map(|buffer| buffer.mDataByteSize as usize / size_of::<f32>() / channels_of(buffer))
         .max()
         .unwrap_or(0);
-    let gain = if closing { 0.0 } else { meter.gain() };
-    let gains = ChannelGains::new(gain, meter.balance(), device_channels);
+    let level = meter.level();
+    let gain = if closing { 0.0 } else { level.gain };
+    let gains = ChannelGains::new(gain, level.balance, device_channels);
     let now = Instant::now();
     glide.mark(&glide.first_io, now);
     let span = if state == FRESH || closing {
@@ -895,7 +897,7 @@ unsafe fn copy_with_gain(
         Some(equalizer) => equalizer.filter(source, in_channels, meter),
         None => (source, false),
     };
-    meter.keep_samples(source, in_channels, meter.gain(), now);
+    meter.keep_samples(source, in_channels, level.gain, now);
     let mix = Mixdown::gliding(
         source,
         in_channels,
@@ -1181,7 +1183,7 @@ mod tests {
         };
         assert_eq!(cycle(1.3), [1.3; 8], "the app's own overs pass at unity");
         assert_eq!(cycle(0.5), [0.5; 8]);
-        meter.set_gain(2.0);
+        meter.set_level(2.0, false, 0.0);
         assert!(cycle(0.8).iter().all(|s| s.abs() <= 1.0));
         let counters = meter.counters();
         assert_eq!((counters.hot, counters.limited, counters.gaps), (1, 1, 0));
@@ -1276,7 +1278,7 @@ mod tests {
         let first = cycle();
         assert_eq!(first, [APP / 4.0, APP / 2.0, APP * 0.75, APP], "a fade in");
         assert_eq!(cycle(), [APP; 4], "then steady");
-        meter.set_gain(0.5);
+        meter.set_level(0.5, false, 0.0);
         let lowered = cycle();
         assert!(
             lowered.windows(2).all(|pair| pair[0] > pair[1]),
@@ -1399,7 +1401,7 @@ mod tests {
             "in"
         );
         assert_eq!(glide.state.load(Ordering::Relaxed), OPEN);
-        meter.set_gain(0.5);
+        meter.set_level(0.5, false, 0.0);
         let lowered = cycle();
         assert!(lowered[..4].iter().all(|&level| level > 0.5), "{lowered:?}");
         assert_eq!(lowered[7], 0.5, "a gain change spans the buffer");
@@ -1584,7 +1586,7 @@ mod tests {
         let glide = steady();
         let mut cut = EqGains::flat();
         cut.0[5] = -12.0;
-        meter.set_equalizer(cut);
+        meter.set_equalizer(cut.into());
         play(&app, &meter, &glide, 9);
         meter.take_levels();
         let out = play(&app, &meter, &glide, 1);
@@ -1593,7 +1595,7 @@ mod tests {
         let heard = meter.take_levels().input_peak;
         assert!(heard < 0.25, "the level is measured after the cut: {heard}");
 
-        meter.set_equalizer(EqGains::flat());
+        meter.set_equalizer(EqGains::flat().into());
         let fade = fade_frames(48_000.0, usize::MAX) * 2;
         let faded = play(&app, &meter, &glide, 1);
         assert_ne!(faded[..fade], app[..fade], "fading out");
@@ -1606,7 +1608,7 @@ mod tests {
         let app = stereo_sine(960);
         let meter = TapMeter::new(1.0);
         meter.set_sample_rate(48_000.0);
-        let rock = crate::equalizer::EqPreset::Rock.gains();
+        let rock = crate::equalizer::EqPreset::Rock.gains().into();
         meter.set_equalizer(rock);
         let glide = steady();
         glide.equalizer.lock().unwrap().follow(&meter, true);
@@ -1778,7 +1780,7 @@ mod tests {
         let meter = TapMeter::new(1.0);
         let mut cut = EqGains::flat();
         cut.0[5] = -12.0;
-        meter.set_equalizer(cut);
+        meter.set_equalizer(cut.into());
         let glide = steady();
         // 1 kHz in whole periods at each rate, so the buffers join into one sine.
         for (rate, frames) in [(48_000.0, 960), (96_000.0, 960), (44_100.0, 882)] {
@@ -1794,7 +1796,7 @@ mod tests {
         }
         let app = stereo_sine_at(96_000, 96_000.0);
         let mut stale = vec![0.0; app.len()];
-        Equalizer::tuned(cut, 48_000.0).process(&app, 2, &mut stale);
+        Equalizer::tuned(cut.into(), 48_000.0).process(&app, 2, &mut stale);
         let db = 20.0 * (rms(&stale[96_000..]) / rms(&app[96_000..])).log10();
         assert!(
             db > -9.0,
@@ -1817,7 +1819,7 @@ mod tests {
         meter.set_sample_rate(48_000.0);
         let mut cut = EqGains::flat();
         cut.0[5] = -12.0;
-        meter.set_equalizer(cut);
+        meter.set_equalizer(cut.into());
         assert_eq!(play(&app, &meter, &steady(), 2), app);
         let fits = stereo_sine(EQ_SCRATCH / 2);
         assert_ne!(

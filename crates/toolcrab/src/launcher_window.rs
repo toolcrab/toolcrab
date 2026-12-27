@@ -212,7 +212,7 @@ impl Render for LauncherWindow {
             .relative()
             .size_full()
             .p(px(tokens::PANEL_PADDING))
-            .bg(cx.theme().background)
+            .map(|panel| panel_window::surface(panel, cx))
             .text_color(cx.theme().foreground)
             .children(
                 self.section

@@ -18,7 +18,7 @@ that slice or the source itself, so a flat equalizer copies nothing.
 **No lock that can block.** Share values through atomics. When the callback must reach state
 behind a `Mutex`, it uses `try_lock` and skips the work when the lock is taken.
 Example in the code: `TapMeter` in `toolcrab_platform/src/audio.rs` carries gain, balance,
-peaks, the wanted band gains (`eq_gains` plus `eq_generation`) and the counters as atomics; the
+peaks, the wanted curve (`eq_bands` plus `eq_generation`) and the counters as atomics; the
 IO block takes the equalizer with `try_lock().ok()`.
 
 **No logging and no syscalls in the callback.** Count instead, and let another thread read and
@@ -29,8 +29,8 @@ buffers; the audio service reads them as `TapCounters` and logs a line at most e
 
 **Fixed-size data in fixed-size arrays.** Per-band and per-channel state is an array sized by a
 constant, not a `Vec`.
-Example in the code: `EqGains([f32; BANDS])` in `toolcrab_platform/src/equalizer.rs`,
-`eq_gains: [AtomicU32; BANDS]` in `TapMeter`.
+Example in the code: `EqCurve { bands: [Option<EqBand>; BANDS] }` in
+`toolcrab_platform/src/equalizer.rs`, `eq_bands: [[AtomicU32; 4]; BANDS]` in `TapMeter`.
 
 **Flat sample buffers and lock-free rings.** Move samples between threads through flat rings,
 never as per-sample or per-chunk heap objects.
@@ -73,7 +73,7 @@ dictation `Listing` is rebuilt only when `Rc::ptr_eq` says its source changed
 **Borrow, do not clone.** Render reads entries through indexes or a borrow of the service state.
 It does not clone a whole list or snapshot each frame.
 Example in the code: `read_snapshot(|s| ..)` on the dictation service
-(`toolcrab_dictation/src/service/mod.rs`) lends the snapshot under the lock.
+(`toolcrab_dictation_service/src/lib.rs`) lends the snapshot under the lock.
 
 **Cut text to what is shown before you process it.** A clipboard entry can hold 1,000,000
 characters. Take the characters or lines a row or card can show, then split, map or style them.
@@ -128,7 +128,7 @@ Example in the code: `swap_remove` in `toolcrab/src/quick.rs` and the dictation 
 
 **Shared frozen data as `Arc<[T]>`.** Data that never grows and is read by several owners is a
 shared slice, so a reader clones a pointer.
-Example in the code: `texts: Arc<[UnitText]>` in `toolcrab_read_aloud/src/service/read.rs`.
+Example in the code: `texts: Arc<[UnitText]>` in `toolcrab_read_aloud_service/src/read.rs`.
 
 **Enums sent at a high rate stay small.** `clippy::large_enum_variant` is on through CI; check
 `size_of` when you add such an enum.

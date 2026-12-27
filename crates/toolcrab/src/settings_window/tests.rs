@@ -553,20 +553,20 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             assert_eq!(listed, declared, "page {}: nothing hidden", page.id);
         }
     }
-    // The macOS window as it is today plus the boost switch and, in the default Strips, the
-    // scroll switch (audio); a change here is a change users see.
+    // The macOS window as it is today plus the boost switch, the master equalizer switch and, in
+    // the default Strips, the scroll switch (audio); a change here is a change users see.
     let all = outline(&Config::default(), &Capabilities::ALL);
     let counts: Vec<(&str, usize)> = all.iter().map(|page| (page.id, page.items.len())).collect();
     assert_eq!(
         counts,
         [
-            ("general", 22),
+            ("general", 24),
             ("modules", 15),
             ("agents", 3),
             ("clipboard", 9),
             ("selection", 6),
             ("launcher", 4),
-            ("audio", 8),
+            ("audio", 9),
             ("island", 37),
             ("color", 12),
             ("monitor", 1),
@@ -1938,6 +1938,32 @@ fn a_setting_is_offered_exactly_where_a_row_that_edits_it_is_listed() {
 }
 
 #[test]
+fn the_master_equalizer_row_is_listed_only_where_apps_can_be_equalized() {
+    use toolcrab_platform::{Capability, Support};
+    let rows = |support| -> BTreeSet<String> {
+        let capabilities = Capabilities::ALL.with(Capability::AppEqualizer, support);
+        variants()
+            .iter()
+            .flat_map(|settings| listed_settings(settings, &capabilities))
+            .collect()
+    };
+    let master = "audio.master_equalizer_on".to_string();
+    let available = rows(Support::Available);
+    assert!(available.contains(&master), "{available:?}");
+    assert_eq!(
+        rows(Support::Limited("platform.limited.x")),
+        available,
+        "a limit keeps the row"
+    );
+    let absent = rows(Support::Absent);
+    assert_eq!(
+        available.difference(&absent).collect::<Vec<_>>(),
+        [&master],
+        "only this row goes"
+    );
+}
+
+#[test]
 fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     use toolcrab_platform::{Capability, Support};
     let registry = crate::settings_commands::tests::registry();
@@ -1990,6 +2016,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "audio.device_controls_open",
             "audio.layout",
             "audio.listen_mic",
+            "audio.master_equalizer_on",
             "audio.order",
             "audio.sort",
             "audio.strip_scroll_to_panel",
@@ -2020,6 +2047,11 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         hidden(Capability::AppBoost),
         ["audio.boost_above_100"].map(String::from).into(),
         "no boost at all: no switch for it either"
+    );
+    assert_eq!(
+        hidden(Capability::AppEqualizer),
+        ["audio.master_equalizer_on"].map(String::from).into(),
+        "no equalizer: no switch for the master one"
     );
     assert_eq!(
         hidden(Capability::SystemSound),
@@ -2059,6 +2091,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         "general.hide_from_capture",
         "island.hotkey",
         "general.hotkey",
+        "general.window_background",
+        "general.window_opacity",
         "features.homebrew",
         "homebrew.attention",
     ] {
@@ -2396,6 +2430,8 @@ fn the_theme_lists_sit_under_the_theme_row_and_open_on_default() {
             "general.theme_light",
             "general.theme_dark",
             "Themes folder",
+            "general.window_background",
+            "general.window_opacity",
             "general.language",
         ]
     );

@@ -3,6 +3,7 @@
 //! prepares the install for this system and starts it. It reaches the world only through
 //! `toolcrab_fetch::Http` and `System`; an `Install::Unmanaged` copy makes no request at all.
 
+mod stoppable;
 mod system;
 
 use std::collections::VecDeque;
@@ -21,6 +22,8 @@ pub use system::{
     FileId, RealSystem, Saved, SavedAsset, SavedRelease, Snooze, System, load_file, save_file,
     writable,
 };
+
+use stoppable::Stoppable;
 
 use crate::bundle::{self, Refusal, SwapError};
 use crate::install::{self, Arch, Install, MacApp, PageReason, Plan, ProgramFacts, SUMS_NAME};
@@ -218,6 +221,9 @@ pub struct Config {
 struct Shared {
     status: Mutex<Status>,
     on_change: OnChange,
+    /// Cancels asked for that the worker has not handled yet. Its lock is held while the cancel
+    /// flag changes with a request, so the flag always fits the last one sent.
+    cancels: Mutex<usize>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -264,7 +270,7 @@ struct Core {
     arch: Arch,
     list_url: String,
     settings: Settings,
-    http: Box<dyn Http + Send>,
+    http: Arc<dyn Http + Send + Sync>,
     system: Box<dyn System>,
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
@@ -277,8 +283,9 @@ struct Core {
     retry_at: Option<u64>,
     /// The AppImage as it was at the start.
     appimage_id: Option<FileId>,
-    /// The `.part` of the running download.
-    part: Option<PathBuf>,
+    /// What a cancel of the running download removes: its `.part`, the finished file and, on
+    /// macOS, the folder it is unpacked into. Any of them may be missing.
+    leftovers: Vec<PathBuf>,
     /// The checked download: the installer, or the new AppImage waiting beside the old one.
     ready: Option<Prepared>,
     error: Option<Failure>,
@@ -289,7 +296,7 @@ struct Core {
 impl Core {
     fn new(
         config: Config,
-        http: Box<dyn Http + Send>,
+        http: Box<dyn Http + Send + Sync>,
         system: Box<dyn System>,
         shared: Arc<Shared>,
         cancel: Arc<AtomicBool>,
@@ -312,7 +319,7 @@ impl Core {
             arch: config.arch,
             list_url: config.source.list_url(),
             settings: config.settings,
-            http,
+            http: http.into(),
             system,
             shared,
             cancel,
@@ -324,7 +331,7 @@ impl Core {
             started,
             retry_at: None,
             appimage_id,
-            part: None,
+            leftovers: Vec::new(),
             ready: None,
             error: None,
             notices: 0,
@@ -433,7 +440,11 @@ impl Core {
             Request::Install => {}
             Request::Cancel => {
                 self.feed(Event::Cancel);
-                self.cancel.store(false, Ordering::SeqCst);
+                let mut cancels = lock(&self.shared.cancels);
+                *cancels = cancels.saturating_sub(1);
+                if *cancels == 0 {
+                    self.cancel.store(false, Ordering::SeqCst);
+                }
             }
             Request::Later => self.feed(Event::Later),
             Request::Skip => self.feed(Event::Skip),
@@ -521,8 +532,8 @@ impl Core {
                 Some(event)
             }
             Effect::Cancel => {
-                if let Some(part) = self.part.take() {
-                    let _ = fs::remove_file(part);
+                for path in self.leftovers.drain(..) {
+                    let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
                 }
                 None
             }
@@ -628,13 +639,50 @@ impl Core {
         Event::Checked { offer, automatic }
     }
 
-    /// Downloads and checks the file of `version`; for an AppImage also puts it in place.
     fn download(&mut self, version: &Version) -> Event {
         self.error = None;
         self.ready = None;
-        let Some(release) = self.chosen.clone().filter(|r| r.version == *version) else {
-            return Event::DownloadFailed;
-        };
+        self.leftovers.clear();
+        let http = Stoppable::new(self.http.clone(), self.cancel.clone());
+        let prepared = self.prepare(version, &http);
+        self.settle(prepared, &http)
+    }
+
+    /// Ends the download that `prepare` ran with `http`. The last look for a cancel, for every
+    /// kind of install: one that comes later finds the update `Ready`.
+    fn settle(
+        &mut self,
+        prepared: Result<Option<Prepared>, Option<Failure>>,
+        http: &Stoppable,
+    ) -> Event {
+        if http.stopped() {
+            return Event::Cancel;
+        }
+        match prepared {
+            Ok(Some(prepared)) => {
+                self.ready = Some(prepared);
+                Event::Downloaded
+            }
+            Ok(None) => Event::Cancel,
+            Err(failure) => {
+                self.error = failure;
+                Event::DownloadFailed
+            }
+        }
+    }
+
+    /// Downloads and checks the file of `version`; for an app bundle also unpacks it. `None`
+    /// when a cancel ended it, `Err(None)` when there is nothing to download.
+    fn prepare(
+        &mut self,
+        version: &Version,
+        http: &Stoppable,
+    ) -> Result<Option<Prepared>, Option<Failure>> {
+        let release = self
+            .chosen
+            .clone()
+            .filter(|r| r.version == *version)
+            .ok_or(None)?;
         let plan = self.plan(&release);
         let (file, sums, dir, name) = match &plan {
             Plan::RunInstaller {
@@ -660,17 +708,11 @@ impl Core {
             }
             Plan::OpenPage { reason, .. } => {
                 self.page_only = Some(*reason);
-                return Event::DownloadFailed;
+                return Err(None);
             }
         };
-        let sha256 = match self.sha256_of(&sums.url, &file.name) {
-            Ok(sha256) => sha256,
-            Err(failure) => {
-                self.error = Some(failure);
-                return Event::DownloadFailed;
-            }
-        };
-        self.part = Some(dir.join(part_name(&name)));
+        self.leftovers = vec![dir.join(part_name(&name)), dir.join(&name)];
+        let sha256 = sha256_of(http, &sums.url, &file.name)?;
         let shared = &self.shared;
         let result = toolcrab_fetch::download(
             &toolcrab_fetch::File {
@@ -680,81 +722,65 @@ impl Core {
                 url: &file.url,
             },
             &dir,
-            &*self.http,
+            http,
             &self.cancel,
             &|done, total| shared.progress(version, done, total),
         );
         let mut path = match result {
             Ok(path) => path,
-            Err(DownloadError::Cancelled) => return Event::Cancel,
-            Err(error) => {
-                self.error = Some(match error {
-                    DownloadError::Network(_) => Failure::Offline,
-                    DownloadError::Http(status) => Failure::Server(status),
-                    DownloadError::Disk(_) => Failure::Disk,
-                    DownloadError::Corrupt | DownloadError::Cancelled => Failure::Damaged,
-                });
-                return Event::DownloadFailed;
-            }
+            Err(DownloadError::Cancelled) => return Ok(None),
+            Err(DownloadError::Network(_)) => return Err(Some(Failure::Offline)),
+            Err(DownloadError::Http(status)) => return Err(Some(Failure::Server(status))),
+            Err(DownloadError::Disk(_)) => return Err(Some(Failure::Disk)),
+            Err(DownloadError::Corrupt) => return Err(Some(Failure::Damaged)),
         };
-        self.part = None;
         if let Plan::ReplaceFile { target, .. } = &plan
             && let Err(failure) = copy_mode(target, &path)
         {
             let _ = fs::remove_file(&path);
-            self.error = Some(failure);
-            return Event::DownloadFailed;
+            return Err(Some(failure));
         }
         if let Plan::ReplaceBundle { target, file, .. } = &plan {
-            let staged = self.stage(&path, target, &file.name, version);
+            self.leftovers.extend(staging_dir(target, &file.name));
+            let staged = self.stage(&path, target, &file.name, version, http);
             let _ = fs::remove_file(&path);
-            match staged {
-                Ok(app) => path = app,
-                Err(failure) => {
-                    self.error = Some(failure);
-                    return Event::DownloadFailed;
-                }
+            match staged? {
+                Some(app) => path = app,
+                None => return Ok(None),
             }
         }
-        self.ready = Some(Prepared {
+        Ok(Some(Prepared {
             path,
             bytes: file.size,
             sha256,
-        });
-        Event::Downloaded
-    }
-
-    /// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
-    fn sha256_of(&self, url: &str, name: &str) -> Result<String, Failure> {
-        let answer = self
-            .http
-            .get_text(url, None)
-            .map_err(|_| Failure::Offline)?;
-        if answer.status != 200 {
-            return Err(Failure::Server(answer.status));
-        }
-        let text = trusted_sums(&answer.body, None)?;
-        let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
-        let hash = list.get(name).ok_or(Failure::NotInSums)?;
-        Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+        }))
     }
 
     /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
-    /// the new bundle (`bundle::check`); the path of the new bundle. On a failure the folder
-    /// is removed.
+    /// the new bundle (`bundle::check`); the path of the new bundle, `None` when `http` was
+    /// stopped before the check. A failure removes the folder; after a stop the cancel does.
     fn stage(
         &self,
         zip: &Path,
         target: &Path,
         zip_name: &str,
         version: &Version,
-    ) -> Result<PathBuf, Failure> {
+        http: &Stoppable,
+    ) -> Result<Option<PathBuf>, Failure> {
+        if http.stopped() {
+            return Ok(None);
+        }
         let dir = staging_dir(target, zip_name).ok_or(Failure::Disk)?;
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).map_err(|_| Failure::Disk)?;
         let tools = self.system.tools();
-        let checked = bundle::unpack(tools, zip, &dir)
-            .and_then(|app| bundle::check(tools, &app, version).map(|()| app));
+        let checked = bundle::unpack(tools, zip, &dir).and_then(|app| {
+            if http.stopped() {
+                return Ok(None);
+            }
+            bundle::check(tools, &app, version)?;
+            Ok(Some(app))
+        });
         checked.map_err(|refusal| {
             log::warn!("update: the new app of {version} is refused: {refusal:?}");
             let _ = fs::remove_dir_all(&dir);
@@ -885,6 +911,18 @@ fn trusted_sums<'a>(sums: &'a str, signature: Option<&[u8]>) -> Result<&'a str, 
     Ok(sums)
 }
 
+/// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
+fn sha256_of(http: &dyn Http, url: &str, name: &str) -> Result<String, Failure> {
+    let answer = http.get_text(url, None).map_err(|_| Failure::Offline)?;
+    if answer.status != 200 {
+        return Err(Failure::Server(answer.status));
+    }
+    let text = trusted_sums(&answer.body, None)?;
+    let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
+    let hash = list.get(name).ok_or(Failure::NotInSums)?;
+    Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn part_name(name: &str) -> String {
     format!("{name}.part")
 }
@@ -1000,7 +1038,7 @@ impl Worker {
     /// Starts the thread. `on_change` is called on it after each change of `status`.
     pub fn start(
         config: Config,
-        http: Box<dyn Http + Send>,
+        http: Box<dyn Http + Send + Sync>,
         system: Box<dyn System>,
         on_change: OnChange,
     ) -> io::Result<Self> {
@@ -1017,6 +1055,7 @@ impl Worker {
                 notice: None,
             }),
             on_change,
+            cancels: Mutex::new(0),
         });
         let (worker_shared, worker_cancel) = (shared.clone(), cancel.clone());
         thread::Builder::new()
@@ -1036,10 +1075,15 @@ impl Worker {
         lock(&self.shared.status).clone()
     }
 
-    /// Hands `request` to the worker; `Cancel` also stops a running download at once.
+    /// Hands `request` to the worker; `Cancel` also stops a running download at once. Of several
+    /// `Install` and `Cancel` not handled yet the last one wins.
     pub fn request(&self, request: Request) {
+        let mut cancels = lock(&self.shared.cancels);
         match request {
-            Request::Cancel => self.cancel.store(true, Ordering::SeqCst),
+            Request::Cancel => {
+                *cancels += 1;
+                self.cancel.store(true, Ordering::SeqCst);
+            }
             Request::Install => self.cancel.store(false, Ordering::SeqCst),
             _ => {}
         }
@@ -1053,6 +1097,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Never handled, so no queued cancel resets the flag.
+        *lock(&self.shared.cancels) += 1;
         self.cancel.store(true, Ordering::SeqCst);
     }
 }
