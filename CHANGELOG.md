@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Added
 
 - Launcher: a new tab with the installed apps, the most used first. Type a few letters (a small
