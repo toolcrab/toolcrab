@@ -1914,7 +1914,12 @@ impl Render for MixerSection {
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
                 this.key_guard.key_up(&event.keystroke.key);
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.key_guard.end()))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                this.key_guard.end();
+                if this.eq_presets.takes_press(event.click_count) {
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .size_full()
             .gap(px(tokens::GAP))
