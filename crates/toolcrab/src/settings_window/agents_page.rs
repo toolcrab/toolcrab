@@ -20,11 +20,12 @@ use toolcrab_ui::settings_page::{setting_description, setting_label, setting_res
 use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
+use crate::agents::config_file::FileError;
 use crate::agents::connect::Status;
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
-use crate::agents::status_bridge::{self, Bridge};
+use crate::agents::status_bridge::Bridge;
 use crate::agents::{AGENTS, AgentId, Os, RealSystem, connect};
 use crate::settings;
 use toolcrab_core::setting::AgentPermission;
@@ -211,6 +212,7 @@ impl AgentsModel {
         };
         state.working = Some(action);
         state.outcome = None;
+        state.left = None;
         let key = state.id.as_str();
         let press =
             agent_rows::before_run(action, setting::agent_permission(settings::get(cx), key));
@@ -233,34 +235,50 @@ impl AgentsModel {
                 }
                 let state = &mut model.agents[index];
                 state.working = None;
-                state.outcome = Some(done.map(|()| action));
+                let (outcome, left) = match done {
+                    Ok(left) => (Ok(action), left),
+                    Err(error) => (Err(error), None),
+                };
+                state.outcome = Some(outcome);
+                state.left = left;
                 state.ended = Some(SystemTime::now());
                 model.check(index, cx);
             });
         })
         .detach();
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_left(&mut self, id: AgentId, error: FileError) {
+        for state in self.agents.iter_mut().filter(|state| state.id == id) {
+            state.left = Some(error.clone());
+        }
+    }
+
+    /// Notes that Claude Code's settings hold no usage bridge any more.
+    pub(crate) fn bridge_gone(&mut self, cx: &mut Context<Self>) {
+        for state in &mut self.agents {
+            if state.left.take().is_some() {
+                cx.notify();
+            }
+        }
+    }
 }
 
-/// Connects or disconnects the detected agent. Blocking.
-/// After a disconnect, removing the Claude Code bridge is best effort: the agent is already
-/// disconnected and the tab shows what is left.
-fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> {
+/// Connects or disconnects the detected agent; a Disconnect answers what
+/// [`connect::disconnect_with_bridge`] does. Blocking.
+fn operate(action: Action, detection: &Detection) -> Result<Option<FileError>, connect::Error> {
     match action {
         Action::Connect | Action::Update => {
-            connect::connect(Os::CURRENT, &RealSystem, detection, &cli())
+            connect::connect(Os::CURRENT, &RealSystem, detection, &cli()).map(|()| None)
         }
-        Action::Disconnect => {
-            connect::disconnect(Os::CURRENT, &RealSystem, detection, &cli())?;
-            if detection.id == AgentId::ClaudeCode
-                && let Ok(dirs) = toolcrab_platform::app_dirs()
-            {
-                let saved = dirs.data.join(status_bridge::SAVED_FILE);
-                let _ =
-                    status_bridge::remove(Os::CURRENT, &RealSystem, &saved, connect::Owner::Any);
-            }
-            Ok(())
-        }
+        Action::Disconnect => connect::disconnect_with_bridge(
+            Os::CURRENT,
+            &RealSystem,
+            detection,
+            &cli(),
+            crate::agent_hub::live::saved_path(),
+        ),
     }
 }
 

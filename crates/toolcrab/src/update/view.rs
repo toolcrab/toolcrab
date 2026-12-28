@@ -7,7 +7,7 @@ use toolcrab_ui::attention::{self, Item, Target, Tone};
 use toolcrab_ui::{i18n, key, t};
 use toolcrab_update::install::PageReason;
 use toolcrab_update::machine::{Notice, State};
-use toolcrab_update::service::{Failure, Offer, Request, Status};
+use toolcrab_update::service::{Failure, OLD_BUNDLE, Offer, Request, Status};
 use toolcrab_update::version::Version;
 
 use super::fits;
@@ -86,6 +86,8 @@ pub struct Panel {
     /// Timed checks are on (the idle line says when the next look happens).
     pub checks: bool,
     pub detail: Option<Detail>,
+    /// The installed app is not at its place but beside it, as after [`Failure::Stranded`].
+    pub stranded: bool,
     /// "Check now" can be pressed.
     pub check_now: bool,
     /// Seconds since the last check; `None` before the first.
@@ -97,8 +99,9 @@ pub struct Panel {
     pub actions: Vec<Action>,
 }
 
-/// The panel for `status`; `checks`: the `[update] check` setting; `now` in Unix seconds.
-pub fn panel(status: &Status, checks: bool, now: u64) -> Panel {
+/// The panel for `status`; `checks`: the `[update] check` setting; `now` in Unix seconds;
+/// `stranded`: [`Panel::stranded`].
+pub fn panel(status: &Status, checks: bool, now: u64, stranded: bool) -> Panel {
     let offered = status.offer.is_some();
     let later = !status.snoozed;
     let candidates: Vec<Action> = match &status.state {
@@ -141,6 +144,7 @@ pub fn panel(status: &Status, checks: bool, now: u64) -> Panel {
         state: status.state.clone(),
         checks,
         detail,
+        stranded,
         check_now: fits(Request::CheckNow, status, true).is_ok(),
         checked_ago: status.last_check.map(|then| now.saturating_sub(then)),
         progress,
@@ -205,9 +209,17 @@ impl Panel {
             Detail::Failure(Failure::Server(status)) => {
                 t!(key!("settings.about.failure.server"), status = status)
             }
+            Detail::Failure(Failure::Stranded) => stranded_text(),
             Detail::Failure(failure) => t!(failure_key(failure)),
             Detail::Page(reason) => t!(page_key(reason)),
         })
+    }
+
+    /// Where the installed app is while it is not at its place, in every state; `None` when it is
+    /// at its place or [`Panel::detail_text`] says it already.
+    pub fn stranded_text(&self) -> Option<String> {
+        let told = self.detail == Some(Detail::Failure(Failure::Stranded));
+        (self.stranded && !told).then(stranded_text)
     }
 
     /// "Last checked 5 min ago"; `None` before the first check.
@@ -238,7 +250,12 @@ impl Progress {
     }
 }
 
-/// The key of the sentence for `failure` ([`Failure::Server`] takes `%{status}`).
+fn stranded_text() -> String {
+    t!(failure_key(Failure::Stranded), name = OLD_BUNDLE)
+}
+
+/// The key of the sentence for `failure` ([`Failure::Server`] takes `%{status}`,
+/// [`Failure::Stranded`] takes `%{name}`).
 pub fn failure_key(failure: Failure) -> &'static str {
     match failure {
         Failure::Offline => key!("settings.about.failure.offline"),
@@ -253,6 +270,7 @@ pub fn failure_key(failure: Failure) -> &'static str {
         Failure::StartFailed => key!("settings.about.failure.start_failed"),
         Failure::Unverified => key!("settings.about.failure.unverified"),
         Failure::NotReplaced => key!("settings.about.failure.not_replaced"),
+        Failure::Stranded => key!("settings.about.failure.stranded"),
     }
 }
 

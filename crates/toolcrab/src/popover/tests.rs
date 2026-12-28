@@ -374,14 +374,22 @@ fn two_sections_share_the_tallest_height_plus_the_strip() {
 
 /// The mixer's height in the popover for `rows` rows, without the notice.
 fn popover_mixer_height(rows: usize) -> f32 {
-    use toolcrab_audio::ui::logic::{mixer_height, row_layout};
-    mixer_height(rows, false, row_layout(CONTENT_WIDTH))
+    use toolcrab_audio::ui::logic::{RowSlots, mixer_height, row_layout};
+    let slots = RowSlots::of(&toolcrab_platform::Capabilities::ALL);
+    mixer_height(rows, false, row_layout(CONTENT_WIDTH, slots))
 }
 
 #[test]
 fn the_popover_mixer_uses_two_line_rows() {
-    use toolcrab_audio::ui::logic::{RowLayout, mixer_height, row_layout};
-    assert_eq!(row_layout(CONTENT_WIDTH), RowLayout::Narrow);
+    use toolcrab_audio::ui::logic::{RowLayout, RowSlots, mixer_height, row_layout};
+    for offered in [false, true] {
+        let slots = RowSlots {
+            equalizer: offered,
+            device: offered,
+            playback: offered,
+        };
+        assert_eq!(row_layout(CONTENT_WIDTH, slots), RowLayout::Narrow);
+    }
     for rows in [0, 1, 8] {
         assert_eq!(
             popover_mixer_height(rows),

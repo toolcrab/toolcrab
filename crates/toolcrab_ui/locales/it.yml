@@ -336,6 +336,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "Numeri in portoghese"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -657,6 +659,10 @@ settings:
     default_language_description: "Per un testo di cui non si riconosce la lingua."
     voices_group: "Voci"
     voice_auto: "Automatica (%{voice})"
+    portuguese_auto: "Automatico (%{country})"
+    portuguese_brazil: "Brasile"
+    portuguese_portugal: "Portogallo"
+    portuguese_numbers_description: "16 si dice «dezesseis» in Brasile e «dezasseis» in Portogallo. Automatico segue la lingua del sistema."
     voice_female: "Femminile %{number}"
     voice_male: "Maschile %{number}"
     voice_child: "Infantile"
@@ -902,6 +908,7 @@ settings:
       start_failed: "Impossibile avviare la nuova versione."
       unverified: "La nuova versione non è l’app firmata e autenticata di Toolcrab, quindi è stata rimossa e non è cambiato nulla."
       not_replaced: "Toolcrab non è riuscito a mettere al suo posto la nuova versione, quindi quella installata è rimasta com’era."
+      stranded: "Toolcrab non è riuscito né a mettere al suo posto la nuova versione né a rimettere quella installata. Quella installata è ancora nella sua cartella, con il nome nascosto %{name}. Aggiorna di nuovo o rinominala Toolcrab.app nel Finder (Cmd+Maiusc+. mostra i file nascosti)."
     page:
       manual: "Questo tipo di installazione si aggiorna dalla pagina di download."
       no_asset: "Questa release non ha un download per questo computer; scaricala dalla pagina di download."
@@ -963,6 +970,7 @@ settings:
       not_connected: "Non collegato"
       connected: "Collegato"
       stale: "Da aggiornare: registrato con un altro percorso"
+      turned_off: "Disattivato in %{name}"
       unknown: "Sconosciuto"
       connecting: "Collegamento…"
       disconnecting: "Scollegamento…"
@@ -978,8 +986,10 @@ settings:
         not_installed: "Il programma dell’agente non è stato trovato."
         cli_unknown: "Per collegare serve l’app installata."
         not_confirmed: "L’agente non ha confermato il collegamento; riprova o collega a mano."
+        not_removed: "L’agente elenca ancora Toolcrab dopo la rimozione; riprova o rimuovilo a mano."
         not_run: "%{program} non è stato eseguito: %{reason}."
         not_understood: "La risposta di %{program} non è stata capita; potrebbe essere una versione più recente."
+        too_old: "Questa versione di %{program} è troppo vecchia; aggiornala alla %{version} o a una più recente."
         failed: "%{program} non è riuscito, codice di uscita %{code}."
         signal: "%{program} è stato terminato da un segnale."
       file:
@@ -999,6 +1009,7 @@ settings:
     bridge:
       title: "Utilizzo e sessioni di Claude Code"
       description: "La riga di stato e gli hook di sessione di Claude Code inviano i dati alla scheda Agenti. Rimuovi li toglie e ripristina la tua riga di stato."
+      left: "Scollegato, ma Toolcrab non è riuscito a controllare o rimuovere la sua riga di stato e i suoi hook nelle impostazioni di Claude Code. %{reason}"
     permission:
       unnamed: "Agenti senza nome"
       unnamed_description: "Gli agenti collegati senza un nome noto a Toolcrab (a mano o da una versione precedente di Toolcrab) condividono questo permesso."
@@ -1160,6 +1171,7 @@ move_app:
   hidden: "macOS esegue questa copia da una posizione nascosta, quindi Toolcrab non può spostarla. Trascina Toolcrab.app in Applicazioni nel Finder, poi aprilo da lì."
   unverified: "La copia non è l’app firmata di Toolcrab, quindi è stata rimossa. Questa copia resta aperta."
   copy_failed: "Non è stato possibile copiare Toolcrab in %{folder}. Questa copia resta aperta."
+  stranded: "Non è stato possibile mettere la copia in %{folder} né rimettere al suo posto l’app che c’era. Quell’app è ancora in %{folder}, con il nome nascosto %{name}. Questa copia resta aperta. Riaprila per riprovare, oppure rinomina l’app nascosta Toolcrab.app nel Finder (Cmd+Maiusc+. mostra i file nascosti)."
   start_failed: "Toolcrab è stato copiato in %{folder} ma non si è aperto lì. Aprilo da lì."
 home:
   title: Home

@@ -1143,6 +1143,7 @@ fn the_text_read_again_gives_the_units_shown() {
             blocks,
             crate::service::MAX_READ_CHARS,
             toolcrab_tts::Language::En,
+            toolcrab_tts::Portuguese::Brazil,
         );
         assert!(!cut);
         pieces

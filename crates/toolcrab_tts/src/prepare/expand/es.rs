@@ -21,8 +21,7 @@
 //!   ("veintiuno por ciento", "uno a dos euros").
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Nine digits grouped like thousands ("912 345 678"), or with a word that may be a noun after
-//!   them, are a phone only after "+34" or a cue word ([`PHONE_CUES`]) among the three words
-//!   before; with a unit, a currency or a scale word after them they are an amount; else as
+//!   them, are a phone only after "+34" or a cue word ([`PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale word after them they are an amount; else as
 //!   written.
 //! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "de … a …") or a two-digit
 //!   hour, never with a ratio or score word ([`RATIOS`]) among the three words before it ("venció
@@ -315,6 +314,7 @@ static LATIN: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mil"],
+    scale_link: "de",
     token,
     number,
 };
@@ -338,8 +338,7 @@ fn gendered(n: u64) -> bool {
     romance::groups_gendered(n, 1..=1)
 }
 
-/// Words, lower case, one of which among the three words before nine digits grouped like
-/// thousands, or with a word that may be a noun after them, makes them a phone number.
+/// Words, lower case, that make nine digits after them a phone number, as [`Phone`] says.
 const PHONE_CUES: &[&str] = &[
     "tel",
     "teléfono",
@@ -438,6 +437,7 @@ static ES: Romance = Romance {
         before_noun: &["er"],
         neutral: &[],
         glued: &[],
+        singular: &[],
     },
     centuries: &["siglo", "siglos"],
     ordinal_centuries: false,
@@ -634,11 +634,6 @@ mod tests {
                 ("1 millón de €", "un millón de €"),
                 ("60 l/m²", "sesenta litros/m²"),
                 ("siglo IX-X", "siglo nueve-X"),
-                ("€1.000.000 de euros", "un millón de euros de euros"),
-                (
-                    "$5 mill. de dólares",
-                    "cinco millones de dólares de dólares",
-                ),
                 ("$ 5", "$ cinco"),
                 ("$ 5 millones", "$ cinco millones"),
                 ("EUR 21 millones", "EUR veintiún millones"),
@@ -648,6 +643,27 @@ mod tests {
                     "España se impuso a Francia por veintiuna dieciocho",
                 ),
                 ("terminó 21:19", "terminó veintiuna diecinueve"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_currency_named_again_is_said_once() {
+        check(
+            Language::Es,
+            &[
+                ("$5 mill. de dólares", "cinco millones de dólares"),
+                ("€2,5 mill. de euros.", "dos coma cinco millones de euros."),
+                ("€1.000.000 de euros", "un millón de euros"),
+                ("$5 mill. dólares", "cinco millones de dólares"),
+                ("€5 euros", "cinco euros"),
+                ("€5 mill. de dólares", "cinco millones de euros de dólares"),
+                ("$5 mill. de ayuda", "cinco millones de dólares de ayuda"),
+                ("$5 mill. de", "cinco millones de dólares de"),
+                (
+                    "$5 mill.\nde dólares",
+                    "cinco millones de dólares\nde dólares",
+                ),
             ],
         );
     }
@@ -1152,6 +1168,10 @@ mod tests {
                     "Llame al nueve cero cero, uno cero cero, uno cero cero hoy mismo…",
                 ),
                 (
+                    "Llama gratis ya al 900 100 100.",
+                    "Llama gratis ya al nueve cero cero, uno cero cero, uno cero cero.",
+                ),
+                (
                     "llame al 600 000 000 hoy",
                     "llame al seis cero cero, cero cero cero, cero cero cero hoy",
                 ),
@@ -1171,7 +1191,6 @@ mod tests {
                 "al 912 345 678 esta tarde",
                 "812 300 450 habitantes",
                 "…el número gratuito 900 100 100 está disponible…",
-                "Llama gratis ya al 900 100 100.",
                 "912 345 678",
                 "600 100 100 personas",
                 "600 000 000 de euros",
@@ -1188,6 +1207,26 @@ mod tests {
                 "Tengo 2 3",
             ],
         );
+    }
+
+    /// Nine digits in one run are a phone after "+34" or a cue.
+    #[test]
+    fn phones_in_one_run() {
+        check(
+            Language::Es,
+            &[
+                (
+                    "Llame al 912345678 hoy",
+                    "Llame al nueve uno dos, tres cuatro cinco, seis siete ocho hoy",
+                ),
+                (
+                    "+34 912345678",
+                    "más tres cuatro, nueve uno dos, tres cuatro cinco, seis siete ocho",
+                ),
+                ("600000000 de euros", "seiscientos millones de euros"),
+            ],
+        );
+        as_written(Language::Es, &["934567890", "+44 912345678"]);
     }
 
     #[test]

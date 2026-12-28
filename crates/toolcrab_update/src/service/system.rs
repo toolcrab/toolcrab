@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -17,7 +18,8 @@ use crate::bundle::{RealTools, Tools};
 use crate::release::{Asset, Release};
 use crate::version::Version;
 
-/// A file's identity: replacing or rewriting the file changes it.
+/// A file's identity: replacing or rewriting the file changes it, also with content of the same
+/// length. Only a rewrite that leaves the modification time as it was keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileId {
     /// 0 where the OS has no device and inode numbers to give (Windows).
@@ -25,6 +27,8 @@ pub struct FileId {
     pub inode: u64,
     /// In bytes.
     pub len: u64,
+    /// `None` where the file system keeps none.
+    pub modified: Option<SystemTime>,
 }
 
 /// The update worker's access to the clock, its files and other programs.
@@ -39,6 +43,8 @@ pub trait System: Send {
     fn updates_dir(&self) -> PathBuf;
     /// `None` when `path` cannot be read.
     fn identity(&self, path: &Path) -> Option<FileId>;
+    /// Renames `from` to `to` on the same volume, replacing a file at `to`.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// A file can be created in `dir`.
     fn writable(&self, dir: &Path) -> bool;
     /// The macOS tools that unpack and check an app bundle.
@@ -222,7 +228,12 @@ impl System for RealSystem {
             device,
             inode,
             len: meta.len(),
+            modified: meta.modified().ok(),
         })
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
     }
 
     fn writable(&self, dir: &Path) -> bool {

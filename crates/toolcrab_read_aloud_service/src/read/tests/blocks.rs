@@ -31,7 +31,7 @@ type Shown = (String, BlockKind, String, bool);
 /// ends a paragraph; and whether the text was cut.
 fn shaped(blocks: &[(&str, BlockKind)], max: usize) -> (Vec<Shown>, bool) {
     let (text, blocks) = page(blocks);
-    let (pieces, shapes, cut) = prepared(&text, &blocks, max, Language::En);
+    let (pieces, shapes, cut) = prepared(&text, &blocks, max, Language::En, Portuguese::Brazil);
     assert_eq!(pieces.len(), shapes.len());
     let units = pieces
         .into_iter()
@@ -105,12 +105,12 @@ fn a_block_of_several_sentences_is_several_units_of_its_kind_the_marker_on_the_f
 fn without_blocks_the_text_is_prepared_as_written() {
     let text = "Brewing tea\n• Boil the water\nPick a mug, any mug you like at all for this, really. Fine.";
     for max in [MAX_READ_CHARS, 30] {
-        let (pieces, shapes, cut) = prepared(text, &[], max, Language::En);
+        let (pieces, shapes, cut) = prepared(text, &[], max, Language::En, Portuguese::Brazil);
         let (kept, was_cut) = within_limit(text, max);
         assert_eq!(cut, was_cut);
         assert_eq!(
             pieces,
-            toolcrab_tts::prepare(kept, &prepare_options(Language::En)),
+            toolcrab_tts::prepare(kept, &prepare_options(Language::En, Portuguese::Brazil)),
             "{max}"
         );
         assert!(!pieces.is_empty());
@@ -223,7 +223,8 @@ fn a_list_item_is_split_at_the_marker_the_app_reports_and_nowhere_else() {
         MAX_READ_CHARS,
     );
     let spoken = |text: &str| {
-        let pieces = toolcrab_tts::prepare(text, &prepare_options(Language::En));
+        let pieces =
+            toolcrab_tts::prepare(text, &prepare_options(Language::En, Portuguese::Brazil));
         assert_eq!(pieces.len(), 1, "{text:?}");
         pieces[0].text.clone()
     };
@@ -256,7 +257,13 @@ fn a_marker_off_a_char_boundary_strips_nothing_and_one_past_its_block_takes_all_
             marker: 40,
         },
     ];
-    let (pieces, shapes, _) = prepared(text, &blocks, MAX_READ_CHARS, Language::En);
+    let (pieces, shapes, _) = prepared(
+        text,
+        &blocks,
+        MAX_READ_CHARS,
+        Language::En,
+        Portuguese::Brazil,
+    );
     let spoken: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
     assert_eq!(
         spoken,
@@ -275,7 +282,13 @@ fn reads_of_the_live_fixture_keep_every_word() {
         let blocks: Vec<TextBlock> = (blocks.iter())
             .map(|&(end, kind, marker)| TextBlock { end, kind, marker })
             .collect();
-        let (pieces, shapes, _) = prepared(text, &blocks, MAX_READ_CHARS, Language::En);
+        let (pieces, shapes, _) = prepared(
+            text,
+            &blocks,
+            MAX_READ_CHARS,
+            Language::En,
+            Portuguese::Brazil,
+        );
         (pieces.into_iter().zip(shapes))
             .map(|(piece, (_, marker))| (piece.text, marker))
             .collect::<Vec<_>>()

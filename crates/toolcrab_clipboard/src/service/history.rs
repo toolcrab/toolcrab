@@ -226,9 +226,13 @@ enum Merge {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taken {
     pub entry: Entry,
-    index: usize,
-    /// The id of the entry right after it (older), `None` when it was the oldest.
-    next: Option<String>,
+    /// The id and copy time of the entry right after it (older), `None` when it was the oldest.
+    next: Option<(String, u64)>,
+}
+
+/// The id and copy time of `entry`; another copy of it changes the time.
+fn place_of(entry: &Entry) -> (String, u64) {
+    (entry.id.clone(), entry.created_at)
 }
 
 /// The history. Kept internally in copy order (newest first) and shown pinned-first, so an
@@ -355,8 +359,8 @@ impl History {
     pub fn take(&mut self, id: &str) -> Option<Taken> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         let entry = self.entries.remove(index);
-        let next = self.entries.get(index).map(|entry| entry.id.clone());
-        Some(Taken { entry, index, next })
+        let next = self.entries.get(index).map(place_of);
+        Some(Taken { entry, next })
     }
 
     /// Takes out what [`clear(all)`](History::clear) would remove, keeping the files; putting the
@@ -371,16 +375,11 @@ impl History {
         ids.iter().filter_map(|id| self.take(id)).collect()
     }
 
-    /// `entry`, not in the history, as if taken from the top: [`History::put_back`] adds it right
-    /// above the entry that is the newest now, wherever that one is then; on top when that one is
-    /// gone, and last when the history is empty now.
+    /// `entry`, a new copy not in the history, as if taken from the top: [`History::put_back`]
+    /// adds it below every copy made after it and above every older one.
     pub fn taken_new(&self, entry: Entry) -> Taken {
-        let next = self.entries.first().map(|first| first.id.clone());
-        Taken {
-            entry,
-            index: 0,
-            next,
-        }
+        let next = self.entries.first().map(place_of);
+        Taken { entry, next }
     }
 
     /// Removes the unpinned, unmarked entry with the same content as `kind` (an earlier copy
@@ -454,9 +453,11 @@ impl History {
         (self.entries.len() != before).then_some(orphans)
     }
 
-    /// Puts a taken entry back where it was: before the entry that followed it in copy order,
-    /// at the end when it was the oldest, else at its old index. Returns the files the limit
-    /// dropped, or the entry itself when the same content was copied again meanwhile.
+    /// Puts a taken entry back where it was in copy order: right before the entry that followed
+    /// it. When that one is gone or was copied again, or there was none, its own copy time
+    /// ([`Entry::created_at`]) gives the place, below the entries copied in the same second.
+    /// Returns the files the limit dropped, or the entry itself when the same content was copied
+    /// again meanwhile.
     pub fn put_back(&mut self, taken: Taken) -> Result<Vec<String>, Box<Entry>> {
         self.insert_back(taken)?;
         Ok(self.trim())
@@ -476,7 +477,7 @@ impl History {
     }
 
     fn insert_back(&mut self, taken: Taken) -> Result<(), Box<Entry>> {
-        let Taken { entry, index, next } = taken;
+        let Taken { entry, next } = taken;
         if self
             .entries
             .iter()
@@ -484,14 +485,18 @@ impl History {
         {
             return Err(Box::new(entry));
         }
-        let place = match &next {
-            Some(next) => self
-                .entries
-                .iter()
-                .position(|old| &old.id == next)
-                .unwrap_or(index.min(self.entries.len())),
-            None => self.entries.len(),
-        };
+        let place = next
+            .and_then(|(id, copied_at)| {
+                self.entries
+                    .iter()
+                    .position(|old| old.id == id && old.created_at == copied_at)
+            })
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .position(|old| old.created_at < entry.created_at)
+            })
+            .unwrap_or(self.entries.len());
         self.entries.insert(place, entry);
         Ok(())
     }
@@ -720,10 +725,18 @@ pub(crate) mod tests {
     }
 
     /// History holding unpinned text entries `e0` (newest) .. `e{n-1}` (oldest).
+    fn at(created_at: u64, entry: Entry) -> Entry {
+        Entry {
+            created_at,
+            ..entry
+        }
+    }
+
+    /// `e0` (copied at 100) to `e<n - 1>`, each copied one second before the one above it.
     fn history_of(n: usize) -> History {
         History::from_entries(
             (0..n)
-                .map(|i| text(&format!("e{i}"), &format!("t{i}")))
+                .map(|i| at(100 - i as u64, text(&format!("e{i}"), &format!("t{i}"))))
                 .collect(),
         )
     }
@@ -1098,7 +1111,11 @@ pub(crate) mod tests {
             let mut history = history_of(5);
             let before = history.in_copy_order().to_vec();
             let taken = history.take(id).unwrap();
-            assert_eq!(taken.next.as_deref(), expected_next, "{id}");
+            assert_eq!(
+                taken.next.as_ref().map(|(id, _)| id.as_str()),
+                expected_next,
+                "{id}"
+            );
             assert_eq!(history.in_copy_order().len(), 4);
             assert_eq!(history.put_back(taken), Ok(vec![]));
             assert_eq!(
@@ -1131,7 +1148,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn put_back_without_its_neighbour_uses_the_old_index_and_the_oldest_goes_last() {
+    fn put_back_without_its_neighbour_goes_by_its_copy_time_and_the_oldest_goes_last() {
         let mut history = history_of(4);
         let taken = history.take("e1").unwrap();
         history.delete("e2");
@@ -1148,11 +1165,7 @@ pub(crate) mod tests {
         let taken = history.take("e1").unwrap();
         history.clear(true);
         history.put_back(taken).unwrap();
-        assert_eq!(
-            copy_order(&history),
-            ["e1"],
-            "an emptied history: index clamped"
-        );
+        assert_eq!(copy_order(&history), ["e1"], "an emptied history");
     }
 
     #[test]
@@ -1434,6 +1447,113 @@ pub(crate) mod tests {
         let taken = empty.taken_new(text("only", "x"));
         empty.put_back(taken).unwrap();
         assert_eq!(ids(&empty), ["only"]);
+    }
+
+    #[test]
+    fn an_entry_put_back_goes_below_every_newer_copy_and_above_every_older_one() {
+        type Meanwhile = fn(&mut History);
+        let cases: [(&str, u64, Meanwhile, &[&str]); 9] = [
+            ("nothing happened", 200, |_| {}, &["held", "e0", "e1", "e2"]),
+            (
+                "the newest was copied again",
+                200,
+                |history| {
+                    history.add(at(300, text("again", "t0")));
+                },
+                &["e0", "held", "e1", "e2"],
+            ),
+            (
+                "the newest was copied again in the second of the hold",
+                200,
+                |history| {
+                    history.add(at(200, text("again", "t0")));
+                },
+                &["e0", "held", "e1", "e2"],
+            ),
+            (
+                "the newest went, one newer copy came",
+                200,
+                |history| {
+                    history.add(at(300, text("n", "new")));
+                    history.delete("e0");
+                },
+                &["n", "held", "e1", "e2"],
+            ),
+            (
+                "newer copies came and an older entry was copied again",
+                200,
+                |history| {
+                    history.add(at(300, text("n", "new")));
+                    history.add(at(301, text("again", "t1")));
+                    history.add(at(302, text("again", "t0")));
+                },
+                &["e0", "e1", "n", "held", "e2"],
+            ),
+            (
+                "every older entry was copied again",
+                200,
+                |history| {
+                    for (i, text_again) in ["t2", "t1", "t0"].into_iter().enumerate() {
+                        history.add(at(300 + i as u64, text("again", text_again)));
+                    }
+                },
+                &["e0", "e1", "e2", "held"],
+            ),
+            (
+                "all went",
+                200,
+                |history| {
+                    history.clear(true);
+                },
+                &["held"],
+            ),
+            (
+                "all went, newer copies came",
+                200,
+                |history| {
+                    history.clear(true);
+                    history.add(at(200, text("n", "same second")));
+                    history.add(at(300, text("m", "new")));
+                },
+                &["m", "n", "held"],
+            ),
+            (
+                "the clock was set back before the hold",
+                50,
+                |history| {
+                    history.add(at(51, text("n", "new")));
+                },
+                &["n", "held", "e0", "e1", "e2"],
+            ),
+        ];
+        for (name, held_at, meanwhile, expected) in cases {
+            let mut history = history_of(3);
+            let taken = history.taken_new(at(held_at, text("held", "held")));
+            meanwhile(&mut history);
+            assert_eq!(history.put_back(taken), Ok(vec![]), "{name}");
+            assert_eq!(copy_order(&history), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_entry_held_over_an_empty_history_goes_between_newer_copies_and_older_ones_put_back() {
+        let mut history = history_of(2);
+        let older = history.take_cleared(true);
+        let held = history.taken_new(at(200, text("held", "held")));
+        history.add(at(300, text("n", "new")));
+        assert_eq!(history.put_back_all(older), Vec::<String>::new());
+        assert_eq!(copy_order(&history), ["n", "e0", "e1"]);
+        history.put_back(held).unwrap();
+        assert_eq!(copy_order(&history), ["n", "held", "e0", "e1"]);
+    }
+
+    #[test]
+    fn an_undone_delete_goes_below_its_neighbour_copied_again_meanwhile() {
+        let mut history = history_of(4);
+        let taken = history.take("e1").unwrap();
+        history.add(at(300, text("again", "t2")));
+        history.put_back(taken).unwrap();
+        assert_eq!(copy_order(&history), ["e2", "e0", "e1", "e3"]);
     }
 
     #[test]

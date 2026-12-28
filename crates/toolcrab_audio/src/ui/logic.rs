@@ -335,10 +335,11 @@ pub fn is_listed(app: &AudioApp) -> bool {
     app.has_owner
 }
 
-/// True when the app's setting differs from the default (volume changed, muted, off centre
-/// or not flat).
+/// True when the app's own setting differs from the default: volume changed, muted, off centre or
+/// an equalizer of its own that is not flat. The curve of a master it follows does not count.
 fn is_changed(app: &AudioApp) -> bool {
-    volume_changed(app) || balance_changed(app.balance) || EqShown::of_app(app).on()
+    let own_equalizer = app.equalizer_own.is_some() && EqShown::of_app(app).on();
+    volume_changed(app) || balance_changed(app.balance) || own_equalizer
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their
@@ -679,13 +680,11 @@ pub const METER_WIDTH: f32 =
 pub const METER_HEIGHT: f32 = 12.0;
 /// The least space between the meter and the buttons on the narrow button line.
 pub const METER_BUTTONS_GAP: f32 = 8.0;
-/// The five button slots (the widest case) and the four gaps between them.
-pub const BUTTONS_WIDTH: f32 =
-    ROW_BUTTONS as f32 * tokens::ICON_BUTTON + (ROW_BUTTONS - 1) as f32 * ROW_PART_GAP;
-/// The narrowest mixer whose button line holds the whole meter and the buttons. Narrower, the meter
-/// is cut from the left (its lowest bands).
-pub const MIN_NARROW_WIDTH: f32 =
-    2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + BUTTONS_WIDTH;
+/// The narrowest mixer whose button line holds the whole meter and the buttons of `slots`.
+/// Narrower, the meter is cut from the left (its lowest bands).
+pub fn min_narrow_width(slots: RowSlots) -> f32 {
+    2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + slots.width()
+}
 /// How fast a shown band falls towards a lower reading, per second (0–1 scale): from full to
 /// nothing in half a second. A higher reading shows at once.
 pub const BAND_FALL_PER_SECOND: f32 = 2.0;
@@ -766,41 +765,66 @@ pub const DB_WIDTH: f32 = 56.0;
 /// The space at each side of a row (`px_1`) and between its parts (`gap_1`).
 pub const ROW_PADDING: f32 = 4.0;
 pub const ROW_PART_GAP: f32 = 4.0;
-/// A row's buttons: reset, balance, equalizer, output device, mute (each takes its place when
-/// hidden, except the equalizer and the output device where the system has none). The widest
-/// case, with both slots: the layout thresholds below use it.
-pub const ROW_BUTTONS: usize = 5;
 
-/// The number of button slots in a row: [`ROW_BUTTONS`], one fewer each where the system cannot
-/// route an app to an output device (`routable` false) or has no app equalizer (`equalizer` false),
-/// whose slot is then absent.
-pub const fn row_buttons(routable: bool, equalizer: bool) -> usize {
-    ROW_BUTTONS - !routable as usize - !equalizer as usize
+/// The button slots of an app row. Reset, balance and mute always have one; these have one only
+/// where the system offers the function. A slot keeps its place in a row that hides its button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowSlots {
+    pub equalizer: bool,
+    /// The app's output device.
+    pub device: bool,
+    /// Play / pause of the app's own player.
+    pub playback: bool,
 }
+
+impl RowSlots {
+    pub fn of(capabilities: &toolcrab_platform::Capabilities) -> Self {
+        use toolcrab_platform::Capability;
+        Self {
+            equalizer: capabilities.offers(Some(Capability::AppEqualizer)),
+            device: capabilities.offers(Some(Capability::AppOutput)),
+            playback: capabilities.offers(Some(Capability::PerAppPlayback)),
+        }
+    }
+
+    pub fn count(self) -> usize {
+        const ALWAYS: usize = 3;
+        ALWAYS + usize::from(self.equalizer) + usize::from(self.device) + usize::from(self.playback)
+    }
+
+    /// The width of all slots and the gaps between them.
+    pub fn width(self) -> f32 {
+        let count = self.count() as f32;
+        count * tokens::ICON_BUTTON + (count - 1.0) * ROW_PART_GAP
+    }
+}
+
 /// The slider is never narrower than this in the wide layout.
 pub const MIN_WIDE_SLIDER: f32 = 120.0;
 /// The narrowest mixer whose rows are one line: the padding, the grip, icon and name with their two
-/// gaps, the slider at [`MIN_WIDE_SLIDER`], the percent, the dB, the buttons with their gaps and
-/// the four gaps between the row's parts.
-pub const WIDE_ROW_MIN_WIDTH: f32 = 2.0 * ROW_PADDING
-    + toolcrab_ui::sortable::GRIP_SIZE
-    + tokens::APP_ICON
-    + NAME_WIDTH
-    + 2.0 * ROW_PART_GAP
-    + MIN_WIDE_SLIDER
-    + PERCENT_WIDTH
-    + DB_WIDTH
-    + BUTTONS_WIDTH
-    + 4.0 * ROW_PART_GAP;
+/// gaps, the slider at [`MIN_WIDE_SLIDER`], the percent, the dB, the buttons of `slots` with their
+/// gaps and the four gaps between the row's parts.
+pub fn wide_row_min_width(slots: RowSlots) -> f32 {
+    2.0 * ROW_PADDING
+        + toolcrab_ui::sortable::GRIP_SIZE
+        + tokens::APP_ICON
+        + NAME_WIDTH
+        + 2.0 * ROW_PART_GAP
+        + MIN_WIDE_SLIDER
+        + PERCENT_WIDTH
+        + DB_WIDTH
+        + slots.width()
+        + 4.0 * ROW_PART_GAP
+}
 /// The narrow layout's first line (the slider is 24 high) and its button line.
 pub const NARROW_LINE_HEIGHT: f32 = 28.0;
 pub const BUTTON_LINE_HEIGHT: f32 = tokens::ICON_BUTTON;
 /// The space between two narrow rows, so each two-line row reads as one item.
 pub const NARROW_ROW_GAP: f32 = 6.0;
 
-/// The row layout for a mixer `width` points wide (zero or not a number: narrow).
-pub fn row_layout(width: f32) -> RowLayout {
-    if width >= WIDE_ROW_MIN_WIDTH {
+/// The layout of rows with `slots` in a mixer `width` points wide (zero or not a number: narrow).
+pub fn row_layout(width: f32, slots: RowSlots) -> RowLayout {
+    if width >= wide_row_min_width(slots) {
         RowLayout::Wide
     } else {
         RowLayout::Narrow
@@ -1610,17 +1634,16 @@ pub enum PanelSubject {
     },
 }
 
-/// The panel subject of `app` where per-app play / pause (`playback`) and per-app output
-/// (`routable`) are offered and its equalizer shows in the mode `equalizer`; the same checks as its row.
+/// The panel subject of `app` whose row has `slots` and whose equalizer shows in the mode
+/// `equalizer`; the same checks as its row.
 pub fn app_panel_subject(
     app: &AudioApp,
-    playback: bool,
-    routable: bool,
+    slots: RowSlots,
     equalizer: Option<EqMode>,
 ) -> PanelSubject {
     PanelSubject::App {
-        playback: playback && app.playback.is_some(),
-        output: app_output_offered(app, routable),
+        playback: slots.playback && app.playback.is_some(),
+        output: app_output_offered(app, slots.device),
         balance: row_balance_button(app, false).is_some(),
         equalizer,
     }
@@ -1910,6 +1933,21 @@ mod tests {
 
     const SLIDERS: Option<EqMode> = Some(EqMode::Sliders);
 
+    const NO_SLOTS: RowSlots = RowSlots {
+        equalizer: false,
+        device: false,
+        playback: false,
+    };
+    const ALL_SLOTS: RowSlots = RowSlots {
+        equalizer: true,
+        device: true,
+        playback: true,
+    };
+    const NO_PLAYBACK: RowSlots = RowSlots {
+        playback: false,
+        ..ALL_SLOTS
+    };
+
     /// The popover's content width when the popover is `panel` wide.
     fn popover(panel: f32) -> f32 {
         panel - 2.0 * tokens::PANEL_PADDING
@@ -2085,6 +2123,56 @@ mod tests {
                 "z.stream",
                 "a.plain",
                 "b.plain"
+            ])
+        );
+    }
+
+    #[test]
+    fn a_followed_master_leaves_an_app_at_its_defaults_unchanged() {
+        let rock = EqChoice::from(EqPreset::Rock);
+        let plays = |app: &mut AudioApp, own| {
+            app.equalizer = rock;
+            app.equalizer_own = own;
+            app.equalizer_bands = [4, 3, 0, 0, 0, 0, 0, 2, 3, 4];
+        };
+        let mut follows = app("Alpha", Some("follows"));
+        plays(&mut follows, None);
+        let mut points = app("Beta", Some("follows.points"));
+        points.equalizer = EqChoice::Points;
+        points.equalizer_points = crate::service::points::tests::points(&[(1000.0, 3.0)]);
+        let mut own_flat = app("Chat", Some("own.flat"));
+        own_flat.equalizer_own = Some(EqPreset::Flat.into());
+        let mut own = app("Zoom", Some("own"));
+        plays(&mut own, Some(rock));
+        let mut own_points = points.clone();
+        own_points.name = "Zulu".into();
+        own_points.app_id = Some(toolcrab_platform::AppId::parse("own.points"));
+        own_points.equalizer_own = Some(EqChoice::Points);
+        let mut quieter = follows.clone();
+        quieter.name = "Yard".into();
+        quieter.app_id = Some(toolcrab_platform::AppId::parse("follows.quieter"));
+        quieter.volume = 99;
+
+        for (app, changed) in [
+            (&follows, false),
+            (&points, false),
+            (&own_flat, false),
+            (&own, true),
+            (&own_points, true),
+            (&quieter, true),
+        ] {
+            assert_eq!(is_changed(app), changed, "{:?}", app.app_id);
+            assert_eq!(active_group(false, app), if changed { 1 } else { 2 });
+        }
+        assert_eq!(
+            mixer_order(&[follows, points, own_flat, own, own_points, quieter], None),
+            keys(&[
+                "follows.quieter",
+                "own",
+                "own.points",
+                "follows",
+                "follows.points",
+                "own.flat"
             ])
         );
     }
@@ -2655,14 +2743,17 @@ mod tests {
 
     #[test]
     fn the_wide_threshold_is_the_sum_of_the_row_parts_with_a_usable_slider() {
-        // Padding; grip, icon, name and their two gaps; slider; percent; dB; four gaps between
-        // these five parts; five buttons, four gaps.
         let handle = 12.0 + 20.0 + 110.0 + 2.0 * 4.0;
-        let buttons = 5.0 * 22.0 + 4.0 * 4.0;
-        let parts = 2.0 * 4.0 + handle + 120.0 + 32.0 + 56.0 + buttons + 4.0 * 4.0;
-        assert_eq!(WIDE_ROW_MIN_WIDTH, parts);
-        assert_eq!(parts, 508.0);
-        const { assert!(WIDE_ROW_MIN_WIDTH <= 548.0) };
+        for (slots, count, threshold) in [
+            (NO_SLOTS, 3.0, 456.0),
+            (NO_PLAYBACK, 5.0, 508.0),
+            (ALL_SLOTS, 6.0, 534.0),
+        ] {
+            let buttons = count * 22.0 + (count - 1.0) * 4.0;
+            let parts = 2.0 * 4.0 + handle + 120.0 + 32.0 + 56.0 + buttons + 4.0 * 4.0;
+            assert_eq!(wide_row_min_width(slots), parts, "{slots:?}");
+            assert_eq!(parts, threshold, "{slots:?}");
+        }
     }
 
     #[test]
@@ -2674,7 +2765,7 @@ mod tests {
             assert_eq!(slider(popover(panel)), room, "{panel}");
         }
         assert_eq!(
-            slider(MIN_NARROW_WIDTH),
+            slider(min_narrow_width(NO_PLAYBACK)),
             61.0,
             "the narrowest supported width"
         );
@@ -2683,54 +2774,86 @@ mod tests {
 
     #[test]
     fn the_row_layout_turns_wide_exactly_at_the_threshold() {
-        assert_eq!(row_layout(0.0), RowLayout::Narrow);
-        assert_eq!(row_layout(-10.0), RowLayout::Narrow);
-        assert_eq!(row_layout(f32::NAN), RowLayout::Narrow);
-        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH - 0.5), RowLayout::Narrow);
-        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH), RowLayout::Wide);
-        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH + 0.5), RowLayout::Wide);
-        assert_eq!(row_layout(f32::INFINITY), RowLayout::Wide);
+        for slots in [NO_SLOTS, NO_PLAYBACK, ALL_SLOTS] {
+            let layout = |width| row_layout(width, slots);
+            let threshold = wide_row_min_width(slots);
+            assert_eq!(layout(0.0), RowLayout::Narrow);
+            assert_eq!(layout(-10.0), RowLayout::Narrow);
+            assert_eq!(layout(f32::NAN), RowLayout::Narrow);
+            assert_eq!(layout(threshold - 0.5), RowLayout::Narrow);
+            assert_eq!(layout(threshold), RowLayout::Wide);
+            assert_eq!(layout(threshold + 0.5), RowLayout::Wide);
+            assert_eq!(layout(f32::INFINITY), RowLayout::Wide);
+        }
+    }
+
+    #[test]
+    fn a_width_between_the_two_thresholds_is_wide_only_without_playback() {
+        for width in [508.0, 520.0, 533.5] {
+            assert_eq!(row_layout(width, NO_PLAYBACK), RowLayout::Wide, "{width}");
+            assert_eq!(row_layout(width, ALL_SLOTS), RowLayout::Narrow, "{width}");
+        }
     }
 
     #[test]
     fn the_usual_widths_get_their_layout() {
-        for panel in PANEL_WIDTHS {
-            assert_eq!(row_layout(popover(panel)), RowLayout::Narrow, "{panel}");
-        }
-        assert_eq!(row_layout(popover(tokens::PANEL_WIDTH)), RowLayout::Narrow);
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
-        assert_eq!(row_layout(window), RowLayout::Wide);
+        for slots in [NO_SLOTS, NO_PLAYBACK, ALL_SLOTS] {
+            for panel in PANEL_WIDTHS.into_iter().chain([tokens::PANEL_WIDTH]) {
+                let layout = row_layout(popover(panel), slots);
+                assert_eq!(layout, RowLayout::Narrow, "{panel}");
+            }
+            assert_eq!(row_layout(window, slots), RowLayout::Wide, "{slots:?}");
+        }
     }
 
     #[test]
-    fn the_device_and_equalizer_slots_are_buttons_only_where_offered() {
-        assert_eq!(row_buttons(true, true), ROW_BUTTONS);
-        assert_eq!(row_buttons(false, true), ROW_BUTTONS - 1);
-        assert_eq!(row_buttons(true, false), ROW_BUTTONS - 1);
-        assert_eq!(row_buttons(false, false), ROW_BUTTONS - 2);
+    fn each_offered_function_adds_one_slot_to_the_three_every_row_has() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let slots = |offered: &[Capability]| {
+            let base = Capabilities::NONE.with(Capability::PerAppVolume, Support::Available);
+            RowSlots::of(&offered.iter().fold(base, |capabilities, capability| {
+                capabilities.with(*capability, Support::Available)
+            }))
+        };
+        let (equalizer, device, playback) = (
+            Capability::AppEqualizer,
+            Capability::AppOutput,
+            Capability::PerAppPlayback,
+        );
+        assert_eq!(slots(&[]), NO_SLOTS);
+        assert_eq!(NO_SLOTS.count(), 3);
+        for one in [equalizer, device, playback] {
+            assert_eq!(slots(&[one]).count(), 4, "{one:?}");
+        }
+        assert_eq!(slots(&[equalizer, device]), NO_PLAYBACK);
+        assert_eq!(NO_PLAYBACK.count(), 5);
+        assert_eq!(slots(&[device, playback]).count(), 5);
+        assert_eq!(slots(&[equalizer, device, playback]), ALL_SLOTS);
+        assert_eq!(ALL_SLOTS.count(), 6);
+        assert_eq!(RowSlots::of(&Capabilities::ALL), ALL_SLOTS);
     }
 
     #[test]
     fn the_meter_and_the_buttons_fit_the_narrow_button_line() {
         assert_eq!(METER_BARS, 22);
         assert_eq!(METER_WIDTH, 22.0 * 3.0 + 21.0 * 1.0);
-        assert_eq!(BUTTONS_WIDTH, 5.0 * 22.0 + 4.0 * 4.0);
-        assert_eq!(MIN_NARROW_WIDTH, 8.0 + 87.0 + 8.0 + 126.0);
-        let line = |width: f32| width - 2.0 * ROW_PADDING;
-        for (panel, space) in [(MACOS_PANEL_WIDTH, 87.0), (LINUX_PANEL_WIDTH, 135.0)] {
-            assert_eq!(
-                line(popover(panel)) - METER_WIDTH - BUTTONS_WIDTH,
-                space,
-                "space between them in the popover {panel} wide"
-            );
+        let room =
+            |width: f32, slots: RowSlots| width - 2.0 * ROW_PADDING - METER_WIDTH - slots.width();
+        for (slots, buttons, macos, linux) in [
+            (NO_SLOTS, 3.0 * 22.0 + 2.0 * 4.0, 139.0, 187.0),
+            (NO_PLAYBACK, 5.0 * 22.0 + 4.0 * 4.0, 87.0, 135.0),
+            (ALL_SLOTS, 6.0 * 22.0 + 5.0 * 4.0, 61.0, 109.0),
+        ] {
+            assert_eq!(slots.width(), buttons, "{slots:?}");
+            for (panel, space) in [(MACOS_PANEL_WIDTH, macos), (LINUX_PANEL_WIDTH, linux)] {
+                assert_eq!(room(popover(panel), slots), space, "{panel}, {slots:?}");
+            }
+            let narrowest = min_narrow_width(slots);
+            assert_eq!(narrowest, 8.0 + 87.0 + 8.0 + buttons, "{slots:?}");
+            assert_eq!(room(narrowest, slots), METER_BUTTONS_GAP, "just fits");
+            assert_eq!(row_layout(narrowest, slots), RowLayout::Narrow);
         }
-        assert_eq!(
-            line(MIN_NARROW_WIDTH) - METER_WIDTH - BUTTONS_WIDTH,
-            METER_BUTTONS_GAP,
-            "just fits at the narrowest supported width"
-        );
-        assert!(line(MIN_NARROW_WIDTH - 1.0) - METER_WIDTH - BUTTONS_WIDTH < METER_BUTTONS_GAP);
-        assert_eq!(row_layout(MIN_NARROW_WIDTH), RowLayout::Narrow);
         const { assert!(METER_HEIGHT <= BUTTON_LINE_HEIGHT) };
     }
 
@@ -3590,20 +3713,21 @@ mod tests {
             master_equalizer_row_space(SLIDERS, 0, 0.0),
             12.0 * line + sliders + tokens::GAP
         );
-        let wide = row_layout(548.0);
+        let wide = row_layout(548.0, ALL_SLOTS);
         assert_eq!(wide, RowLayout::Wide);
         assert_eq!(
             app_equalizer_row_space(SLIDERS, 0, wide, 548.0),
             4.0 * 26.0 + 152.0 + 2.0
         );
-        let narrow = row_layout(332.0);
+        let narrow = row_layout(332.0, ALL_SLOTS);
         assert_eq!(narrow, RowLayout::Narrow);
         assert_eq!(
             app_equalizer_row_space(SLIDERS, 0, narrow, 332.0),
             5.0 * 26.0 + 152.0 + NARROW_ROW_GAP
         );
-        for width in [WIDE_ROW_MIN_WIDTH - 0.5, WIDE_ROW_MIN_WIDTH] {
-            let layout = row_layout(width);
+        let threshold = wide_row_min_width(ALL_SLOTS);
+        for width in [threshold - 0.5, threshold] {
+            let layout = row_layout(width, ALL_SLOTS);
             assert_eq!(
                 app_equalizer_row_space(SLIDERS, 0, layout, width),
                 line + equalizer_row_height(app_eq_cells(0), width) + row_gap(layout),
@@ -4872,7 +4996,7 @@ mod tests {
     fn an_app_panel_offers_what_its_row_offers() {
         let music = app("Music", Some("com.apple.Music"));
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), true, true, SLIDERS),
+            app_panel_subject(&playing(music.clone()), ALL_SLOTS, SLIDERS),
             PanelSubject::App {
                 playback: true,
                 output: true,
@@ -4882,7 +5006,7 @@ mod tests {
             "everything offered"
         );
         assert_eq!(
-            app_panel_subject(&music, true, true, None),
+            app_panel_subject(&music, ALL_SLOTS, None),
             PanelSubject::App {
                 playback: false,
                 output: true,
@@ -4892,7 +5016,7 @@ mod tests {
             "no player: no play button; no equalizer here"
         );
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), false, false, None),
+            app_panel_subject(&playing(music.clone()), NO_SLOTS, None),
             PanelSubject::App {
                 playback: false,
                 output: false,
@@ -4904,7 +5028,7 @@ mod tests {
         let mut locked = playing(music.clone());
         locked.controllable = false;
         assert_eq!(
-            app_panel_subject(&locked, true, true, None),
+            app_panel_subject(&locked, ALL_SLOTS, None),
             PanelSubject::App {
                 playback: true,
                 output: false,

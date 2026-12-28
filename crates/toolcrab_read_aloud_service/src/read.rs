@@ -31,7 +31,7 @@ use toolcrab_speech::speech_player::{
 use toolcrab_tts::engine::DEFAULT_SEED;
 use toolcrab_tts::voices::{self, recommended_voice};
 use toolcrab_tts::{
-    Engine, Error, Language, Piece, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit,
+    Engine, Error, Language, Piece, Portuguese, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit,
 };
 
 use super::samples;
@@ -153,6 +153,8 @@ pub struct Reading {
     /// The language of text whose own cannot be told, and the language whose voice (chosen, else
     /// recommended) reads a language without voices.
     pub language: Language,
+    /// Whose number words Portuguese text takes.
+    pub portuguese: Portuguese,
     /// The voices chosen, at most one per language; a language without one is read in its
     /// recommended voice ([`recommended_voice`]).
     pub voices: Chosen,
@@ -222,18 +224,18 @@ pub enum Outcome {
 }
 
 /// How a reading's text is prepared, `language` for text whose own cannot be told.
-fn prepare_options(language: Language) -> PrepareOptions {
+fn prepare_options(language: Language, portuguese: Portuguese) -> PrepareOptions {
     PrepareOptions {
         default_language: language,
-        model_speed: 1.0,
         expand: true,
+        portuguese,
     }
 }
 
 /// The pieces of sample `text` in `language`: each read in it, as a short sample may look like a
 /// neighbour language.
-pub(super) fn sample_pieces(text: &str, language: Language) -> Vec<Piece> {
-    let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language));
+pub(super) fn sample_pieces(text: &str, language: Language, portuguese: Portuguese) -> Vec<Piece> {
+    let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language, portuguese));
     for piece in &mut pieces {
         piece.language = language;
     }
@@ -258,8 +260,9 @@ pub fn prepared(
     blocks: &[TextBlock],
     max: usize,
     language: Language,
+    portuguese: Portuguese,
 ) -> (Vec<Piece>, Shapes, bool) {
-    let options = prepare_options(language);
+    let options = prepare_options(language, portuguese);
     let (kept, cut) = within_limit(text, max);
     if blocks.is_empty() {
         let (pieces, shapes) = plain(toolcrab_tts::prepare(kept, &options));
@@ -1198,12 +1201,18 @@ impl<E: Engine + 'static> VoiceModel<E> {
             ),
         };
         let (pieces, shapes) = match (found.map_err(ReadError::Failed)?, reading.source) {
-            (Found::Text(text, _), Source::Sample(_)) => {
-                (sample_pieces(&text, reading.language), Vec::new())
-            }
+            (Found::Text(text, _), Source::Sample(_)) => (
+                sample_pieces(&text, reading.language, reading.portuguese),
+                Vec::new(),
+            ),
             (Found::Text(text, blocks), _) => {
-                let (pieces, shapes, was_cut) =
-                    prepared(&text, &blocks, self.max_chars, reading.language);
+                let (pieces, shapes, was_cut) = prepared(
+                    &text,
+                    &blocks,
+                    self.max_chars,
+                    reading.language,
+                    reading.portuguese,
+                );
                 *cut = was_cut;
                 (pieces, shapes)
             }

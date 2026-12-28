@@ -1192,19 +1192,19 @@ fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppCont
     rig.wait("both answers", |rig| all(rig).iter().all(|view| view.1));
     let newest = all(&mut rig).map(|view| view.0).into_iter().max().unwrap();
 
-    search_tests::hold_answer(&rig.search, newest + 1);
+    search_tests::hold_answers_from(&rig.search, newest + 1);
     rig.make_newest("contract new.pdf");
     rig.make_newest("Report new.txt");
     rig.refresh_folders();
     rig.wait("both have asked", |rig| {
         all(rig).iter().all(|view| view.0 > newest)
     });
+    let asked = all(&mut rig).map(|view| view.0);
+    let latest = asked[0].max(asked[1]);
+    assert_eq!(latest, newest + 2, "each asked once");
     search_tests::release(&rig.search);
     let search = rig.search.clone();
-    wait_for("the later answer", || {
-        search.results().generation == newest + 2
-    });
-    let asked = all(&mut rig).map(|view| view.0);
+    wait_for("the later answer", || search.results().generation == latest);
     let overtaken = if asked[0] < asked[1] { &first } else { &other };
     rig.rig.window.update(|_, cx| {
         overtaken.update(cx, |view, cx| {
@@ -7150,7 +7150,7 @@ fn no_second_look_for_a_time_or_a_mass_chosen_among_files_found_by_the_name(
 fn nothing_is_said_of_a_phrase_before_the_name_was_searched_too(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_named_like_phrases("launcher-whole-early", cx);
     let next = rig.newest() + 1;
-    search_tests::hold_answer(&rig.search, next);
+    search_tests::hold_answers_from(&rig.search, next);
     let view = rig.rig.view.clone();
     rig.rig.window.update(|_, cx| {
         view.update(cx, |view, cx| view.search_for("film script".into(), cx));

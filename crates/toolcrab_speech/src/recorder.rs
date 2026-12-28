@@ -366,8 +366,10 @@ impl<W: Write + Seek> Writer<W> {
                 paused = false;
                 last_audio = Instant::now();
                 stalled = false;
-            } else if paused && let Some(on) = heard.push(&out) {
-                self.send(RecEvent::Heard(on));
+            } else if paused {
+                for on in heard.push(&out) {
+                    self.send(RecEvent::Heard(on));
+                }
             }
 
             let dropped = self.signals.dropped.load(Ordering::Relaxed);
@@ -1049,6 +1051,28 @@ mod tests {
         push_taken(&ring, &[0.3; 8_000]);
         recorder.stop().unwrap();
         assert_eq!(reported(&rx), [], "nothing heard while writing");
+    }
+
+    #[test]
+    fn speech_that_starts_and_ends_in_one_read_of_the_ring_is_heard_twice() {
+        let dir = TempDir::new("rec-pause-heard-burst");
+        let fake = Fake::new(16_000, 1, vec![0.5; 16_000]);
+        let ring = fake.ring.clone();
+        let (recorder, rx, _path) = record(&dir, fake);
+        recorder.pause();
+        let burst = [vec![0.0; 4_800], vec![0.3; 4_800], vec![0.0; 11_200]].concat();
+        {
+            let mut ring = ring.lock().unwrap();
+            let mut chunk = ring.as_mut().unwrap().write_chunk(burst.len()).unwrap();
+            let (first, second) = chunk.as_mut_slices();
+            first.copy_from_slice(&burst[..first.len()]);
+            second.copy_from_slice(&burst[first.len()..]);
+            chunk.commit_all();
+        }
+        assert_eq!(next(&rx), RecEvent::Heard(true));
+        assert_eq!(next(&rx), RecEvent::Heard(false));
+        recorder.stop().unwrap();
+        assert_eq!(reported(&rx), []);
     }
 
     /// A file whose `flush` waits while `held` is set.

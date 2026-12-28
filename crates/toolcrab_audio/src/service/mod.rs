@@ -448,6 +448,9 @@ enum Message {
     Duck(Option<f32>),
     /// Answers once everything queued before it is handled; changes nothing.
     Handled(mpsc::Sender<()>),
+    /// Answers whether a [`Message::SaveSoon`] still waits for its write; changes nothing.
+    #[cfg(test)]
+    SaveDue(mpsc::Sender<bool>),
     Stop,
 }
 
@@ -716,6 +719,8 @@ pub struct Shared {
     /// When each tap made only for the ducking after its ramp began started (see
     /// [`Ramp::factor_joined`]), by app; dropped with the tap.
     duck_joined: Mutex<BTreeMap<String, Instant>>,
+    #[cfg(test)]
+    replans_queued: std::sync::atomic::AtomicUsize,
 }
 
 enum PlayerMessage {
@@ -1197,7 +1202,7 @@ impl Shared {
     }
 
     /// What this OS offers now (the service's source, or this session's before it starts).
-    fn capabilities(&self) -> Capabilities {
+    pub(crate) fn capabilities(&self) -> Capabilities {
         let source = lock(&self.capabilities).clone();
         source.map_or_else(toolcrab_platform::capabilities, |source| source())
     }
@@ -2350,6 +2355,23 @@ impl Shared {
         control.send(Message::Handled(reply)).is_ok() && answer.recv_timeout(limit).is_ok()
     }
 
+    /// Whether a change waits for its write, after all the controller was asked before.
+    #[cfg(test)]
+    pub(crate) fn save_due(&self) -> bool {
+        let control = lock(&self.control).clone().expect("the service runs");
+        let (reply, answer) = mpsc::channel();
+        control.send(Message::SaveDue(reply)).unwrap();
+        let limit = Duration::from_secs(10);
+        answer.recv_timeout(limit).expect("the controller answers")
+    }
+
+    /// How many re-plans changes have queued so far, handled or not.
+    #[cfg(test)]
+    pub(crate) fn replans_queued(&self) -> usize {
+        self.replans_queued
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Re-plans the taps and returns once the controller has done it and all it was asked before.
     #[cfg(test)]
     pub(crate) fn planned(&self) -> Result<(), String> {
@@ -2366,6 +2388,9 @@ impl Shared {
         if control.send(Message::Reconcile { retry, reply }).is_err() {
             return Err(NotPlanned::Other("per-app audio stopped".into()));
         }
+        #[cfg(test)]
+        self.replans_queued
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if !wait {
             return Ok(());
         }
@@ -2953,6 +2978,10 @@ impl Controller {
                 }
                 Message::Handled(reply) => {
                     let _ = reply.send(());
+                }
+                #[cfg(test)]
+                Message::SaveDue(reply) => {
+                    let _ = reply.send(saving.wait(Instant::now()).is_some());
                 }
                 Message::Stop => break,
             }

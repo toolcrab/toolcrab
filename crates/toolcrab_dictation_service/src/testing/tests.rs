@@ -919,6 +919,53 @@ fn a_paste_that_did_not_happen_says_why_beside_copied() {
 }
 
 #[test]
+fn a_copy_of_a_dictation_started_in_toolcrab_or_an_unknown_app_gives_no_wrong_reason() {
+    let home = || Some(AppId::bundle("dev.toolcrab"));
+    let safari = || Some(AppId::bundle("com.apple.Safari"));
+    let another_app = Some(Detail::Text(Label::key(NOT_PASTED_APP)));
+    for (name, start, end, detail) in [
+        ("stayed", (home(), true), (home(), true), None),
+        ("unnamed", (None, true), (None, true), None),
+        (
+            "left",
+            (home(), true),
+            (safari(), false),
+            another_app.clone(),
+        ),
+        ("unknown", (None, false), (None, false), another_app),
+    ] {
+        for can_paste in [false, true] {
+            let name = format!("not-pasted-{name}-{can_paste}");
+            let rig = rig(&name);
+            rig.install();
+            *lock(&rig.outlet.no_panel) = true;
+            *lock(&rig.outlet.can_paste) = can_paste;
+            let front = |(app, active): (Option<AppId>, bool)| {
+                *lock(&rig.outlet.frontmost) = app;
+                *lock(&rig.outlet.toolcrab_active) = active;
+            };
+            front(start.clone());
+            let handle = rig.start();
+            let id = handle.start_recording().unwrap();
+            assert_eq!(handle.snapshot().recording_in_toolcrab, start.1, "{name}");
+            front(end.clone());
+            let speech = one(1);
+            rig.record(&id, &speech, speech.len());
+            handle.stop().unwrap();
+            assert_eq!(wait_state(&handle, &id, State::Done).app, None, "{name}");
+            wait_for("the notice", || rig.glances.notices() == [COPIED]);
+            let glances = lock(&rig.glances.0).clone();
+            let Some(Glance::Notice(notice)) = glances.last() else {
+                panic!("{name}: a notice last")
+            };
+            assert_eq!(notice.detail, detail, "{name}");
+            assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())], "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
 fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     let rig = rig("deliver");
     rig.install();

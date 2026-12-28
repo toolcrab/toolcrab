@@ -10,8 +10,9 @@
 //!   [`mod@crate::prepare`] holds for it (Italian must beat each of its rivals alone: English,
 //!   German, Spanish, French and Portuguese). A sentence without a number needs no evidence, so its
 //!   short forms are said; a sentence with a number that is not evident goes as written whole.
-//! - Only 1 depends on the gender of the noun it counts ("un / uno / una"); 21, 31 … take the bare
-//!   number's "ventuno", right for both genders, and hundreds and "mila" carry none. So a lone 1
+//! - Only 1 depends on the gender of the noun it counts ("un / uno / una"); 21, 31, 1.001 … take
+//!   the bare number's "ventuno", "milleuno", right for both genders, and hundreds and "mila" carry
+//!   none. So a lone 1
 //!   stays as written before an ordinary word and alone ("1 sorella"); it is said where the token
 //!   fixes the gender: a currency, a unit or scale of the tables, "%" ("uno per cento"), a day
 //!   ("primo"), a time, an ordinal mark. A decimal whose whole part is 1 stays as written alone
@@ -19,11 +20,16 @@
 //!   "all'una"), so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1 ("alle
 //!   1:00", "alle 1 h") stay as written.
 //! - Years 1900–2099 where a year stands stay as written: the model reads them itself, and its
-//!   reading of long joined words ("duemilaventisei") was garbled. Older years are said.
+//!   reading of long joined words ("duemilaventisei") was garbled. Older years are said. The ends
+//!   of a range of years follow the same rule ("1990 a 1995").
+//! - "il" and the prepositions joined with it elide before a number whose words start with a vowel
+//!   ("l'otto dicembre", "dall'undici per cento"); "la" does not ("la otto").
+//! - "mila" after 2–999, glued or after a space, is one word with the number ("ventunmila").
 //! - `None` from the CLDR rules leaves the token as written.
-//! - Ten digits in groups of 2–4 starting with 3 or 0 are a phone; grouped like thousands or with
-//!   a word that may be a noun after them, only after "+39" or a cue word ([`PHONE_CUES`]) among
-//!   the three words before; with a unit, a currency or a scale word after them they are an amount.
+//! - Ten digits in groups of 2–4 starting with 3 or 0 are a phone; in one run, grouped like
+//!   thousands or with a word that may be a noun after them, only after "+39" or a cue word
+//!   ([`PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale word after
+//!   them they are an amount.
 //! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "dalle … alle …") or a
 //!   two-digit hour, never with a ratio or score word ([`RATIOS`]) among the three words before it;
 //!   `H.MM` only right after a word of [`TIME_BEFORE`] ("alle 21.00").
@@ -38,15 +44,15 @@
 //! the hour mark with spaced minutes or before the hour noun ("alle 18 h 30", "alle 21 h ore"),
 //! "º" with no word that may be a noun after it ("3º", "arrivato 1º") or before "C" or a unit
 //! ("5º C"), Roman numerals ("XXI secolo", "Carlo III": no CLDR ordinal words), ordinals from 11.
-//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
+//! Known ceilings: ARCHITECTURE.md §8.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
 use super::romance::{self, Marks, Phone, Romance, Time, cardinal, forms, phrase, plain_ordinal};
 use super::{
-    Found, Lang, Language, Latin, Noun, Phrase, Run, Said, Short, Token, Words, money, noun,
-    noun_at, short, written,
+    Case, Found, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value,
+    Words, after_hyphened_word, capitalised, is, money, noun, noun_at, shape, short, written,
 };
 
 const CENT: Noun = noun(&[], forms("centesimo", "centesimi"), M);
@@ -163,6 +169,7 @@ static LATIN: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mila"],
+    scale_link: "di",
     token,
     number,
 };
@@ -172,8 +179,7 @@ fn gendered(n: u64) -> bool {
     n == 1
 }
 
-/// Words, lower case, one of which among the three words before ten digits grouped like
-/// thousands, or with a word that may be a noun after them, makes them a phone number.
+/// Words, lower case, that make ten digits after them a phone number, as [`Phone`] says.
 const PHONE_CUES: &[&str] = &[
     "tel",
     "telefono",
@@ -283,6 +289,7 @@ static IT: Romance = Romance {
         before_noun: &[],
         neutral: &[],
         glued: &["º"],
+        singular: &[],
     },
     centuries: &[],
     ordinal_centuries: false,
@@ -315,11 +322,73 @@ fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
 }
 
 fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
-    romance::token(&IT, lang, t, i)
+    elided(lang, t, i).or_else(|| romance::token(&IT, lang, t, i))
 }
 
 fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
-    one_hour(lang, t, i, run).or_else(|| romance::number(&IT, lang, t, i, run))
+    one_hour(lang, t, i, run)
+        .or_else(|| thousands(lang, t, i, run))
+        .or_else(|| romance::number(&IT, lang, t, i, run))
+}
+
+/// "il", "quel" and the prepositions joined with "il", and their forms before a vowel.
+const ELIDED: [(&str, &str); 7] = [
+    ("il", "l'"),
+    ("al", "all'"),
+    ("dal", "dall'"),
+    ("del", "dell'"),
+    ("nel", "nell'"),
+    ("sul", "sull'"),
+    ("quel", "quell'"),
+];
+
+/// A word of [`ELIDED`] at `i`, a space and a number whose words start with a vowel: both, elided
+/// ("il 8 dicembre": "l'otto").
+fn elided(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
+    let word = t[i].text;
+    let form = ELIDED.iter().find_map(|&(full, form)| {
+        if word == full {
+            Some(form.to_owned())
+        } else {
+            (word == capitalised(full)).then(|| capitalised(form))
+        }
+    })?;
+    if !is(t.get(i + 1), Kind::Space) || t.get(i + 2).is_none() {
+        return None;
+    }
+    let (words, next) = super::number(lang, t, i + 2)?;
+    words
+        .starts_with(['a', 'e', 'i', 'o', 'u'])
+        .then(|| (format!("{form}{words}"), next))
+}
+
+/// A number 2–999, or a range up to 999, and "mila" after it, glued or after a space: one word
+/// ("ventunmila", "diecimila a quindicimila"), then the unit after it.
+fn thousands(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
+    let at = run.end + usize::from(is(t.get(run.end), Kind::Space));
+    if after_hyphened_word(t, i) || t.get(at)?.text != "mila" {
+        return None;
+    }
+    let value = match shape(lang, run, false)? {
+        Shape::Amount(Value::Int(n @ 2..=999)) => Value::Int(n * 1000),
+        Shape::Amount(Value::Range(a, b @ 2..=999)) if a < b => Value::Range(a * 1000, b * 1000),
+        _ => return None,
+    };
+    let (unit, next, dot) = match noun_at(lang, lang.units, t, at + 1) {
+        Some(Found::Short(unit, next, dot)) => (Some(unit), next, dot),
+        _ => (None, at + 1, false),
+    };
+    let words = say(
+        lang,
+        Phrase::Amount {
+            value,
+            case: Case::Nom,
+            gender: M,
+            scale: None,
+            unit,
+        },
+    )?;
+    Some((format!("{words}{}", if dot { "." } else { "" }), next))
 }
 
 /// A lone 1 before the hour noun, short or written out ("1 h", "1 ora"): as written, since
@@ -354,6 +423,7 @@ mod tests {
                 ("42 studenti", "quarantadue studenti"),
                 ("101 dalmata", "centouno dalmata"),
                 ("201 pagine", "duecentouno pagine"),
+                ("1.001 notti", "milleuno notti"),
                 ("350 posti", "trecentocinquanta posti"),
                 ("1000", "mille"),
                 ("1.250 dipendenti", "milleduecentocinquanta dipendenti"),
@@ -580,6 +650,7 @@ mod tests {
                 "24/7",
             ],
         );
+        check(Language::It, &[("41 maggio", "quarantuno maggio")]);
     }
 
     #[test]
@@ -752,6 +823,128 @@ mod tests {
         );
     }
 
+    /// Ten digits in one run are a phone after "+39" or a cue; else they stay as written, unless
+    /// they are an amount.
+    #[test]
+    fn phones_in_one_run() {
+        check(
+            Language::It,
+            &[
+                (
+                    "Chiamami al 3456789012 stasera.",
+                    "Chiamami al tre quattro cinque, sei sette otto, nove zero uno due stasera.",
+                ),
+                (
+                    "tel. 0612345678",
+                    "tel. zero sei uno, due tre quattro, cinque sei sette otto",
+                ),
+                (
+                    "+39 3456789012",
+                    "più tre nove, tre quattro cinque, sei sette otto, nove zero uno due",
+                ),
+                (
+                    "3456789012 €",
+                    "tre miliardi quattrocentocinquantasei milioni settecentottantanovemiladodici \
+                     euro",
+                ),
+                ("3000000000 di euro", "tre miliardi di euro"),
+                (
+                    "345678901",
+                    "trecentoquarantacinque milioni seicentosettantottomilanovecentouno",
+                ),
+            ],
+        );
+        as_written(
+            Language::It,
+            &[
+                "3456789012",
+                "3456789012 stasera",
+                "codice 3456789012.",
+                "0612345678",
+                "tel. 3456789012x",
+            ],
+        );
+    }
+
+    #[test]
+    fn mila_joins_the_number_before_it() {
+        check(
+            Language::It,
+            &[
+                ("21 mila", "ventunmila"),
+                ("2 mila persone", "duemila persone"),
+                ("100 mila euro", "centomila euro"),
+                ("100mila euro", "centomila euro"),
+                ("999 mila.", "novecentonovantanovemila."),
+                ("50 mila €", "cinquantamila euro"),
+                ("10-15 mila euro", "diecimila a quindicimila euro"),
+                ("1-2 mila", "mille a duemila"),
+                ("da 10 a 15 mila", "da dieci a quindicimila"),
+                ("-21 mila", "meno ventunmila"),
+                ("2,5 mila", "due virgola cinque mila"),
+                ("5 Mila", "cinque Mila"),
+            ],
+        );
+        as_written(Language::It, &["1 mila", "€21 mila", "a-5 mila", "1mila"]);
+    }
+
+    /// Each end of a range of years is said as a single year is.
+    #[test]
+    fn year_ranges() {
+        check(
+            Language::It,
+            &[
+                ("1990-1995", "1990 a 1995"),
+                ("(1915–1918)", "(1915 a 1918)"),
+                ("nel 2020-2021 circa", "nel 2020 a 2021 circa"),
+                ("1899-1900", "milleottocentonovantanove a 1900"),
+                (
+                    "1875-1890",
+                    "milleottocentosettantacinque a milleottocentonovanta",
+                ),
+                ("1990-2099", "1990 a 2099"),
+                ("1990-2100", "millenovecentonovanta a duemilacento"),
+                (
+                    "1990-1995 persone",
+                    "millenovecentonovanta a millenovecentonovantacinque persone",
+                ),
+                (
+                    "1990-1995 €",
+                    "millenovecentonovanta a millenovecentonovantacinque euro",
+                ),
+            ],
+        );
+        as_written(Language::It, &["1995-1990", "1990-1990", "1990-95"]);
+    }
+
+    /// "il" and its prepositions elide before "otto", "undici", "uno" …; other articles do not.
+    #[test]
+    fn the_article_elides_before_a_vowel() {
+        check(
+            Language::It,
+            &[
+                ("il 08/12/2026", "l'otto dicembre 2026"),
+                ("Il 8 dicembre", "L'otto dicembre"),
+                ("il 11 marzo", "l'undici marzo"),
+                ("dal 8 al 11 maggio", "dall'otto all'undici maggio"),
+                ("Dal 11.11.2026", "Dall'undici novembre 2026"),
+                ("quel 8 maggio", "quell'otto maggio"),
+                ("il 80 %", "l'ottanta per cento"),
+                ("del 1,5 %", "dell'uno virgola cinque per cento"),
+                ("sul 8º piano", "sull'ottavo piano"),
+                ("nel 800", "nell'ottocento"),
+                ("il 8 e il 9 maggio", "l'otto e il nove maggio"),
+                ("il 18 maggio", "il diciotto maggio"),
+                ("il 1 maggio", "il primo maggio"),
+                ("il 10 maggio", "il dieci maggio"),
+                ("le 8 case", "le otto case"),
+                ("alle 11 di sera", "alle undici di sera"),
+                ("la 8", "la otto"),
+            ],
+        );
+        as_written(Language::It, &["il 8/12", "il 1980", "il 1", "il  8/12"]);
+    }
+
     #[test]
     fn short_forms() {
         check(
@@ -788,27 +981,6 @@ mod tests {
                 "{piece}"
             );
         }
-    }
-
-    #[test]
-    fn known_ceilings() {
-        check(
-            Language::It,
-            &[
-                ("il 08/12/2026", "il otto dicembre 2026"),
-                ("1.001 notti", "milleuno notti"),
-                ("21 mila", "ventuno mila"),
-                (
-                    "3456789012",
-                    "tre miliardi quattrocentocinquantasei milioni settecentottantanovemiladodici",
-                ),
-                (
-                    "1990-1995",
-                    "millenovecentonovanta a millenovecentonovantacinque",
-                ),
-                ("41 maggio", "quarantuno maggio"),
-            ],
-        );
     }
 
     /// The sentences of the measurement (as written) and what they say.

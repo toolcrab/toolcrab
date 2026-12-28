@@ -24,7 +24,7 @@
 7	crates/toolcrab_audio/src/ui/eq_row.rs
 2	crates/toolcrab_audio/src/ui/graph.rs
 13	crates/toolcrab_audio/src/ui/graph_view.rs
-5	crates/toolcrab_audio/src/ui/logic.rs
+3	crates/toolcrab_audio/src/ui/logic.rs
 13	crates/toolcrab_audio/src/ui/mod.rs
 1	crates/toolcrab_audio/src/ui/processing.rs
 1	crates/toolcrab_audio/src/ui/strips.rs

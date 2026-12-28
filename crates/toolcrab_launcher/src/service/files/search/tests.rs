@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::time::{Duration, UNIX_EPOCH};
 
 use toolcrab_core::testing::{TempDir, capture_logs, logged};
@@ -32,20 +33,27 @@ pub(super) struct Probe {
 #[derive(Default)]
 struct Reached {
     stages: Vec<(Stage, u64)>,
-    /// A search that comes to this stage goes on only when this changes.
-    held: Option<(Stage, u64)>,
+    /// A search of these generations that comes to this stage goes on only when this changes.
+    held: Option<(Stage, RangeInclusive<u64>)>,
 }
 
 impl Probe {
     pub(super) fn reach(&self, stage: Stage, generation: u64) {
         let mut state = lock(&self.state);
         state.stages.push((stage, generation));
-        let held = |state: &mut Reached| state.held == Some((stage, generation));
+        let held = |state: &mut Reached| {
+            (state.held.as_ref())
+                .is_some_and(|(at, generations)| *at == stage && generations.contains(&generation))
+        };
         drop(self.changed.wait_while(state, held).unwrap());
     }
 
     fn hold(&self, stage: Stage, generation: u64) {
-        lock(&self.state).held = Some((stage, generation));
+        lock(&self.state).held = Some((stage, generation..=generation));
+    }
+
+    fn hold_from(&self, stage: Stage, generation: u64) {
+        lock(&self.state).held = Some((stage, generation..=u64::MAX));
     }
 
     fn release(&self) {
@@ -71,9 +79,10 @@ impl Probe {
     }
 }
 
-/// Lets no answer to the request `generation` be published until [`release`].
-pub(crate) fn hold_answer(search: &FileSearch, generation: u64) {
-    search.probe.hold(Stage::Found, generation);
+/// Lets no answer to the request `generation` or a later one be published until [`release`]. A later
+/// one may take the place of `generation` before its search starts.
+pub(crate) fn hold_answers_from(search: &FileSearch, generation: u64) {
+    search.probe.hold_from(Stage::Found, generation);
 }
 
 /// Lets the pick for the request `generation` go no further than its start until [`release`].

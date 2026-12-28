@@ -263,6 +263,7 @@ static LATIN: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mille"],
+    scale_link: "de",
     token,
     number,
 };
@@ -450,6 +451,7 @@ static FR: Romance = Romance {
         before_noun: &[],
         neutral: &["e", "ème"],
         glued: &[],
+        singular: &[],
     },
     centuries: &[],
     ordinal_centuries: false,
@@ -521,21 +523,112 @@ fn century(t: &[Token], i: usize) -> Option<Said> {
     Some((words, i + 1))
 }
 
+/// Capitalised words that may stand before "M." and are no first name, beyond [`Joins::starts`]:
+/// greetings, adverbs, prepositions, days and forms of address to the reader. Not a title: after
+/// "Monsieur" or "Docteur" the "M." is an initial.
+const BEFORE_MONSIEUR: &[&str] = &[
+    "Bonjour",
+    "Bonsoir",
+    "Salut",
+    "Coucou",
+    "Allô",
+    "Allo",
+    "Cher",
+    "Bienvenue",
+    "Félicitations",
+    "Bravo",
+    "Adieu",
+    "Désolé",
+    "Désolée",
+    "Pardon",
+    "Attention",
+    "Ainsi",
+    "Certes",
+    "Cependant",
+    "Pourtant",
+    "Toutefois",
+    "Néanmoins",
+    "Désormais",
+    "Finalement",
+    "Heureusement",
+    "Malheureusement",
+    "Parfois",
+    "Souvent",
+    "Récemment",
+    "Actuellement",
+    "Soudain",
+    "Hélas",
+    "Lorsque",
+    "Puisque",
+    "Quoique",
+    "Ni",
+    "Soit",
+    "Contre",
+    "Vers",
+    "Dès",
+    "Devant",
+    "Derrière",
+    "Malgré",
+    "Parmi",
+    "Outre",
+    "Sauf",
+    "Hormis",
+    "Excepté",
+    "Envers",
+    "Concernant",
+    "Suivant",
+    "Lundi",
+    "Mardi",
+    "Mercredi",
+    "Jeudi",
+    "Vendredi",
+    "Samedi",
+    "Dimanche",
+    "Appelez",
+    "Contactez",
+    "Demandez",
+    "Prévenez",
+    "Remerciez",
+    "Voyez",
+    "Appeler",
+    "Contacter",
+    "Demander",
+    "Prévenir",
+    "Remercier",
+    "Voir",
+    "Était",
+    "Sont",
+];
+
+/// Whether `word` is capitalised and may be a first name: no word that opens a sentence
+/// ([`Joins::starts`], [`BEFORE_MONSIEUR`]) and no lower-case word after an elision ("D'après").
+fn first_name(word: &Token) -> bool {
+    let elided = word
+        .text
+        .split_once(['\'', '’', 'ʼ'])
+        .is_some_and(|(_, rest)| rest.starts_with(char::is_lowercase));
+    word.kind == Kind::Word
+        && word.text.starts_with(char::is_uppercase)
+        && !elided
+        && !JOINS.starts.contains(&word.text)
+        && !BEFORE_MONSIEUR.contains(&word.text)
+}
+
 /// "M." before a capitalised word that does not open a sentence ([`Joins::starts`]), not after an
-/// initial or a capitalised word other than one of [`Joins::starts`] ("J. M. Dupont", "J.-M.
-/// Dupont", "Pierre M. Dupont"; "Selon M. Martin" is "monsieur"): "monsieur".
+/// initial or a [`first_name`] ("J. M. Dupont", "J.-M. Dupont", "Pierre M. Dupont"; "Selon M.
+/// Martin" and "Bonjour M. Martin" are "monsieur"): "monsieur".
 fn monsieur(t: &[Token], i: usize) -> Option<Said> {
-    let capitalised =
-        |word: &Token| word.kind == Kind::Word && word.text.starts_with(char::is_uppercase);
     let initial = i >= 1 && t[i - 1].text == "-"
         || i >= 2
             && t[i - 1].kind == Kind::Space
-            && (t[i - 2].text == "."
-                || capitalised(&t[i - 2]) && !JOINS.starts.contains(&t[i - 2].text));
+            && (t[i - 2].text == "." || first_name(&t[i - 2]));
     let name = t.get(i + 1).is_some_and(|dot| dot.text == ".")
         && is(t.get(i + 2), Kind::Space)
-        && t.get(i + 3)
-            .is_some_and(|word| capitalised(word) && !JOINS.starts.contains(&word.text));
+        && t.get(i + 3).is_some_and(|word| {
+            word.kind == Kind::Word
+                && word.text.starts_with(char::is_uppercase)
+                && !JOINS.starts.contains(&word.text)
+        });
     (t[i].text == "M" && name && !initial).then(|| ("monsieur".to_owned(), i + 2))
 }
 
@@ -979,6 +1072,19 @@ mod tests {
         );
     }
 
+    /// Ten digits in one run after a cue are said in pairs.
+    #[test]
+    fn phones_in_one_run() {
+        check(
+            Language::Fr,
+            &[(
+                "Appelez le 0612345678",
+                "Appelez le zéro six, douze, trente-quatre, cinquante-six, soixante-dix-huit",
+            )],
+        );
+        as_written(Language::Fr, &["Le 0612345678", "+33 612345678"]);
+    }
+
     #[test]
     fn phones() {
         check(
@@ -1109,7 +1215,6 @@ mod tests {
                 ("24h/24", "24h/vingt-quatre"),
                 ("XVe et XVIe siècles", "XVe et seizième siècles"),
                 ("18 h 30 personnes", "dix-huit heures trente personnes"),
-                ("Bonjour M. Dupont", "Bonjour M. Dupont"),
                 ("$ 5", "$ cinq"),
                 ("2er", "deuxième"),
                 (
@@ -1394,11 +1499,29 @@ mod tests {
                 ),
                 ("Selon M. Martin", "Selon monsieur Martin"),
                 ("Pour M. Martin", "Pour monsieur Martin"),
+                ("Bonjour M. Dupont", "Bonjour monsieur Dupont"),
+                (
+                    "Bonsoir M. Dupont, entrez.",
+                    "Bonsoir monsieur Dupont, entrez.",
+                ),
+                ("Cher M. Dupont,", "Cher monsieur Dupont,"),
+                ("Contactez M. Dupont", "Contactez monsieur Dupont"),
+                ("D'après M. Dupont", "D'après monsieur Dupont"),
+                ("Aujourd’hui M. Dupont", "Aujourd’hui monsieur Dupont"),
             ],
         );
         as_written(
             Language::Fr,
-            &["la taille M. Elle", "la taille M. Le", "Pierre M. Dupont"],
+            &[
+                "la taille M. Elle",
+                "la taille M. Le",
+                "Pierre M. Dupont",
+                "Bonjour Pierre M. Dupont",
+                "Docteur M. Dupont",
+                "O'Neil M. Dupont",
+                "Bonjour M. dupont",
+                "Bonjour M. Merci",
+            ],
         );
     }
 }

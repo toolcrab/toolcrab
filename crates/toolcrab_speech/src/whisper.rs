@@ -310,7 +310,8 @@ fn preview_tokens(samples: usize) -> i32 {
 }
 
 unsafe extern "C" fn aborted(data: *mut c_void) -> bool {
-    // SAFETY: `data` is the `&AtomicBool` set in `decode`, alive for the whole `full` call.
+    // SAFETY: `data` is the `&AtomicBool` that `Whisper::full` sets as this callback's user data;
+    // it borrows it until whisper.cpp, the only caller, has returned.
     unsafe { &*(data as *const AtomicBool) }.load(Ordering::Relaxed)
 }
 

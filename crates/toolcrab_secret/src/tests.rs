@@ -211,7 +211,7 @@ fn slack_tokens_by_each_letter() {
         Verdict::Likely(Reason::KnownToken(TokenKind::Slack)),
         "not a Slack letter"
     );
-    assert_token("xoxb-abcdefghijklmnop", TokenKind::Slack);
+    assert_token(&token(&["xo", "xb-"], 16), TokenKind::Slack);
     assert_ne!(
         classify("xoxb-abcdefghi"),
         Verdict::Likely(Reason::KnownToken(TokenKind::Slack)),
@@ -494,12 +494,13 @@ fn old_filter_ordinary_text_is_no() {
 
 #[test]
 fn old_filter_private_keys() {
-    for pem in [
-        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----",
-        "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n",
+    for (label, body, end) in [
+        ("PRIVATE KEY", "MIIEvQIBADANBg", "-----END PRIVATE KEY-----"),
+        ("RSA PRIVATE KEY", "abc", "-----END RSA PRIVATE KEY-----"),
+        ("OPENSSH PRIVATE KEY", "b3BlbnNzaC1rZXk", ""),
     ] {
-        assert_reason(pem, Reason::PrivateKey);
+        let pem = format!("-----BEGIN {label}-----\n{body}\n{end}");
+        assert_reason(&pem, Reason::PrivateKey);
     }
 }
 
@@ -507,9 +508,9 @@ fn old_filter_private_keys() {
 fn old_filter_sk_tokens_alone_and_in_a_sentence() {
     assert_token(&token(&["sk", "-"], 32), TokenKind::ApiKey);
     assert_token(&format!("sk-proj-{}_xyz", tail(16)), TokenKind::ApiKey);
-    assert_token("sk-abcdefghijklmnopqrst", TokenKind::ApiKey);
+    assert_token(&token(&["sk", "-"], 20), TokenKind::ApiKey);
     assert_reason(
-        "export KEY sk-abcdefghijklmnopqrst",
+        &format!("export KEY {}", token(&["sk", "-"], 20)),
         Reason::EmbeddedToken(TokenKind::ApiKey),
     );
     assert_no(&[
@@ -542,7 +543,7 @@ fn old_filter_github_aws_slack_and_jwt() {
     assert_no(&["xoxb-", "xoxb-123"]);
     assert_token(&format!("eyJhbGci.eyJzdWIi.{}", tail(40)), TokenKind::Jwt);
     assert_reason(
-        "Authorization: Bearer eyJhbGci.eyJzdWIi.c2lnbmF0",
+        &format!("Authorization: Bearer eyJhbGci.eyJzdWIi.{}", tail(8)),
         Reason::EmbeddedToken(TokenKind::Jwt),
     );
     assert_no(&[
@@ -978,7 +979,7 @@ fn a_placeholder_inside_a_one_line_mapping_stays_a_placeholder() {
         "password={name}",
     ]);
     for input in [
-        r#"{"api_key": "sk-live-9f8a7b6c5d4e3f2a1b0c"}"#,
+        &format!(r#"{{"api_key": "{}"}}"#, token(&["sk", "-live-"], 20)),
         r#"{"password": "hunter2secret"}"#,
         "password=${VAR:default}",
         "password=<b>x</b>",

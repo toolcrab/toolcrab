@@ -82,7 +82,7 @@ fn every_state() -> Vec<State> {
 }
 
 fn actions(status: &Status) -> Vec<Action> {
-    panel(status, true, NOW).actions
+    panel(status, true, NOW, false).actions
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn each_state_offers_only_the_buttons_that_fit_it() {
     ];
     for (state, (name, buttons, check_now)) in every_state().into_iter().zip(expected) {
         assert_eq!(super::super::state_name(&state), name);
-        let shown = panel(&status(state), true, NOW);
+        let shown = panel(&status(state), true, NOW, false);
         assert_eq!(shown.actions, buttons, "{name}");
         assert_eq!(shown.check_now, check_now, "{name}");
     }
@@ -145,7 +145,7 @@ fn an_update_toolcrab_cannot_install_opens_the_page_and_says_why() {
             version: v("0.2.0"),
         });
         available.page_only = Some(reason);
-        let shown = panel(&available, true, NOW);
+        let shown = panel(&available, true, NOW, false);
         assert_eq!(
             shown.actions,
             [Action::OpenPage, Action::Later, Action::Skip],
@@ -177,7 +177,7 @@ fn a_snoozed_offer_has_no_later_and_is_still_on_the_page() {
         version: v("0.2.0"),
     });
     available.snoozed = true;
-    let shown = panel(&available, true, NOW);
+    let shown = panel(&available, true, NOW, false);
     assert_eq!(shown.actions, [Action::Update, Action::Skip]);
     assert!(shown.offer.is_some());
     let mut ready = status(State::Ready {
@@ -210,6 +210,7 @@ fn downloading(done: u64, total: u64) -> Progress {
         }),
         true,
         NOW,
+        false,
     )
     .progress
     .unwrap()
@@ -239,7 +240,8 @@ fn the_progress_handles_an_unknown_total_a_start_an_end_and_an_overrun() {
                 version: v("0.2.0")
             }),
             true,
-            NOW
+            NOW,
+            false
         )
         .progress
         .is_none()
@@ -261,6 +263,7 @@ fn a_failure_reads_as_its_own_sentence_only_in_a_failed_state() {
         Failure::StartFailed,
         Failure::Unverified,
         Failure::NotReplaced,
+        Failure::Stranded,
     ];
     let mut sentences = Vec::new();
     for failure in failures {
@@ -275,27 +278,61 @@ fn a_failure_reads_as_its_own_sentence_only_in_a_failed_state() {
         ] {
             let mut failed = status(state);
             failed.error = Some(failure);
-            let shown = panel(&failed, true, NOW);
+            let shown = panel(&failed, true, NOW, false);
             assert_eq!(shown.detail, Some(Detail::Failure(failure)));
             sentences.push(shown.detail_text().unwrap());
         }
         let mut stale = status(State::UpToDate);
         stale.error = Some(failure);
-        assert_eq!(panel(&stale, true, NOW).detail, None, "{failure:?}");
+        assert_eq!(panel(&stale, true, NOW, false).detail, None, "{failure:?}");
     }
     let server = &sentences[6];
     assert!(server.contains("503"), "{server}");
     sentences.sort();
     sentences.dedup();
     assert_eq!(sentences.len(), failures.len(), "{sentences:?}");
-    assert_eq!(panel(&status(State::CheckFailed), true, NOW).detail, None);
+    assert_eq!(
+        panel(&status(State::CheckFailed), true, NOW, false).detail,
+        None
+    );
+}
+
+#[test]
+fn a_stranded_app_is_told_in_every_state_and_only_once() {
+    for state in every_state() {
+        let status = status(state.clone());
+        let text = panel(&status, true, NOW, true).stranded_text();
+        let text = text.unwrap_or_else(|| panic!("not told in {state:?}"));
+        assert!(text.contains(OLD_BUNDLE), "{text}");
+        assert_eq!(panel(&status, true, NOW, false).stranded_text(), None);
+    }
+    let mut failed = status(State::InstallFailed {
+        version: v("0.2.0"),
+    });
+    failed.error = Some(Failure::Stranded);
+    let shown = panel(&failed, true, NOW, true);
+    assert!(shown.detail_text().unwrap().contains(OLD_BUNDLE));
+    assert_eq!(shown.stranded_text(), None, "the failure says it");
+    failed.error = Some(Failure::Unverified);
+    let shown = panel(&failed, true, NOW, true);
+    assert!(shown.detail_text().is_some() && shown.stranded_text().is_some());
+}
+
+#[test]
+fn the_stranded_sentence_names_the_hidden_app_in_every_language() {
+    for language in LANGUAGES {
+        let key = failure_key(Failure::Stranded);
+        let text = text_in(language.code, key, &[("name", &OLD_BUNDLE)]);
+        assert!(text.contains(OLD_BUNDLE), "{}: {text}", language.code);
+        assert!(text.contains("Toolcrab.app"), "{}: {text}", language.code);
+    }
 }
 
 #[test]
 fn the_state_line_names_the_version_and_the_idle_line_follows_the_setting() {
     for state in every_state() {
         let (key, version) = line_key(&state, true);
-        let line = panel(&status(state.clone()), true, NOW).line();
+        let line = panel(&status(state.clone()), true, NOW, false).line();
         assert_ne!(line, key, "{key} has a text");
         assert_eq!(
             version.is_some(),
@@ -309,7 +346,8 @@ fn the_state_line_names_the_version_and_the_idle_line_follows_the_setting() {
                 version: v("0.2.0")
             }),
             true,
-            NOW
+            NOW,
+            false
         )
         .line(),
         "Toolcrab was updated to 0.2.0."
@@ -323,14 +361,14 @@ fn the_state_line_names_the_version_and_the_idle_line_follows_the_setting() {
 #[test]
 fn the_last_check_reads_as_a_time_ago_and_never_in_the_future() {
     let mut checked = status(State::UpToDate);
-    assert_eq!(panel(&checked, true, NOW).checked_text(), None);
+    assert_eq!(panel(&checked, true, NOW, false).checked_text(), None);
     checked.last_check = Some(NOW - 5 * 60);
-    let shown = panel(&checked, true, NOW);
+    let shown = panel(&checked, true, NOW, false);
     assert_eq!(shown.checked_ago, Some(300));
     assert_eq!(shown.checked_text().unwrap(), "Last checked 5 min ago");
     checked.last_check = Some(NOW + 3600);
     assert_eq!(
-        panel(&checked, true, NOW).checked_ago,
+        panel(&checked, true, NOW, false).checked_ago,
         Some(0),
         "clock went back"
     );
@@ -658,6 +696,7 @@ fn every_update_text_reads_in_every_language() {
             Failure::StartFailed,
             Failure::Unverified,
             Failure::NotReplaced,
+            Failure::Stranded,
         ]
         .map(failure_key),
     );

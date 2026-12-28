@@ -126,7 +126,11 @@ pub(crate) fn connected(agents: &[AgentState]) -> Option<bool> {
     }
     let known = agents.iter().all(|state| {
         state.detection.is_some()
-            && (!state.installed() || matches!(state.status, Some(Ok(Status::NotConnected))))
+            && (!state.installed()
+                || matches!(
+                    state.status,
+                    Some(Ok(Status::NotConnected | Status::Disabled))
+                ))
     });
     known.then_some(false)
 }
@@ -485,6 +489,17 @@ mod tests {
         );
         page.more[1..].iter().for_each(assert_absent);
         assert!(!wants_mark(&all), "it counts as connected: no mark");
+    }
+
+    #[test]
+    fn an_entry_turned_off_in_the_agent_is_not_connected_and_offers_connect() {
+        let all = agents(&[(AgentId::Hermes, Some(Status::Disabled))]);
+        let page = page_of(&all);
+        assert!(page.cards.is_empty(), "it starts no server");
+        assert_eq!(names(&page.rows)[0], "Hermes Agent");
+        assert_eq!(page.rows[0].button, Some((Action::Connect, true)));
+        assert_eq!(connected(&all), Some(false));
+        assert!(wants_mark(&all));
     }
 
     #[test]

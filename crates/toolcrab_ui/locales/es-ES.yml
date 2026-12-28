@@ -336,6 +336,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "Números en portugués"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -657,6 +659,10 @@ settings:
     default_language_description: "Para el texto cuyo idioma no se puede saber."
     voices_group: "Voces"
     voice_auto: "Automática (%{voice})"
+    portuguese_auto: "Automático (%{country})"
+    portuguese_brazil: "Brasil"
+    portuguese_portugal: "Portugal"
+    portuguese_numbers_description: "El 16 es «dezesseis» en Brasil y «dezasseis» en Portugal. Automático sigue el idioma del sistema."
     voice_female: "Femenina %{number}"
     voice_male: "Masculina %{number}"
     voice_child: "Infantil"
@@ -902,6 +908,7 @@ settings:
       start_failed: "No se ha podido iniciar la nueva versión."
       unverified: "La nueva versión no es la app firmada y notarizada de Toolcrab, así que se ha eliminado y no ha cambiado nada."
       not_replaced: "Toolcrab no ha podido colocar la nueva versión, así que la instalada se ha quedado como estaba."
+      stranded: "Toolcrab no ha podido colocar la nueva versión ni devolver la instalada a su sitio. La instalada sigue en su carpeta, con el nombre oculto %{name}. Actualiza de nuevo o cámbiale el nombre a Toolcrab.app en el Finder (Cmd+Mayús+. muestra los archivos ocultos)."
     page:
       manual: "Este tipo de instalación se actualiza desde la página de descarga."
       no_asset: "Esta versión no tiene descarga para este ordenador; consíguela en la página de descarga."
@@ -963,6 +970,7 @@ settings:
       not_connected: "No conectado"
       connected: "Conectado"
       stale: "Hay que actualizar: registrado con otra ruta"
+      turned_off: "Desactivado en %{name}"
       unknown: "Desconocido"
       connecting: "Conectando…"
       disconnecting: "Desconectando…"
@@ -978,8 +986,10 @@ settings:
         not_installed: "No se encontró el programa del agente."
         cli_unknown: "Para conectar hace falta la app instalada."
         not_confirmed: "El agente no confirmó la conexión; vuelve a intentarlo o conecta a mano."
+        not_removed: "El agente todavía tiene registrado Toolcrab después de quitarlo; vuelve a intentarlo o quítalo a mano."
         not_run: "%{program} no se ejecutó: %{reason}."
         not_understood: "No se entendió la respuesta de %{program}; puede ser una versión más nueva."
+        too_old: "Esta versión de %{program} es demasiado antigua; actualízala a la %{version} o una más nueva."
         failed: "%{program} falló con el código de salida %{code}."
         signal: "Una señal terminó %{program}."
       file:
@@ -999,6 +1009,7 @@ settings:
     bridge:
       title: "Uso y sesiones de Claude Code"
       description: "La línea de estado y los hooks de sesión de Claude Code informan a la pestaña Agentes. Quitar los elimina y restaura tu propia línea de estado."
+      left: "Desconectado, pero Toolcrab no ha podido comprobar ni quitar su línea de estado y sus hooks en los ajustes de Claude Code. %{reason}"
     permission:
       unnamed: "Agentes sin nombre"
       unnamed_description: "Los agentes conectados sin un nombre que Toolcrab conozca (a mano o con una versión anterior de Toolcrab) comparten este permiso."
@@ -1160,6 +1171,7 @@ move_app:
   hidden: "macOS ejecuta esta copia desde un lugar oculto, así que Toolcrab no puede moverla. Arrastra Toolcrab.app a Aplicaciones en el Finder y ábrelo desde ahí."
   unverified: "La copia no es la app firmada de Toolcrab, así que se ha eliminado. Esta copia sigue abierta."
   copy_failed: "No se ha podido copiar Toolcrab a %{folder}. Esta copia sigue abierta."
+  stranded: "No se ha podido colocar la copia en %{folder} ni devolver a su sitio la app que estaba ahí. Esa app sigue en %{folder}, con el nombre oculto %{name}. Esta copia sigue abierta. Vuelve a abrirla para reintentarlo, o cambia el nombre de la app oculta a Toolcrab.app en el Finder (Cmd+Mayús+. muestra los archivos ocultos)."
   start_failed: "Toolcrab se ha copiado a %{folder}, pero no ha podido abrirse ahí. Ábrelo desde ahí."
 home:
   title: "Inicio"

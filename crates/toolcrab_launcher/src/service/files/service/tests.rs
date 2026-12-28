@@ -560,6 +560,83 @@ fn a_quick_folder_is_read_on_every_refresh_from_its_first_reading() {
 }
 
 #[test]
+fn a_forced_refresh_reads_no_quick_folder_twice_that_is_being_read() {
+    let mut rig = Rig::new("files-quick-forced", LONG, &["a/x", "b/y"]);
+    rig.idle().quick = Duration::MAX;
+    rig.read(&["a", "b"]);
+    for (standing, asks) in [("a", 1), ("a", 3), ("b", 1)] {
+        rig.take_walks();
+        rig.disk.set(|world| world.stuck_walks = vec![standing]);
+        rig.files.refresh_now();
+        rig.wait_standing(standing);
+        for _ in 0..asks {
+            rig.files.refresh_now();
+        }
+        rig.disk.release();
+        rig.settle();
+        let expected: &[&str] = match standing {
+            "a" => &["a", "b"],
+            _ => &["a", "b", "a"],
+        };
+        assert_eq!(
+            rig.take_walks(),
+            expected,
+            "{asks} while {standing} is read"
+        );
+        assert_eq!(rig.states(), [Ready, Ready]);
+    }
+}
+
+#[test]
+fn a_forced_refresh_does_not_undo_an_opening_during_the_reading_of_a_quick_folder() {
+    let mut rig = Rig::new("files-quick-both", LONG, &["a/x"]);
+    rig.idle().quick = Duration::MAX;
+    rig.read(&["a"]);
+    let asks: [fn(&Arc<Files>); 2] = [Files::refresh, Files::refresh_now];
+    for order in [[0, 1], [1, 0]] {
+        rig.take_walks();
+        rig.disk.set(|world| world.stuck_walks = vec!["a"]);
+        rig.files.refresh();
+        rig.wait_standing("a");
+        for ask in order {
+            asks[ask](&rig.files);
+        }
+        rig.disk.release();
+        rig.settle();
+        assert_eq!(rig.take_walks(), ["a", "a"], "{order:?}");
+    }
+}
+
+#[test]
+fn a_forced_refresh_asked_before_a_stop_does_not_read_the_stopped_folder() {
+    for (quick, age) in [
+        (Duration::ZERO, 0),
+        (Duration::MAX, 0),
+        (Duration::ZERO, FRESH.as_secs() + 1),
+    ] {
+        let mut rig = Rig::new("files-forced-stopped", LONG, &["a/x"]);
+        rig.idle().quick = quick;
+        rig.read(&["a"]);
+        rig.take_walks();
+        rig.disk.set(|world| {
+            world.clock += age;
+            world.stuck_looks = vec!["a"];
+        });
+        rig.files.refresh_now();
+        assert_eq!(rig.states(), [Waiting]);
+        rig.files.stop_reading(&rig.dir.join("a"));
+        rig.disk.release();
+        rig.settle();
+        assert!(rig.take_walks().is_empty(), "{quick:?}, {age} s old");
+        assert_eq!(rig.states(), [Ready]);
+
+        rig.files.refresh_now();
+        rig.settle();
+        assert_eq!(rig.take_walks(), ["a"], "asked for after the stop");
+    }
+}
+
+#[test]
 fn a_folder_whose_first_reading_was_slow_is_read_again_only_when_it_is_old() {
     let quick = Duration::from_millis(50);
     let mut rig = Rig::new("files-slow", LONG, &["a/x"]);

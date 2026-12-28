@@ -6,6 +6,9 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 use serde::{Deserialize, Serialize};
 
 /// The longest `heard`, in characters after [`clean`].
@@ -595,7 +598,8 @@ fn capitalised(old: &str, new: &str) -> bool {
     })
 }
 
-/// A rough Latin spelling of a Russian or Ukrainian letter (lowercase).
+/// A rough Latin spelling of a letter of the Russian, Ukrainian or Belarusian alphabet, lowercase
+/// and without its accent (`и` for `й`).
 fn latin_of_cyrillic(c: char) -> Option<&'static str> {
     Some(match c {
         'а' => "a",
@@ -603,10 +607,10 @@ fn latin_of_cyrillic(c: char) -> Option<&'static str> {
         'в' => "v",
         'г' | 'ґ' => "g",
         'д' => "d",
-        'е' | 'ё' | 'э' | 'є' => "e",
+        'е' | 'э' | 'є' => "e",
         'ж' => "zh",
         'з' => "z",
-        'и' | 'і' | 'ї' | 'й' | 'ы' => "i",
+        'и' | 'і' | 'ы' => "i",
         'к' => "k",
         'л' => "l",
         'м' => "m",
@@ -623,24 +627,50 @@ fn latin_of_cyrillic(c: char) -> Option<&'static str> {
         'ч' => "ch",
         'ш' => "sh",
         'щ' => "sch",
-        'ъ' | 'ь' | 'ʼ' => "",
+        'ъ' | 'ь' => "",
         'ю' => "yu",
         'я' => "ya",
         _ => return None,
     })
 }
 
-/// `text`'s letters in rough Latin, lowercase, `c` and `q` as `k`, without anything else;
-/// `None` when it has a letter of neither the Latin nor the Cyrillic script.
+/// The ASCII spelling of a lowercase Latin letter that is no ASCII letter with an accent.
+fn ascii_of_latin(c: char) -> Option<&'static str> {
+    Some(match c {
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'þ' => "th",
+        'ł' => "l",
+        'ø' => "o",
+        'đ' | 'ð' => "d",
+        'ħ' => "h",
+        'ı' => "i",
+        _ => return None,
+    })
+}
+
+/// `text`'s letters in rough Latin, lowercase and without accents, `c` and `q` as `k`, without
+/// anything else. A Latin or Cyrillic letter that neither [`ascii_of_latin`] nor
+/// [`latin_of_cyrillic`] knows stays itself. `None` when it has a letter of another script.
 fn latin_fold(text: &str) -> Option<String> {
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let script = CodePointMapData::<Script>::new();
+    let lower = text.to_lowercase();
+    let plain = DecomposingNormalizerBorrowed::new_nfd().normalize(&lower);
     let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphabetic() || (c.is_alphabetic() && matches!(c, 'à'..='ÿ')) {
-            out.push(c);
-        } else if let Some(latin) = latin_of_cyrillic(c) {
+    for c in plain.chars() {
+        if !c.is_alphabetic() || GeneralCategoryGroup::Mark.contains(category.get(c)) {
+            continue;
+        }
+        if let Some(latin) = ascii_of_latin(c).or_else(|| latin_of_cyrillic(c)) {
             out.push_str(latin);
-        } else if c.is_alphabetic() {
-            return None;
+            continue;
+        }
+        match script.get(c) {
+            Script::Latin | Script::Cyrillic => out.push(c),
+            Script::Common | Script::Inherited => {}
+            _ => return None,
         }
     }
     Some(out.replace(['c', 'q'], "k"))
@@ -681,8 +711,9 @@ fn inner_capital(text: &str) -> bool {
 /// The names a text action corrected when it turned `before` into `after`: each changed run of
 /// words (a case change counts, edge marks do not) of 1 to [`MAX_LEARNED_WORDS`] words on both
 /// sides whose written side has a capital the sentence start does not explain, whose heard side has
-/// at least [`MIN_NAME_LETTERS`] letters, and whose two sides, when both are in Latin or Cyrillic
-/// letters, are at most [`MAX_NAME_DISTANCE`] apart in rough Latin. A run that only changed case
+/// at least [`MIN_NAME_LETTERS`] letters, and whose two sides are at most [`MAX_NAME_DISTANCE`] apart
+/// in rough Latin; a pair with a letter of a script other than Latin and Cyrillic is taught at any
+/// distance. A run that only changed case
 /// teaches only with at least two words or a capital inside a word: one capitalised word may be an
 /// ordinary one. Nothing unless the two texts align [`MIN_KEPT_SHARE`] of the words of the shorter.
 /// Each pair passes [`entry`], once per folded heard (the first), at most [`MAX_LEARNED_NAMES`], in
@@ -1273,6 +1304,68 @@ mod tests {
             names(&[("клод", "Claude")]),
             "removed fillers do not count against a short text"
         );
+    }
+
+    #[test]
+    fn every_latin_and_cyrillic_letter_is_folded_or_kept() {
+        for (text, folded) in [
+            ("", ""),
+            ("42 · —", ""),
+            ("Quick Cafe", "kuikkkafe"),
+            ("Łódź", "lodz"),
+            ("Erdős", "erdos"),
+            ("Straße STRAẞE", "strassestrasse"),
+            ("İzmir Işık", "izmirisik"),
+            ("Ærø Œuvre Þór Đà Garður Ħal", "aerooeuvrethordagardurhal"),
+            ("Быкаў", "bikau"),
+            ("Ёжик їй ґ", "ezhikiig"),
+            ("e\u{301} и\u{306}", "ei"),
+            ("сімʼя сім'я", "simyasimya"),
+            ("ŋə қә", "ŋəқә"),
+        ] {
+            assert_eq!(latin_fold(text).as_deref(), Some(folded), "{text:?}");
+        }
+        for text in ["Ωmega", "東京", "クロード", "clod 클로드", "שלום"] {
+            assert_eq!(latin_fold(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_letters_past_the_common_ones_is_taught_only_when_it_sounds_alike() {
+        for (heard, written) in [
+            ("лодзь", "Łódź"),
+            ("эрдош", "Erdős"),
+            ("штрассе", "Straße"),
+            ("быкаў", "Bykaŭ"),
+            ("лодзь", "Łóna"),
+            ("қазақстан", "Qazaqstan"),
+        ] {
+            assert_eq!(
+                learned_names(
+                    &format!("вчера мы говорили про {heard} весь вечер дома"),
+                    &format!("вчера мы говорили про {written} весь вечер дома")
+                ),
+                names(&[(heard, written)]),
+                "{heard}"
+            );
+        }
+        for (heard, written) in [
+            ("лодзь", "Łuna"),
+            ("город", "Łódź"),
+            ("учёный", "Erdős"),
+            ("дорога", "Straße"),
+            ("быкаў", "Minsk"),
+            ("қала", "Berlin"),
+        ] {
+            assert_eq!(
+                learned_names(
+                    &format!("вчера мы говорили про {heard} весь вечер дома"),
+                    &format!("вчера мы говорили про {written} весь вечер дома")
+                ),
+                [],
+                "{heard} is not {written}"
+            );
+        }
     }
 
     #[test]

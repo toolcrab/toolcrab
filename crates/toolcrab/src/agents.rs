@@ -16,8 +16,9 @@ pub mod status_bridge;
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
@@ -165,15 +166,17 @@ pub trait System {
     /// is no `config_env` name or the shell fails.
     fn shell_env(&self, name: &str) -> Option<String>;
     /// Runs `program` with `args` in `dir`: arguments as a list, no shell (on Windows a `.cmd` or
-    /// `.bat` runs through `cmd.exe` with std's argument escaping), stdin closed, environment
-    /// inherited with `PATH` led by [`run_path`]'s folders and the [`System::shell_env`] variables
-    /// the process lacks. `Err` with the reason when it cannot start or does not end within
-    /// `timeout`.
+    /// `.bat` runs through `cmd.exe` with std's argument escaping), `input` and then the end of
+    /// input on stdin (at most [`INPUT_CAP`] bytes; empty: the null device), environment inherited
+    /// with `PATH` led by [`run_path`]'s folders and the [`System::shell_env`] variables the process
+    /// lacks. `Err` with the reason when it cannot start or does not end within `timeout`, or when
+    /// `input` is too long.
     fn run(
         &self,
         program: &Path,
         args: &[OsString],
         dir: &Path,
+        input: &[u8],
         timeout: Duration,
     ) -> Result<Ran, String>;
     /// The bytes of the file at `path` (its target, when a link); `Ok(None)` when there is none.
@@ -222,6 +225,29 @@ pub struct Ran {
     pub stderr: String,
 }
 
+/// The most bytes [`System::run`] gives a program on stdin: what every OS's pipe holds before
+/// anybody reads it.
+pub const INPUT_CAP: usize = 512;
+
+/// A stdin that gives `input`, then the end of input; the null device when `input` is empty.
+/// Never waits for a reader. `Err` for more than [`INPUT_CAP`] bytes or when no pipe can be made.
+fn stdin_of(input: &[u8]) -> Result<Stdio, String> {
+    if input.is_empty() {
+        return Ok(Stdio::null());
+    }
+    if input.len() > INPUT_CAP {
+        return Err(format!("the input is longer than {INPUT_CAP} bytes"));
+    }
+    let filled = || {
+        let (reader, mut writer) = io::pipe()?;
+        writer.write_all(input)?;
+        io::Result::Ok(reader)
+    };
+    filled()
+        .map(Stdio::from)
+        .map_err(|error| format!("cannot prepare its input: {error}"))
+}
+
 /// This machine.
 pub struct RealSystem;
 
@@ -267,9 +293,7 @@ impl System for RealSystem {
     /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
         let mut command = std::process::Command::new(shell);
-        command
-            .args(["-lic", script])
-            .stdin(std::process::Stdio::null());
+        command.args(["-lic", script]).stdin(Stdio::null());
         let output = toolcrab_platform::output_within(command, detect::SHELL_TIMEOUT).ok()?;
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -296,13 +320,11 @@ impl System for RealSystem {
         program: &Path,
         args: &[OsString],
         dir: &Path,
+        input: &[u8],
         timeout: Duration,
     ) -> Result<Ran, String> {
         let mut command = std::process::Command::new(program);
-        command
-            .args(args)
-            .current_dir(dir)
-            .stdin(std::process::Stdio::null());
+        command.args(args).current_dir(dir).stdin(stdin_of(input)?);
         if let Some(inherited) = std::env::var_os("PATH").unwrap_or_default().to_str() {
             let known = detect::known_dirs(Os::CURRENT, self);
             command.env("PATH", run_path(Os::CURRENT, program, &known, inherited));
@@ -570,6 +592,8 @@ pub(crate) mod tests {
         pub replies: RefCell<VecDeque<Result<Ran, String>>>,
         /// Every run, in order.
         pub runs: RefCell<Vec<RunCall>>,
+        /// The stdin bytes of every run, in order.
+        pub inputs: RefCell<Vec<Vec<u8>>>,
         /// The files, written ones included; a link is not modelled.
         pub files: RefCell<HashMap<PathBuf, Vec<u8>>>,
         /// Files whose reading fails.
@@ -665,6 +689,7 @@ pub(crate) mod tests {
             program: &Path,
             args: &[OsString],
             dir: &Path,
+            input: &[u8],
             timeout: Duration,
         ) -> Result<Ran, String> {
             self.runs.borrow_mut().push((
@@ -673,6 +698,7 @@ pub(crate) mod tests {
                 dir.to_path_buf(),
                 timeout,
             ));
+            self.inputs.borrow_mut().push(input.to_vec());
             if let Some((path, text)) = &self.run_writes {
                 self.files
                     .borrow_mut()
@@ -1137,6 +1163,41 @@ pub(crate) mod tests {
         );
         let neither = unix_home();
         assert_eq!(config(AgentId::OpenCode, Os::Linux, &neither), Some(json));
+    }
+
+    /// Runs `script` in `sh` with `input` as [`System::run`] gives it.
+    #[cfg(unix)]
+    fn sh(script: &str, input: &[u8]) -> std::process::Output {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", script]).stdin(stdin_of(input).unwrap());
+        toolcrab_platform::output_within(command, Duration::from_secs(20)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_reads_exactly_the_input_and_then_its_end() {
+        let longest = vec![b'x'; INPUT_CAP];
+        for input in [b"\n".as_slice(), b"", b"no line end", &longest] {
+            let output = sh("cat; echo end", input);
+            assert_eq!(output.stdout, [input, b"end\n"].concat());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_reads_its_input_still_ends() {
+        let output = sh("exec 0<&-; echo done; exit 3", &[b'x'; INPUT_CAP]);
+        assert_eq!(output.stdout, b"done\n");
+        assert_eq!(output.status.code(), Some(3));
+    }
+
+    #[test]
+    fn an_input_that_may_not_fit_a_pipe_is_refused() {
+        assert!(stdin_of(&[b'x'; INPUT_CAP]).is_ok());
+        assert_eq!(
+            stdin_of(&[b'x'; INPUT_CAP + 1]).unwrap_err(),
+            "the input is longer than 512 bytes"
+        );
     }
 
     #[test]

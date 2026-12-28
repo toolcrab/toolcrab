@@ -330,6 +330,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "Portekizce sayılar"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -650,6 +652,10 @@ settings:
     default_language_description: "Dili anlaşılamayan metinler için."
     voices_group: "Sesler"
     voice_auto: "Otomatik (%{voice})"
+    portuguese_auto: "Otomatik (%{country})"
+    portuguese_brazil: "Brezilya"
+    portuguese_portugal: "Portekiz"
+    portuguese_numbers_description: "16, Brezilya'da “dezesseis”, Portekiz'de “dezasseis” diye okunur. Otomatik, sistem dilini izler."
     voice_female: "Kadın %{number}"
     voice_male: "Erkek %{number}"
     voice_child: "Çocuk"
@@ -892,6 +898,7 @@ settings:
       start_failed: "Yeni sürüm başlatılamadı."
       unverified: "Yeni sürüm Toolcrab'in imzalı ve noter onaylı uygulaması değil; bu yüzden kaldırıldı ve hiçbir şey değişmedi."
       not_replaced: "Toolcrab yeni sürümü yerine koyamadı; yüklü sürüm olduğu gibi bırakıldı."
+      stranded: "Toolcrab ne yeni sürümü yerine koyabildi ne de yüklü olanı geri koyabildi. Yüklü sürüm hâlâ kendi klasöründe, %{name} gizli adıyla duruyor. Yeniden güncelleyin ya da Finder'da adını Toolcrab.app yapın (Cmd+Shift+. gizli dosyaları gösterir)."
     page:
       manual: "Bu tür bir kurulum indirme sayfasından güncellenir."
       no_asset: "Bu sürümde bu bilgisayar için bir indirme yok; indirme sayfasından edinin."
@@ -950,6 +957,7 @@ settings:
       not_connected: "Bağlı değil"
       connected: "Bağlı"
       stale: "Güncelleme gerekli: başka bir yolla kayıtlı"
+      turned_off: "%{name} içinde kapatılmış"
       unknown: "Bilinmiyor"
       connecting: "Bağlanıyor…"
       disconnecting: "Bağlantı kesiliyor…"
@@ -965,8 +973,10 @@ settings:
         not_installed: "Ajanın programı bulunamadı."
         cli_unknown: "Bağlamak için yüklü uygulama gerekir."
         not_confirmed: "Ajan bağlantıyı onaylamadı; yeniden deneyin ya da elle bağlayın."
+        not_removed: "Toolcrab kaldırıldıktan sonra da ajanda kayıtlı; yeniden deneyin ya da elle kaldırın."
         not_run: "%{program} çalışmadı: %{reason}."
         not_understood: "%{program} yanıtı anlaşılamadı; daha yeni bir sürüm olabilir."
+        too_old: "Bu %{program} sürümü çok eski; %{version} veya daha yeni bir sürüme güncelleyin."
         failed: "%{program} %{code} çıkış koduyla başarısız oldu."
         signal: "%{program} bir sinyalle sonlandırıldı."
       file:
@@ -986,6 +996,7 @@ settings:
     bridge:
       title: "Claude Code kullanımı ve oturumları"
       description: "Claude Code'un durum satırı ve oturum kancaları Ajanlar sekmesine bildirir. Kaldır bunları çıkarır ve kendi durum satırınızı geri koyar."
+      left: "Bağlantı kesildi, ancak Toolcrab, Claude Code ayarlarındaki durum satırını ve kancalarını denetleyemedi veya kaldıramadı. %{reason}"
     permission:
       unnamed: "Adsız ajanlar"
       unnamed_description: "Toolcrab'in tanıdığı bir ad olmadan bağlanan ajanlar (elle ya da eski bir Toolcrab sürümüyle) bu izni paylaşır."
@@ -1140,6 +1151,7 @@ move_app:
   hidden: "macOS bu kopyayı gizli bir yerden çalıştırıyor, bu yüzden Toolcrab onu taşıyamıyor. Toolcrab.app'i Finder'da Uygulamalar'a sürükleyin ve oradan açın."
   unverified: "Kopya Toolcrab'in imzalı uygulaması değil, bu yüzden kaldırıldı. Bu kopya çalışmaya devam ediyor."
   copy_failed: "Toolcrab %{folder} içine kopyalanamadı. Bu kopya çalışmaya devam ediyor."
+  stranded: "Kopya %{folder} içine konamadı, oradaki uygulama da geri konamadı. O uygulama hâlâ %{folder} içinde, %{name} gizli adıyla duruyor. Bu kopya çalışmaya devam ediyor. Yeniden denemek için onu tekrar açın ya da Finder'da gizli uygulamanın adını Toolcrab.app yapın (Cmd+Shift+. gizli dosyaları gösterir)."
   start_failed: "Toolcrab %{folder} içine kopyalandı ama orada başlatılamadı. Oradan açın."
 home:
   title: "Ana Sayfa"

@@ -98,15 +98,19 @@ pub enum NotPasted {
 }
 
 /// Why [`decide`] copies without pasting while a paste is wanted (`auto_paste` on where the
-/// session offers it); `None` when it pastes, when no paste is wanted, and for a dictation
-/// started in Toolcrab itself while it is still in front (there is nothing to paste into).
+/// session offers it). `None` when it pastes, when no paste is wanted, and for a dictation without
+/// an app ([`Dictation::app`]) while Toolcrab is in front: there is nothing to paste into. Without
+/// an app it is never [`NotPasted::NoAccess`]: the access would not make it paste.
 pub fn not_pasted(dictation: &Dictation, auto_paste: bool, now: &Moment) -> Option<NotPasted> {
-    let same_app = dictation.app.is_some() && dictation.app == now.frontmost;
-    if !auto_paste || (same_app && now.toolcrab_active) {
-        None
-    } else if !now.can_paste {
+    if !auto_paste {
+        return None;
+    }
+    let Some(app) = &dictation.app else {
+        return (!now.toolcrab_active).then_some(NotPasted::AppChanged);
+    };
+    if !now.can_paste {
         Some(NotPasted::NoAccess)
-    } else if same_app {
+    } else if takes_keys(app, now.frontmost.as_ref(), now.toolcrab_active) {
         None
     } else {
         Some(NotPasted::AppChanged)
@@ -282,21 +286,38 @@ mod tests {
             Some(NotPasted::AppChanged)
         );
         assert_eq!(
-            why(true, at(app("a"), true, false)),
-            None,
-            "started in Toolcrab, still there: nothing to paste into"
-        );
-        let mut unknown = d.clone();
-        unknown.app = None;
-        assert_eq!(
-            not_pasted(&unknown, true, &at(None, false, true)),
+            why(true, at(app("a"), true, true)),
             Some(NotPasted::AppChanged),
-            "an unknown start app is never pasted into"
+            "Toolcrab came to the front while the app was read"
+        );
+        assert_eq!(
+            why(true, at(app("a"), true, false)),
+            Some(NotPasted::NoAccess)
         );
     }
 
     #[test]
-    fn every_copy_instead_of_a_wanted_paste_has_a_reason_unless_toolcrab_was_the_start_app() {
+    fn without_a_start_app_the_reason_is_never_the_access_and_none_with_toolcrab_in_front() {
+        let mut d = in_state(State::Done);
+        (d.text, d.app) = ("Hi.".into(), None);
+        for frontmost in [None, app("a"), app("dev.toolcrab")] {
+            for toolcrab_active in [false, true] {
+                for can_paste in [false, true] {
+                    let moment = Moment {
+                        frontmost: frontmost.clone(),
+                        toolcrab_active,
+                        can_paste,
+                    };
+                    let want = (!toolcrab_active).then_some(NotPasted::AppChanged);
+                    assert_eq!(not_pasted(&d, true, &moment), want, "{moment:?}");
+                    assert_eq!(not_pasted(&d, false, &moment), None, "{moment:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_copy_instead_of_a_wanted_paste_has_a_reason_unless_there_is_nothing_to_paste_into() {
         for start in [None, app("a"), app("b")] {
             for front in [None, app("a"), app("b")] {
                 for toolcrab_active in [false, true] {
@@ -309,10 +330,10 @@ mod tests {
                             can_paste,
                         };
                         let pasted = decide(&d, true, true, &moment) == Delivery::CopyAndPaste;
-                        let in_toolcrab = start.is_some() && start == front && toolcrab_active;
+                        let nowhere = start.is_none() && toolcrab_active;
                         assert_eq!(
                             not_pasted(&d, true, &moment).is_none(),
-                            pasted || in_toolcrab,
+                            pasted || nowhere,
                             "{start:?} {front:?} {toolcrab_active} {can_paste}"
                         );
                     }

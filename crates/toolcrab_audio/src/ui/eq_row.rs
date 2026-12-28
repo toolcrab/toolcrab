@@ -279,8 +279,8 @@ mod tests {
     use crate::MixerLayout;
     use crate::service::points::tests::points;
     use crate::tests::{
-        Setup, drained, music, native_boost, saved_file, saved_setup, scene, setup, started,
-        wait_until,
+        Setup, drained, music, native_boost, no_save_due, saved_file, saved_setup, scene, setup,
+        started, wait_until,
     };
     use crate::ui::FOCUS_GUARD;
     use crate::ui::graph::{self, GRAPH_BODY_HEIGHT, Plot};
@@ -2392,7 +2392,7 @@ mod tests {
                 assert_eq!(shown.graph(), Some(set.curve()), "{strip}, {at:?}");
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        no_save_due(&shown.setup);
         assert_eq!(state(&shown), before);
     }
 

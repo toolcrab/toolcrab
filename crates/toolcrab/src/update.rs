@@ -347,6 +347,25 @@ pub(crate) fn this_install() -> Install {
     install::kind(&facts(TEST_BUILD))
 }
 
+/// Whether the macOS app this copy was started from is not at its place but beside it under
+/// [`service::OLD_BUNDLE`], as [`Failure::Stranded`] leaves it. Reads the disk at each call.
+pub fn stranded() -> bool {
+    static INSTALL: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
+    stranded_beside(INSTALL.get_or_init(this_install))
+}
+
+fn stranded_beside(install: &Install) -> bool {
+    let Install::MacApp(MacApp {
+        bundle,
+        in_place: true,
+    }) = install
+    else {
+        return false;
+    };
+    std::fs::symlink_metadata(bundle).is_err()
+        && bundle.with_file_name(service::OLD_BUNDLE).is_dir()
+}
+
 /// What this program knows about itself, for [`install::kind`]. `test_build` (the `update-test`
 /// feature) does not count a debug or `cargo run` build as a development copy, so a test AppImage
 /// or installer build updates for the kind of install it is.
@@ -645,6 +664,7 @@ fn failure_json(failure: Failure) -> Value {
         Failure::StartFailed => code("start_failed"),
         Failure::Unverified => code("unverified"),
         Failure::NotReplaced => code("not_replaced"),
+        Failure::Stranded => code("stranded"),
     }
 }
 

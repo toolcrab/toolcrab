@@ -166,6 +166,7 @@ impl Rig {
                 source,
                 speed: 1.0,
                 language,
+                portuguese: Portuguese::Brazil,
                 voices,
             },
         )
@@ -202,6 +203,7 @@ impl Rig {
             source: Source::Clipboard,
             speed: 1.0,
             language: Language::En,
+            portuguese: Portuguese::Brazil,
             voices: Chosen::default(),
         };
         Model::read_given(&*self.model, text.into(), blocks, reading).unwrap()
@@ -431,8 +433,8 @@ fn each_language_is_read_in_its_chosen_voice_else_its_recommended_one() {
     let japanese = "これは日本語です。";
     let options = PrepareOptions {
         default_language: Language::De,
-        model_speed: 1.0,
         expand: true,
+        portuguese: Portuguese::Brazil,
     };
     let pieces = toolcrab_tts::prepare(japanese, &options);
     assert!(
@@ -1435,3 +1437,35 @@ mod sample_recording;
 mod seek;
 mod stall;
 mod start;
+
+#[test]
+fn the_voice_gets_the_number_words_of_the_readings_portuguese() {
+    let rig = Rig::new("portuguese-numbers");
+    let text = "A minha irmã Maria tem 16 anos e vive em Lisboa.";
+    rig.sources.copy(text);
+    for (portuguese, word) in [
+        (Portuguese::Brazil, "dezesseis"),
+        (Portuguese::Portugal, "dezasseis"),
+    ] {
+        let want = text.replace("16", word);
+        let reading = Reading {
+            source: Source::Clipboard,
+            speed: 1.0,
+            language: Language::Pt,
+            portuguese,
+            voices: Chosen::default(),
+        };
+        let id = Model::read(&*rig.model, reading).unwrap();
+        assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+        let units = rig.engine().loader().0.units();
+        assert_eq!(units.last().unwrap().text, want);
+
+        let sample = sample_pieces(text, Language::Pt, portuguese);
+        assert_eq!(sample.len(), 1);
+        assert_eq!(sample[0].text, want, "a sample");
+        assert_eq!(
+            prepare_options(Language::Pt, portuguese).portuguese,
+            portuguese
+        );
+    }
+}

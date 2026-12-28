@@ -3,6 +3,7 @@
 release tag: only the cardinal, numbering and year rule sets and the private sets they reference,
 one rule per line as in CLDR. Special rules (-x, x.x, Inf, ...) are dropped, as only whole
 non-negative numbers are spelled; soft hyphens (U+00AD) are removed, as they are never spoken.
+The rules of FIXES replace CLDR's; one that CLDR no longer has stops the script.
 Also copies the CLDR licence to LICENSE-UNICODE.txt. Python 3 standard library only.
 
     python3 crates/toolcrab_tts/data/rbnf/convert.py release-49
@@ -13,7 +14,17 @@ import re
 import sys
 import urllib.request
 
-LANGUAGES = ["es", "fr", "it", "pt", "tr", "ja"]
+LANGUAGES = ["es", "fr", "it", "pt", "pt_PT", "tr", "ja"]
+# CLDR says "um mil milhões" for 10^9; Portuguese says "mil milhões", as it says "mil" for 1000.
+FIXES = {
+    "pt_PT": {
+        f"1000000000: {many} mil milhões[>%%spellout-cardinal-{gender}-with-e>];": [
+            f"1000000000: mil milhões[>%%spellout-cardinal-{gender}-with-e>];",
+            f"2000000000: {many} mil milhões[>%%spellout-cardinal-{gender}-with-e>];",
+        ]
+        for gender, many in [("masculine", "<<"), ("feminine", "<%spellout-cardinal-masculine<")]
+    },
+}
 PUBLIC = {
     "spellout-numbering",
     "spellout-numbering-year",
@@ -55,6 +66,12 @@ def main():
     for lang in LANGUAGES:
         url, xml = fetch(tag, f"common/rbnf/{lang}.xml")
         sets = rule_sets(xml)
+        for old, new in FIXES.get(lang, {}).items():
+            name = next((name for name in sets if old in sets[name]), None)
+            if name is None:
+                sys.exit(f"{lang}: CLDR no longer has the rule {old}")
+            at = sets[name].index(old)
+            sets[name][at : at + 1] = new
         wanted = [name for name in sets if name.lstrip("%") in PUBLIC and not name.startswith("%%")]
         keep, todo = set(), list(wanted)
         while todo:
@@ -71,6 +88,8 @@ def main():
             f"# Unicode CLDR {tag}, SpelloutRules of {url}",
             "# Written by convert.py; licence Unicode-3.0, see LICENSE-UNICODE.txt.",
         ]
+        if lang in FIXES:
+            out.append("# Not all as in CLDR: see FIXES in convert.py.")
         for name in sets:
             if name in keep:
                 out.append(f"{name}:")

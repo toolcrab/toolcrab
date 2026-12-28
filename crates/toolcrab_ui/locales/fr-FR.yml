@@ -336,6 +336,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "Nombres en portugais"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -657,6 +659,10 @@ settings:
     default_language_description: "Pour un texte dont la langue ne peut pas être reconnue."
     voices_group: "Voix"
     voice_auto: "Automatique (%{voice})"
+    portuguese_auto: "Automatique (%{country})"
+    portuguese_brazil: "Brésil"
+    portuguese_portugal: "Portugal"
+    portuguese_numbers_description: "16 se dit « dezesseis » au Brésil et « dezasseis » au Portugal. Automatique suit la langue du système."
     voice_female: "Féminine %{number}"
     voice_male: "Masculine %{number}"
     voice_child: "Enfant"
@@ -902,6 +908,7 @@ settings:
       start_failed: "La nouvelle version n’a pas pu être lancée."
       unverified: "La nouvelle version n’est pas l’app signée et notarisée de Toolcrab ; elle a été supprimée et rien n’a changé."
       not_replaced: "Toolcrab n’a pas pu mettre la nouvelle version en place ; la version installée est restée telle quelle."
+      stranded: "Toolcrab n’a pu ni mettre la nouvelle version en place, ni remettre la version installée. Celle-ci est toujours dans son dossier, sous le nom caché %{name}. Relancez la mise à jour, ou renommez-la Toolcrab.app dans le Finder (Cmd+Maj+. affiche les fichiers cachés)."
     page:
       manual: "Ce type d’installation se met à jour depuis la page de téléchargement."
       no_asset: "Cette version n’a pas de téléchargement pour cet ordinateur ; récupérez-la depuis la page de téléchargement."
@@ -963,6 +970,7 @@ settings:
       not_connected: "Non connecté"
       connected: "Connecté"
       stale: "Mise à jour requise : enregistré avec un autre chemin"
+      turned_off: "Désactivé dans %{name}"
       unknown: "Inconnu"
       connecting: "Connexion…"
       disconnecting: "Déconnexion…"
@@ -978,8 +986,10 @@ settings:
         not_installed: "Le programme de l’agent est introuvable."
         cli_unknown: "La connexion nécessite l’app installée."
         not_confirmed: "L’agent n’a pas confirmé la connexion ; réessayez ou connectez à la main."
+        not_removed: "L’agent contient encore Toolcrab après le retrait ; réessayez ou retirez-le à la main."
         not_run: "%{program} ne s’est pas exécuté : %{reason}."
         not_understood: "La réponse de %{program} n’a pas été comprise ; c’est peut-être une version plus récente."
+        too_old: "Cette version de %{program} est trop ancienne ; mettez-la à jour vers la version %{version} ou plus récente."
         failed: "%{program} a échoué avec le code de sortie %{code}."
         signal: "%{program} a été arrêté par un signal."
       file:
@@ -999,6 +1009,7 @@ settings:
     bridge:
       title: "Utilisation et sessions de Claude Code"
       description: "La ligne d’état et les hooks de session de Claude Code renseignent l’onglet Agents. Retirer les enlève et remet votre propre ligne d’état."
+      left: "Déconnecté, mais Toolcrab n’a pas pu vérifier ni retirer sa ligne d’état et ses hooks dans les réglages de Claude Code. %{reason}"
     permission:
       unnamed: "Agents sans nom"
       unnamed_description: "Les agents connectés sans un nom connu de Toolcrab (à la main ou par une version antérieure de Toolcrab) partagent cette autorisation."
@@ -1160,6 +1171,7 @@ move_app:
   hidden: "macOS exécute cette copie depuis un emplacement caché ; Toolcrab ne peut donc pas la déplacer. Faites glisser Toolcrab.app dans Applications dans le Finder, puis ouvrez-le de là."
   unverified: "La copie n’est pas l’app signée de Toolcrab ; elle a été supprimée. Cette copie reste ouverte."
   copy_failed: "Toolcrab n’a pas pu être copié dans %{folder}. Cette copie reste ouverte."
+  stranded: "La copie n’a pas pu être placée dans %{folder}, et l’app qui s’y trouvait n’a pas pu être remise en place. Cette app est toujours dans %{folder}, sous le nom caché %{name}. Cette copie reste ouverte. Rouvrez-la pour réessayer, ou renommez l’app cachée Toolcrab.app dans le Finder (Cmd+Maj+. affiche les fichiers cachés)."
   start_failed: "Toolcrab a été copié dans %{folder}, mais n’a pas pu s’y ouvrir. Ouvrez-le de là."
 home:
   title: "Accueil"

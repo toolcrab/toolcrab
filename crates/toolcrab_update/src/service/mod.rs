@@ -51,8 +51,11 @@ pub const INSTALL_LOG: &str = "install.log";
 /// A new AppImage waits for the restart beside the running one as `<this><release file>`, its
 /// download as that plus `.part`; a new macOS app waits unpacked in the folder
 /// `<this><release file without .zip>` beside the installed one, which the swap renames to
-/// `<this>old`. Every other entry beside them is left alone.
+/// [`OLD_BUNDLE`]. Every other entry beside them is left alone.
 pub const PREPARED_PREFIX: &str = ".toolcrab-update-";
+/// The hidden name, in the folder of the installed macOS app, that the app replaced by an update
+/// has until the next start.
+pub const OLD_BUNDLE: &str = ".toolcrab-update-old";
 
 /// Where the releases are listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,9 +179,11 @@ pub enum Failure {
     /// The new macOS app is not our signed, notarised app of the offered version; it was
     /// removed.
     Unverified,
-    /// The installed macOS app could not be swapped for the new one. It is still in its place, or,
-    /// when the way back failed too, beside it under the name [`PREPARED_PREFIX`] + `old`.
+    /// The installed macOS app could not be swapped for the new one and was left as it is.
     NotReplaced,
+    /// The new macOS app could not be put in place and the installed one not back: nothing is at
+    /// its place, it is in the same folder under the name [`OLD_BUNDLE`].
+    Stranded,
 }
 
 /// The release on offer.
@@ -794,7 +799,8 @@ impl Core {
 
     /// Checks the unpacked bundle `new` again and swaps it in for `target`, then removes the
     /// folder it was unpacked in; the old bundle stays beside `target` until the next start
-    /// removes it. When even the rollback failed, nothing more is removed.
+    /// removes it. After [`Failure::Stranded`] nothing is removed, and a later call puts `new` in
+    /// the empty place.
     fn replace_bundle(&self, new: &Path, target: &Path, version: &Version) -> Result<(), Failure> {
         let swapped = match bundle::check(self.system.tools(), new, version) {
             Err(refusal) => {
@@ -802,13 +808,10 @@ impl Core {
                 Err(Failure::Unverified)
             }
             Ok(()) => match old_bundle(target) {
-                Some(aside) => {
-                    let _ = fs::remove_dir_all(&aside);
-                    match bundle::swap(new, target, &aside, &mut |from, to| fs::rename(from, to)) {
-                        Err(SwapError::Stranded) => return Err(Failure::NotReplaced),
-                        swapped => swapped.map_err(|_| Failure::NotReplaced),
-                    }
-                }
+                Some(aside) => match self.swap_bundle(new, target, &aside) {
+                    Err(SwapError::Stranded) => return Err(Failure::Stranded),
+                    swapped => swapped.map_err(|_| Failure::NotReplaced),
+                },
                 None => Err(Failure::NotReplaced),
             },
         };
@@ -816,6 +819,24 @@ impl Core {
             let _ = fs::remove_dir_all(stage);
         }
         swapped
+    }
+
+    /// [`bundle::swap`], where a leftover at `aside` is removed first, unless it is the only
+    /// installed app: then `new` goes to the empty `target` and `aside` stays.
+    fn swap_bundle(&self, new: &Path, target: &Path, aside: &Path) -> Result<(), SwapError> {
+        if fs::symlink_metadata(target).is_err() && aside.is_dir() {
+            return self.system.rename(new, target).map_err(|error| {
+                log::error!(
+                    "update: cannot move the new app in, the installed one is at {}: {error}",
+                    aside.display()
+                );
+                SwapError::Stranded
+            });
+        }
+        let _ = fs::remove_dir_all(aside);
+        bundle::swap(new, target, aside, &mut |from, to| {
+            self.system.rename(from, to)
+        })
     }
 
     /// Puts the prepared AppImage in place of `target`, unless `target` changed since the start
@@ -828,7 +849,9 @@ impl Core {
         if !toolcrab_fetch::matches(&new.path, new.bytes, &new.sha256) {
             return Err(Failure::Damaged);
         }
-        fs::rename(&new.path, target).map_err(|_| Failure::Disk)
+        self.system
+            .rename(&new.path, target)
+            .map_err(|_| Failure::Disk)
     }
 
     fn run_plan(&mut self, version: &Version) -> Option<Event> {
@@ -905,20 +928,14 @@ impl Core {
     }
 }
 
-/// The checksum list. `signature` is not checked: `sums` is returned as it is.
-fn trusted_sums<'a>(sums: &'a str, signature: Option<&[u8]>) -> Result<&'a str, Failure> {
-    let _unchecked = signature;
-    Ok(sums)
-}
-
-/// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
+/// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex. The list is trusted
+/// as the server sends it: it carries no signature.
 fn sha256_of(http: &dyn Http, url: &str, name: &str) -> Result<String, Failure> {
     let answer = http.get_text(url, None).map_err(|_| Failure::Offline)?;
     if answer.status != 200 {
         return Err(Failure::Server(answer.status));
     }
-    let text = trusted_sums(&answer.body, None)?;
-    let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
+    let list = sums::parse(&answer.body).map_err(|_| Failure::BadSums)?;
     let hash = list.get(name).ok_or(Failure::NotInSums)?;
     Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
 }
@@ -941,7 +958,7 @@ fn staging_dir(target: &Path, zip_name: &str) -> Option<PathBuf> {
 /// Where the swap puts the installed app bundle `target`: beside it, hidden, not named `.app`
 /// so that Finder and Launch Services pass it by.
 fn old_bundle(target: &Path) -> Option<PathBuf> {
-    Some(target.parent()?.join(prepared_name("old")))
+    Some(target.parent()?.join(OLD_BUNDLE))
 }
 
 fn is_prepared(name: &OsStr) -> bool {

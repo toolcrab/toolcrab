@@ -39,11 +39,19 @@ impl Default for MonitorSettings {
     }
 }
 
+/// The description of `[monitor] models`, as [`toolcrab_ui::i18n::english`] takes it: for macOS,
+/// for the others.
+const MODELS_DESCRIPTION: [&str; 2] = [
+    "Ask the model runners on this Mac (127.0.0.1) which models are loaded.",
+    "Ask the model runners on this %{computer} (127.0.0.1) which models are loaded.",
+];
+
 /// The `[monitor]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
     use service::layout::{CardId, card_order, wide_cards};
     let names =
         |cards: Vec<CardId>| -> Vec<&'static str> { cards.into_iter().map(CardId::name).collect() };
+    let [macos, others] = MODELS_DESCRIPTION;
     let cards = || Kind::List {
         members: Some(names(CardId::ALL.to_vec())),
     };
@@ -54,7 +62,7 @@ pub fn settings() -> Vec<SettingSpec> {
             "Show loaded local models (Ollama, LM Studio)",
             Kind::Bool,
             json!(MonitorSettings::default().models),
-            "Ask the model runners on this Mac (127.0.0.1) which models are loaded.",
+            toolcrab_ui::i18n::english(macos, others),
         )
         .page("Monitor"),
         SettingSpec::new(
@@ -376,6 +384,26 @@ mod tests {
             shared.layout(),
             (vec![CardId::Gpu, CardId::Cpu, CardId::Memory], Vec::new())
         );
+    }
+
+    #[test]
+    fn the_models_description_names_the_computer_of_each_os() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        use toolcrab_ui::i18n::{english_for, words};
+        let [macos, others] = MODELS_DESCRIPTION;
+        for (os, computer) in [(MACOS, "Mac"), (LINUX, "computer"), (WINDOWS, "PC")] {
+            assert_eq!(
+                english_for(&os, macos, others),
+                format!(
+                    "Ask the model runners on this {computer} (127.0.0.1) which models are loaded."
+                ),
+                "{}",
+                os.name
+            );
+        }
+        let specs = settings();
+        let models = specs.iter().find(|spec| spec.key == "models").unwrap();
+        assert_eq!(models.description, english_for(&words(), macos, others));
     }
 
     #[test]

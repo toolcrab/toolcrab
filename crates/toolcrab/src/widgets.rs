@@ -767,7 +767,7 @@ impl PanelView {
             .p(px(tokens::WIDGET_PADDING))
             .gap(px(tokens::QUICK_GROUP_GAP))
             .rounded(px(tokens::RADIUS_CONTROL))
-            .bg(cx.theme().muted.opacity(0.5))
+            .bg(toolcrab_ui::group_fill(cx))
             .child(
                 div()
                     .flex_1()

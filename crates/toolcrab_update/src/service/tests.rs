@@ -303,6 +303,8 @@ struct World {
     updates: PathBuf,
     identity: Mutex<HashMap<PathBuf, FileId>>,
     not_writable: Mutex<HashSet<PathBuf>>,
+    /// Renames to these paths fail; every other one is done for real.
+    rename_fails_to: Mutex<HashSet<PathBuf>>,
     spawn_fails: AtomicBool,
     /// Programs started, with `pending` as saved at that moment.
     spawned: Mutex<Vec<Spawned>>,
@@ -355,6 +357,13 @@ impl System for FakeSystem {
 
     fn identity(&self, path: &Path) -> Option<FileId> {
         lock(&self.0.identity).get(path).copied()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if lock(&self.0.rename_fails_to).contains(to) {
+            return Err(io::Error::other("refused"));
+        }
+        fs::rename(from, to)
     }
 
     fn writable(&self, dir: &Path) -> bool {
@@ -450,6 +459,7 @@ impl Rig {
             updates: dir.0.join("cache").join("updates"),
             identity: Mutex::new(HashMap::new()),
             not_writable: Mutex::new(HashSet::new()),
+            rename_fails_to: Mutex::new(HashSet::new()),
             spawn_fails: AtomicBool::new(false),
             spawned: Mutex::new(Vec::new()),
             history: history.clone(),
@@ -547,6 +557,7 @@ impl Rig {
             device: 7,
             inode,
             len: 0,
+            modified: None,
         };
         lock(&self.world.identity).insert(self.appimage_path(), id);
     }
@@ -2105,6 +2116,9 @@ impl System for RealishSystem {
     fn identity(&self, path: &Path) -> Option<FileId> {
         self.0.identity(path)
     }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
     fn writable(&self, dir: &Path) -> bool {
         self.0.writable(dir)
     }
@@ -2130,12 +2144,6 @@ fn launch_has_nothing_to_run_for_the_page() {
         reason: PageReason::Manual,
     };
     assert_eq!(launch(&plan, Path::new("a"), Path::new("b")), None);
-}
-
-#[test]
-fn trusted_sums_takes_the_text_as_it_is() {
-    assert_eq!(trusted_sums("abc  x\n", None), Ok("abc  x\n"));
-    assert_eq!(trusted_sums("", Some(b"sig")), Ok(""));
 }
 
 #[test]
@@ -2210,17 +2218,64 @@ fn the_real_probe_tells_a_writable_folder_from_a_missing_one() {
     assert!(!writable(&dir.0.join("missing")));
 }
 
-#[test]
-fn the_real_identity_changes_when_the_file_is_replaced() {
-    let dir = TempDir::new();
-    let dirs = toolcrab_platform::AppDirs {
+fn real_system(dir: &TempDir) -> RealSystem {
+    RealSystem::new(&toolcrab_platform::AppDirs {
         config: dir.0.clone(),
         data: dir.0.clone(),
         state: dir.0.clone(),
         cache: dir.0.clone(),
         runtime: None,
+    })
+}
+
+#[test]
+fn the_real_identity_changes_when_the_file_is_rewritten_with_the_same_length() {
+    let dir = TempDir::new();
+    let system = real_system(&dir);
+    let path = dir.0.join("Toolcrab.AppImage");
+    let at = |secs| std::time::UNIX_EPOCH + Duration::from_secs(secs);
+    let write = |bytes: &[u8], modified| {
+        let mut file = fs::File::create(&path).unwrap();
+        io::Write::write_all(&mut file, bytes).unwrap();
+        file.set_modified(modified).unwrap();
     };
-    let system = RealSystem::new(&dirs);
+    let without_inode = |id: FileId| FileId {
+        device: 0,
+        inode: 0,
+        ..id
+    };
+    write(b"one", at(1_000_000_000));
+    let first = system.identity(&path).unwrap();
+    assert_eq!(first.modified, Some(at(1_000_000_000)));
+    fs::read(&path).unwrap();
+    assert_eq!(system.identity(&path), Some(first), "only read");
+
+    for (secs, why) in [
+        (1_000_000_002, "a little later"),
+        (2_000_000_000, "much later"),
+        (900_000_000, "with an older time"),
+    ] {
+        write(b"two", at(secs));
+        let second = system.identity(&path).unwrap();
+        assert_eq!(second.len, first.len, "{why}");
+        assert_eq!(
+            (second.device, second.inode),
+            (first.device, first.inode),
+            "{why}: the same file"
+        );
+        assert_ne!(second, first, "{why}");
+        assert_ne!(
+            without_inode(second),
+            without_inode(first),
+            "{why}: also where the OS gives no inode"
+        );
+    }
+}
+
+#[test]
+fn the_real_identity_changes_when_the_file_is_replaced() {
+    let dir = TempDir::new();
+    let system = real_system(&dir);
     let path = dir.0.join("Toolcrab.AppImage");
     assert_eq!(system.identity(&path), None);
     fs::write(&path, b"one").unwrap();
@@ -2538,6 +2593,70 @@ fn an_installed_mac_app_that_cannot_be_moved_aside_is_not_replaced() {
         entries(&rig.dir.0.join("Applications")).is_empty(),
         "the new app went with its folder"
     );
+}
+
+#[test]
+fn a_mac_app_that_cannot_be_moved_aside_stays_in_its_place() {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    let folder = rig.dir.0.join("Applications");
+    lock(&rig.world.rename_fails_to).insert(folder.join(OLD_BUNDLE));
+    core.request(Request::Restart);
+    assert_mac_restart_failed(&rig, Failure::NotReplaced);
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
+    assert_eq!(entries(&folder), [APP_NAME], "the new app is removed");
+}
+
+/// A restart into v1.1.0 that could put neither the new app in place nor the installed one back.
+fn mac_stranded() -> (Rig, Core) {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    lock(&rig.world.rename_fails_to).insert(rig.mac_app_path());
+    core.request(Request::Restart);
+    (rig, core)
+}
+
+#[track_caller]
+fn assert_mac_stranded(rig: &Rig) {
+    assert_mac_restart_failed(rig, Failure::Stranded);
+    let folder = rig.dir.0.join("Applications");
+    assert_eq!(entries(&folder), [mac_stage(), OLD_BUNDLE.to_string()]);
+    assert_eq!(app_mark(&folder.join(OLD_BUNDLE)).as_deref(), Some("old"));
+}
+
+fn try_the_update_again(core: &mut Core) {
+    for request in [Request::CheckNow, Request::Install, Request::Restart] {
+        core.request(request);
+    }
+}
+
+#[test]
+fn a_mac_app_that_cannot_be_put_back_is_stranded_under_its_hidden_name() {
+    let (rig, _core) = mac_stranded();
+    assert_mac_stranded(&rig);
+}
+
+#[test]
+fn a_stranded_mac_app_survives_another_failed_update() {
+    let (rig, mut core) = mac_stranded();
+    try_the_update_again(&mut core);
+    assert_eq!(rig.net.gets().len(), 2, "downloaded again");
+    assert_mac_stranded(&rig);
+}
+
+#[test]
+fn an_update_after_a_stranded_one_fills_the_empty_place() {
+    let (rig, mut core) = mac_stranded();
+    lock(&rig.world.rename_fails_to).clear();
+    try_the_update_again(&mut core);
+    assert_eq!(
+        rig.state(),
+        State::Installing {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(rig.status().error, None);
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("new"));
+    let old = rig.dir.0.join("Applications").join(OLD_BUNDLE);
+    assert_eq!(app_mark(&old).as_deref(), Some("old"), "kept while it runs");
 }
 
 #[test]

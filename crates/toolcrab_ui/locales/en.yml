@@ -338,6 +338,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "Portuguese numbers"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -659,6 +661,10 @@ settings:
     default_language_description: "For text whose language cannot be told."
     voices_group: "Voices"
     voice_auto: "Automatic (%{voice})"
+    portuguese_auto: "Automatic (%{country})"
+    portuguese_brazil: "Brazil"
+    portuguese_portugal: "Portugal"
+    portuguese_numbers_description: "16 is “dezesseis” in Brazil and “dezasseis” in Portugal. Automatic follows the system language."
     voice_female: "Female %{number}"
     voice_male: "Male %{number}"
     voice_child: "Child"
@@ -902,6 +908,7 @@ settings:
       start_failed: The new version could not be started.
       unverified: "The new version is not Toolcrab's signed and notarised app, so it was removed and nothing changed."
       not_replaced: "Toolcrab could not swap in the new version, so the installed one was left as it is."
+      stranded: "Toolcrab could not put the new version in place, nor the installed one back. The installed one is still in its folder, under the hidden name %{name}. Update again, or rename it to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
     page:
       manual: This kind of install is updated from the download page.
       no_asset: This release has no download for this computer; get it from the download page.
@@ -960,6 +967,7 @@ settings:
       not_connected: "Not connected"
       connected: "Connected"
       stale: "Needs update: registered with another path"
+      turned_off: "Turned off in %{name}"
       unknown: "Unknown"
       connecting: "Connecting…"
       disconnecting: "Disconnecting…"
@@ -975,8 +983,10 @@ settings:
         not_installed: "The agent's program was not found."
         cli_unknown: "Connecting needs the installed app."
         not_confirmed: "The agent did not confirm the connection; try again or connect by hand."
+        not_removed: "The agent still lists Toolcrab after the removal; try again or remove it by hand."
         not_run: "%{program} did not run: %{reason}."
         not_understood: "The answer of %{program} was not understood; it may be a newer version."
+        too_old: "This %{program} is too old; update it to version %{version} or newer."
         failed: "%{program} failed with exit code %{code}."
         signal: "%{program} was ended by a signal."
       file:
@@ -996,6 +1006,7 @@ settings:
     bridge:
       title: "Claude Code usage and sessions"
       description: "Claude Code's status line and session hooks report to the Agents tab. Remove takes them out and puts your own status line back."
+      left: "Disconnected, but Toolcrab could not check or remove its status line and hooks in Claude Code's settings. %{reason}"
     permission:
       unnamed: "Unnamed agents"
       unnamed_description: "Agents connected without a name Toolcrab knows (set up by hand, or by an older Toolcrab) share this permission."
@@ -1161,6 +1172,7 @@ move_app:
   hidden: "macOS runs this copy from a hidden place, so Toolcrab cannot move it. Drag Toolcrab.app to Applications in Finder, then open it from there."
   unverified: "The copy is not Toolcrab's signed app, so it was removed. This copy keeps running."
   copy_failed: "Toolcrab could not be copied to %{folder}. This copy keeps running."
+  stranded: "The copy could not be put in %{folder}, nor the app that was there back. That app is still in %{folder}, under the hidden name %{name}. This copy keeps running. Open it again to retry, or rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
   start_failed: "Toolcrab was copied to %{folder} but could not start there. Open it from there."
 home:
   title: Home

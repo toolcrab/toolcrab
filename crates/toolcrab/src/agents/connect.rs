@@ -1,8 +1,8 @@
 //! Registers Toolcrab's MCP server in an agent, checks it and removes it, as `toolcrab` with the
 //! command `<Toolcrab's CLI> mcp --agent <id>` (any entry whose first argument is `mcp` counts as
-//! ours, so an older `mcp` or `mcp --full` stays as it is), by the agent's route: its own CLI
-//! (Claude Code, Codex, Hermes), its config file (Claude Desktop), or the CLI to add and the config
-//! file for the rest (OpenCode). Every run goes through [`System::run`] with a time limit, in the
+//! ours, so an older `mcp` or `mcp --full` stays as it is; for Hermes only these exact arguments
+//! do), by the agent's route: its own CLI (Claude Code, Codex, Hermes), its config file (Claude
+//! Desktop), or the CLI to add and the config file for the rest (OpenCode). Every run goes through [`System::run`] with a time limit, in the
 //! user's home folder so that no agent writes a project-level config; every file edit goes through
 //! [`config_file`].
 
@@ -35,8 +35,15 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 /// The time limit of an add or remove run.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How many characters of a CLI's stderr an error keeps.
-const STDERR_CAP: usize = 300;
+/// The time limit of Hermes' add, which starts the server and itself gives up on a silent one
+/// after 30 s.
+const HERMES_ADD_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The first Hermes version whose `mcp get` exists.
+const HERMES_NEEDS: &str = "1.0";
+
+/// How many characters of a CLI's output an error keeps.
+const OUTPUT_CAP: usize = 300;
 
 /// What is asked of an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,10 +57,13 @@ enum Op {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     NotConnected,
-    /// Registered with Toolcrab's current CLI and `mcp` as its first argument.
+    /// Registered with Toolcrab's current CLI and its arguments.
     Connected,
-    /// Registered with another command or without `mcp` first, as after the app was moved.
+    /// Registered with another command or other arguments, as after the app was moved.
     Stale,
+    /// Registered as [`Status::Connected`] is, but turned off in the agent, which does not start
+    /// it then. Told only by Hermes.
+    Disabled,
     /// The CLI did not tell, or the config file could not be read.
     Unknown(Reason),
 }
@@ -79,6 +89,8 @@ pub enum Problem {
     NotRun(String),
     /// It ended without an error but its answer was not understood.
     NotUnderstood,
+    /// It lacks a command Toolcrab uses; `needs` is the first version that has it.
+    TooOld { needs: &'static str },
     /// It ended with an error.
     Failed {
         /// `None` when a signal ended it.
@@ -97,6 +109,12 @@ impl fmt::Display for RunError {
                 f,
                 "the answer of `{program}` was not understood; it may be a newer version"
             ),
+            Problem::TooOld { needs } => {
+                write!(
+                    f,
+                    "`{program}` is too old; version {needs} or newer is needed"
+                )
+            }
             Problem::Failed { code, stderr } => {
                 match code {
                     Some(code) => write!(f, "`{program}` failed with exit code {code}")?,
@@ -122,8 +140,15 @@ pub enum Error {
     Run(RunError),
     /// The config file was not read or changed; nothing was written.
     File(FileError),
-    /// The add succeeded but the agent then reported this.
-    NotConfirmed(Status),
+    /// The add ended without an error but the agent then reported `status`.
+    NotConfirmed {
+        status: Status,
+        /// The agent's own reason, one line capped at a few hundred characters; empty when it
+        /// gave none.
+        said: String,
+    },
+    /// The removal ended without an error but the agent still has the entry.
+    NotRemoved,
 }
 
 impl From<Reason> for Error {
@@ -174,7 +199,7 @@ fn args(id: AgentId, op: Op, cli: &Path) -> Option<Vec<OsString>> {
                 .chain(words(&server))
                 .collect()
         }
-        (AgentId::Hermes, Op::Status) => words(&["mcp", "list"]),
+        (AgentId::Hermes, Op::Status) => words(&["mcp", "get", SERVER_NAME, "--json"]),
         (AgentId::Hermes, Op::Remove) => words(&["mcp", "remove", SERVER_NAME]),
         (AgentId::OpenCode, Op::Status | Op::Remove) | (AgentId::ClaudeDesktop, _) => {
             return None;
@@ -198,7 +223,7 @@ pub fn remove_args(id: AgentId, cli: &Path) -> Option<Vec<OsString>> {
 /// output is not understood. A missing server is an error saying "No MCP server …".
 /// Codex (verified on 0.172.0): `transport.command` and `transport.args` of `mcp get --json`.
 /// Claude Code (assumed): `Command:` and `Args:` lines of `mcp get`.
-/// Hermes (assumed): the line of `mcp list` that starts with the name and holds the command.
+/// Hermes (verified on 1.1.2): see [`hermes_status`].
 fn parse_status(id: AgentId, cli: &Path, ran: &Ran) -> Option<Status> {
     let missing = || {
         format!("{}\n{}", ran.stdout, ran.stderr)
@@ -213,6 +238,7 @@ fn parse_status(id: AgentId, cli: &Path, ran: &Ran) -> Option<Status> {
         }
     };
     match id {
+        AgentId::Hermes => hermes_status(cli, ran),
         AgentId::ClaudeCode | AgentId::Codex if missing() => Some(Status::NotConnected),
         _ if ran.code != Some(0) => None,
         AgentId::ClaudeCode => {
@@ -236,41 +262,75 @@ fn parse_status(id: AgentId, cli: &Path, ran: &Ran) -> Option<Status> {
                     && transport["args"][0].as_str() == Some(SERVER_ARG),
             ))
         }
-        AgentId::Hermes => Some(match hermes_line(&ran.stdout) {
-            Some(line) => ours(runs_cli(line, &cli.to_string_lossy())),
-            None => Status::NotConnected,
-        }),
         AgentId::OpenCode | AgentId::ClaudeDesktop => None,
     }
 }
 
-/// The line of Hermes' `mcp list` that starts with the server's name.
-fn hermes_line(stdout: &str) -> Option<&str> {
-    stdout.lines().find(|line| {
-        line.trim_start_matches(|c: char| !c.is_alphanumeric())
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
-            .next()
-            == Some(SERVER_NAME)
-    })
+/// What Hermes' `mcp get --json` says, with `cli` as Toolcrab's command; `None` when it is not
+/// understood, as for an entry that has no command or one whose differing command or argument
+/// Hermes masked. A missing server is exit code 1 with a sentence on stdout.
+fn hermes_status(cli: &Path, ran: &Ran) -> Option<Status> {
+    match ran.code {
+        Some(0) => {}
+        Some(1) if ran.stdout.contains("not found in config") => {
+            return Some(Status::NotConnected);
+        }
+        _ => return None,
+    }
+    let entry: HermesEntry = serde_json::from_str(&ran.stdout).ok()?;
+    let ours =
+        Path::new(&entry.command) == cli && entry.args == server_args(AgentId::Hermes).as_slice();
+    if ours {
+        return Some(if entry.enabled {
+            Status::Connected
+        } else {
+            Status::Disabled
+        });
+    }
+    let masked = std::iter::once(&entry.command)
+        .chain(&entry.args)
+        .any(|value| {
+            ["...", "***", "«redacted"]
+                .iter()
+                .any(|mask| value.contains(mask))
+        });
+    (!masked).then_some(Status::Stale)
 }
 
-/// Whether `line` holds `cli` as a whole word followed by `mcp` as a whole word.
-fn runs_cli(line: &str, cli: &str) -> bool {
-    line.match_indices(cli).any(|(at, _)| {
-        let after = line[at + cli.len()..]
-            .strip_prefix(' ')
-            .and_then(|rest| rest.strip_prefix(SERVER_ARG));
-        line[..at]
-            .chars()
-            .next_back()
-            .is_none_or(char::is_whitespace)
-            && after.is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
-    })
+/// The parts of Hermes' `mcp get --json` that tell whose entry it is.
+#[derive(serde::Deserialize)]
+struct HermesEntry {
+    enabled: bool,
+    command: String,
+    args: Vec<String>,
 }
 
-/// The program of the entry a status run of `id`'s CLI shows, read as [`parse_status`] reads it;
-/// for Hermes the absolute path that ends before the word `mcp`. `None` when not told.
-fn registered_program(os: Os, id: AgentId, ran: &Ran) -> Option<String> {
+/// Whether a status run shows a Hermes without the `mcp get` command: a usage error (exit code 2)
+/// that names `get` as unknown, in Hermes' own words or in those of Python's argparse.
+fn hermes_lacks_get(ran: &Ran) -> bool {
+    ran.code == Some(2)
+        && [
+            "'get' is not a `hermes mcp` command",
+            "invalid choice: 'get'",
+        ]
+        .iter()
+        .any(|error| ran.stderr.contains(error))
+}
+
+/// Why Hermes' `mcp add` saved nothing, from its stdout: the error it marks with `✗`, else that it
+/// was cancelled. Either may follow a question on the same line. Empty when it says neither.
+fn hermes_refusal(stdout: &str) -> String {
+    let line_at = |at: usize| stdout[at..].lines().next().unwrap_or_default();
+    let said = match stdout.split_once("  ✗ ") {
+        Some((_, error)) => error.lines().next().unwrap_or_default(),
+        None => stdout.rfind("  Cancelled").map(line_at).unwrap_or_default(),
+    };
+    capped(said)
+}
+
+/// The program of the entry a status run of `id`'s CLI shows, read as [`parse_status`] reads it.
+/// `None` when not told.
+fn registered_program(id: AgentId, ran: &Ran) -> Option<String> {
     match id {
         AgentId::ClaudeCode => ran
             .stdout
@@ -281,25 +341,9 @@ fn registered_program(os: Os, id: AgentId, ran: &Ran) -> Option<String> {
             let json: serde_json::Value = serde_json::from_str(&ran.stdout).ok()?;
             json["transport"]["command"].as_str().map(str::to_string)
         }
-        AgentId::Hermes => {
-            let line = hermes_line(&ran.stdout)?;
-            let end = line
-                .match_indices(SERVER_ARG)
-                .map(|(at, _)| at)
-                .find(|&at| {
-                    line[..at].ends_with(' ')
-                        && line[at + SERVER_ARG.len()..]
-                            .chars()
-                            .next()
-                            .is_none_or(char::is_whitespace)
-                })?;
-            let head = line[..end].trim_end();
-            head.char_indices()
-                .filter(|&(at, _)| at == 0 || head[..at].ends_with(char::is_whitespace))
-                .map(|(at, _)| &head[at..])
-                .find(|rest| is_absolute(os, rest))
-                .map(str::to_string)
-        }
+        AgentId::Hermes => serde_json::from_str(&ran.stdout)
+            .ok()
+            .map(|entry: HermesEntry| entry.command),
         AgentId::OpenCode | AgentId::ClaudeDesktop => None,
     }
 }
@@ -462,18 +506,31 @@ fn registration(
             .unwrap_or_else(|error| Status::Unknown(Reason::File(error)));
         return Ok((status, None));
     }
-    let (program, args) = prepare(detection, Op::Status, cli)?;
-    Ok(match run(os, system, program, &args, STATUS_TIMEOUT) {
+    let step = prepare(detection, Op::Status, cli)?;
+    Ok(match run(os, system, &step) {
         Ok(ran) => match parse_status(detection.id, cli, &ran) {
-            Some(status) => (status, registered_program(os, detection.id, &ran)),
-            None => (Status::Unknown(Reason::Run(failed(program, &ran))), None),
+            Some(status) => (status, registered_program(detection.id, &ran)),
+            None if detection.id == AgentId::Hermes && hermes_lacks_get(&ran) => {
+                let error = RunError {
+                    program: step.program.to_path_buf(),
+                    problem: Problem::TooOld {
+                        needs: HERMES_NEEDS,
+                    },
+                };
+                (Status::Unknown(Reason::Run(error)), None)
+            }
+            None => (
+                Status::Unknown(Reason::Run(failed(step.program, &ran))),
+                None,
+            ),
         },
         Err(error) => (Status::Unknown(Reason::Run(error)), None),
     })
 }
 
 /// Registers the server in the agent, idempotently: nothing changes when it is already there
-/// with this command; another command is removed first; a CLI add is confirmed by a status.
+/// with this command; another command or one turned off is removed first, and stays removed when
+/// the add then fails; a CLI add is confirmed by a status.
 /// Blocking (up to four runs, or file reads and writes): never on the UI thread.
 pub fn connect(
     os: Os,
@@ -490,23 +547,30 @@ pub fn connect(
         }
         return Ok(());
     }
-    let (program, add) = prepare(detection, Op::Add, cli)?;
+    let add = prepare(detection, Op::Add, cli)?;
     match status(os, system, detection, cli)? {
         Status::Connected => return Ok(()),
         Status::NotConnected => {}
-        Status::Stale => remove(os, system, detection, cli, Owner::Any)?,
+        Status::Stale | Status::Disabled => remove(os, system, detection, cli, Owner::Any)?,
         Status::Unknown(reason) => return Err(reason.into()),
     }
-    change(os, system, program, &add)?;
+    let added = change(os, system, &add)?;
     match status(os, system, detection, cli)? {
         Status::Connected => Ok(()),
         Status::Unknown(reason) => Err(reason.into()),
-        other => Err(Error::NotConfirmed(other)),
+        status => Err(Error::NotConfirmed {
+            status,
+            said: match detection.id {
+                AgentId::Hermes => hermes_refusal(&added.stdout),
+                _ => String::new(),
+            },
+        }),
     }
 }
 
-/// Removes the server from the agent, idempotently: nothing more happens when it is not there.
-/// Blocking (up to two runs, or file reads and a write): never on the UI thread.
+/// Removes the server from the agent, idempotently: nothing more happens when it is not there. For
+/// Hermes, whose removal ends without an error whatever it did, a status confirms it.
+/// Blocking (up to three runs, or file reads and a write): never on the UI thread.
 pub fn disconnect(
     os: Os,
     system: &dyn System,
@@ -514,6 +578,26 @@ pub fn disconnect(
     cli: &Path,
 ) -> Result<(), Error> {
     disconnect_owned(os, system, detection, cli, Owner::Any)
+}
+
+/// [`disconnect`], then for Claude Code the removal of its usage bridge
+/// ([`crate::agents::status_bridge::remove`] with `saved`). `Ok(Some(error))`: the agent is
+/// disconnected, but the bridge could not be read or removed, so it may still be in Claude Code's
+/// settings. Blocking.
+pub fn disconnect_with_bridge(
+    os: Os,
+    system: &dyn System,
+    detection: &Detection,
+    cli: &Path,
+    saved: Result<PathBuf, FileError>,
+) -> Result<Option<FileError>, Error> {
+    disconnect(os, system, detection, cli)?;
+    if detection.id != AgentId::ClaudeCode {
+        return Ok(None);
+    }
+    let removed =
+        saved.and_then(|saved| super::status_bridge::remove(os, system, &saved, Owner::Any));
+    Ok(removed.err())
 }
 
 /// [`disconnect`] of the entries `owner` takes; another entry stays.
@@ -529,11 +613,18 @@ fn disconnect_owned(
     }
     match registration(os, system, detection, cli)? {
         (Status::NotConnected, _) => Ok(()),
-        (Status::Connected | Status::Stale, program) => {
-            if owner.takes(os, system, program.as_deref()) {
-                remove(os, system, detection, cli, owner)
-            } else {
-                Ok(())
+        (Status::Connected | Status::Stale | Status::Disabled, program) => {
+            if !owner.takes(os, system, program.as_deref()) {
+                return Ok(());
+            }
+            remove(os, system, detection, cli, owner)?;
+            if detection.id != AgentId::Hermes {
+                return Ok(());
+            }
+            match status(os, system, detection, cli)? {
+                Status::NotConnected => Ok(()),
+                Status::Unknown(reason) => Err(reason.into()),
+                Status::Connected | Status::Stale | Status::Disabled => Err(Error::NotRemoved),
             }
         }
         (Status::Unknown(reason), _) => Err(reason.into()),
@@ -598,8 +689,8 @@ fn remove(
     owner: Owner,
 ) -> Result<(), Error> {
     if detection.id.agent().route == Route::Cli {
-        let (program, args) = prepare(detection, Op::Remove, cli)?;
-        return change(os, system, program, &args);
+        let step = prepare(detection, Op::Remove, cli)?;
+        return change(os, system, &step).map(drop);
     }
     let path = config_path(os, system, detection.id)?;
     let before = config_file::read(system, &path)?;
@@ -629,63 +720,78 @@ fn cli_text(os: Os, cli: &Path) -> Result<&str, Error> {
         .ok_or(Error::CliUnknown)
 }
 
-/// The agent's program and its arguments for the CLI step `op`.
-fn prepare<'a>(
-    detection: &'a Detection,
-    op: Op,
-    cli: &Path,
-) -> Result<(&'a Path, Vec<OsString>), Error> {
-    let args = args(detection.id, op, cli).expect("a CLI step of an agent whose route has it");
-    let program = detection.program.as_ref().ok_or(Error::NotInstalled)?;
-    Ok((&program.path, args))
+/// One run of an agent's CLI.
+struct Step<'a> {
+    program: &'a Path,
+    args: Vec<OsString>,
+    /// As [`System::run`] takes it.
+    input: &'static [u8],
+    timeout: Duration,
 }
 
-/// Runs `program` in the user's home folder.
-fn run(
-    os: Os,
-    system: &dyn System,
-    program: &Path,
-    args: &[OsString],
-    timeout: Duration,
-) -> Result<Ran, RunError> {
+/// The run of the agent's program for the CLI step `op`. Hermes' add asks whether to enable the
+/// server's tools and gets one line end, the default answer: yes there, no to its other questions.
+fn prepare<'a>(detection: &'a Detection, op: Op, cli: &Path) -> Result<Step<'a>, Error> {
+    let args = args(detection.id, op, cli).expect("a CLI step of an agent whose route has it");
+    let program = detection.program.as_ref().ok_or(Error::NotInstalled)?;
+    let (input, timeout): (&[u8], _) = match (detection.id, op) {
+        (AgentId::Hermes, Op::Add) => (b"\n", HERMES_ADD_TIMEOUT),
+        (_, Op::Status) => (b"", STATUS_TIMEOUT),
+        (_, Op::Add | Op::Remove) => (b"", CHANGE_TIMEOUT),
+    };
+    Ok(Step {
+        program: &program.path,
+        args,
+        input,
+        timeout,
+    })
+}
+
+/// Runs `step` in the user's home folder.
+fn run(os: Os, system: &dyn System, step: &Step) -> Result<Ran, RunError> {
     let not_run = |reason: String| RunError {
-        program: program.to_path_buf(),
+        program: step.program.to_path_buf(),
         problem: Problem::NotRun(reason),
     };
     let home = home(system, os).ok_or_else(|| not_run("the home folder is unknown".into()))?;
-    system.run(program, args, &home, timeout).map_err(not_run)
+    system
+        .run(step.program, &step.args, &home, step.input, step.timeout)
+        .map_err(not_run)
 }
 
 /// Runs an add or remove; a non-zero exit is an error.
-fn change(os: Os, system: &dyn System, program: &Path, args: &[OsString]) -> Result<(), Error> {
-    let ran = run(os, system, program, args, CHANGE_TIMEOUT).map_err(Error::Run)?;
+fn change(os: Os, system: &dyn System, step: &Step) -> Result<Ran, Error> {
+    let ran = run(os, system, step).map_err(Error::Run)?;
     if ran.code == Some(0) {
-        Ok(())
+        Ok(ran)
     } else {
-        Err(Error::Run(failed(program, &ran)))
+        Err(Error::Run(failed(step.program, &ran)))
     }
 }
 
 /// `ran` as an error: not understood when it exited 0. Only stderr is kept: stdout may print the
 /// agent's config.
 fn failed(program: &Path, ran: &Ran) -> RunError {
-    if ran.code == Some(0) {
-        return RunError {
-            program: program.to_path_buf(),
-            problem: Problem::NotUnderstood,
-        };
-    }
-    let stderr = ran.stderr.trim();
-    let stderr = match stderr.char_indices().nth(STDERR_CAP) {
-        Some((cut, _)) => format!("{}…", &stderr[..cut]),
-        None => stderr.to_string(),
+    let problem = if ran.code == Some(0) {
+        Problem::NotUnderstood
+    } else {
+        Problem::Failed {
+            code: ran.code,
+            stderr: capped(&ran.stderr),
+        }
     };
     RunError {
         program: program.to_path_buf(),
-        problem: Problem::Failed {
-            code: ran.code,
-            stderr,
-        },
+        problem,
+    }
+}
+
+/// `text` trimmed, cut after [`OUTPUT_CAP`] characters.
+fn capped(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(OUTPUT_CAP) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_string(),
     }
 }
 
@@ -825,7 +931,7 @@ mod tests {
         );
         assert_eq!(
             line(AgentId::Hermes, Op::Status),
-            Some(os_args(&["mcp", "list"]))
+            Some(os_args(&["mcp", "get", "toolcrab", "--json"]))
         );
         assert_eq!(
             line(AgentId::Hermes, Op::Remove),
@@ -919,67 +1025,495 @@ mod tests {
         assert_eq!(parse(&ran(2, "", "error: unexpected argument")), None);
     }
 
-    #[test]
-    fn hermes_status_list() {
-        let cli = Path::new(CLI);
-        let parse = |ran: &Ran| parse_status(AgentId::Hermes, cli, ran);
-        let assumed_list = |command: &str| {
-            ran(
-                0,
-                &format!(
-                    "MCP servers:\n  ✓ github     stdio  npx -y @modelcontextprotocol/server-github\n  ✓ toolcrab   stdio  {command}\n"
-                ),
-                "",
-            )
+    const HERMES: &str = "/home/me/.local/bin/hermes";
+
+    /// Hermes 1.1.2's `mcp get toolcrab --json` of an entry with `command` and `args`.
+    fn hermes_get_args(command: &str, args: &[&str], enabled: bool) -> Ran {
+        let command = serde_json::to_string(command).unwrap();
+        let args = match args {
+            [] => "[]".to_string(),
+            args => {
+                let lines: Vec<String> = args.iter().map(|arg| format!("    \"{arg}\"")).collect();
+                format!("[\n{}\n  ]", lines.join(",\n"))
+            }
         };
-        assert_eq!(
-            parse(&assumed_list(&format!("{CLI} mcp"))),
-            Some(Status::Connected)
-        );
-        assert_eq!(
-            parse(&assumed_list(&format!("{CLI} mcp --full"))),
-            Some(Status::Connected)
-        );
-        assert_eq!(
-            parse(&assumed_list("/old/toolcrab mcp")),
-            Some(Status::Stale)
-        );
-        assert_eq!(
-            parse(&assumed_list(&format!("/x{CLI} mcp"))),
-            Some(Status::Stale),
-            "a longer path that ends in ours"
-        );
-        assert_eq!(
-            parse(&assumed_list(&format!("{CLI}-old mcp"))),
-            Some(Status::Stale)
-        );
-        assert_eq!(
-            parse(&assumed_list(&format!("{CLI} serve"))),
-            Some(Status::Stale)
-        );
-        let sibling = ran(
+        ran(
             0,
             &format!(
-                "MCP servers:\n  ✓ toolcrab-dev  stdio  {CLI} mcp\n  ✓ toolcrab      stdio  /old/toolcrab mcp\n"
+                "{{\n  \"name\": \"toolcrab\",\n  \"transport\": \"stdio\",\n  \"enabled\": {enabled},\n  \"url\": null,\n  \"command\": {command},\n  \"args\": {args},\n  \"tools\": null\n}}\n"
             ),
             "",
-        );
-        assert_eq!(
-            parse(&sibling),
-            Some(Status::Stale),
-            "only the toolcrab line counts"
-        );
-        let others = ran(
-            0,
-            "MCP servers:\n  toolcrab-dev  stdio  /x/toolcrab mcp\n",
+        )
+    }
+
+    fn hermes_get(command: &str, enabled: bool) -> Ran {
+        hermes_get_args(command, &["mcp", "--agent", "hermes"], enabled)
+    }
+
+    fn hermes_missing() -> Ran {
+        ran(1, "  ✗ Server 'toolcrab' not found in config.\n", "")
+    }
+
+    /// Hermes 0.23.6, whose parser lacks `mcp get`.
+    fn hermes_too_old() -> Ran {
+        ran(
+            2,
             "",
-        );
-        assert_eq!(parse(&others), Some(Status::NotConnected));
+            "hermes mcp: 'get' is not a `hermes mcp` command.\nRun `hermes mcp --help` to see all commands.\n",
+        )
+    }
+
+    const HERMES_SAVED: &str = "\n  Connecting to 'toolcrab'...\n\n  ✓ Connected! Found 2 tool(s) from 'toolcrab':\n\n    list_commands                            Test tool list_commands\n    run_readonly                             Test tool run_readonly\n\n  Enable all 2 tools? [Y/n/select]: \n  ✓ Saved 'toolcrab' to ~/.hermes/config.yaml (2/2 tools enabled)\n  Open sessions reconcile MCP server changes automatically.\n";
+
+    const HERMES_CANCELLED: &str = "\n  Connecting to 'toolcrab'...\n\n  ✓ Connected! Found 2 tool(s) from 'toolcrab':\n\n    list_commands                            Test tool list_commands\n    run_readonly                             Test tool run_readonly\n\n  Enable all 2 tools? [Y/n/select]: \n  Cancelled.\n";
+
+    const HERMES_NO_PROGRAM: &str = "\n  Connecting to 'toolcrab'...\n  ✗ Failed to connect: missing executable '/home/oleksandr-kever/hermes-test/nowhere/toolcrab'\n  Install that command, or set mcp_servers.toolcrab.command in ~/.hermes/config.yaml to its full path.\n  Save config anyway (you can test later)? [y/N]: ";
+
+    const HERMES_REMOVED: &str = "  Remove server 'toolcrab'? [Y/n]: \n  ✓ Removed 'toolcrab' from config\n  ✓ Cleaned up OAuth tokens\n";
+
+    fn hermes() -> Detection {
+        detection(AgentId::Hermes, Some(HERMES))
+    }
+
+    /// The arguments and stdin of every run of `system`.
+    fn steps(system: &FakeSystem) -> Vec<(Vec<OsString>, Vec<u8>)> {
+        run_args(system)
+            .into_iter()
+            .zip(system.inputs.borrow().clone())
+            .collect()
+    }
+
+    /// Hermes' status, remove and add runs as [`steps`] gives them.
+    fn hermes_steps() -> [(Vec<OsString>, Vec<u8>); 3] {
+        let line = |op| args(AgentId::Hermes, op, Path::new(CLI)).unwrap();
+        [
+            (line(Op::Status), Vec::new()),
+            (line(Op::Remove), Vec::new()),
+            (line(Op::Add), b"\n".to_vec()),
+        ]
+    }
+
+    #[test]
+    fn hermes_status_compares_the_command_every_argument_and_the_switch() {
+        let parse = |ran: &Ran| parse_status(AgentId::Hermes, Path::new(CLI), ran);
+        assert_eq!(parse(&hermes_get(CLI, true)), Some(Status::Connected));
+        assert_eq!(parse(&hermes_get(CLI, false)), Some(Status::Disabled));
+        for enabled in [true, false] {
+            for other in ["/opt/old/toolcrab", "toolcrab", &CLI[..CLI.len() - 1]] {
+                assert_eq!(
+                    parse(&hermes_get(other, enabled)),
+                    Some(Status::Stale),
+                    "{other} {enabled}"
+                );
+            }
+            for args in [
+                &[][..],
+                &["mcp"],
+                &["mcp", "--agent"],
+                &["mcp", "--agent", "codex"],
+                &["mcp", "--agent", "hermes", "--full"],
+                &["--agent", "hermes", "mcp"],
+            ] {
+                assert_eq!(
+                    parse(&hermes_get_args(CLI, args, enabled)),
+                    Some(Status::Stale),
+                    "{args:?} {enabled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hermes_status_reads_windows_and_long_paths_whole() {
+        for cli in [
+            r"C:\Program Files\Toolcrab\toolcrab.exe",
+            "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+            "/usr/bin/toolcrab",
+            "/home/me/Програми/tool \"crab\"",
+        ] {
+            let parse = |ran: &Ran| parse_status(AgentId::Hermes, Path::new(cli), ran);
+            assert_eq!(parse(&hermes_get(cli, true)), Some(Status::Connected));
+            assert_eq!(parse(&hermes_get(CLI, true)), Some(Status::Stale));
+        }
+    }
+
+    #[test]
+    fn hermes_says_not_found_in_config_with_exit_code_1() {
+        let parse = |ran: &Ran| parse_status(AgentId::Hermes, Path::new(CLI), ran);
+        let not_found = "  ✗ Server 'toolcrab' not found in config.\n";
+        let others = format!("{not_found}  Available servers: github\n");
+        assert_eq!(parse(&hermes_missing()), Some(Status::NotConnected));
+        assert_eq!(parse(&ran(1, &others, "")), Some(Status::NotConnected));
         assert_eq!(
-            parse(&ran(0, "No MCP servers configured.\n", "")),
-            Some(Status::NotConnected)
+            parse(&ran(1, "not found in config", "")),
+            Some(Status::NotConnected),
+            "the part of the sentence that counts"
         );
-        assert_eq!(parse(&ran(1, "", "boom")), None);
+        for code in [0, 2, 3] {
+            assert_eq!(parse(&ran(code, not_found, "")), None, "exit code {code}");
+        }
+        assert_eq!(parse(&ran(1, "", not_found)), None, "on stderr");
+        assert_eq!(
+            parse(&ran(1, "", "Traceback (most recent call last):\n")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_hermes_answer_of_another_shape_is_not_understood() {
+        let entry = hermes_get(CLI, true).stdout;
+        let without = |line: &str| {
+            assert!(entry.contains(line), "{line}");
+            entry.replace(line, "")
+        };
+        let http = entry
+            .replace(&format!("\"command\": \"{CLI}\""), "\"command\": null")
+            .replace("\"url\": null", "\"url\": \"https://example.com/mcp\"");
+        for stdout in [
+            String::new(),
+            "\n".into(),
+            "[]\n".into(),
+            format!("[{entry}]"),
+            "{}".into(),
+            "null".into(),
+            "toolcrab: enabled\n".into(),
+            entry[..entry.len() / 2].into(),
+            format!("{entry}{entry}"),
+            without("  \"enabled\": true,\n"),
+            without(&format!("  \"command\": \"{CLI}\",\n")),
+            entry.replace("\"enabled\": true", "\"enabled\": \"yes\""),
+            entry.replace("\"mcp\"", "7"),
+            http,
+        ] {
+            assert_eq!(
+                parse_status(AgentId::Hermes, Path::new(CLI), &ran(0, &stdout, "")),
+                None,
+                "{stdout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hermes_value_that_was_masked_is_not_understood() {
+        for masked in [
+            "/opt/sk-abc...3456/toolcrab",
+            "/opt/API_KEY=***",
+            "/Users/+491****5678/toolcrab",
+            "/opt/«redacted:ghp_…»/toolcrab",
+        ] {
+            let parse = |ran: &Ran| parse_status(AgentId::Hermes, Path::new(CLI), ran);
+            assert_eq!(parse(&hermes_get(masked, true)), None, "{masked}");
+            assert_eq!(parse(&hermes_get(masked, false)), None, "{masked}");
+            let args = ["mcp", masked];
+            assert_eq!(parse(&hermes_get_args(CLI, &args, true)), None, "{masked}");
+        }
+        let dots = "/opt/a...b/toolcrab";
+        assert_eq!(
+            parse_status(AgentId::Hermes, Path::new(dots), &hermes_get(dots, true)),
+            Some(Status::Connected),
+            "our own path as it is"
+        );
+    }
+
+    #[test]
+    fn a_hermes_without_mcp_get_is_too_old() {
+        let argparse = ran(
+            2,
+            "",
+            "usage: hermes mcp [-h]\n                  {add,remove,rm,list,ls,test,configure,config,login,reauth,picker,catalog,install} ...\nhermes mcp: error: argument mcp_action: invalid choice: 'get' (choose from 'add', 'remove', 'rm', 'list', 'ls', 'test', 'configure', 'config', 'login', 'reauth', 'picker', 'catalog', 'install')\n",
+        );
+        let cli = Path::new(CLI);
+        for answer in [hermes_too_old(), argparse] {
+            let too_old = RunError {
+                program: HERMES.into(),
+                problem: Problem::TooOld { needs: "1.0" },
+            };
+            let system = machine(vec![Ok(answer.clone()), Ok(answer.clone()), Ok(answer)]);
+            assert_eq!(
+                status(Os::Mac, &system, &hermes(), cli),
+                Ok(Status::Unknown(Reason::Run(too_old.clone())))
+            );
+            assert_eq!(
+                connect(Os::Mac, &system, &hermes(), cli),
+                Err(Error::Run(too_old.clone()))
+            );
+            assert_eq!(
+                disconnect(Os::Mac, &system, &hermes(), cli),
+                Err(Error::Run(too_old))
+            );
+            let [get, ..] = hermes_steps();
+            assert_eq!(steps(&system), vec![get; 3], "nothing is changed");
+        }
+    }
+
+    #[test]
+    fn another_usage_error_of_hermes_is_not_called_too_old() {
+        let other = "usage: hermes [-h]\nhermes: error: unrecognized arguments: --jsonx\n";
+        for (code, stderr) in [(2, other), (2, ""), (1, &hermes_too_old().stderr)] {
+            let system = machine(vec![Ok(ran(code, "", stderr))]);
+            assert_eq!(
+                status(Os::Mac, &system, &hermes(), Path::new(CLI)),
+                Ok(Status::Unknown(Reason::Run(RunError {
+                    program: HERMES.into(),
+                    problem: Problem::Failed {
+                        code: Some(code),
+                        stderr: stderr.trim().into(),
+                    },
+                })))
+            );
+        }
+    }
+
+    #[test]
+    fn a_hermes_answer_that_is_not_understood_changes_nothing() {
+        let cli = Path::new(CLI);
+        for odd in [
+            ran(0, "", ""),
+            ran(0, "[]\n", ""),
+            hermes_get("/opt/sk-abc...3456/toolcrab", true),
+        ] {
+            let system = machine(vec![Ok(odd.clone()), Ok(odd)]);
+            let not_understood = Err(Error::Run(RunError {
+                program: HERMES.into(),
+                problem: Problem::NotUnderstood,
+            }));
+            assert_eq!(
+                connect(Os::Mac, &system, &hermes(), cli),
+                not_understood.clone()
+            );
+            assert_eq!(disconnect(Os::Mac, &system, &hermes(), cli), not_understood);
+            let [get, ..] = hermes_steps();
+            assert_eq!(steps(&system), vec![get; 2]);
+        }
+    }
+
+    #[test]
+    fn hermes_add_gets_one_line_end_and_is_confirmed() {
+        let system = machine(vec![
+            Ok(hermes_missing()),
+            Ok(ran(0, HERMES_SAVED, "")),
+            Ok(hermes_get(CLI, true)),
+        ]);
+        assert_eq!(connect(Os::Mac, &system, &hermes(), Path::new(CLI)), Ok(()));
+        let [get, _, add] = hermes_steps();
+        assert_eq!(steps(&system), vec![get.clone(), add, get]);
+        let limits: Vec<Duration> = system.runs.borrow().iter().map(|run| run.3).collect();
+        assert_eq!(limits, [STATUS_TIMEOUT, HERMES_ADD_TIMEOUT, STATUS_TIMEOUT]);
+        assert!(
+            HERMES_ADD_TIMEOUT > Duration::from_secs(36),
+            "Hermes needs 36 s to report a server that never answers"
+        );
+    }
+
+    #[test]
+    fn only_hermes_add_gets_an_input() {
+        for id in [AgentId::ClaudeCode, AgentId::Codex, AgentId::Hermes] {
+            let detection = detection(id, Some("/bin/agent"));
+            for op in [Op::Add, Op::Status, Op::Remove] {
+                let step = prepare(&detection, op, Path::new(CLI)).unwrap();
+                let wanted: &[u8] = match (id, op) {
+                    (AgentId::Hermes, Op::Add) => b"\n",
+                    _ => b"",
+                };
+                assert_eq!(step.input, wanted, "{id:?} {op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hermes_add_that_saved_nothing_shows_its_reason() {
+        let slow = "\n  Connecting to 'toolcrab'...\n  ✗ Failed to connect: Connecting to MCP server 'toolcrab' timed out after 30s (bounded by connect_timeout; an OAuth login also by oauth.timeout); CancelledError\n  Check the server is running and the URL/command in its config, then run: hermes mcp test toolcrab\n  Save config anyway (you can test later)? [y/N]: ";
+        let long = format!("  ✗ {}\n", "é".repeat(OUTPUT_CAP + 1));
+        for (stdout, said) in [
+            (HERMES_CANCELLED, "Cancelled.".to_string()),
+            (
+                HERMES_NO_PROGRAM,
+                "Failed to connect: missing executable '/home/oleksandr-kever/hermes-test/nowhere/toolcrab'".into(),
+            ),
+            (
+                slow,
+                "Failed to connect: Connecting to MCP server 'toolcrab' timed out after 30s (bounded by connect_timeout; an OAuth login also by oauth.timeout); CancelledError".into(),
+            ),
+            (
+                "  Server 'toolcrab' already exists. Overwrite? [y/N]:   Cancelled.\n",
+                "Cancelled.".into(),
+            ),
+            (&long, format!("{}…", "é".repeat(OUTPUT_CAP))),
+            ("something new\n", String::new()),
+            ("", String::new()),
+        ] {
+            let system = machine(vec![
+                Ok(hermes_missing()),
+                Ok(ran(0, stdout, "")),
+                Ok(hermes_missing()),
+            ]);
+            assert_eq!(
+                connect(Os::Mac, &system, &hermes(), Path::new(CLI)),
+                Err(Error::NotConfirmed {
+                    status: Status::NotConnected,
+                    said,
+                }),
+                "{stdout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn connect_replaces_an_old_or_turned_off_hermes_entry() {
+        for before in [
+            hermes_get("/opt/old/toolcrab", true),
+            hermes_get_args(CLI, &["mcp"], true),
+            hermes_get(CLI, false),
+        ] {
+            let system = machine(vec![
+                Ok(before),
+                Ok(ran(0, HERMES_REMOVED, "")),
+                Ok(ran(0, HERMES_SAVED, "")),
+                Ok(hermes_get(CLI, true)),
+            ]);
+            assert_eq!(connect(Os::Mac, &system, &hermes(), Path::new(CLI)), Ok(()));
+            let [get, remove, add] = hermes_steps();
+            assert_eq!(steps(&system), vec![get.clone(), remove, add, get]);
+        }
+    }
+
+    #[test]
+    fn a_hermes_add_that_fails_after_the_removal_leaves_no_entry_and_says_why() {
+        for before in [
+            hermes_get("/opt/old/toolcrab", true),
+            hermes_get(CLI, false),
+        ] {
+            let system = machine(vec![
+                Ok(before),
+                Ok(ran(0, HERMES_REMOVED, "")),
+                Ok(ran(0, HERMES_NO_PROGRAM, "")),
+                Ok(hermes_missing()),
+            ]);
+            let Err(Error::NotConfirmed { status, said }) =
+                connect(Os::Mac, &system, &hermes(), Path::new(CLI))
+            else {
+                panic!("the add did not save");
+            };
+            assert_eq!(status, Status::NotConnected);
+            assert!(said.starts_with("Failed to connect: missing executable"));
+            assert_eq!(system.runs.borrow().len(), 4);
+        }
+    }
+
+    #[test]
+    fn disconnect_removes_every_hermes_entry_it_reads() {
+        let [get, remove, _] = hermes_steps();
+        for entry in [
+            hermes_get(CLI, true),
+            hermes_get(CLI, false),
+            hermes_get("/opt/old/toolcrab", true),
+        ] {
+            let system = machine(vec![
+                Ok(entry),
+                Ok(ran(0, HERMES_REMOVED, "")),
+                Ok(hermes_missing()),
+            ]);
+            let cli = Path::new(CLI);
+            assert_eq!(disconnect(Os::Mac, &system, &hermes(), cli), Ok(()));
+            assert_eq!(steps(&system), [get.clone(), remove.clone(), get.clone()]);
+        }
+        let kept = "  Remove server 'toolcrab'? [Y/n]: \n  Cancelled.\n";
+        for after in [hermes_get(CLI, true), hermes_get(CLI, false)] {
+            let system = machine(vec![
+                Ok(hermes_get(CLI, true)),
+                Ok(ran(0, kept, "")),
+                Ok(after),
+            ]);
+            assert_eq!(
+                disconnect(Os::Mac, &system, &hermes(), Path::new(CLI)),
+                Err(Error::NotRemoved)
+            );
+        }
+        let system = machine(vec![Ok(hermes_missing())]);
+        assert_eq!(
+            disconnect(Os::Mac, &system, &hermes(), Path::new(CLI)),
+            Ok(())
+        );
+        assert_eq!(steps(&system), [get]);
+    }
+
+    /// Claude Code connected with its usage bridge in `~/.claude/settings.json`, and the run
+    /// answers of one Disconnect.
+    fn bridged_claude() -> (FakeSystem, PathBuf, PathBuf) {
+        let settings = PathBuf::from("/home/me/.claude/settings.json");
+        let saved = PathBuf::from("/data/claude-status-line.json");
+        let system = machine(vec![
+            Ok(assumed_claude_get(CLI)),
+            Ok(ran(0, "Removed MCP server toolcrab\n", "")),
+        ])
+        .path("/home/me/.claude")
+        .file(&settings, "{}");
+        super::super::status_bridge::install(Os::Mac, &system, CLI, &saved).unwrap();
+        (system, settings, saved)
+    }
+
+    #[test]
+    fn a_disconnect_takes_the_usage_bridge_out() {
+        let (system, settings, saved) = bridged_claude();
+        let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
+        let cli = Path::new(CLI);
+        assert_eq!(
+            disconnect_with_bridge(Os::Mac, &system, &claude, cli, Ok(saved)),
+            Ok(None)
+        );
+        assert!(!system.text(&settings).unwrap().contains("toolcrab"));
+    }
+
+    #[test]
+    fn a_disconnect_tells_why_the_usage_bridge_may_be_left() {
+        let (system, settings, saved) = bridged_claude();
+        let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
+        let cli = Path::new(CLI);
+        let broken = "{ \"statusLine\": ";
+        let system = system.file(&settings, broken);
+        let left = disconnect_with_bridge(Os::Mac, &system, &claude, cli, Ok(saved)).unwrap();
+        assert!(matches!(left, Some(FileError::Syntax { .. })), "{left:?}");
+        assert_eq!(system.text(&settings).as_deref(), Some(broken));
+        assert_eq!(run_args(&system).len(), 2, "the server itself is removed");
+
+        let (system, settings, _) = bridged_claude();
+        let before = system.text(&settings);
+        assert_eq!(
+            disconnect_with_bridge(Os::Mac, &system, &claude, cli, Err(FileError::NoPath)),
+            Ok(Some(FileError::NoPath))
+        );
+        assert_eq!(system.text(&settings), before);
+    }
+
+    #[test]
+    fn a_failed_disconnect_leaves_the_usage_bridge() {
+        let (system, settings, saved) = bridged_claude();
+        system.replies.borrow_mut().clear();
+        system
+            .replies
+            .borrow_mut()
+            .push_back(Ok(ran(3, "", "boom")));
+        let before = system.text(&settings);
+        let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
+        let done = disconnect_with_bridge(Os::Mac, &system, &claude, Path::new(CLI), Ok(saved));
+        assert!(matches!(done, Err(Error::Run(_))), "{done:?}");
+        assert_eq!(system.text(&settings), before);
+    }
+
+    #[test]
+    fn only_claude_code_has_a_usage_bridge_to_leave() {
+        let system = machine(Vec::new()).path(desktop_file().parent().unwrap());
+        let desktop = detection(AgentId::ClaudeDesktop, None);
+        assert_eq!(
+            disconnect_with_bridge(
+                Os::Mac,
+                &system,
+                &desktop,
+                Path::new(CLI),
+                Err(FileError::NoPath)
+            ),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -1089,7 +1623,7 @@ mod tests {
 
     #[test]
     fn connect_reports_a_failed_add_with_capped_stderr() {
-        let long = "x".repeat(STDERR_CAP + 50);
+        let long = "x".repeat(OUTPUT_CAP + 50);
         let system = machine(vec![
             Ok(ran(1, "", "Error: No MCP server named 'toolcrab' found.")),
             Ok(ran(1, "", &format!("\n{long}\n"))),
@@ -1101,7 +1635,7 @@ mod tests {
                 program: "/usr/local/bin/codex".into(),
                 problem: Problem::Failed {
                     code: Some(1),
-                    stderr: format!("{}…", &long[..STDERR_CAP]),
+                    stderr: format!("{}…", &long[..OUTPUT_CAP]),
                 },
             }))
         );
@@ -1117,7 +1651,10 @@ mod tests {
         let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
         assert_eq!(
             connect(Os::Mac, &system, &claude, Path::new(CLI)),
-            Err(Error::NotConfirmed(Status::NotConnected))
+            Err(Error::NotConfirmed {
+                status: Status::NotConnected,
+                said: String::new(),
+            })
         );
     }
 
@@ -1411,7 +1948,7 @@ mod tests {
     fn the_program_of_each_cli_entry() {
         let claude = assumed_claude_get("/Other/My Apps/toolcrab");
         assert_eq!(
-            registered_program(Os::Mac, AgentId::ClaudeCode, &claude).as_deref(),
+            registered_program(AgentId::ClaudeCode, &claude).as_deref(),
             Some("/Other/My Apps/toolcrab")
         );
         let codex = ran(
@@ -1420,27 +1957,20 @@ mod tests {
             "",
         );
         assert_eq!(
-            registered_program(Os::Windows, AgentId::Codex, &codex).as_deref(),
+            registered_program(AgentId::Codex, &codex).as_deref(),
             Some(r"C:\T\toolcrab.exe")
         );
-        let hermes = |command: &str| {
-            ran(
-                0,
-                &format!(
-                    "MCP servers:\n  ✓ github     stdio  /usr/bin/npx mcp-github\n  ✓ toolcrab   stdio  {command}\n"
-                ),
-                "",
-            )
-        };
-        let read = |command: &str| registered_program(Os::Mac, AgentId::Hermes, &hermes(command));
         assert_eq!(
-            read("/Other/My Apps/toolcrab mcp --agent hermes").as_deref(),
+            registered_program(
+                AgentId::Hermes,
+                &hermes_get("/Other/My Apps/toolcrab", true)
+            )
+            .as_deref(),
             Some("/Other/My Apps/toolcrab")
         );
-        assert_eq!(read("toolcrab mcp"), None, "no absolute path");
-        assert_eq!(read("/opt/toolcrab serve"), None, "no `mcp` word");
+        assert_eq!(registered_program(AgentId::Hermes, &hermes_missing()), None);
         assert_eq!(
-            registered_program(Os::Mac, AgentId::ClaudeCode, &assumed_claude_missing()),
+            registered_program(AgentId::ClaudeCode, &assumed_claude_missing()),
             None
         );
     }
@@ -1507,7 +2037,10 @@ mod tests {
         let opencode = detection(AgentId::OpenCode, Some(OPENCODE));
         assert_eq!(
             connect(Os::Mac, &system, &opencode, Path::new(CLI)),
-            Err(Error::NotConfirmed(Status::NotConnected))
+            Err(Error::NotConfirmed {
+                status: Status::NotConnected,
+                said: String::new(),
+            })
         );
     }
 

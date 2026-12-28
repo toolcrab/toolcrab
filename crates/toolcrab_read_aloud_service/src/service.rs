@@ -139,6 +139,7 @@ mod tests {
                 source,
                 speed: 1.0,
                 language: language_of("en"),
+                portuguese: toolcrab_tts::Portuguese::Brazil,
                 voices: LANGUAGES.map(|_| None),
             }
         })

@@ -222,8 +222,12 @@ mod tests {
 
     #[test]
     fn a_closed_port_answers_nothing_quickly() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
         let started = std::time::Instant::now();
-        assert_eq!(get(9, "/"), None);
+        assert_eq!(get(port, "/"), None);
         assert!(started.elapsed() < TIMEOUT * 4);
     }
 

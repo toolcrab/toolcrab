@@ -20,12 +20,20 @@ pub use language::{Language, text_language};
 pub struct PrepareOptions {
     /// The language of sentences that neither their letters nor the rest of the text decide.
     pub default_language: Language,
-    /// The speed the model speaks at. Clamped to \[0.5, 2.0\]; a value that is not finite counts as
-    /// 1.0. Not the listener's speed setting, which the player applies.
-    pub model_speed: f64,
     /// Numbers, dates and short forms are written as words. Off: the text goes to the model as
     /// written; cleaning, the cut into pieces and the budgets still run.
     pub expand: bool,
+    /// Whose number words a Portuguese sentence takes.
+    pub portuguese: Portuguese,
+}
+
+/// A country's Portuguese number words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Portuguese {
+    /// "dezesseis", "um bilhão" for 10^9.
+    Brazil,
+    /// "dezasseis", "mil milhões" for 10^9: the European norm.
+    Portugal,
 }
 
 /// One piece of text for one engine call.
@@ -72,8 +80,8 @@ const WIDE_UNITS: usize = 3;
 /// sounds abrupt and plays out before the model voices the next piece.
 const SHORT_UNITS: usize = 12;
 
-/// Syllables per second of pure speech at model speed 1.0, for a budgeted language. Calibrated for
-/// ru only; uk and en reuse the ru value.
+/// Syllables per second of pure speech, for a budgeted language. Calibrated for ru only; uk and en
+/// reuse the ru value.
 const fn syllables_per_second(language: Language) -> Option<f64> {
     match language {
         Language::Ru | Language::Uk | Language::En => Some(5.29),
@@ -99,11 +107,6 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
 /// sentence over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause
 /// mark, else between words, else between characters.
 pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
-    let speed = if options.model_speed.is_finite() {
-        options.model_speed.clamp(0.5, 2.0)
-    } else {
-        1.0
-    };
     let mut pieces = Vec::new();
     let mut first = true;
     let paragraphs = clean::paragraphs(text);
@@ -123,11 +126,11 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
             for chars in halves {
                 let written = clean::text(chars);
                 let spoken = if options.expand {
-                    expand::sentence(&written, language)
+                    expand::in_words(&written, language, options.portuguese)
                 } else {
                     written
                 };
-                let mut parts = cut(&spoken, language, chars, first, speed);
+                let mut parts = cut(&spoken, language, chars, first);
                 if clause.is_some() {
                     parts.iter_mut().for_each(|part| part.whole = false);
                 }
@@ -135,7 +138,7 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
             }
             first = false;
         }
-        group(items, speed, &mut pieces);
+        group(items, &mut pieces);
     }
     pieces
 }
@@ -357,11 +360,12 @@ const WORDS_LEFT: usize = 2;
 /// Whether a sentence or a part of one, `text`, may be expanded in `language`: `language` joins
 /// none in [`expand::JOINS`], or `text` has no ASCII digit and none of `€ $ £ % ° ² ³`, or it is
 /// Latin text that passes the check: the detector guesses it as `language`, and `language` beats
-/// each of its [`expand::rivals`] alone by [`language::PART_OVER_RIVAL`]. For
-/// a language whose nouns are lower-case (not [`expand::capital_nouns`]) `text` must pass, `text`
-/// [`without_names`] must pass too and keep at least [`WORDS_LEFT`] words with a letter, so a
-/// foreign sentence full of names or in Title Case is not evident in it, and `text` must hold no
-/// [`language::foreign_letter`] (a Cyrillic clause joined to it by a short form).
+/// each of its [`expand::rivals`] alone by [`language::PART_OVER_RIVAL`], and it holds no
+/// [`language::foreign_letter`] (a Cyrillic clause joined to it by a short form). For a language
+/// whose nouns are lower-case (not [`expand::capital_nouns`]) `text` [`without_names`] must pass
+/// too and keep at least [`WORDS_LEFT`] words with a letter, so a foreign sentence full of names or
+/// in Title Case is not evident in it; for German, `text` must not be
+/// [`language::more_english_than_german`].
 fn evident(text: &str, language: Language) -> bool {
     let passes = |judged: &str| {
         language::likely(judged) == Some(language)
@@ -374,7 +378,7 @@ fn evident(text: &str, language: Language) -> bool {
             .split_whitespace()
             .filter(|word| word.chars().any(char::is_alphabetic))
             .count();
-        words >= WORDS_LEFT && !text.chars().any(language::foreign_letter) && passes(&rest)
+        words >= WORDS_LEFT && passes(&rest)
     };
     !expand::JOINS
         .iter()
@@ -383,8 +387,13 @@ fn evident(text: &str, language: Language) -> bool {
             .chars()
             .any(|c| c.is_ascii_digit() || "€$£%°²³".contains(c))
         || language::latin_script(text)
+            && !text.chars().any(language::foreign_letter)
             && passes(text)
-            && (expand::capital_nouns(language) || names_aside())
+            && if expand::capital_nouns(language) {
+                !language::more_english_than_german(text)
+            } else {
+                names_aside()
+            }
 }
 
 /// `text` without its capitalised words: words whose first letter is upper-case and that have a
@@ -516,13 +525,12 @@ impl Measure {
 
     /// The budget in seconds before the floor and the ceiling; `None` when `language` is not
     /// budgeted.
-    fn seconds(&self, language: Language, speed: f64) -> Option<f64> {
+    fn seconds(&self, language: Language) -> Option<f64> {
         let rate = syllables_per_second(language)?;
         Some(
-            (self.spoken_syllables() as f64 / rate
+            self.spoken_syllables() as f64 / rate
                 + END_PAUSE * self.ends as f64
-                + CLAUSE_PAUSE * self.clauses as f64)
-                / speed
+                + CLAUSE_PAUSE * self.clauses as f64
                 + TAIL,
         )
     }
@@ -536,10 +544,10 @@ impl Measure {
         }
     }
 
-    fn fits(&self, language: Language, speed: f64) -> bool {
+    fn fits(&self, language: Language) -> bool {
         self.chars <= MAX_TEXT_CHARS
             && self
-                .seconds(language, speed)
+                .seconds(language)
                 .map_or(self.units <= PASS_UNITS, |s| s <= MAX_DURATION_SECS)
     }
 }
@@ -548,13 +556,13 @@ impl Measure {
 /// the limits. A part with nothing to say joins the part before it when they fit together, else is
 /// dropped. `chars` is the sentence before expansion, if any; a part's source is mapped through it
 /// by its share of the characters.
-fn cut(text: &str, language: Language, chars: &[Ch], first: bool, speed: f64) -> Vec<Item> {
+fn cut(text: &str, language: Language, chars: &[Ch], first: bool) -> Vec<Item> {
     let mut parts: Vec<Range<usize>> = Vec::new();
-    for part in self::parts(text, language, speed) {
+    for part in self::parts(text, language) {
         if text[part.clone()].chars().any(says_something) {
             parts.push(part);
         } else if let Some(last) = parts.last_mut()
-            && Measure::of(&text[last.start..part.end]).fits(language, speed)
+            && Measure::of(&text[last.start..part.end]).fits(language)
         {
             last.end = part.end;
         }
@@ -583,7 +591,7 @@ fn cut(text: &str, language: Language, chars: &[Ch], first: bool, speed: f64) ->
 /// Byte ranges of `text` that each fit the limits: all of it when it fits, else cut at the last
 /// of [`WIDE_END_MARKS`] (with the closing brackets after it) that keeps a part within them, else
 /// at the last clause mark, else at the last space, else inside the word.
-fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
+fn parts(text: &str, language: Language) -> Vec<Range<usize>> {
     let mut parts = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -594,7 +602,7 @@ fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
         let mut over = false;
         for (i, c) in rest.char_indices() {
             measure.add(c);
-            if !measure.fits(language, speed) {
+            if !measure.fits(language) {
                 over = true;
                 break;
             }
@@ -627,19 +635,19 @@ fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
 }
 
 /// The items of one paragraph grouped into pieces, appended to `pieces`.
-fn group(items: Vec<Item>, speed: f64, pieces: &mut Vec<Piece>) {
+fn group(items: Vec<Item>, pieces: &mut Vec<Piece>) {
     let mut drafts: Vec<Item> = Vec::new();
-    let mut items = without_lone_short(items, speed).into_iter().peekable();
+    let mut items = without_lone_short(items).into_iter().peekable();
     while let Some(item) = items.next() {
         if item.open {
-            if let Some(pair) = items.peek().and_then(|next| join(&item, next, speed)) {
+            if let Some(pair) = items.peek().and_then(|next| join(&item, next)) {
                 items.next();
                 drafts.push(pair);
                 continue;
             }
             if items.peek().is_none()
                 && let Some(previous) = drafts.last_mut().filter(|draft| draft.open)
-                && let Some(longer) = join(previous, &item, speed)
+                && let Some(longer) = join(previous, &item)
             {
                 *previous = longer;
                 continue;
@@ -651,7 +659,7 @@ fn group(items: Vec<Item>, speed: f64, pieces: &mut Vec<Piece>) {
     pieces.extend(drafts.into_iter().enumerate().map(|(i, draft)| {
         Piece {
             duration: Measure::of(&draft.text)
-                .seconds(draft.language, speed)
+                .seconds(draft.language)
                 .map(|seconds| seconds.clamp(MIN_DURATION, MAX_DURATION_SECS)),
             text: draft.text,
             language: draft.language,
@@ -663,11 +671,11 @@ fn group(items: Vec<Item>, speed: f64, pieces: &mut Vec<Piece>) {
 
 /// The items of one paragraph with each [`Item::short`] one joined to the item after it, else
 /// to the one before, where they [`merge`].
-fn without_lone_short(items: Vec<Item>, speed: f64) -> Vec<Item> {
+fn without_lone_short(items: Vec<Item>) -> Vec<Item> {
     let mut kept: Vec<Item> = Vec::with_capacity(items.len());
     for item in items {
         if let Some(last) = kept.last_mut().filter(|last| last.short())
-            && let Some(both) = merge(last, &item, speed)
+            && let Some(both) = merge(last, &item)
         {
             *last = both;
         } else {
@@ -677,7 +685,7 @@ fn without_lone_short(items: Vec<Item>, speed: f64) -> Vec<Item> {
     let mut i = 1;
     while i < kept.len() {
         if kept[i].short()
-            && let Some(both) = merge(&kept[i - 1], &kept[i], speed)
+            && let Some(both) = merge(&kept[i - 1], &kept[i])
         {
             kept[i - 1] = both;
             kept.remove(i);
@@ -689,16 +697,16 @@ fn without_lone_short(items: Vec<Item>, speed: f64) -> Vec<Item> {
 }
 
 /// `a` and `b` as one item, when both may join, share a language and fit the limits together.
-fn join(a: &Item, b: &Item, speed: f64) -> Option<Item> {
+fn join(a: &Item, b: &Item) -> Option<Item> {
     if !(a.open && b.open) {
         return None;
     }
-    merge(a, b, speed)
+    merge(a, b)
 }
 
 /// `a` and `b` as one item, when they share a language and fit the limits together; it may join
 /// a neighbour when both may.
-fn merge(a: &Item, b: &Item, speed: f64) -> Option<Item> {
+fn merge(a: &Item, b: &Item) -> Option<Item> {
     if a.language != b.language {
         return None;
     }
@@ -707,7 +715,7 @@ fn merge(a: &Item, b: &Item, speed: f64) -> Option<Item> {
         _ => " ",
     };
     let text = format!("{}{space}{}", a.text, b.text);
-    let fits = Measure::of(&text).fits(a.language, speed);
+    let fits = Measure::of(&text).fits(a.language);
     fits.then_some(Item {
         text,
         language: a.language,
@@ -724,8 +732,8 @@ pub(crate) mod tests {
 
     pub(crate) const RU: PrepareOptions = PrepareOptions {
         default_language: Language::Ru,
-        model_speed: 1.0,
         expand: true,
+        portuguese: Portuguese::Brazil,
     };
 
     /// `prepare` with checks every result must pass: the engine accepts each piece, sources are
@@ -779,53 +787,65 @@ pub(crate) mod tests {
     ];
 
     /// The budget formula by hand: syllables, sentence end marks, clause marks.
-    fn budget(syllables: f64, ends: f64, clauses: f64, speed: f64) -> f64 {
-        (syllables / 5.29 + 0.30 * ends + 0.12 * clauses) / speed + 0.45
+    fn budget(syllables: f64, ends: f64, clauses: f64) -> f64 {
+        syllables / 5.29 + 0.30 * ends + 0.12 * clauses + 0.45
+    }
+
+    #[test]
+    fn portuguese_number_words_follow_the_option_and_other_languages_do_not() {
+        let said = |text, portuguese, expand| -> String {
+            let options = PrepareOptions {
+                default_language: Language::Pt,
+                expand,
+                portuguese,
+            };
+            let pieces = prepared(text, &options);
+            let texts: Vec<_> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+            texts.join(" ")
+        };
+        let portuguese = "A minha irmã Maria tem 16 anos e vive em Lisboa.";
+        let spanish = "Mi hermana tiene 16 años y vive en Sevilla con sus hijos.";
+        for (variant, words) in [
+            (Portuguese::Brazil, "dezesseis"),
+            (Portuguese::Portugal, "dezasseis"),
+        ] {
+            assert_eq!(
+                said(portuguese, variant, true),
+                portuguese.replace("16", words)
+            );
+            assert_eq!(said(portuguese, variant, false), portuguese);
+            assert_eq!(
+                said(spanish, variant, true),
+                spanish.replace("16", "dieciséis")
+            );
+        }
     }
 
     #[test]
     fn two_paragraphs_pieces_and_budgets() {
         let text = format!("{}\n\n{}", S.join(" "), P2.join(" "));
-        for speed in [1.0, 1.5] {
-            let options = PrepareOptions {
-                model_speed: speed,
-                ..RU
-            };
-            let pieces = prepared(&text, &options);
-            let expected = [
-                // Syllables per sentence: S 13 38 5 32 24, P2 15 25 8 21.
-                (S[0].to_owned(), budget(13.0, 1.0, 0.0, speed), false),
-                (
-                    format!("{} {}", S[1], S[2]),
-                    budget(43.0, 2.0, 2.0, speed),
-                    false,
-                ),
-                (
-                    format!("{} {}", S[3], S[4]),
-                    budget(56.0, 2.0, 2.0, speed),
-                    true,
-                ),
-                (
-                    format!("{} {}", P2[0], P2[1]),
-                    budget(40.0, 2.0, 1.0, speed),
-                    false,
-                ),
-                (
-                    format!("{} {}", P2[2], P2[3]),
-                    budget(29.0, 2.0, 2.0, speed),
-                    true,
-                ),
-            ];
-            assert_eq!(pieces.len(), expected.len());
-            for (piece, (text, duration, end)) in pieces.iter().zip(expected) {
-                assert_eq!(piece.text, text);
-                assert!(
-                    (piece.duration.unwrap() - duration).abs() < 1e-9,
-                    "{piece:?}"
-                );
-                assert_eq!(piece.paragraph_end, end, "{piece:?}");
-                assert_eq!(piece.language, Language::Ru);
-            }
+        let pieces = prepared(&text, &RU);
+        let expected = [
+            // Syllables per sentence: S 13 38 5 32 24, P2 15 25 8 21.
+            (S[0].to_owned(), budget(13.0, 1.0, 0.0), false),
+            (format!("{} {}", S[1], S[2]), budget(43.0, 2.0, 2.0), false),
+            (format!("{} {}", S[3], S[4]), budget(56.0, 2.0, 2.0), true),
+            (
+                format!("{} {}", P2[0], P2[1]),
+                budget(40.0, 2.0, 1.0),
+                false,
+            ),
+            (format!("{} {}", P2[2], P2[3]), budget(29.0, 2.0, 2.0), true),
+        ];
+        assert_eq!(pieces.len(), expected.len());
+        for (piece, (text, duration, end)) in pieces.iter().zip(expected) {
+            assert_eq!(piece.text, text);
+            assert!(
+                (piece.duration.unwrap() - duration).abs() < 1e-9,
+                "{piece:?}"
+            );
+            assert_eq!(piece.paragraph_end, end, "{piece:?}");
+            assert_eq!(piece.language, Language::Ru);
         }
     }
 
@@ -1125,7 +1145,7 @@ pub(crate) mod tests {
         );
         let ends: Vec<bool> = pieces.iter().map(|piece| piece.paragraph_end).collect();
         assert_eq!(ends, [false, true, true]);
-        assert!((pieces[0].duration.unwrap() - budget(12.0, 0.0, 1.0, 1.0)).abs() < 1e-9);
+        assert!((pieces[0].duration.unwrap() - budget(12.0, 0.0, 1.0)).abs() < 1e-9);
         let pieces = prepared("そうですね、これは長い文ですが、まだ続きます。", &JA);
         assert_eq!(pieces.len(), 1);
         let as_written = PrepareOptions {
@@ -1228,29 +1248,6 @@ pub(crate) mod tests {
         }
         let joined: Vec<&str> = pieces[1..].iter().map(|p| p.text.as_str()).collect();
         assert_eq!(joined.join(" "), sentence(200));
-    }
-
-    #[test]
-    fn odd_model_speeds() {
-        let text = format!("{} {}", S.join(" "), P2.join(" "));
-        let at = |speed: f64| {
-            let options = PrepareOptions {
-                model_speed: speed,
-                ..RU
-            };
-            prepared(&text, &options)
-        };
-        for (speed, counts_as) in [
-            (0.0, 0.5),
-            (f64::NAN, 1.0),
-            (-1.0, 0.5),
-            (f64::INFINITY, 1.0),
-            (f64::NEG_INFINITY, 1.0),
-            (0.001, 0.5),
-            (9.0, 2.0),
-        ] {
-            assert_eq!(at(speed), at(counts_as), "{speed}");
-        }
     }
 
     #[test]
@@ -1379,7 +1376,7 @@ pub(crate) mod tests {
             texts(&pieces),
             ["Телефон стоит двенадцать тысяч пятьсот рублей."]
         );
-        let written = Measure::of(text).seconds(Language::Ru, 1.0).unwrap();
+        let written = Measure::of(text).seconds(Language::Ru).unwrap();
         assert!(pieces[0].duration.unwrap() > written + 1.0, "{pieces:?}");
     }
 
@@ -2169,6 +2166,9 @@ pub(crate) mod tests {
             "Order now and get 10 % off.",
             "Only 5 left in stock.",
             "See you at 8 pm.",
+            "Turn left after 200 meters.",
+            "Winter ends in 30 days.",
+            "Winner gets 500 dollars.",
         ] {
             for default in [De, Ru, En] {
                 let after = format!("{GERMAN} {english}");
@@ -2190,21 +2190,6 @@ pub(crate) mod tests {
                 assert_eq!(prepared(english, &options)[0].language, Other);
             }
         }
-        let turn = "Turn left after 200 meters.";
-        let said = "Turn left after zweihundert meters.";
-        for default in [De, Ru, En] {
-            assert_eq!(
-                sentences_of(&format!("{GERMAN} {turn}"), default)[1],
-                (turn.to_owned(), De)
-            );
-            assert_eq!(
-                spoken(&format!("{GERMAN} {turn}"), default),
-                format!("{GERMAN} {said}")
-            );
-        }
-        assert_eq!(spoken(turn, De), said);
-        assert_eq!(sentences_of(turn, Ru), [(turn.to_owned(), Other)]);
-        assert_eq!(sentences_of(turn, En), [(turn.to_owned(), Other)]);
         assert_eq!(
             sentences_of("Es kostet 25 Euro.", De),
             [("Es kostet 25 Euro.".to_owned(), Other)]
@@ -2475,13 +2460,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A part that holds a letter of a non-Latin script is never Spanish-evident: a Russian or
-    /// Ukrainian sentence joined to a Spanish one after a short form, or a Spanish sentence with a
-    /// Greek or Cyrillic word, stays as written (the second a known ceiling). Greek "μ" / "Ω" typed
-    /// as units are no such letter, and a Cyrillic + German part gets German words (a known limit).
+    /// A Russian or Ukrainian sentence joined to a Spanish or German one after a short form, and a
+    /// sentence with a Greek or Cyrillic word, stay as written; Greek "μ" / "Ω" typed as units are
+    /// no such letter.
     #[test]
-    fn a_non_latin_letter_keeps_a_part_from_spanish() {
-        use Language::{En, Es, Ru};
+    fn a_letter_of_another_script_keeps_a_part_as_written() {
+        use Language::{De, En, Es, Ru};
         for text in [
             "Встреча в 2020 г. La reunión fue el 5 de mayo de 2020 en Madrid.",
             "Купил 3 кг яблок и т. д. Compré 3 kg de manzanas y 2 litros de leche.",
@@ -2490,8 +2474,11 @@ pub(crate) mod tests {
             "Компанія заробила 5 млн. La empresa ganó 3 millones de euros en 2024.",
             "El símbolo π vale 3,14.",
             "La palabra «мир» tiene 3 letras.",
+            "Купил 3 кг яблок и т. д. Ich kaufte 3 kg Äpfel und 2 Liter Milch.",
+            "Зарплата 100 тыс. Die Firma zahlte 3.000 Euro an jeden Mitarbeiter.",
+            "Das Wort «мир» hat 3 Buchstaben.",
         ] {
-            for default in [Ru, En, Es] {
+            for default in [Ru, En, Es, De] {
                 assert_eq!(spoken(text, default), text, "{default:?}");
             }
         }
@@ -2513,14 +2500,10 @@ pub(crate) mod tests {
             ),
             "La resistencia del circuito es de cinco Ω y la corriente es baja."
         );
-        let text = "Купил 3 кг яблок и т. д. Ich kaufte 3 kg Äpfel und 2 Liter Milch.";
-        for default in [Ru, En, Es] {
-            assert_eq!(
-                spoken(text, default),
-                "Купил drei кг яблок и т. д. Ich kaufte drei Kilogramm Äpfel und zwei Liter Milch.",
-                "{default:?}"
-            );
-        }
+        assert_eq!(
+            spoken("Der Wirkstoff wird mit 50 μg am Tag dosiert.", De),
+            "Der Wirkstoff wird mit fünfzig μg am Tag dosiert."
+        );
     }
 
     /// Known ceilings with a Spanish default: a Spanish first word, Spanish names that leave German
@@ -2986,6 +2969,13 @@ pub(crate) mod tests {
         );
         let text = "Son 2 h. Vale 5 euros.";
         assert_eq!(sentences_of(text, Es), [(text.to_owned(), Other)]);
+        assert_eq!(
+            sentences_by(text, Es, &only(Es)),
+            [
+                ("Son 2 h.".to_owned(), Other),
+                ("Vale 5 euros.".to_owned(), Other)
+            ]
+        );
         assert_eq!(spoken(text, Es), text);
     }
 

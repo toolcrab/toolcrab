@@ -536,6 +536,11 @@ impl AudioHandle {
         require_equalizer(&self.shared).is_ok()
     }
 
+    /// The button slots the mixer's app rows have on this system.
+    pub(crate) fn row_slots(&self) -> ui::logic::RowSlots {
+        ui::logic::RowSlots::of(&self.shared.capabilities())
+    }
+
     /// The master equalizer as saved: its choice, its kept custom curve and points, and what
     /// every following app plays while it is on ([`EqSetting::bands`],
     /// [`EqSetting::playing_points`]).
@@ -649,7 +654,9 @@ impl AudioHandle {
         require_master(&self.shared).is_ok()
     }
 
-    /// Resets one app (or all with `None`) without waiting.
+    /// Sets one app back to 100 %, unmuted, centred and following the master equalizer, without
+    /// waiting. `None` does so for every app and sets the master equalizer to flat; the user's
+    /// own presets stay.
     pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
         self.shared.reset(bundle_id, Apply::Async).map(|_| ())
     }
@@ -1635,6 +1642,12 @@ pub(crate) mod tests {
     /// Waits until the controller thread has handled everything queued before this call.
     pub(crate) fn drained(setup: &Setup) {
         setup.handle.shared.handled();
+    }
+
+    /// Waits until the controller has written every change queued before this call and is done with
+    /// what follows the write.
+    pub(crate) fn no_save_due(setup: &Setup) {
+        wait_until("no save due", || !setup.handle.shared.save_due());
     }
 
     fn wait_until_within(what: &str, limit: Duration, done: impl Fn() -> bool) {
@@ -6960,7 +6973,7 @@ pub(crate) mod tests {
         started(&mut retrying);
         retrying.handle.retry_refused_for(Duration::from_secs(30));
         for (what, setup) in [("refused", refused), ("retrying", retrying)] {
-            std::thread::sleep(Duration::from_secs(1));
+            no_save_due(&setup);
             let notices = read_at_each_notice(&setup, "Music", |_| ());
             let polled = notices.recv_timeout(Duration::from_millis(1500));
             assert!(polled.is_err(), "{what}: woke up with nothing to try");
@@ -7049,12 +7062,11 @@ pub(crate) mod tests {
         setup.handle.set_volume(MUSIC, 50).unwrap();
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
         let shared = setup.handle.shared.clone();
+        let before = shared.replans_queued();
         let refuse = std::thread::spawn(move || {
-            wait_until("the command's volume", || {
-                let mut apps = shared.apps().into_iter();
-                apps.any(|app| app.name == "Music" && app.volume == 60)
+            wait_until("the command's re-plan is queued", || {
+                shared.replans_queued() > before
             });
-            std::thread::sleep(Duration::from_millis(50));
             answers.send(refusal()).unwrap();
         });
         let args = json!({ "app": "Music", "volume": 60 });

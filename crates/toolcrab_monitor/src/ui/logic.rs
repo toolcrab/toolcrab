@@ -47,14 +47,11 @@ impl Tone {
     }
 }
 
-/// One load row of the CLI table: label, value text, the load as a share (0–1; `None`: no value).
-/// The table prints no bar.
+/// One load row of the CLI table: label and value text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub label: &'static str,
     pub value: String,
-    pub fill: Option<f32>,
-    pub tone: Tone,
 }
 
 fn percent_text(percent: f64) -> String {
@@ -71,16 +68,12 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
     let gpu_row = Row {
         label: "GPU",
         value: snapshot.gpu_percent.map_or("—".into(), percent_text),
-        fill: snapshot.gpu_percent.map(fill),
-        tone: Tone::Normal,
     };
     let mut rows: Vec<Row> = gpu.then_some(gpu_row).into_iter().collect();
     rows.extend([
         Row {
             label: "CPU",
             value: percent_text(snapshot.cpu_percent),
-            fill: Some(fill(snapshot.cpu_percent)),
-            tone: Tone::Normal,
         },
         Row {
             label: "Memory",
@@ -89,8 +82,6 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
                 format_bytes(snapshot.memory_used),
                 format_bytes(snapshot.memory_total)
             ),
-            fill: Some(fill(snapshot.memory_percent())),
-            tone: Tone::of(snapshot.pressure),
         },
     ]);
     if snapshot.swap_total > 0 {
@@ -101,11 +92,6 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
                 format_bytes(snapshot.swap_used),
                 format_bytes(snapshot.swap_total)
             ),
-            fill: Some(fill(crate::service::snapshot::share(
-                snapshot.swap_used,
-                snapshot.swap_total,
-            ))),
-            tone: Tone::Normal,
         });
     }
     rows
@@ -380,7 +366,7 @@ mod tests {
             ..snapshot()
         };
         assert_eq!(labels(&swapping), ["GPU", "CPU", "Memory", "Swap"]);
-        assert_eq!(rows(&swapping, true)[3].fill, Some(0.5));
+        assert_eq!(rows(&swapping, true)[3].value, "1.0 GB of 2.0 GB");
     }
 
     #[test]
@@ -422,22 +408,16 @@ mod tests {
     }
 
     #[test]
-    fn row_values_bars_and_the_pressure_colour() {
+    fn row_values_are_rounded_and_a_missing_gpu_load_is_a_dash() {
         let rows = rows(&snapshot(), true);
         assert_eq!(rows[0].value, "38%", "rounded");
-        assert_eq!(rows[0].fill, Some(0.375));
         assert_eq!(rows[1].value, "12%");
         assert_eq!(rows[2].value, "61.0 GB of 128.0 GB");
-        assert_eq!(rows[2].tone, Tone::Normal);
         let no_gpu = Snapshot {
             gpu_percent: None,
-            pressure: Pressure::Critical,
             ..snapshot()
         };
-        let rows = super::rows(&no_gpu, true);
-        assert_eq!((rows[0].value.as_str(), rows[0].fill), ("—", None));
-        assert_eq!(rows[2].tone, Tone::Danger);
-        assert_eq!(Tone::of(Pressure::Warning), Tone::Warning);
+        assert_eq!(super::rows(&no_gpu, true)[0].value, "—");
     }
 
     #[test]

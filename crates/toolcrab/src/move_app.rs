@@ -11,6 +11,7 @@ use serde_json::json;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_ui::t;
 use toolcrab_update::bundle::{self, APP_NAME, BUNDLE_ID, RealTools, SwapError, Tools};
+use toolcrab_update::service::OLD_BUNDLE;
 use toolcrab_update::version::Version;
 
 use crate::settings;
@@ -22,8 +23,6 @@ const DECLINED: &str = "move_declined";
 const SYSTEM_APPLICATIONS: &str = "/Applications";
 /// A copy waits under this name in the target folder until it is checked.
 const COPY_NAME: &str = ".toolcrab-update-move";
-/// The replaced app waits under this name until it is removed.
-const OLD_NAME: &str = ".toolcrab-update-old";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -160,9 +159,11 @@ pub enum MoveError {
     Unverified,
     /// Our app in the folder started running meanwhile.
     Running,
-    /// The copy could not be put in place. An app that was in the folder is kept, under another
-    /// name when it could not be put back.
+    /// The copy could not be put in place; an app that was in the folder is as it was.
     Replace,
+    /// The copy could not be put in place, and the app that was in the folder is still not at its
+    /// place: it is in the same folder under the name [`OLD_BUNDLE`].
+    Stranded,
     /// The copy is in place but could not be started.
     Start,
 }
@@ -175,11 +176,14 @@ pub struct World<'a> {
     /// Starts the bundle as an app.
     pub start: &'a dyn Fn(&Path) -> Result<(), String>,
     pub trash: &'a dyn Fn(&Path) -> Result<(), String>,
+    /// Renames the first path to the second, on the same volume.
+    pub rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
 }
 
 /// Copies the running bundle `from` into `folder`, checks the copy (bundle id, `version`, our
 /// signature, Gatekeeper), puts it in place (replacing our app there when `replace`), starts
-/// it, then trashes `place` when `trash`. The installed app path on success.
+/// it, then trashes `place` when `trash`. The installed app path on success. An app that an
+/// earlier swap left only under [`OLD_BUNDLE`] is never removed here.
 pub fn carry_out(
     world: &World,
     from: &Path,
@@ -200,26 +204,35 @@ pub fn carry_out(
         return Err(MoveError::Unverified);
     }
     let target = folder.join(APP_NAME);
-    let placed = if replace {
+    let old = folder.join(OLD_BUNDLE);
+    let at_place = std::fs::symlink_metadata(&target).is_ok();
+    let placed = if replace && at_place {
         if (world.running_at)(&target) {
             let _ = std::fs::remove_dir_all(&copy);
             return Err(MoveError::Running);
         }
-        let old = folder.join(OLD_NAME);
         let _ = std::fs::remove_dir_all(&old);
-        let swapped = bundle::swap(&copy, &target, &old, &mut |a, b| std::fs::rename(a, b));
+        let swapped = bundle::swap(&copy, &target, &old, &mut |a, b| (world.rename)(a, b));
         if swapped.is_ok() {
             let _ = std::fs::remove_dir_all(&old);
         }
         swapped
     } else {
-        std::fs::rename(&copy, &target).map_err(|_| SwapError::Aside)
+        (world.rename)(&copy, &target).map_err(|error| {
+            log::warn!("move: cannot move the copy in: {error}");
+            if !at_place && old.is_dir() {
+                SwapError::Stranded
+            } else {
+                SwapError::Aside
+            }
+        })
     };
     if let Err(error) = placed {
         log::warn!("move: cannot put the copy in place: {error:?}");
-        if error != SwapError::Stranded {
-            let _ = std::fs::remove_dir_all(&copy);
+        if error == SwapError::Stranded {
+            return Err(MoveError::Stranded);
         }
+        let _ = std::fs::remove_dir_all(&copy);
         return Err(MoveError::Replace);
     }
     if let Err(error) = (world.start)(&target) {
@@ -353,6 +366,7 @@ fn start_move(facts: Facts, cx: &mut App) {
             running_at: &|app| toolcrab_platform::bundle_running_at(BUNDLE_ID, app),
             start: &start_app,
             trash: &|path| toolcrab_platform::move_to_trash(path).map_err(|e| format!("{e:#}")),
+            rename: &|from, to| std::fs::rename(from, to),
         };
         let result = carry_out(&world, &from, &place, &version, (&folder, replace, trash));
         (result, folder)
@@ -399,14 +413,20 @@ fn explain(plan: &Plan, cx: &mut App) {
     }
 }
 
-fn failed(error: MoveError, folder: &Path, cx: &mut App) {
+/// The sentence for a move into `folder` that stopped with `error`.
+pub fn error_text(error: MoveError, folder: &Path) -> String {
     let folder = folder.display().to_string();
-    let text = match error {
+    match error {
         MoveError::Copy | MoveError::Replace => t!("move_app.copy_failed", folder = folder),
+        MoveError::Stranded => t!("move_app.stranded", folder = folder, name = OLD_BUNDLE),
         MoveError::Unverified => t!("move_app.unverified"),
         MoveError::Running => t!("move_app.running", folder = folder),
         MoveError::Start => t!("move_app.start_failed", folder = folder),
-    };
+    }
+}
+
+fn failed(error: MoveError, folder: &Path, cx: &mut App) {
+    let text = error_text(error, folder);
     crate::main_window::show_error(&t!("move_app.not_moved"), &text, cx);
 }
 

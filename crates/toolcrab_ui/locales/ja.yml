@@ -324,6 +324,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "ポルトガル語の数字"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -643,6 +645,10 @@ settings:
     default_language_description: "言語を判別できないテキストに使います。"
     voices_group: "音声"
     voice_auto: "自動（%{voice}）"
+    portuguese_auto: "自動（%{country}）"
+    portuguese_brazil: "ブラジル"
+    portuguese_portugal: "ポルトガル"
+    portuguese_numbers_description: "16はブラジルでは「dezesseis」、ポルトガルでは「dezasseis」と読みます。自動ではシステムの言語に合わせます。"
     voice_female: "女性 %{number}"
     voice_male: "男性 %{number}"
     voice_child: "子ども"
@@ -882,6 +888,7 @@ settings:
       start_failed: "新しいバージョンを起動できませんでした。"
       unverified: "新しいバージョンは Toolcrab の署名・公証済みアプリではないため、削除しました。何も変更されていません。"
       not_replaced: "新しいバージョンに置き換えられなかったため、インストール済みのものはそのままです。"
+      stranded: "新しいバージョンを配置できず、インストール済みのものも元に戻せませんでした。インストール済みのものは、同じフォルダに %{name} という隠し名で残っています。もう一度アップデートするか、Finder で名前を Toolcrab.app に変更してください（Cmd+Shift+. で隠しファイルを表示）。"
     page:
       manual: "この方法でインストールした場合は、ダウンロードページからアップデートします。"
       no_asset: "このリリースにはこのコンピュータ用のダウンロードがありません。ダウンロードページから入手してください。"
@@ -937,6 +944,7 @@ settings:
       not_connected: "未接続"
       connected: "接続済み"
       stale: "更新が必要: 別のパスで登録されています"
+      turned_off: "%{name}でオフになっています"
       unknown: "不明"
       connecting: "接続中…"
       disconnecting: "接続解除中…"
@@ -952,8 +960,10 @@ settings:
         not_installed: "エージェントのプログラムが見つかりません。"
         cli_unknown: "接続するにはインストール済みのアプリが必要です。"
         not_confirmed: "エージェントが接続を確認しませんでした。もう一度試すか、手動で接続してください。"
+        not_removed: "削除後もToolcrabがエージェントに登録されたままです。もう一度試すか、手動で削除してください。"
         not_run: "%{program}を実行できませんでした: %{reason}。"
         not_understood: "%{program}の応答を理解できませんでした。新しいバージョンの可能性があります。"
+        too_old: "この%{program}は古すぎます。バージョン%{version}以降に更新してください。"
         failed: "%{program}が終了コード%{code}で失敗しました。"
         signal: "%{program}はシグナルで終了しました。"
       file:
@@ -973,6 +983,7 @@ settings:
     bridge:
       title: "Claude Codeの使用量とセッション"
       description: "Claude Codeのステータスラインとセッションのフックがエージェントタブに報告します。削除するとこれらを外し、お使いのステータスラインを元に戻します。"
+      left: "接続を解除しましたが、Claude Code の設定にある Toolcrab のステータスラインとフックを確認または削除できませんでした。%{reason}"
     permission:
       unnamed: "名前のないエージェント"
       unnamed_description: "Toolcrab が知らない名前で接続されたエージェント（手動、または古い Toolcrab で登録）は、この許可を共有します。"
@@ -1120,6 +1131,7 @@ move_app:
   hidden: "macOS がこのコピーを隠れた場所から実行しているため、Toolcrab は移動できません。Finder で Toolcrab.app を「アプリケーション」へドラッグし、そこから開いてください。"
   unverified: "コピーが Toolcrab の署名済みアプリではないため、削除しました。このコピーは実行を続けます。"
   copy_failed: "Toolcrab を %{folder} にコピーできませんでした。このコピーは実行を続けます。"
+  stranded: "コピーを %{folder} に配置できず、そこにあったアプリも元に戻せませんでした。そのアプリは %{folder} に %{name} という隠し名で残っています。このコピーは実行を続けます。もう一度開いてやり直すか、Finder で隠れているアプリの名前を Toolcrab.app に変更してください（Cmd+Shift+. で隠しファイルを表示）。"
   start_failed: "Toolcrab を %{folder} にコピーしましたが、そこで起動できませんでした。そこから開いてください。"
 home:
   title: "ホーム"

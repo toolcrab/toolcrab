@@ -7,6 +7,20 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Read aloud: Settings → Read aloud → Portuguese numbers chooses whose number words Portuguese is
+  read with. With Portugal, 16 is “dezasseis” and a thousand million is “mil milhões”; with Brazil,
+  “dezesseis” and “um bilhão”, as before. Automatic, the default, follows the system language:
+  Portugal for European Portuguese and the regions Unicode CLDR groups with it, such as Angola and
+  Mozambique, else Brazil.
+
+### Fixed
+
+- Agents: connecting Hermes Agent now works; before, Connect always ended without a connection. It
+  needs Hermes 1.0 or newer, and Toolcrab says so for an older one. When Hermes refuses, its reason
+  is shown. An entry turned off in Hermes is shown as turned off, and Connect replaces it.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

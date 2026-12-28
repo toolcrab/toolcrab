@@ -55,13 +55,16 @@ A piece of work has three possible outcomes:
 
 - Do it properly now.
 - Do not do it, and say so in the final report.
-- A real limit stands in the way (an OS, a library, a measurement, a cost the owner accepted): write
-  a "known limit" ADR and put the `Decision record:` line on the item.
+- A real limit stands in the way (an OS, a library, a measurement, a cost): stop that part and give
+  the owner the limit, the options and your pick. Never accept a limit on your own. After the owner
+  accepts it, write a "known limit" ADR and put the `Decision record:` line on the item.
 
-Never leave a shortcut with nothing written: no "for now" code, no stub, no silenced lint or ignored
-test without a reason, no swallowed error without the reason in the item's doc. In code, the reason
-goes where the tool sees it: `#[expect(lint, reason = "…")]` or `#[allow(lint, reason = "…")]`,
-`#[ignore = "…"]` on a test, an assert message. Commit no `todo!()`, `unimplemented!()` or `dbg!()`.
+A workaround that hides a symptom and leaves its cause is a shortcut too. Remove code that no caller
+uses; do not keep it "for later". Never leave a shortcut with nothing written: no "for now" code, no
+stub, no silenced lint or ignored test without a reason, no swallowed error without the reason in
+the item's doc. In code, the reason goes where the tool sees it: `#[expect(lint, reason = "…")]` or
+`#[allow(lint, reason = "…")]`, `#[ignore = "…"]` on a test, an assert message. Commit no `todo!()`,
+`unimplemented!()` or `dbg!()`.
 
 The final report of a session or an agent names every shortcut taken and every part left undone. A
 bug outside the change goes to a GitHub issue or the task's fix plan, not into a comment. The

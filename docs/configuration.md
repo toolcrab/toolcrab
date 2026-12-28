@@ -321,6 +321,11 @@ voice_<language> = "auto"      # one per language: voice_en, voice_de, voice_es,
                                # first female voice) or the id of one of its voices, such
                                # as voice_ru = "ru-m2"; any other word reads as "auto";
                                # a change applies from the next reading
+portuguese_numbers = "auto"    # whose number words Portuguese is read with: "auto" (by the
+                               # system's first language: Portugal's for pt-PT and the regions
+                               # Unicode CLDR groups with it, else Brazil's), "brazil" (16 is
+                               # "dezesseis") or "portugal" ("dezasseis"); any other word
+                               # reads as "auto"; a change applies from the next reading
 
 [text]
 model = "gemma-4-e4b"          # the text model the text actions run on: "gemma-4-e2b",

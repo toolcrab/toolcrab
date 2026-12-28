@@ -274,6 +274,7 @@ fn every_state_and_failure_has_its_own_word() {
         Failure::StartFailed,
         Failure::Unverified,
         Failure::NotReplaced,
+        Failure::Stranded,
     ];
     let codes: std::collections::BTreeSet<String> = failures
         .into_iter()
@@ -285,6 +286,29 @@ fn every_state_and_failure_has_its_own_word() {
             .iter()
             .all(|code| code.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
     );
+}
+
+#[test]
+fn a_mac_app_is_stranded_only_while_its_place_is_empty_and_the_hidden_one_is_there() {
+    let temp = toolcrab_core::testing::TempDir::new("update-stranded");
+    let bundle = temp.path().join("Toolcrab.app");
+    let old = temp.path().join(service::OLD_BUNDLE);
+    let app = |in_place| {
+        Install::MacApp(MacApp {
+            bundle: bundle.clone(),
+            in_place,
+        })
+    };
+    assert!(!stranded_beside(&app(true)), "nothing there");
+    std::fs::write(&old, "").unwrap();
+    assert!(!stranded_beside(&app(true)), "a file is no app");
+    std::fs::remove_file(&old).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    assert!(stranded_beside(&app(true)));
+    assert!(!stranded_beside(&app(false)), "never swapped");
+    assert!(!stranded_beside(&Install::AppImage(bundle.clone())));
+    std::fs::create_dir(&bundle).unwrap();
+    assert!(!stranded_beside(&app(true)), "an update filled the place");
 }
 
 #[test]

@@ -280,7 +280,7 @@ impl Recording<'static> {
             set: ModelSet::of(SET),
             voice,
             text,
-            pieces: sample_pieces(text, language),
+            pieces: sample_pieces(text, language, toolcrab_tts::Portuguese::Brazil),
             steps: STEPS,
             seed: DEFAULT_SEED,
             t_shift: T_SHIFT,
@@ -399,7 +399,12 @@ fn every_shipped_voice_has_a_sample_that_plays() {
         let id = voice.id;
         let units = decode(voice.sample)
             .unwrap_or_else(|error| panic!("{id}: {error}; re-record with {RECORD}"));
-        let pieces = sample_pieces(crate::sample(code), language).len();
+        let pieces = sample_pieces(
+            crate::sample(code),
+            language,
+            toolcrab_tts::Portuguese::Brazil,
+        )
+        .len();
         assert_eq!(units.len(), pieces, "{id}: one recording per unit");
         let seconds = units.iter().map(Vec::len).sum::<usize>() as f64 / rate();
         assert!((1.0..=12.0).contains(&seconds), "{id}: {seconds} s");

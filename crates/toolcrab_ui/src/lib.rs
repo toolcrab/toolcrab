@@ -530,6 +530,13 @@ pub fn divider(cx: &App) -> gpui::Div {
         .bg(cx.theme().border)
 }
 
+/// The background of a group of the quick strip and of a widget in the widget panel.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
+pub fn group_fill(cx: &App) -> gpui::Hsla {
+    cx.theme().muted.opacity(0.5)
+}
+
 /// The strip itself, `available` wide, laid out by [`quick_layout`] and closed by the divider;
 /// `None` without items, so no empty row and no divider. `sortable` lets the user drag the items
 /// into another order, across containers and rows.
@@ -545,7 +552,7 @@ pub fn quick_strip(
         return None;
     }
     let shapes: Vec<QuickShape> = items.iter().map(|item| item.shape).collect();
-    let fill = cx.theme().muted.opacity(0.5);
+    let fill = group_fill(cx);
     let item = |item: &QuickItem| {
         let element = gpui::div()
             .h(px(tokens::QUICK_ITEM_HEIGHT))

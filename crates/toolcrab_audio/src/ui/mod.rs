@@ -425,11 +425,9 @@ impl AudioModel {
             .apps
             .iter()
             .find(|app| is_listed(app) && row_key(app) == key)?;
-        let offers = |capability| toolcrab_platform::capabilities().offers(Some(capability));
         Some(logic::app_panel_subject(
             app,
-            offers(toolcrab_platform::Capability::PerAppPlayback),
-            offers(toolcrab_platform::Capability::AppOutput),
+            self.handle.row_slots(),
             self.eq_mode(&EqTarget::App(key)),
         ))
     }
@@ -437,7 +435,7 @@ impl AudioModel {
     /// The rows layout's height when it is `width` points wide.
     fn rows_height(&self, width: f32, cx: &App) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
-        let layout = row_layout(width);
+        let layout = row_layout(width, self.handle.row_slots());
         let master = self.master_rows(false);
         let presets = self.presets.list().len();
         let equalizer = if self.master_equalizer_shown(master) {
@@ -956,7 +954,8 @@ impl MixerSection {
         handle.refresh_players();
         self.levels = handle.levels();
         self.device_levels = handle.device_levels();
-        if !self.strips(cx) && row_layout(self.width.get()) == RowLayout::Narrow {
+        if !self.strips(cx) && row_layout(self.width.get(), handle.row_slots()) == RowLayout::Narrow
+        {
             let spectra = handle.spectra();
             self.spectrum.retain(|key, _| self.order.contains(key));
             for key in &self.order {
@@ -1785,7 +1784,8 @@ impl Render for MixerSection {
         )
         .absolute()
         .size_full();
-        let layout = row_layout(self.width.get());
+        let slots = self.model.read(cx).handle.row_slots();
+        let layout = row_layout(self.width.get(), slots);
         let master_rows = self.model.read(cx).master_rows(strips);
         let shown_master_rows = if strips {
             master_rows.above_strips()
@@ -3042,9 +3042,9 @@ impl MixerSection {
                 .into_any_element()
         });
         let balance = balance.unwrap_or_else(empty_slot);
-        let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
+        let slots = self.model.read(cx).handle.row_slots();
         let equalizer_open = extra_open == Some(AppExtra::Equalizer);
-        let equalizer = equalizer_offered.then(|| {
+        let equalizer = slots.equalizer.then(|| {
             logic::row_equalizer_button(app, equalizer_open).map_or_else(empty_slot, |lit| {
                 let processed = self.app_processed(app, cx);
                 let id = format!("equalizer-{key}");
@@ -3058,33 +3058,15 @@ impl MixerSection {
             })
         });
 
-        let routable = toolcrab_platform::capabilities()
-            .offers(Some(toolcrab_platform::Capability::AppOutput));
-        let device = logic::app_output_offered(app, routable)
+        let device = logic::app_output_offered(app, slots.device)
             .then(|| self.app_device_button(app, cx).into_any_element());
-        let device = routable.then(|| {
-            device.unwrap_or_else(|| {
-                div()
-                    .size(px(tokens::ICON_BUTTON))
-                    .flex_none()
-                    .into_any_element()
-            })
-        });
+        let device = slots.device.then(|| device.unwrap_or_else(empty_slot));
         let mute = self.mute_button(app, cx);
 
-        let playback = toolcrab_platform::capabilities()
-            .offers(Some(toolcrab_platform::Capability::PerAppPlayback))
-            .then(|| {
-                self.playback_button(app, cx).map_or_else(
-                    || {
-                        div()
-                            .size(px(tokens::ICON_BUTTON))
-                            .flex_none()
-                            .into_any_element()
-                    },
-                    IntoElement::into_any_element,
-                )
-            });
+        let playback = slots.playback.then(|| {
+            self.playback_button(app, cx)
+                .map_or_else(empty_slot, IntoElement::into_any_element)
+        });
 
         let handle = order.handle(
             &SharedString::from(key.clone()),
@@ -3121,6 +3103,7 @@ impl MixerSection {
             .when(!controllable, |this| this.opacity(0.5))
             .relative();
         let buttons = h_flex()
+            .debug_selector(|| format!("buttons-{key}"))
             .flex_none()
             .gap_1()
             .child(reset)
@@ -3412,6 +3395,53 @@ mod tests {
         let drawn = ids.iter().map(|id| cx.debug_bounds(id)).collect();
         cx.update(|window, _| window.remove_window());
         drawn
+    }
+
+    #[gpui::test]
+    fn at_its_threshold_a_wide_row_keeps_the_least_slider_with_and_without_playback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::{native_boost, saved_setup};
+        use toolcrab_platform::{Capability, Support};
+        const SLIDER: &str = "mixer-control-com.apple.Music";
+        const BUTTONS: &str = "buttons-com.apple.Music";
+        for (index, (support, count, threshold)) in
+            [(Support::Absent, 5, 508.0), (Support::Available, 6, 534.0)]
+                .into_iter()
+                .enumerate()
+        {
+            let capabilities = native_boost().with(Capability::PerAppPlayback, support);
+            let file = r#"{"version":1,"apps":{}}"#;
+            let setup = saved_setup(&format!("au-ui-slots-{index}"), file, capabilities);
+            let (setup, model) = running_model_of(setup, true, true, cx);
+            let slots = setup.handle.row_slots();
+            assert_eq!(slots.count(), count);
+            assert_eq!(logic::wide_row_min_width(slots), threshold);
+            for (width, layout) in [
+                (logic::min_narrow_width(slots), RowLayout::Narrow),
+                (threshold - 1.0, RowLayout::Narrow),
+                (threshold, RowLayout::Wide),
+                (threshold + 40.0, RowLayout::Wide),
+            ] {
+                let at = format!("{count} slots, {width} wide");
+                let ids = [SLIDER, BUTTONS];
+                let drawn = drawn_at(&model, Presentation::Popover, width, &ids, cx);
+                let (slider, buttons) = (drawn[0].expect(&at), drawn[1].expect(&at));
+                assert_eq!(f32::from(buttons.size.width), slots.width(), "{at}");
+                assert_eq!(
+                    f32::from(buttons.right()),
+                    width - logic::ROW_PADDING,
+                    "{at}"
+                );
+                match layout {
+                    RowLayout::Wide => {
+                        let least = logic::MIN_WIDE_SLIDER + width - threshold;
+                        assert_eq!(f32::from(slider.size.width), least, "{at}");
+                    }
+                    RowLayout::Narrow => assert!(buttons.top() > slider.center().y, "{at}"),
+                }
+            }
+        }
     }
 
     #[gpui::test]
@@ -4552,8 +4582,6 @@ mod tests {
             model.set_manual_order(order, cx);
             model.refresh(cx);
         });
-        let offered = toolcrab_platform::capabilities()
-            .offers(Some(toolcrab_platform::Capability::AppOutput));
         let fine = (None, None);
         let failed = (Some(TapError::ProcessesGone), None);
         let lost = |lost| {
@@ -4647,7 +4675,7 @@ mod tests {
                             None,
                         ));
                     }
-                    if !strips && offered {
+                    if !strips {
                         expected.push((
                             format!("device-{key}"),
                             format!("changed-output-{key}"),
@@ -4871,10 +4899,6 @@ mod tests {
         const BUTTON: &str = "device-com.apple.Music";
         const BAR: &str = "changed-output-com.apple.Music";
         const BALANCE: &str = "strip-panel-app-balance-row";
-        if !toolcrab_platform::capabilities().offers(Some(toolcrab_platform::Capability::AppOutput))
-        {
-            return;
-        }
         let file = r#"{"version":1,"apps":{}}"#;
         let (_setup, model) = running_model("au-ui-device", file, true, true, cx);
         model.update(cx, |model, cx| {

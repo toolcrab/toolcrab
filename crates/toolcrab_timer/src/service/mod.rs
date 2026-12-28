@@ -109,6 +109,10 @@ pub struct Shared {
     on_unshown: Mutex<Option<OnUnshown>>,
     /// How often the waiter went round.
     rounds: AtomicUsize,
+    /// The wait of the waiter's latest sleep (inner `None`: until a change); `None` before the
+    /// first one.
+    #[cfg(test)]
+    last_wait: Mutex<Option<Option<Duration>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -129,6 +133,8 @@ impl Shared {
             on_change: Mutex::new(None),
             on_unshown: Mutex::new(None),
             rounds: AtomicUsize::new(0),
+            #[cfg(test)]
+            last_wait: Mutex::default(),
         }
     }
 
@@ -331,7 +337,12 @@ impl Shared {
                 .keep
                 .and_then(|keep| inner.timers.next_expiry(keep))
                 .map(|at| until(at, SWEEP_WAIT));
-            match end.into_iter().chain(expiry).min() {
+            let wait = end.into_iter().chain(expiry).min();
+            #[cfg(test)]
+            {
+                *lock(&self.last_wait) = Some(wait);
+            }
+            match wait {
                 None => drop(self.wake.wait(inner)),
                 Some(wait) => drop(self.wake.wait_timeout(inner, wait)),
             }
@@ -604,31 +615,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn without_running_timers_the_waiter_does_not_wake() {
+    fn without_running_timers_the_waiter_sleeps_until_a_change() {
         let rig = rig();
         let dir = TempDir::new("timer-idle");
         let _waiter =
             Waiter::start(rig.shared.clone(), Store::new(dir.path().to_path_buf())).unwrap();
-        wait_for("the first round", || {
-            rig.shared.rounds.load(Ordering::SeqCst) == 1
-        });
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(rig.shared.rounds.load(Ordering::SeqCst), 1, "no wake-ups");
+        let sleeps = |what: &str, wait: Option<Duration>| {
+            wait_for(what, || *lock(&rig.shared.last_wait) == Some(wait));
+        };
+        sleeps("a sleep without a timeout, with no timer", None);
         let id = rig
             .shared
-            .change(|timers, now| timers.start(Duration::from_secs(60), None, now))
+            .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
             .unwrap();
+        sleeps(
+            "a sleep until the running timer ends",
+            Some(Duration::from_secs(5)),
+        );
         rig.shared
             .change(|timers, now| timers.pause(id, now))
             .unwrap();
-        thread::sleep(Duration::from_millis(50));
-        let rounds = rig.shared.rounds.load(Ordering::SeqCst);
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            rig.shared.rounds.load(Ordering::SeqCst),
-            rounds,
-            "a paused timer does not wake it"
-        );
+        sleeps("a sleep without a timeout, with a paused timer", None);
+        rig.shared
+            .change(|timers, now| timers.start(MAX_WAIT * 6, None, now))
+            .unwrap();
+        sleeps("a sleep of at most MAX_WAIT", Some(MAX_WAIT));
     }
 
     #[test]

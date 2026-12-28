@@ -361,6 +361,8 @@ struct Run {
     temp: TempDir,
     started: RefCell<Vec<PathBuf>>,
     trashed: RefCell<Vec<PathBuf>>,
+    /// Renames to these paths fail.
+    blocked: RefCell<Vec<PathBuf>>,
 }
 
 impl Run {
@@ -376,6 +378,7 @@ impl Run {
             temp,
             started: RefCell::new(Vec::new()),
             trashed: RefCell::new(Vec::new()),
+            blocked: RefCell::new(Vec::new()),
         }
     }
 
@@ -402,6 +405,12 @@ impl Run {
             trash: &|path| {
                 self.trashed.borrow_mut().push(path.to_path_buf());
                 Ok(())
+            },
+            rename: &|from, to| {
+                if self.blocked.borrow().iter().any(|path| path == to) {
+                    return Err(std::io::Error::other("blocked"));
+                }
+                fs::rename(from, to)
             },
         };
         carry_out(
@@ -458,6 +467,101 @@ fn a_move_stops_when_our_app_started_running_meanwhile() {
     assert_eq!(mark(&run.folder().join(APP_NAME)).as_deref(), Some("older"));
     assert_eq!(names(&run.folder()), [APP_NAME], "the copy is removed");
     assert!(run.started.borrow().is_empty() && run.trashed.borrow().is_empty());
+}
+
+/// A replacing move that could put neither the copy in place nor the older app back.
+fn stranded() -> Run {
+    let run = Run::new(Some("older"));
+    run.blocked.borrow_mut().push(run.folder().join(APP_NAME));
+    assert_eq!(
+        run.go(&GOOD, false, true, true, true),
+        Err(MoveError::Stranded)
+    );
+    run
+}
+
+#[track_caller]
+fn assert_older_app_is_hidden(run: &Run) {
+    let folder = run.folder();
+    assert_eq!(mark(&folder.join(OLD_BUNDLE)).as_deref(), Some("older"));
+    assert!(!folder.join(APP_NAME).exists());
+    assert!(run.started.borrow().is_empty() && run.trashed.borrow().is_empty());
+}
+
+#[test]
+fn an_app_that_cannot_be_put_back_is_kept_under_its_hidden_name() {
+    assert_older_app_is_hidden(&stranded());
+}
+
+#[test]
+fn a_failed_retry_keeps_the_only_installed_app() {
+    for replace in [false, true] {
+        let run = stranded();
+        assert_eq!(
+            run.go(&GOOD, false, true, replace, true),
+            Err(MoveError::Stranded),
+            "replace: {replace}"
+        );
+        assert_older_app_is_hidden(&run);
+    }
+}
+
+#[test]
+fn a_retry_fills_the_empty_place_and_keeps_the_hidden_app() {
+    for replace in [false, true] {
+        let run = stranded();
+        run.blocked.borrow_mut().clear();
+        let target = run.folder().join(APP_NAME);
+        assert_eq!(
+            run.go(&GOOD, false, true, replace, true),
+            Ok(target.clone()),
+            "replace: {replace}"
+        );
+        assert_eq!(mark(&target).as_deref(), Some("this"));
+        assert_eq!(
+            mark(&run.folder().join(OLD_BUNDLE)).as_deref(),
+            Some("older")
+        );
+    }
+}
+
+#[test]
+fn a_move_that_cannot_put_the_app_aside_leaves_it_as_it_was() {
+    let run = Run::new(Some("older"));
+    run.blocked.borrow_mut().push(run.folder().join(OLD_BUNDLE));
+    assert_eq!(
+        run.go(&GOOD, false, true, true, true),
+        Err(MoveError::Replace)
+    );
+    assert_eq!(mark(&run.folder().join(APP_NAME)).as_deref(), Some("older"));
+    assert_eq!(names(&run.folder()), [APP_NAME]);
+}
+
+#[test]
+fn a_move_that_fails_into_an_empty_folder_strands_nothing() {
+    let run = Run::new(None);
+    run.blocked.borrow_mut().push(run.folder().join(APP_NAME));
+    assert_eq!(
+        run.go(&GOOD, false, true, false, true),
+        Err(MoveError::Replace)
+    );
+    assert!(names(&run.folder()).is_empty());
+}
+
+#[test]
+fn every_failed_move_has_a_text_and_a_stranded_app_its_place() {
+    let folder = Path::new("/Applications");
+    let stranded = error_text(MoveError::Stranded, folder);
+    assert!(stranded.contains("/Applications") && stranded.contains(OLD_BUNDLE));
+    assert!(!error_text(MoveError::Replace, folder).contains(OLD_BUNDLE));
+    for language in toolcrab_ui::i18n::LANGUAGES {
+        let args: [(&str, &dyn std::fmt::Display); 2] =
+            [("folder", &"/Applications"), ("name", &OLD_BUNDLE)];
+        let text = toolcrab_ui::i18n::text_in(language.code, "move_app.stranded", &args);
+        for part in ["/Applications", OLD_BUNDLE, "Toolcrab.app"] {
+            assert!(text.contains(part), "{}: {text}", language.code);
+        }
+    }
 }
 
 #[test]

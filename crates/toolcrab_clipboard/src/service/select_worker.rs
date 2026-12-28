@@ -346,8 +346,8 @@ fn copy(
 }
 
 /// Records `selected`, now on the clipboard: in the history marked [`super::Origin::Selection`]
-/// with "Copied", or, `keep_out_of_history`, only the password notice. Nothing once the copier or
-/// the service stopped.
+/// with "Copied", or, `keep_out_of_history`, only the password notice. Neither a record nor a
+/// notice once the copier or the service stopped.
 fn record(
     shared: &Shared,
     store: &Store,
@@ -357,7 +357,7 @@ fn record(
 ) -> Result<()> {
     let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
     if keep_out_of_history {
-        if shared.secret_settings().signal {
+        if alive() && shared.secret_settings().signal {
             lock(&shared.notifier).notice(password_skipped_notice());
         }
         return Ok(());
@@ -1716,6 +1716,49 @@ mod tests {
                 None,
                 "rise {rise}: nothing marked"
             );
+        }
+    }
+
+    #[test]
+    fn a_copy_ending_after_the_stop_posts_no_notice_and_records_nothing() {
+        type Stop = fn(&mut Rig);
+        let stops: [(&str, bool, Stop); 3] = [
+            ("running", true, |_| {}),
+            ("copier-stopped", false, |rig| rig.copier.listener.stop()),
+            ("service-stopped", false, |rig| {
+                rig.shared.live.store(false, Ordering::SeqCst);
+            }),
+        ];
+        for (name, runs, stop) in stops {
+            for (text, keep_out_of_history, kind) in [
+                ("hello world", false, COPIED_NOTICE),
+                (TOKEN, true, PASSWORD_NOTICE),
+            ] {
+                let mut rig = Rig::new(&format!("select-late-{name}-{keep_out_of_history}"), ON);
+                let selected = SelectionRead {
+                    text: text.into(),
+                    app: None,
+                    editability: Editability::ReadOnly,
+                    blocks: Vec::new(),
+                };
+                let store = rig.shared.store().unwrap();
+                stop(&mut rig);
+                record(
+                    &rig.shared,
+                    &store,
+                    &rig.copier.ends,
+                    &selected,
+                    keep_out_of_history,
+                )
+                .unwrap();
+                let notices = if runs { vec![kind] } else { vec![] };
+                assert_eq!(rig.notice_kinds(), notices, "{name}: {kind}");
+                assert_eq!(
+                    rig.shared.entries().len(),
+                    usize::from(runs && !keep_out_of_history),
+                    "{name}: {kind}"
+                );
+            }
         }
     }
 

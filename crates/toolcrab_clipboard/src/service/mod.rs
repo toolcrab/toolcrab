@@ -236,7 +236,8 @@ pub struct Shared {
 /// Files to delete once the index on disk no longer names them.
 #[derive(Default)]
 struct Superseded {
-    /// The last save failed: the index on disk may still name files the live history dropped.
+    /// The last change is not on disk (its save failed, or saving is off): the index there may
+    /// still name files the live history dropped.
     stale: bool,
     files: Vec<String>,
 }
@@ -550,7 +551,8 @@ impl Shared {
     }
 
     /// Deletes `files` of entries no longer in the history, or, while the index on disk may
-    /// still name them (the last save failed), keeps them for the next successful save.
+    /// still name them (the last save failed or saving is off), keeps them for the next
+    /// successful save.
     fn discard(&self, store: &Store, files: Vec<String>) {
         let mut superseded = lock(&self.superseded);
         if superseded.stale {
@@ -653,11 +655,10 @@ impl Shared {
             .map(|held| held.app.map(|app| app.to_string()).unwrap_or_default())
     }
 
-    /// "Keep" on a held password: it is stored right above the entry that was the newest when it
-    /// was held (on top when that one is gone, last when the history was empty), marked
-    /// [`SecretMark::Kept`] (never flagged again), with its app and formatting; when the same
-    /// content came back meanwhile, that entry is marked [`SecretMark::Kept`] instead. False when
-    /// nothing is held.
+    /// "Keep" on a held password: it is stored in its place by the time it was copied (below the
+    /// copies made since), marked [`SecretMark::Kept`] (never flagged again), with its app and
+    /// formatting; when the same content came back meanwhile, that entry is marked
+    /// [`SecretMark::Kept`] instead. False when nothing is held.
     pub fn keep_held(&self) -> Result<bool> {
         let Some(pending) =
             lock(&self.pending).take_if(|pending| matches!(pending.why, Why::Password { .. }))
@@ -971,6 +972,7 @@ impl ClipboardService {
         if let Some(agent) = acting_agent() {
             return self.hold_taken(agent, |history| history.take_cleared(all));
         }
+        let saves = self.shared.save_enabled.load(Ordering::SeqCst);
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
         if removed.is_none() && self.store.has_unread() {
             save(
@@ -980,7 +982,9 @@ impl ClipboardService {
                 Vec::new(),
             )?;
         }
-        self.store.delete_unread();
+        if saves {
+            self.store.delete_unread();
+        }
         let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
         if gone.is_some() {
             self.shared.notify();
@@ -1081,18 +1085,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Saves while the caller holds the history lock, so two writers never interleave their writes
 /// (both use the same temp file). Only after the save succeeded are `superseded` (the files of
-/// entries the change dropped or replaced) and those kept from earlier failed saves deleted, unless
-/// the saved history names them again; on failure they all stay, so the index on disk never names a
-/// deleted file. Files a crash leaves behind go at the next [`Store::load`].
+/// entries the change dropped or replaced) and those kept from earlier unsaved changes deleted,
+/// unless the saved history names them again; when it fails, or writes nothing because saving is
+/// off ([`Shared::save_enabled`], no error), they all stay, so the index on disk never names a
+/// deleted file. Files left behind go at the next [`Store::load`] that may delete them.
 fn save(shared: &Shared, store: &Store, history: &History, superseded: Vec<String>) -> Result<()> {
     let mut kept = lock(&shared.superseded);
     kept.files.extend(superseded);
-    if shared.save_enabled.load(Ordering::SeqCst)
-        && let Err(error) = store.save(history.in_copy_order())
-    {
-        kept.stale = true;
-        return Err(error);
+    kept.stale = true;
+    if !shared.save_enabled.load(Ordering::SeqCst) {
+        return Ok(());
     }
+    store.save(history.in_copy_order())?;
     kept.stale = false;
     let mut files = std::mem::take(&mut kept.files);
     if !files.is_empty() {
@@ -3168,6 +3172,143 @@ mod tests {
             .collect()
     }
 
+    /// A history whose saving is off for the run, as after a damaged load that could keep nothing
+    /// aside: `new` (`rich/new.html`), `pic` (`images/pic.png`) and `old` (`rich/old.html`, app
+    /// `com.x`).
+    fn unsaved_setup(
+        name: &str,
+    ) -> (
+        toolcrab_core::testing::TempDir,
+        FakePasteboard,
+        Arc<Shared>,
+        ClipboardService,
+    ) {
+        let dir = test_dir(name);
+        write_unsaved_history(&dir, &[]);
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let service = start_with(&pasteboard, &dir, &shared);
+        wait_for(&service, |e| e.len() == 3);
+        shared.save_enabled.store(false, Ordering::SeqCst);
+        (dir, pasteboard, shared, service)
+    }
+
+    const UNSAVED_FILES: [&str; 3] = ["rich/new.html", "images/pic.png", "rich/old.html"];
+
+    /// Writes three entries with their files, and `more` entries after them.
+    fn write_unsaved_history(dir: &std::path::Path, more: &[serde_json::Value]) {
+        let mut new = saved_entry("new", "new", 1, false, None);
+        new["rich"] = serde_json::json!({ "html": "new.html" });
+        let mut pic = saved_entry("pic", "", 2, false, None);
+        pic["kind"] = serde_json::json!({ "type": "image", "file": "pic.png", "sha256": "h",
+            "width": 1, "height": 1 });
+        let mut old = saved_entry("old", "old", 3, false, None);
+        old["rich"] = serde_json::json!({ "html": "old.html" });
+        old["source_app"] = "com.x".into();
+        write_history(dir, &[&[new, pic, old], more].concat());
+        for file in UNSAVED_FILES {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+    }
+
+    fn assert_unsaved_files(dir: &std::path::Path, when: &str) {
+        for file in UNSAVED_FILES {
+            assert!(dir.join(file).exists(), "{when}: {file} is still named");
+        }
+    }
+
+    #[test]
+    fn while_saving_is_off_no_change_deletes_a_file_the_saved_history_names() {
+        type Change = fn(&FakePasteboard, &Arc<Shared>, &ClipboardService);
+        let changes: [(&str, usize, Change); 6] = [
+            ("delete", 2, |_, _, service| {
+                assert!(service.delete("old").unwrap());
+            }),
+            ("clear", 0, |_, _, service| {
+                assert_eq!(service.clear(true).unwrap(), 3);
+            }),
+            ("agent", 1, |_, shared, service| {
+                as_agent("claude", || service.delete("pic")).unwrap();
+                as_agent("claude", || service.delete("new")).unwrap();
+                shared.end_agent_delete();
+            }),
+            ("rule", 2, |_, shared, _| {
+                assert!(shared.never_save("old").unwrap().is_some());
+                shared.finish_never_save();
+            }),
+            ("replaced", 3, |pasteboard, _, service| {
+                pasteboard.copy(formatted_copy("old", "<b>two</b>"));
+                wait_for(service, |e| e[0].id == "old");
+                assert!(pasteboard.wait_poll(), "the copy handled");
+            }),
+            ("evicted", MAX_UNPINNED, |pasteboard, _, service| {
+                for i in 0..MAX_UNPINNED {
+                    copy_from(service, pasteboard, &format!("n{i}"), None);
+                }
+                assert!(pasteboard.wait_poll(), "the last copy handled");
+            }),
+        ];
+        for (name, left, change) in changes {
+            let (dir, pasteboard, shared, service) = unsaved_setup(&format!("svc-off-{name}"));
+            let index = fs::read(dir.join("history.json")).unwrap();
+            change(&pasteboard, &shared, &service);
+            assert_eq!(service.entries().len(), left, "{name}: the change applies");
+            assert_unsaved_files(&dir, name);
+            assert_eq!(
+                fs::read(dir.join("history.json")).unwrap(),
+                index,
+                "{name}: nothing saved"
+            );
+            drop(service);
+            assert_unsaved_files(&dir, &format!("{name}, stopped"));
+
+            let next = start(&FakePasteboard::new(), &dir);
+            let entries = wait_for(&next, |e| e.len() == 3);
+            assert_eq!(entries.len(), 3, "{name}: the next start has all entries");
+            assert_unsaved_files(&dir, &format!("{name}, started again"));
+            assert!(next.delete("old").unwrap());
+            assert!(
+                !dir.join("rich/old.html").exists(),
+                "{name}: saved again, a deleted entry takes its file"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_history_with_no_room_for_a_copy_loses_no_file_and_no_kept_entry() {
+        use toolcrab_core::testing::set_mode;
+        let dir = test_dir("svc-off-damaged");
+        write_unsaved_history(&dir, &[7.into()]);
+        let index = fs::read(dir.join("history.json")).unwrap();
+        let older = dir.join("history.json.unread.1");
+        fs::write(&older, br#"{"version":1,"entries":[8]}"#).unwrap();
+        let shared = expiring();
+        set_mode(&dir, 0o500);
+        let service = start_with(&FakePasteboard::new(), &dir, &shared);
+        let damage = wait_damage(&shared);
+        set_mode(&dir, 0o700);
+        assert_eq!(
+            damage,
+            Some(LoadDamage {
+                dropped: Some(1),
+                kept: dir.join("history.json"),
+            })
+        );
+
+        assert!(service.delete("old").unwrap());
+        assert_unsaved_files(&dir, "delete");
+        assert_eq!(service.clear(true).unwrap(), 2);
+        assert_unsaved_files(&dir, "clear");
+        assert!(older.exists(), "nothing was saved, the kept entries stay");
+        assert_eq!(service.clear(true).unwrap(), 0);
+        assert!(older.exists(), "also when nothing is listed");
+        assert_eq!(shared.load_damage(), damage, "with the notice");
+        assert_eq!(fs::read(dir.join("history.json")).unwrap(), index);
+    }
+
     #[test]
     fn at_the_limit_nothing_goes_and_one_over_deletes_the_oldest_files_after_the_save() {
         let (dir, pasteboard, _shared, service) = full_history("svc-evict-saved");
@@ -4678,6 +4819,29 @@ mod tests {
             service.entries()[0].app().and_then(AppId::as_bundle),
             Some("com.b")
         );
+    }
+
+    #[test]
+    fn a_kept_password_stays_below_the_newest_entry_copied_again_meanwhile() {
+        let dir = test_dir("svc-skip-order");
+        write_history(
+            &dir,
+            &[
+                saved_entry("newest", "newest", 100, false, None),
+                saved_entry("oldest", "oldest", 200, false, None),
+            ],
+        );
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        wait_for(&service, |e| e.len() == 2);
+        pasteboard.copy(text_from(PASSWORD, "com.a"));
+        wait_held(&shared).unwrap();
+        pasteboard.copy_text("newest");
+        assert!(pasteboard.wait_poll(), "copied again");
+        assert!(shared.keep_held().unwrap());
+        assert_eq!(texts(&service.entries()), ["newest", PASSWORD, "oldest"]);
+        assert_eq!(saved_texts(&dir), ["newest", PASSWORD, "oldest"]);
     }
 
     #[test]

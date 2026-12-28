@@ -41,8 +41,9 @@
 use std::ops::RangeInclusive;
 
 use super::{
-    Found, Gender, Kind, Lang, Noun, Phrase, Run, Said, Shape, Token, Value, after_word, date, is,
-    noun_at, one_by_one, phone_end, rbnf, shape, time_at, word_before, written,
+    Found, Gender, Kind, Lang, Noun, Phrase, Run, Said, Shape, Token, Value, after_hyphened_word,
+    after_word, date, is, noun_at, one_by_one, phone_end, rbnf, shape, time_at, word_before,
+    written,
 };
 
 /// The words of a language with CLDR number rules that the rules here put around the numbers.
@@ -159,22 +160,27 @@ pub(super) struct Marks {
     /// written with one.
     pub(super) neutral: &'static [&'static str],
     /// Marks, also signs, that are an ordinal's only glued to the number and before a word that
-    /// may be a noun, any case ("3° piano"); else the number stays as written with the mark ("5°"),
-    /// or starts a unit ("5°C").
+    /// may be a noun, any case ("3° piano"), before a month ("1º de maio") or after a word of
+    /// `singular`; else the number stays as written with the mark ("5°"), or starts a unit ("5°C").
     pub(super) glued: &'static [&'static str],
+    /// Words, lower case, right before a number that show it counts nothing ("o 3º").
+    pub(super) singular: &'static [&'static str],
 }
 
-/// The shape of a phone number: `digits` in all, in groups of 2 to `longest` digits, the first
-/// digit one of `first`; `country`: the code after `+`. Grouped like thousands (spaces, then
-/// groups of 3), or with a word that may be a noun after it, it is a phone only after the country
-/// code or with one of `cues` (lower case) among the three words before it.
+/// The shape of a phone number: `digits` in all, in groups of 2 to `longest` digits or in one run,
+/// the first digit one of `first`; `country`: the code after `+`. In one run, grouped like
+/// thousands (spaces, then groups of 3), or with a word that may be a noun after it, it is a phone
+/// only after the country code or with one of `cues` (lower case) among the three words before it;
+/// with no such noun and an end other than "000", also with a cue anywhere before it, up to
+/// another number or a semicolon.
 pub(super) struct Phone {
     pub(super) country: &'static str,
     pub(super) digits: usize,
     pub(super) first: &'static str,
     pub(super) cues: &'static [&'static str],
     /// Groups of two digits are said as a number, one with a leading zero digit by digit; else
-    /// every group is said digit by digit.
+    /// every group is said digit by digit. One run is cut into groups of two, else of three with
+    /// what is left in the last.
     pub(super) pairs: bool,
     /// The most digits in a group.
     pub(super) longest: usize,
@@ -463,7 +469,7 @@ fn number_words(r: &Romance, lang: &Lang, t: &[Token], i: usize, run: &Run) -> O
     if let Some(said) = phone(r, lang, t, i, false) {
         return Some(said);
     }
-    if i >= 2 && t[i - 1].text == "-" && t[i - 2].kind == Kind::Word {
+    if after_hyphened_word(t, i) {
         return Some(written(t, i, end));
     }
     if run.parts.len() == 1
@@ -535,6 +541,15 @@ fn among_three_before(t: &[Token], at: usize, words: &[&str]) -> bool {
         .any(|token| words.contains(&token.text.to_lowercase().as_str()))
 }
 
+/// Whether one of `words` (lower case) comes before `at`, after the last number or semicolon there.
+fn in_clause_before(t: &[Token], at: usize, words: &[&str]) -> bool {
+    t[..at]
+        .iter()
+        .rev()
+        .take_while(|token| token.kind != Kind::Num && token.text != ";")
+        .any(|token| words.contains(&token.text.to_lowercase().as_str()))
+}
+
 /// Whether one of `cues` (as written) starts at `j`, not glued to a letter after it.
 fn starts_with_cue(t: &[Token], j: usize, cues: &[&str]) -> bool {
     let ahead: String = t.iter().skip(j).take(6).map(|token| token.text).collect();
@@ -593,7 +608,7 @@ fn time(
 }
 
 /// A number at `i..end` with a mark of [`Marks::dotted`] after it, glued or after a space, or one
-/// of [`Marks::glued`] glued with no word that may be a noun after it: as written with the mark,
+/// of [`Marks::glued`] after a space or with nothing that shows an ordinal: as written with the mark,
 /// or `None` when the mark starts a unit ("º C"). An ordinal mark that is degree-like ("º", "°")
 /// glued to the number before a unit or a "C" / "F", glued or after a space, leaves all of them as written
 /// ("5º C"). Else a number of 1–2
@@ -606,9 +621,9 @@ fn time(
 /// glued after the number or its dot, or a word glued to the number with no dot is no mark.
 fn ordinal(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Option<Said> {
     let k = end + usize::from(is(t.get(end), Kind::Space));
-    if t.get(k)
-        .is_some_and(|token| r.marks.dotted.contains(&token.text))
-    {
+    if t.get(k).is_some_and(|token| {
+        r.marks.dotted.contains(&token.text) || k > end && r.marks.glued.contains(&token.text)
+    }) {
         return noun_at(lang, lang.units, t, end)
             .is_none()
             .then(|| written(t, i, k + 1));
@@ -630,7 +645,14 @@ fn ordinal(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Optio
     {
         return Some(written(t, i, after));
     }
-    if t.get(end).is_some_and(glued) && !noun_follows(r, t, end + 1, true) {
+    let shown = || {
+        noun_follows(r, t, end + 1, true)
+            || month_after(r, lang, t, end + 1)
+            || marks
+                .singular
+                .contains(&word_before(t, i).to_lowercase().as_str())
+    };
+    if t.get(end).is_some_and(glued) && !shown() {
         return noun_at(lang, lang.units, t, end)
             .is_none()
             .then(|| written(t, i, end + 1));
@@ -812,10 +834,38 @@ fn year_shape(r: &Romance, t: &[Token], i: usize, paired: bool) -> bool {
         && (r.year_after.contains(&before.as_str()) || after_year)
 }
 
+/// The range `a`–`b` at `i`, two years of 4 digits (1000–2099) in order, at least one of them of
+/// [`Romance::written_years`], with [`Romance::to`] between: each end as a single year is said, in
+/// digits or in words. `None` before a word that may be a noun ("1990-1995 persone"), unless the
+/// word before the range shows a year ("nel 1990-1995 circa").
+fn year_range(r: &Romance, t: &[Token], i: usize, run: &Run, (a, b): (u64, u64)) -> Option<String> {
+    let years = 1000..=2099;
+    let four_digits = run.parts.iter().all(|part| part.text.len() == 4);
+    let left_written = [a, b].iter().any(|n| r.written_years.contains(n));
+    if !four_digits
+        || !years.contains(&a)
+        || !years.contains(&b)
+        || a >= b
+        || !left_written
+        || noun_follows(r, t, run.end, false) && !year_shape(r, t, i, true)
+    {
+        return None;
+    }
+    let end = |n: u64| {
+        if r.written_years.contains(&n) {
+            Some(n.to_string())
+        } else {
+            year(r, n)
+        }
+    };
+    Some(phrase(&[&end(a)?, r.to, &end(b)?]))
+}
+
 /// An amount at `i` with its run: a year ([`year_shape`]) with nothing counted after it, nor after
 /// a link and a second number; 4 digits of [`Romance::written_years`] with a year's shape and no
-/// unit or scale word after them, as written; a day before its month; else the amount with the
-/// scale and the unit after it. A unit or scale word written out fixes the gender and stays.
+/// unit or scale word after them, as written; a range of years ([`year_range`]); a day before its
+/// month; else the amount with the scale and the unit after it. A unit or scale word written out
+/// fixes the gender and stays.
 ///
 /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn amount_at(
@@ -848,6 +898,13 @@ fn amount_at(
         if t[i].text.len() <= 2 && date(n, 1, None).is_some() && day_follows(r, lang, t, end) {
             return Some((day(r, n)?, end));
         }
+    }
+    if let Value::Range(a, b) = value
+        && units.is_none()
+        && scales.is_none()
+        && let Some(words) = year_range(r, t, i, run, (a, b))
+    {
+        return Some((words, end));
     }
     let written_noun = |found: &Option<Found>| match found {
         Some(Found::Written(noun)) => Some(noun.gender),
@@ -885,11 +942,28 @@ fn amount_at(
     Some((format!("{words}{}", if dot { "." } else { "" }), next))
 }
 
+/// `run`, the digits of a phone number with nothing between, cut as [`Phone::pairs`] says.
+fn cut<'a>(r: &Romance, run: &'a str) -> Vec<&'a str> {
+    let size = if r.phone.pairs { 2 } else { 3 };
+    let mut groups = Vec::new();
+    let mut rest = run;
+    while rest.len() >= 2 * size
+        && let Some((group, more)) = rest.split_at_checked(size)
+    {
+        groups.push(group);
+        rest = more;
+    }
+    groups.push(rest);
+    groups
+}
+
 /// The digits of a phone number at `at` ([`Phone`]; `coded`: after the country code), one by one,
 /// a comma between groups. With a phone's shape: `None` when a unit, a currency or a scale word
-/// follows (an amount); as written when neither the country code nor a cue is there and it is
-/// grouped like thousands or a word that may be a noun follows. As written when two numbers or
-/// more with only spaces between have no phone's shape. `None` when no number is at `at`.
+/// follows (an amount); as written when neither the country code nor a cue is there and it is one
+/// run, grouped like thousands, or a word that may be a noun follows. `None` for one run that is
+/// part of a longer number ("3456789012,5"), or that ends in "000" with no country code and no
+/// cue. As written when two numbers or more with only spaces between have no phone's shape. `None`
+/// when no number is at `at`.
 ///
 /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Option<Said> {
@@ -913,11 +987,15 @@ fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Optio
     }
     let count: usize = groups.iter().map(|group| group.len()).sum();
     let spaced = t[at..end].iter().all(|token| token.text != "-");
-    let valid = groups.len() >= 2
-        && count == r.phone.digits
-        && groups
-            .iter()
-            .all(|group| (2..=r.phone.longest).contains(&group.len()))
+    let one_run = groups.len() == 1;
+    if one_run && (super::run(t, at).end > end || is(t.get(end), Kind::Word)) {
+        return None;
+    }
+    let valid = count == r.phone.digits
+        && (one_run
+            || groups
+                .iter()
+                .all(|group| (2..=r.phone.longest).contains(&group.len())))
         && groups[0].starts_with(|c| r.phone.first.contains(c));
     if valid
         && (noun_at(lang, lang.units, t, end).is_some()
@@ -926,8 +1004,16 @@ fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Optio
         return None;
     }
     let thousands = spaced && groups.iter().skip(1).all(|group| group.len() == 3);
-    let sure = coded || among_three_before(t, at, r.phone.cues);
-    if valid && !sure && (thousands || noun_follows(r, t, end, false)) {
+    let counted = noun_follows(r, t, end, false);
+    let sure = coded
+        || among_three_before(t, at, r.phone.cues)
+        || !counted
+            && !groups.last().is_some_and(|group| group.ends_with("000"))
+            && in_clause_before(t, at, r.phone.cues);
+    if one_run && !sure && groups[0].ends_with("000") {
+        return None;
+    }
+    if valid && !sure && (thousands || counted) {
         return Some(written(t, at, end));
     }
     if !valid {
@@ -936,6 +1022,9 @@ fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Optio
             .filter(|token| token.kind == Kind::Num)
             .count();
         return (numbers >= 2 && spaced).then(|| written(t, at, end));
+    }
+    if one_run {
+        groups = cut(r, groups[0]);
     }
     let words: Vec<String> = groups
         .iter()

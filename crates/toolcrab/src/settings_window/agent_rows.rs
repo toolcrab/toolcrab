@@ -30,7 +30,7 @@ use crate::agents::{AgentId, Os, Route};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Connect,
-    /// Connect again over an entry with another path.
+    /// Connect again over an entry with another command.
     Update,
     Disconnect,
 }
@@ -47,6 +47,9 @@ pub struct AgentState {
     pub working: Option<Action>,
     /// How the last operation ended, until the next one or a refresh.
     pub outcome: Option<Result<Action, Error>>,
+    /// Why the last Disconnect could not read or remove Claude Code's usage bridge, until the next
+    /// operation, a refresh or a read that finds no bridge.
+    pub left: Option<FileError>,
     /// When the last operation ended: a Connect or Update had written the entry by then.
     pub ended: Option<SystemTime>,
     /// Whether Claude Desktop and its Toolcrab server run; `None` for the other agents, before
@@ -65,6 +68,7 @@ impl AgentState {
             status: None,
             working: None,
             outcome: None,
+            left: None,
             ended: None,
             seen: None,
             heard: None,
@@ -380,10 +384,13 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
         row.status = t!("settings.agents.connect.not_installed");
         return row;
     }
-    let stale = state.status == Some(Ok(Status::Stale));
-    row.preview = Some(preview(detection, os, cli, stale));
+    let replaces = matches!(state.status, Some(Ok(Status::Stale | Status::Disabled)));
+    row.preview = Some(preview(detection, os, cli, replaces));
     row.note = match &state.outcome {
         Some(Err(error)) => Some(error_text(error)),
+        _ if let Some(error) = &state.left => {
+            Some(t!("settings.agents.bridge.left", reason = file_text(error)))
+        }
         _ if state.working.is_none() && state.asks_restart() => Some(t!(
             "settings.agents.connect.restart",
             name = state.id.agent().name
@@ -409,6 +416,13 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
             Some(Action::Disconnect),
         ),
         Some(Ok(Status::Stale)) => (t!("settings.agents.connect.stale"), Some(Action::Update)),
+        Some(Ok(Status::Disabled)) => (
+            t!(
+                "settings.agents.connect.turned_off",
+                name = state.id.agent().name
+            ),
+            Some(Action::Connect),
+        ),
         Some(Ok(Status::Unknown(reason))) => {
             row.note.get_or_insert_with(|| reason_text(reason));
             (t!("settings.agents.connect.unknown"), None)
@@ -444,9 +458,9 @@ pub fn connect_bridge(
 }
 
 /// What Connect does for the detected agent: the CLI's command line, or Claude Desktop's entry.
-/// For a `stale` entry the CLI routes first remove the old one: its command line before, or
+/// When it `replaces` an entry the CLI routes first remove the old one: its command line before, or
 /// for OpenCode (which removes by editing its file) a sentence naming the file.
-fn preview(detection: &Detection, os: Os, cli: &str, stale: bool) -> Preview {
+fn preview(detection: &Detection, os: Os, cli: &str, replaces: bool) -> Preview {
     let agent = detection.id.agent();
     let place = |key: &str| {
         detection
@@ -466,7 +480,7 @@ fn preview(detection: &Detection, os: Os, cli: &str, stale: bool) -> Preview {
         };
     };
     let remove = connect::remove_args(detection.id, Path::new(cli))
-        .filter(|_| stale)
+        .filter(|_| replaces)
         .map(line);
     Preview {
         text: match remove {
@@ -474,7 +488,7 @@ fn preview(detection: &Detection, os: Os, cli: &str, stale: bool) -> Preview {
             None => add,
         },
         place: match agent.route {
-            Route::CliAddFileRemove if stale => {
+            Route::CliAddFileRemove if replaces => {
                 place(key!("settings.agents.connect.removes_then_command"))
             }
             Route::CliAddFileRemove => place(key!("settings.agents.connect.command_writes")),
@@ -540,7 +554,10 @@ pub fn error_text(error: &Error) -> String {
         Error::CliUnknown => t!("settings.agents.connect.error.cli_unknown"),
         Error::Run(error) => run_text(error),
         Error::File(error) => file_text(error),
-        Error::NotConfirmed(_) => t!("settings.agents.connect.error.not_confirmed"),
+        Error::NotConfirmed { said, .. } => {
+            with_excerpt(t!("settings.agents.connect.error.not_confirmed"), said)
+        }
+        Error::NotRemoved => t!("settings.agents.connect.error.not_removed"),
     }
 }
 
@@ -575,6 +592,14 @@ fn run_text(error: &RunError) -> String {
             ),
             "",
         ),
+        Problem::TooOld { needs } => (
+            t!(
+                "settings.agents.connect.error.too_old",
+                program = program,
+                version = needs
+            ),
+            "",
+        ),
         Problem::Failed {
             code: Some(code),
             stderr,
@@ -591,10 +616,15 @@ fn run_text(error: &RunError) -> String {
             stderr.as_str(),
         ),
     };
-    if stderr.is_empty() {
+    with_excerpt(text, stderr)
+}
+
+/// `text`, then what the agent's CLI said, when it said anything.
+fn with_excerpt(text: String, said: &str) -> String {
+    if said.is_empty() {
         text
     } else {
-        format!("{text} {stderr}")
+        format!("{text} {said}")
     }
 }
 

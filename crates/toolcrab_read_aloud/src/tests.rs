@@ -255,6 +255,110 @@ fn a_voice_word_that_is_no_voice_of_its_language_reads_as_auto() {
 }
 
 #[test]
+fn the_country_of_portuguese_follows_the_tag_as_cldr_groups_them() {
+    use Portuguese::{Brazil, Portugal};
+    for (tag, want) in [
+        ("pt-BR", Brazil),
+        ("pt_BR", Brazil),
+        ("PT-br", Brazil),
+        ("pt_BR.UTF-8", Brazil),
+        ("pt-Latn-BR", Brazil),
+        ("pt-BR-u-nu-latn", Brazil),
+        ("pt", Brazil),
+        ("pt-Latn", Brazil),
+        ("pt-u-nu-latn", Brazil),
+        ("pt-PT", Portugal),
+        ("PT-pt", Portugal),
+        ("pt_PT.UTF-8", Portugal),
+        ("pt_PT@euro", Portugal),
+        ("pt-Latn-PT", Portugal),
+        ("pt-PT-u-ca-gregory", Portugal),
+        ("pt_ao", Portugal),
+        ("PT-mz", Portugal),
+        ("pt-Latn-CH", Portugal),
+        ("pt-US", Brazil),
+        ("pt_US.UTF-8", Brazil),
+        ("pt-GB", Brazil),
+        ("pt-ES", Brazil),
+        ("pt-ZZ", Brazil),
+        ("pt-419", Brazil),
+        ("pt-US-u-rg-ptzzzz", Brazil),
+        ("en-US", Brazil),
+        ("es-PT", Brazil),
+        ("fr-CH", Brazil),
+        ("ptx-PT", Brazil),
+        ("", Brazil),
+        ("-", Brazil),
+    ] {
+        assert_eq!(portuguese_of(tag), want, "{tag:?}");
+    }
+    let children_of_pt_pt = [
+        "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL",
+    ];
+    for region in children_of_pt_pt {
+        assert_eq!(portuguese_of(&format!("pt-{region}")), Portugal, "{region}");
+    }
+}
+
+#[test]
+fn a_stored_country_wins_over_the_system_and_an_unknown_word_follows_it() {
+    use Portuguese::{Brazil, Portugal};
+    for (stored, system, want) in [
+        (None, &["pt-BR"][..], Brazil),
+        (None, &["pt-PT"], Portugal),
+        (None, &["pt-MZ"], Portugal),
+        (None, &["pt"], Brazil),
+        (None, &["en-US"], Brazil),
+        (None, &["en-US", "pt-PT"], Brazil),
+        (None, &["pt-PT", "pt-BR"], Portugal),
+        (None, &[], Brazil),
+        (Some("auto"), &["pt-PT"], Portugal),
+        (Some("brazil"), &["pt-PT"], Brazil),
+        (Some("portugal"), &["pt-BR"], Portugal),
+        (Some("portugal"), &[], Portugal),
+        (Some("angola"), &["pt-PT"], Portugal),
+        (Some("angola"), &["pt-BR"], Brazil),
+        (Some("Brazil"), &["pt-PT"], Portugal),
+        (Some(""), &["pt-PT"], Portugal),
+    ] {
+        let value = match stored {
+            Some(word) => json!({ "portuguese_numbers": word }),
+            None => json!({}),
+        };
+        let settings: ReadAloudSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            settings.portuguese(system),
+            want,
+            "{stored:?} on {system:?}"
+        );
+    }
+}
+
+#[test]
+fn the_portuguese_numbers_take_their_words_only() {
+    let spec = spec("portuguese_numbers");
+    assert_eq!(spec.name(), "read_aloud.portuguese_numbers");
+    assert_eq!(spec.default, json!(AUTO));
+    let Kind::Enum(words) = &spec.kind else {
+        panic!("a choice of words");
+    };
+    assert_eq!(words, &["auto", "brazil", "portugal"]);
+    for word in ["auto", "brazil", "portugal"] {
+        assert!(validate(&spec, &json!(word)).is_ok(), "{word}");
+    }
+    for word in [json!("pt-PT"), json!("Brazil"), json!(""), json!(1)] {
+        assert!(validate(&spec, &word).is_err(), "{word}");
+    }
+    for portuguese in [Portuguese::Brazil, Portuguese::Portugal] {
+        let settings = ReadAloudSettings {
+            portuguese_numbers: portuguese_word(portuguese).into(),
+            ..ReadAloudSettings::default()
+        };
+        assert_eq!(settings.chosen_portuguese(), Some(portuguese));
+    }
+}
+
+#[test]
 fn each_language_has_its_voice_setting_in_its_order() {
     for (i, (code, _)) in LANGUAGES.into_iter().enumerate() {
         assert_eq!(VOICE_SETTINGS[i].key, format!("voice_{code}"));
@@ -1412,6 +1516,31 @@ fn a_reading_uses_the_voices_stored_when_it_is_asked_for() {
         chosen,
         ["ru-teen"],
         "another language's voice reads as auto"
+    );
+}
+
+#[test]
+fn a_reading_and_a_sample_ask_for_the_stored_countrys_portuguese() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    for word in ["portugal", "brazil"] {
+        feature.shared.set_settings(ReadAloudSettings {
+            portuguese_numbers: word.into(),
+            ..ReadAloudSettings::default()
+        });
+        run(&mut feature, READ_CLIPBOARD).unwrap();
+        let sample = json!({ "language": "pt", "voice": AUTO });
+        feature.handle(Command::new(PLAY_SAMPLE, sample)).unwrap();
+    }
+    let asked: Vec<Portuguese> = lock(&model.readings).iter().map(|r| r.portuguese).collect();
+    assert_eq!(
+        asked,
+        [
+            Portuguese::Portugal,
+            Portuguese::Portugal,
+            Portuguese::Brazil,
+            Portuguese::Brazil
+        ]
     );
 }
 

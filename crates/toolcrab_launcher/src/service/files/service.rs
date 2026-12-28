@@ -142,8 +142,8 @@ struct Folder {
     state: FolderState,
     /// The user stopped its first reading and did not ask for another, whatever `state` shows.
     is_stopped: bool,
-    /// The user stopped a reading of it after the last [`Files::look_again`], which reads it no
-    /// more.
+    /// The user stopped a reading of it after the last [`Files::look_again`] or
+    /// [`Files::refresh_now`], which reads it no more.
     is_held_back: bool,
     /// The last look or reading was refused, and no look has found since that it can be listed.
     is_refused: bool,
@@ -251,7 +251,8 @@ impl Folder {
 enum Ask {
     /// [`Files::refresh`], and what else is not for `Again` alone.
     Refresh,
-    /// [`Files::look_again`]: that a folder is quick to read is no reason to read it.
+    /// [`Files::look_again`] and [`Files::refresh_now`]: that a folder is quick to read is no reason
+    /// to read it, and one that the user stopped since is not read.
     Again,
 }
 
@@ -744,14 +745,14 @@ impl Files {
             }
             let current = inner.current.as_ref().map(|current| &current.chosen);
             for folder in &mut inner.folders {
-                folder.is_stopped = false;
+                (folder.is_stopped, folder.is_held_back) = (false, false);
                 folder.state = match &folder.state {
                     state @ (FolderState::SameAs(_) | FolderState::Inside(_)) => state.clone(),
                     _ if current == Some(&folder.chosen) => FolderState::Reading,
                     _ => FolderState::Waiting,
                 };
             }
-            inner.asked = Some(Ask::Refresh);
+            inner.asked.get_or_insert(Ask::Again);
             self.wake(inner);
         }
         self.notify();
@@ -760,8 +761,8 @@ impl Files {
     /// Stops the reading of this chosen folder, if it is [`FolderState::Waiting`] or
     /// [`FolderState::Reading`]. What was found so far is dropped. With files from an earlier time
     /// it is [`FolderState::Ready`] again, else [`FolderState::Stopped`], and then only
-    /// [`Files::refresh_now`] reads it. A [`Files::look_again`] from before does not read it
-    /// either.
+    /// [`Files::refresh_now`] reads it. A [`Files::look_again`] or [`Files::refresh_now`] from
+    /// before does not read it either.
     pub fn stop_reading(&self, chosen: &Path) {
         {
             let mut inner = lock(&self.inner);

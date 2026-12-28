@@ -8,8 +8,8 @@ use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
 use super::{
     Found, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words,
-    after_word, date, digits, dot_after, followed_by, is, money, noun, noun_at, one_by_one,
-    phone_end, shape, short, word_before, written,
+    after_hyphened_word, after_word, date, digits, dot_after, followed_by, is, money, named_again,
+    noun, noun_at, one_by_one, phone_end, shape, short, word_before, written,
 };
 
 const CENT: Noun = noun(&[], ["Cent"; 4], M);
@@ -17,7 +17,7 @@ const PENNY: Noun = noun(&[], ["Penny", "Pence", "Penny", "Pence"], M);
 const RAPPEN: Noun = noun(&[], ["Rappen"; 4], M);
 const KOPEKE: Noun = noun(&[], ["Kopeke", "Kopeken", "Kopeke", "Kopeken"], F);
 
-static UNITS: [Noun; 23] = [
+static UNITS: [Noun; 24] = [
     noun(&["%"], ["Prozent"; 4], N),
     noun(&["km/h"], ["Kilometer pro Stunde"; 4], M),
     noun(&["km²"], ["Quadratkilometer"; 4], M),
@@ -49,6 +49,7 @@ static UNITS: [Noun; 23] = [
     ),
     money(&["€", "EUR"], ["Euro"; 4], M, &CENT),
     money(&["$", "USD"], ["Dollar"; 4], M, &CENT),
+    money(&["US-Dollar"], ["US-Dollar"; 4], M, &CENT),
     money(&["£", "GBP"], ["Pfund"; 4], N, &PENNY),
     money(&["CHF"], ["Franken"; 4], M, &RAPPEN),
     money(&["₽", "RUB"], ["Rubel"; 4], M, &KOPEKE),
@@ -265,6 +266,7 @@ static LATIN: Latin = Latin {
     rivals: &[Language::En],
     scales: &SCALES,
     scales_written: &[],
+    scale_link: "",
     token,
     number: rules,
 };
@@ -528,7 +530,7 @@ fn rules(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
     if let Some(said) = phone(t, i).or_else(|| day_range(t, i)) {
         return Some(said);
     }
-    if i >= 2 && t[i - 1].text == "-" && t[i - 2].kind == Kind::Word {
+    if after_hyphened_word(t, i) {
         return Some(written(t, i, end));
     }
     let after = no_cents(t, end);
@@ -583,7 +585,8 @@ fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
 }
 
 /// A currency sign or code, a space and an amount ("€ 25", "€ 100,–"): the amount in words; as
-/// written whole before a scale word written out ("€ 21 Millionen").
+/// written whole before a scale word written out ("€ 21 Millionen"), and up to the end of the
+/// number when the sign is glued to a letter before it ("US$ 5": another currency).
 fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     let unit = UNITS
         .iter()
@@ -594,6 +597,9 @@ fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
         return None;
     }
     let run = super::run(t, at);
+    if !code && i > 0 && t[i - 1].kind == Kind::Word {
+        return Some(written(t, i, run.end));
+    }
     let Some(Shape::Amount(value @ (Value::Int(_) | Value::Decimal(..)))) = shape(lang, &run, true)
     else {
         return None;
@@ -612,6 +618,10 @@ fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
         Some(Found::Short(scale, next, dot)) => (Some(scale), next, dot),
         _ => (None, end, false),
     };
+    let (unit, next, dot) = (!dot)
+        .then(|| named_again(lang, t, next, unit))
+        .flatten()
+        .unwrap_or((unit, next, dot));
     amount(lang, value, unit, scale, (next, dot))
 }
 
@@ -687,7 +697,7 @@ fn say(_: &Lang, phrase: Phrase) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check, sentence};
+    use super::super::{as_written, check, sentence};
     use crate::prepare::Language;
 
     #[test]
@@ -850,9 +860,9 @@ mod tests {
                     "$2 Milliarden in Dollar-Anleihen",
                 ),
                 ("US$5 Millionen", "US$5 Millionen"),
-                ("US$ 5 kostet es.", "USfünf Dollar kostet es."),
+                ("US$ 5 kostet es.", "US$ 5 kostet es."),
                 ("€5 Mio.", "fünf Millionen Euro."),
-                ("€21 Mio. Euro", "einundzwanzig Millionen Euro Euro"),
+                ("€21 Mio. Euro", "einundzwanzig Millionen Euro"),
                 (
                     "Preis: 5 €\n2 Millionen Besucher kamen.",
                     "Preis: fünf Euro\nzwei Millionen Besucher kamen.",
@@ -868,6 +878,71 @@ mod tests {
                 ("5 € 2 Millionen", "fünf Euro zwei Millionen"),
                 ("1/2 € 3 Millionen", "1/2 € 3 Millionen"),
                 ("€ 5 € 2 Millionen", "fünf Euro € 2 Millionen"),
+            ],
+        );
+    }
+
+    /// A currency named again after an amount that starts with its sign or code is said once.
+    #[test]
+    fn a_currency_named_again_is_said_once() {
+        check(
+            Language::De,
+            &[
+                (
+                    "Es kostet €21 Mio. Euro im Jahr.",
+                    "Es kostet einundzwanzig Millionen Euro im Jahr.",
+                ),
+                ("€ 21 Mio. Euro", "einundzwanzig Millionen Euro"),
+                ("€ 21 Mio Euro", "einundzwanzig Millionen Euro"),
+                ("EUR 21 Mio. Euro", "einundzwanzig Millionen Euro"),
+                ("€21 Mio.\u{A0}EUR", "einundzwanzig Millionen Euro"),
+                ("€5 Euro", "fünf Euro"),
+                ("€ 5 Euro", "fünf Euro"),
+                ("€1 Euro", "1 Euro"),
+                ("€5,50 Euro", "fünf Euro fünfzig"),
+                ("$5 USD.", "fünf Dollar."),
+                ("$5 US-Dollar", "fünf US-Dollar"),
+                ("$5 Mio. US-Dollar.", "fünf Millionen US-Dollar."),
+                ("$ 5 Mio. US-Dollar", "fünf Millionen US-Dollar"),
+                ("USD 5 Mio. US-Dollar", "fünf Millionen US-Dollar"),
+                ("$5,50 US-Dollar", "fünf US-Dollar fünfzig"),
+                ("€5 US-Dollar", "fünf Euro US-Dollar"),
+                ("$5 US-Dollar-Anleihen", "fünf Dollar US-Dollar-Anleihen"),
+                ("5 Mio. US-Dollar", "fünf Millionen US-Dollar"),
+                ("5 US-Dollar", "fünf US-Dollar"),
+                ("5,50 US-Dollar", "fünf US-Dollar fünfzig"),
+                ("€5 Mio. Dollar", "fünf Millionen Euro Dollar"),
+                ("€5 Mio. Euro-Anleihen", "fünf Millionen Euro Euro-Anleihen"),
+                ("€5\nEuro sind viel.", "fünf Euro\nEuro sind viel."),
+                ("€5 €6", "fünf Euro sechs Euro"),
+                ("EUR 5 EUR 6", "fünf Euro sechs Euro"),
+                ("5 Mio. Euro", "fünf Millionen Euro"),
+            ],
+        );
+    }
+
+    /// A sign glued to a letter is another currency: as written, glued to the number or not.
+    #[test]
+    fn a_sign_after_a_letter_stays() {
+        as_written(
+            Language::De,
+            &[
+                "US$5",
+                "US$ 5",
+                "US$ 5,50",
+                "US$ 1.250",
+                "A$ 5 Millionen",
+                "US$ 5-10",
+                "US$\u{A0}5",
+            ],
+        );
+        check(
+            Language::De,
+            &[
+                ("US$ 5 Mio.", "US$ 5 Millionen."),
+                ("(US) $ 5", "(US) fünf Dollar"),
+                ("Nur $ 5", "Nur fünf Dollar"),
+                ("Nur CHF 5", "Nur fünf Franken"),
             ],
         );
     }

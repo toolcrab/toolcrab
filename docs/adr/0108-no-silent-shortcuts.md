@@ -11,14 +11,26 @@ was a shortcut: "for now", "hack", "should really …", "known to fail".
 [0001](0001-code-comments.md) bans such comments. The ban alone does not make the code better. When
 only the comment is deleted, the weak code stays and nothing shows that it is weak.
 
+The same day an unused parameter, `model_speed`, turned out to be an unfinished workaround. It was
+meant to speed the voice up and so hide a machine that cannot keep up. The owner decided that such
+code is removed, and that a limit is discussed with the owner before it is accepted.
+
 ## Decision
 
 A piece of work has one of three outcomes:
 
 1. It is done properly now.
 2. It is not done, and the final report says so.
-3. A real limit stands in the way: an OS, a library, a measurement, or a cost the owner accepted.
-   The limit gets a "known limit" ADR, and the item gets the `Decision record:` line.
+3. A real limit stands in the way: an OS, a library, a measurement or a cost. The owner decides
+   whether to accept it. Only then does the limit get a "known limit" ADR, and the item gets the
+   `Decision record:` line.
+
+An agent or a session never accepts a limit on its own. It stops that part and reports the limit,
+the options and its own pick. An agent that may accept limits alone will turn every hard task into a
+"limit", and the owner is the one who pays the cost.
+
+A workaround that hides a symptom and leaves its cause is a shortcut too. Code that no caller uses
+is removed, not kept "for later".
 
 A known-limit ADR has a title that starts with "Known limit:" and holds four parts:
 
@@ -52,6 +64,7 @@ plan.
 
 - The known limits are listed in one place, each with its proper fix.
 - There are more ADRs to write and to keep true.
+- A part that meets a limit waits for the owner's answer.
 - No check can prove that code is weak but silent. The rule rests on review, tests and the final
   report.
 - Planned for a later commit: the workspace clippy lints `todo`, `unimplemented`, `dbg_macro`,

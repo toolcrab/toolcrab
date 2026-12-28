@@ -569,7 +569,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("monitor", 1),
             ("timer", 4),
             ("dictation", 26),
-            ("read_aloud", 14),
+            ("read_aloud", 15),
             ("text", 4),
             ("processes", 1),
             ("homebrew", 2),
@@ -916,6 +916,12 @@ fn each_status_gets_its_word_and_button() {
             None,
         ),
         (
+            Some(Ok(Status::Disabled)),
+            "Turned off in Claude Code",
+            Some((Action::Connect, true)),
+            None,
+        ),
+        (
             Some(Ok(Status::Unknown(Reason::Run(run_error(
                 Problem::NotUnderstood,
             ))))),
@@ -1015,6 +1021,39 @@ fn a_failed_operation_shows_its_error_and_keeps_the_button() {
 }
 
 #[test]
+fn a_disconnect_that_left_the_usage_bridge_says_so_and_why() {
+    let left = AgentState {
+        outcome: Some(Ok(Action::Disconnect)),
+        left: Some(FileError::Changed("/home/u/.claude/settings.json".into())),
+        ..state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)))
+    };
+    let row = agent_rows::row(&left, Os::Mac, BUNDLE);
+    let note = row.note.expect("a note");
+    assert!(
+        note.starts_with("Disconnected, but Toolcrab could not check or remove"),
+        "{note}"
+    );
+    assert!(note.contains("/home/u/.claude/settings.json"), "{note}");
+    assert_eq!(row.button, Some((Action::Connect, true)));
+    assert_eq!(
+        agent_rows::row(&left.refreshed(), Os::Mac, BUNDLE).note,
+        None,
+        "a refresh forgets it"
+    );
+}
+
+#[gpui::test]
+fn the_note_about_a_left_bridge_goes_once_the_bridge_is_gone(cx: &mut gpui::TestAppContext) {
+    let model = cx.update(super::agents_page::AgentsModel::shared);
+    model.update(cx, |model, cx| {
+        model.set_left(AgentId::ClaudeCode, FileError::NoPath);
+        assert!(model.agents().iter().any(|state| state.left.is_some()));
+        model.bridge_gone(cx);
+        assert!(model.agents().iter().all(|state| state.left.is_none()));
+    });
+}
+
+#[test]
 fn every_error_reads_as_a_sentence_that_names_no_file_content() {
     let path = std::path::PathBuf::from("/home/u/c.json");
     let errors = [
@@ -1027,8 +1066,27 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
             "Connecting needs the installed app.",
         ),
         (
-            ConnectError::NotConfirmed(Status::Stale),
+            ConnectError::NotConfirmed {
+                status: Status::Stale,
+                said: String::new(),
+            },
             "The agent did not confirm the connection; try again or connect by hand.",
+        ),
+        (
+            ConnectError::NotConfirmed {
+                status: Status::NotConnected,
+                said: "Failed to connect: Connection closed".into(),
+            },
+            "The agent did not confirm the connection; try again or connect by hand. \
+             Failed to connect: Connection closed",
+        ),
+        (
+            ConnectError::NotRemoved,
+            "The agent still lists Toolcrab after the removal; try again or remove it by hand.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::TooOld { needs: "1.0" })),
+            "This claude is too old; update it to version 1.0 or newer.",
         ),
         (
             ConnectError::Run(run_error(Problem::NotRun("timed out".into()))),
@@ -1269,6 +1327,12 @@ fn needs_update_shows_the_removal_before_the_add() {
             "/bin/hermes mcp remove toolcrab\n\
              /bin/hermes mcp add toolcrab --command {BUNDLE} --args mcp --agent hermes"
         )
+    );
+    let turned_off = state(AgentId::Hermes, Some(Ok(Status::Disabled)));
+    assert_eq!(
+        agent_rows::row(&turned_off, Os::Linux, BUNDLE).preview,
+        Some(hermes),
+        "an entry turned off in the agent is replaced too"
     );
     let opencode = stale(AgentId::OpenCode);
     assert_eq!(

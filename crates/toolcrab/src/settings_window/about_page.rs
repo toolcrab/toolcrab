@@ -362,7 +362,12 @@ fn update_panel(cx: &mut App) -> AnyElement {
     let Some(status) = update::status(cx) else {
         return div().into_any_element();
     };
-    let panel = view::panel(status, shown_settings(cx).check, now_unix());
+    let panel = view::panel(
+        status,
+        shown_settings(cx).check,
+        now_unix(),
+        update::stranded(),
+    );
     let warns_agents = update::warns_agents(cx);
     if update::see_notice(cx) {
         cx.defer(|cx| cx.refresh_windows());
@@ -381,6 +386,14 @@ fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
         .when_some(panel.detail_text(), |this, detail| {
             let color = if failed { cx.theme().danger } else { muted };
             this.child(div().text_sm().text_color(color).child(detail))
+        })
+        .when_some(panel.stranded_text(), |this, stranded| {
+            this.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(stranded),
+            )
         })
         .when(warns_agents, |this| {
             this.child(

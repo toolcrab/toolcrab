@@ -225,33 +225,41 @@ pub fn resolve(chosen: &str, system: &[impl AsRef<str>], available: &[&str]) -> 
 /// know. Spanish of Spain (and plain `es`) is `es-ES`, every other Spanish `es-419`; French of
 /// Canada is `fr-CA`, every other French `fr-FR`; every Portuguese is `pt-BR`.
 pub fn system_language(tag: &str) -> Option<&'static str> {
-    let mut parts = subtags(tag);
-    let language = parts.next().unwrap_or_default();
-    let region = parts.find(|part| {
-        (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-            || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
-    });
-    Some(match (language.as_str(), region.as_deref()) {
-        ("en", _) => "en",
-        ("uk", _) => "uk",
-        ("ru", _) => "ru",
-        ("de", _) => "de",
-        ("es", None | Some("es")) => "es-ES",
-        ("es", _) => "es-419",
-        ("fr", Some("ca")) => "fr-CA",
-        ("fr", _) => "fr-FR",
-        ("it", _) => "it",
-        ("ja", _) => "ja",
-        ("pt", _) => "pt-BR",
-        ("tr", _) => "tr",
-        _ => return None,
-    })
+    Some(
+        match (primary_subtag(tag).as_str(), region(tag).as_deref()) {
+            ("en", _) => "en",
+            ("uk", _) => "uk",
+            ("ru", _) => "ru",
+            ("de", _) => "de",
+            ("es", None | Some("es")) => "es-ES",
+            ("es", _) => "es-419",
+            ("fr", Some("ca")) => "fr-CA",
+            ("fr", _) => "fr-FR",
+            ("it", _) => "it",
+            ("ja", _) => "ja",
+            ("pt", _) => "pt-BR",
+            ("tr", _) => "tr",
+            _ => return None,
+        },
+    )
 }
 
 /// The language subtag of an OS language tag, lower-cased: `uk-UA` → `uk`, `pt_BR.UTF-8` → `pt`,
 /// `zh-Hant-TW` → `zh`; empty for an empty tag.
 pub fn primary_subtag(tag: &str) -> String {
     subtags(tag).next().unwrap_or_default()
+}
+
+/// The region subtag of an OS language tag, lower-cased: `pt_BR.UTF-8` → `br`, `es-Latn-419` →
+/// `419`; `None` for a tag without one. Extensions (`-u-…`, `-x-…`) are not looked into.
+pub fn region(tag: &str) -> Option<String> {
+    subtags(tag)
+        .skip(1)
+        .take_while(|part| part.len() != 1)
+        .find(|part| {
+            (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// The `-` or `_` separated subtags of an OS language tag, lower-cased, without a POSIX
@@ -961,6 +969,7 @@ mod tests {
             ("es-US", Some("es-419")),
             ("es-Latn-ES", Some("es-ES")),
             ("es-Latn-AR", Some("es-419")),
+            ("es-u-nu-latn", Some("es-ES")),
             ("fr-CA", Some("fr-CA")),
             ("fr_CA", Some("fr-CA")),
             ("fr", Some("fr-FR")),
@@ -1002,6 +1011,29 @@ mod tests {
         ];
         for (tag, want) in cases {
             assert_eq!(primary_subtag(tag), want, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn region_is_the_lower_cased_region_of_a_tag_and_none_of_its_extensions() {
+        let cases = [
+            ("pt-BR", Some("br")),
+            ("pt_BR.UTF-8", Some("br")),
+            ("PT-pt", Some("pt")),
+            ("es-419", Some("419")),
+            ("zh-Hant-TW", Some("tw")),
+            ("pt-BR-u-nu-latn", Some("br")),
+            ("pt-u-nu-latn", None),
+            ("pt-x-pt", None),
+            ("de_DE@euro", Some("de")),
+            ("pt", None),
+            ("br", None),
+            ("pt-1a", None),
+            ("pt-", None),
+            ("", None),
+        ];
+        for (tag, want) in cases {
+            assert_eq!(region(tag).as_deref(), want, "{tag:?}");
         }
     }
 

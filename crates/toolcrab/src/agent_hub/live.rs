@@ -14,6 +14,7 @@ use crate::agents::config_file::FileError;
 use crate::agents::connect::Owner;
 use crate::agents::status_bridge::{self, Bridge, Found, SAVED_FILE};
 use crate::agents::{Os, RealSystem};
+use crate::settings_window::AgentsModel;
 use crate::settings_window::agent_rows::file_text;
 use crate::settings_window::agents_page::cli_path;
 
@@ -78,7 +79,7 @@ pub(crate) fn existing_live(cx: &App) -> Option<Entity<ClaudeLive>> {
 }
 
 /// Where the user's own status line is kept while the bridge is on.
-fn saved_path() -> Result<PathBuf, FileError> {
+pub(crate) fn saved_path() -> Result<PathBuf, FileError> {
     toolcrab_platform::app_dirs()
         .map(|dirs| dirs.data.join(SAVED_FILE))
         .map_err(|_| FileError::NoPath)
@@ -123,6 +124,11 @@ impl ClaudeLink {
                 })
                 .await;
             let _ = link.update(cx, |link, cx| {
+                if matches!(&found, Ok(found) if found.bridge == Bridge::Off)
+                    && let Some(agents) = AgentsModel::existing(cx)
+                {
+                    agents.update(cx, AgentsModel::bridge_gone);
+                }
                 link.found = Some(found);
                 cx.notify();
                 let stale = matches!(&link.found, Some(Ok(found)) if found.bridge == Bridge::Stale);

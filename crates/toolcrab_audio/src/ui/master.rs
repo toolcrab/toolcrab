@@ -351,7 +351,7 @@ impl MixerSection {
             .map(|this| match layout {
                 RowLayout::Wide => this.child(db).child(
                     h_flex()
-                        .w(px(buttons_width()))
+                        .w(px(self.model.read(cx).handle.row_slots().width()))
                         .flex_none()
                         .gap(px(ROW_PART_GAP))
                         .when_some(equalizer, |this, button| {
@@ -429,16 +429,6 @@ fn lead_width(layout: RowLayout) -> f32 {
         RowLayout::Wide => NAME_WIDTH,
     };
     toolcrab_ui::sortable::GRIP_SIZE + tokens::APP_ICON + name + 2.0 * ROW_PART_GAP
-}
-
-/// The width of a wide app row's buttons (the play button only where it is offered).
-fn buttons_width() -> f32 {
-    let offers = |capability| toolcrab_platform::capabilities().offers(Some(capability));
-    let play = offers(toolcrab_platform::Capability::PerAppPlayback);
-    let routable = offers(toolcrab_platform::Capability::AppOutput);
-    let equalizer = offers(toolcrab_platform::Capability::AppEqualizer);
-    let buttons = logic::row_buttons(routable, equalizer) + usize::from(play);
-    buttons as f32 * tokens::ICON_BUTTON + (buttons - 1) as f32 * ROW_PART_GAP
 }
 
 /// The default device picker of `side`: the current device's icon (and name), a menu of the

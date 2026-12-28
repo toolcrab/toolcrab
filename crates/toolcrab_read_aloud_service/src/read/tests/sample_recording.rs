@@ -11,7 +11,7 @@ fn voice(id: &str) -> &'static voices::Voice {
 /// pause.
 fn heard_of(code: &str, voice: &voices::Voice) -> u64 {
     let units = samples::decode(voice.sample).unwrap();
-    let pieces = sample_pieces(crate::sample(code), voice.language);
+    let pieces = sample_pieces(crate::sample(code), voice.language, Portuguese::Brazil);
     let pauses = Pauses::default();
     units
         .iter()
@@ -65,7 +65,10 @@ fn a_sample_plays_its_voices_recording_without_the_model() {
 #[test]
 fn each_unit_of_a_sample_plays_with_the_pause_after_it() {
     let rig = Rig::new("sample-recording-units");
-    assert_eq!(sample_pieces(crate::sample("de"), Language::De).len(), 2);
+    assert_eq!(
+        sample_pieces(crate::sample("de"), Language::De, Portuguese::Brazil).len(),
+        2
+    );
     let id = rig.read_sample("de", &["de-m3"]);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     rig.untouched();
@@ -94,6 +97,7 @@ fn a_sample_plays_at_normal_speed_whatever_the_reading_asks_and_a_reading_keeps_
         source,
         speed,
         language: Language::En,
+        portuguese: Portuguese::Brazil,
         voices,
     };
     let sample = Source::Sample(crate::sample("en"));
@@ -179,7 +183,10 @@ fn a_sample_shows_its_language_voice_and_number_and_no_place_until_it_ends() {
 fn a_recording_that_does_not_match_its_text_fails_untouched() {
     let rig = Rig::new("sample-recording-mismatch");
     let text = "One sentence here.\n\nAnother one there.";
-    assert_eq!(sample_pieces(text, Language::En).len(), 2);
+    assert_eq!(
+        sample_pieces(text, Language::En, Portuguese::Brazil).len(),
+        2
+    );
     let id = rig
         .read_with(Source::Sample(text), Language::En, &[])
         .unwrap();

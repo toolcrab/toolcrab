@@ -26,6 +26,7 @@ use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_engine_kit::Keep;
 use toolcrab_fetch::set::ModelState;
 use toolcrab_platform::{Capability, SelectionHold};
+use toolcrab_tts::Portuguese;
 use toolcrab_tts::voices::{self, Voice as TtsVoice};
 use toolcrab_ui::key;
 
@@ -55,6 +56,15 @@ pub const SEEK: &str = "read_aloud.seek";
 pub const PLAY_SAMPLE: &str = "read_aloud.play_sample";
 /// The `default_language` word for the app's language when the voices speak it, else English.
 pub const AUTO: &str = "auto";
+/// The `portuguese_numbers` words and what each chooses.
+const PORTUGUESE_NUMBERS: [(&str, Portuguese); 2] = [
+    ("brazil", Portuguese::Brazil),
+    ("portugal", Portuguese::Portugal),
+];
+/// Portugal and the regions under `pt_PT` in the `parentLocales` of Unicode CLDR 49, in lower case.
+const EUROPEAN_REGIONS: [&str; 12] = [
+    "pt", "ao", "ch", "cv", "fr", "gq", "gw", "lu", "mo", "mz", "st", "tl",
+];
 /// The reading speed's range, in percent of the voice's own pace (the player's 0.5x to 2x).
 const MIN_SPEED_PERCENT: i64 = 50;
 const MAX_SPEED_PERCENT: i64 = 200;
@@ -83,6 +93,9 @@ pub struct ReadAloudSettings {
     pub voice_pt: String,
     pub voice_ru: String,
     pub voice_uk: String,
+    /// [`AUTO`] (by the system's language, [`portuguese_of`]), `brazil` or `portugal`: whose
+    /// number words Portuguese is read with. Any other word reads as [`AUTO`].
+    pub portuguese_numbers: String,
 }
 
 impl Default for ReadAloudSettings {
@@ -101,6 +114,7 @@ impl Default for ReadAloudSettings {
             voice_pt: AUTO.into(),
             voice_ru: AUTO.into(),
             voice_uk: AUTO.into(),
+            portuguese_numbers: AUTO.into(),
         }
     }
 }
@@ -136,6 +150,21 @@ impl ReadAloudSettings {
         read_code(&self.default_language)
     }
 
+    /// Whose number words Portuguese is read with on a system in `languages` (most preferred
+    /// first): the chosen ones, else [`portuguese_of`] the first language.
+    pub fn portuguese(&self, languages: &[impl AsRef<str>]) -> Portuguese {
+        self.chosen_portuguese()
+            .unwrap_or_else(|| portuguese_of(languages.first().map_or("", AsRef::as_ref)))
+    }
+
+    /// The choice of `portuguese_numbers`; `None` for [`AUTO`] and an unknown word.
+    pub fn chosen_portuguese(&self) -> Option<Portuguese> {
+        PORTUGUESE_NUMBERS
+            .iter()
+            .find(|(word, _)| *word == self.portuguese_numbers)
+            .map(|(_, portuguese)| *portuguese)
+    }
+
     /// The level other apps play at while a reading sounds ([`toolcrab_core::duck::duck_level`]);
     /// `None`: they are not lowered.
     pub fn duck_level(&self) -> Option<f32> {
@@ -165,6 +194,28 @@ impl ReadAloudSettings {
 
     fn chosen_voices(&self) -> Chosen {
         LANGUAGES.map(|(code, _)| self.chosen_voice(code))
+    }
+}
+
+/// The number words of the Portuguese that the OS language `tag` (`pt-PT`, `pt_BR.UTF-8`) names:
+/// Portugal's for `pt-PT` and the regions that inherit from it in Unicode CLDR; Brazil's for any
+/// other region, for `pt` without one and for another language.
+pub fn portuguese_of(tag: &str) -> Portuguese {
+    let region = toolcrab_ui::i18n::region(tag);
+    match (
+        toolcrab_ui::i18n::primary_subtag(tag).as_str(),
+        region.as_deref(),
+    ) {
+        ("pt", Some(region)) if EUROPEAN_REGIONS.contains(&region) => Portuguese::Portugal,
+        _ => Portuguese::Brazil,
+    }
+}
+
+/// The word of `portuguese` in `portuguese_numbers`.
+pub fn portuguese_word(portuguese: Portuguese) -> &'static str {
+    match portuguese {
+        Portuguese::Brazil => PORTUGUESE_NUMBERS[0].0,
+        Portuguese::Portugal => PORTUGUESE_NUMBERS[1].0,
     }
 }
 
@@ -307,6 +358,20 @@ pub fn settings() -> Vec<SettingSpec> {
                 )
             }),
     );
+    specs.push(spec(
+        "portuguese_numbers",
+        "Portuguese numbers",
+        Kind::Enum(
+            [AUTO]
+                .into_iter()
+                .chain(PORTUGUESE_NUMBERS.map(|(word, _)| word))
+                .collect(),
+        ),
+        json!(defaults.portuguese_numbers),
+        "Whose number words Portuguese is read with: brazil (16 is dezesseis, a thousand million \
+         is um bilhão), portugal (dezasseis, mil milhões) or auto (by the system's first \
+         language: portugal for pt-PT and the regions Unicode CLDR groups with it, else brazil).",
+    ));
     specs
 }
 
@@ -420,6 +485,7 @@ fn reading(settings: &ReadAloudSettings, source: Source) -> Reading {
         source,
         speed: settings.speed(),
         language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
+        portuguese: settings.portuguese(&toolcrab_platform::preferred_languages()),
         voices: settings.chosen_voices(),
     }
 }
@@ -908,10 +974,9 @@ impl Feature for ReadAloudFeature {
                 }
                 let voices: Chosen = LANGUAGES.map(|(known, _)| chosen.filter(|_| known == code));
                 let reading = Reading {
-                    source: Source::Sample(sample(code)),
-                    speed: lock(&self.shared.settings).speed(),
                     language: language_of(code),
                     voices,
+                    ..reading(&lock(&self.shared.settings), Source::Sample(sample(code)))
                 };
                 read(&*model, reading)
             }

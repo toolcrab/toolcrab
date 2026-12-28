@@ -52,6 +52,25 @@ enum Guess {
 
 const UK_LETTERS: &str = "іїєґ";
 const RU_LETTERS: &str = "ыэъё";
+/// The letters, beyond Russian and Ukrainian ones, of the other Cyrillic languages the detector
+/// knows: Belarusian, Bulgarian, Serbian and Macedonian.
+const OTHER_KNOWN_CYRILLIC: &str = "ўѝђјљњћџѓѕќѐ";
+
+/// Lower-case words that English writes and German does not.
+const ENGLISH_WORDS: &[&str] = &[
+    "the", "of", "and", "to", "after", "before", "with", "without", "from", "for", "at", "by",
+    "than", "this", "that", "these", "your", "you", "my", "our", "their", "it", "is", "are", "be",
+    "been", "has", "have", "not", "out", "off", "only", "gets", "ends", "starts", "costs", "takes",
+    "seconds", "minutes", "hours", "days", "weeks", "months", "years", "times", "people",
+    "percent", "dollars", "pounds", "meters", "metres", "miles", "feet", "degrees",
+];
+/// Lower-case words that German writes and English does not, or hardly.
+const GERMAN_WORDS: &[&str] = &[
+    "der", "die", "das", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "oder",
+    "ist", "sind", "hat", "haben", "wird", "werden", "wurde", "kostet", "von", "vom", "zu", "zum",
+    "zur", "mit", "ohne", "für", "auf", "aus", "bei", "bis", "ab", "nach", "vor", "seit", "nicht",
+    "nur", "noch", "ich", "wir", "sie", "er", "es", "im", "ihr", "wie", "als", "uhr",
+];
 
 /// Characters of a text [`text_language`] reads at most.
 const TEXT_PREFIX_CHARS: usize = 2_000;
@@ -226,8 +245,9 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
 ///
 /// Kana: `ja`; Han without kana: `zh`. Cyrillic: the side with more of `і ї є ґ` or `ы э ъ ё`
 /// unless the detector is sure of a third language (then `None`); with letters neither Russian
-/// nor Ukrainian has (`ў ј ә ө …`) or a tie, the detector alone, never `ru` or `uk` in the first
-/// case. Any other script: the detector when sure.
+/// nor Ukrainian has (`ў ј љ …`) or a tie, the detector alone, never `ru` or `uk` in the first
+/// case; with a letter that no Cyrillic language the detector knows has (Kazakh `ә қ ұ`, Mongolian
+/// `ө ү`): `None`. Any other script: the detector when sure.
 pub fn text_language(text: &str) -> Option<&'static str> {
     let prefix = text
         .char_indices()
@@ -250,7 +270,15 @@ pub fn text_language(text: &str) -> Option<&'static str> {
 fn cyrillic(text: &str) -> Option<Lang> {
     let sure = sure(text);
     let ours = |lang: &Lang| matches!(lang, Lang::Rus | Lang::Ukr);
-    if text.to_lowercase().chars().any(other_cyrillic) {
+    let others: Vec<char> = text
+        .to_lowercase()
+        .chars()
+        .filter(|&c| other_cyrillic(c))
+        .collect();
+    if others.iter().any(|&c| !OTHER_KNOWN_CYRILLIC.contains(c)) {
+        return None;
+    }
+    if !others.is_empty() {
         return sure.filter(|lang| !ours(lang));
     }
     let marked = match uk_over_ru(text) {
@@ -333,6 +361,17 @@ fn unsure_latin(text: &str, default: Language) -> Language {
     } else {
         Language::Other
     }
+}
+
+/// Whether `text` has more words that only English writes than words that only German writes.
+pub(super) fn more_english_than_german(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let count = |list: &[&str]| {
+        text.split(|c: char| !c.is_alphabetic())
+            .filter(|word| list.contains(word))
+            .count()
+    };
+    count(ENGLISH_WORDS) > count(GERMAN_WORDS)
 }
 
 /// Whether `language` is En, or a Latin language that wins against En alone on `text` with a
@@ -853,6 +892,27 @@ mod tests {
         assert_eq!(langs(&[PARAGRAPHS[1].1, en], En), [De, En]);
     }
 
+    #[test]
+    fn english_words_against_german_ones() {
+        for (text, english) in [
+            ("Turn left after 200 meters.", true),
+            ("TURN LEFT AFTER 200 METERS!", true),
+            ("Winner gets 500 dollars.", true),
+            ("Die Firma Bed and Breakfast hat 20 Zimmer.", false),
+            ("Der Film The 100.", false),
+            ("Wir treffen uns after work um 18 Uhr.", false),
+            ("Afterwork 18 Uhr.", false),
+            ("Best in September 2026.", false),
+            ("12 345", false),
+            ("", false),
+        ] {
+            assert_eq!(more_english_than_german(text), english, "{text:?}");
+        }
+        for text in DIGITS_DE {
+            assert!(!more_english_than_german(text), "{text}");
+        }
+    }
+
     /// Only letters of another script are foreign; Latin look-alikes and unit letters are not.
     #[test]
     fn foreign_letter_boundaries() {
@@ -955,7 +1015,27 @@ mod tests {
             ("Мъжът чете книга.", Some("ru")),
             (
                 "Біз ертең Алматыға пойызбен барамыз, ол жерде қар жауып тұр.",
+                None,
+            ),
+            (
+                "Эртең биз Бишкекке поезд менен барабыз, ал жерде кар жаап жатат, күн суук.",
+                None,
+            ),
+            (
+                "Эртага биз Тошкентга поездда борамиз, у ерда қор ёғяпти, ҳаво совуқ.",
+                None,
+            ),
+            (
+                "Утре одиме во Скопје со воз, таму паѓа снег и ќе биде многу студено цел ден.",
+                Some("mk"),
+            ),
+            (
+                "Гэтая кніга называецца «Война и мир», яе напісаў вядомы рускі пісьменнік Талстой.",
                 Some("be"),
+            ),
+            (
+                "Гэты горад завецца Қарағанды, ён знаходзіцца далёка ад нашай вёскі.",
+                None,
             ),
             (
                 "Өнөөдөр бид Улаанбаатар руу галт тэргээр явна, тэнд цас орж байна.",

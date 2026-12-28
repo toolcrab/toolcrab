@@ -1733,6 +1733,21 @@ pub(crate) mod tests {
                                 .into(),
                         )
                     }
+                    "read_aloud.portuguese_numbers" => {
+                        let settings = toolcrab_read_aloud::ReadAloudSettings {
+                            portuguese_numbers: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            settings
+                                .chosen_portuguese()
+                                .map_or(
+                                    toolcrab_read_aloud::AUTO,
+                                    toolcrab_read_aloud::portuguese_word,
+                                )
+                                .into(),
+                        )
+                    }
                     voice if voice.starts_with("read_aloud.voice_") => {
                         let code = &voice["read_aloud.voice_".len()..];
                         let field = format!("voice_{code}");
