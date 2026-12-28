@@ -1,12 +1,12 @@
 //! Removes what Whisper invents on silence or noise and joins the rest into a chunk's text;
-//! `join` also puts a dictation's chunk texts together.
+//! [`join`] also puts a dictation's chunk texts together.
 
 use std::cmp::Reverse;
 
 use crate::engine::Segment;
 use crate::{SAMPLE_RATE, Span};
 
-/// Whisper's stock outputs on silence or noise, in `normalize` form.
+/// Whisper's stock outputs on silence or noise, in [`normalize`] form.
 const STOCK_PHRASES: [&str; 9] = [
     "субтитры создавал dimatorzok",
     "субтитры сделал dimatorzok",
@@ -30,7 +30,7 @@ pub const WEAK_MIN_P: f32 = 0.4;
 pub const DRAFT_MIN_MEAN_P: f32 = 0.3;
 /// A unit of text repeated this many times in a row is a decoder loop, not speech. Ours.
 pub const LOOP_REPS: usize = 5;
-/// A unit this long (in characters) is a phrase: a loop already at fewer repeats (`unloop`).
+/// A unit this long (in characters) is a phrase: a loop already at fewer repeats ([`unloop`]).
 pub const LONG_UNIT: usize = 20;
 /// The longest unit looked for, in characters.
 pub const MAX_UNIT: usize = 120;
@@ -40,8 +40,8 @@ pub const DRAFT_LONG_REPS: usize = 2;
 
 /// The text of decoded `segments` without those that are, as a whole, a stock phrase (case,
 /// punctuation, `ё` / `е` and apostrophe forms ignored) or a sound annotation (`[Music]`,
-/// `*pain*`), each loop cut to one repeat (`unloop`) and those left without a letter or digit
-/// dropped; the rest put together by `join`. The flag is `true` when a segment that was not blank
+/// `*pain*`), each loop cut to one repeat ([`unloop`]) and those left without a letter or digit
+/// dropped; the rest put together by [`join`]. The flag is `true` when a segment that was not blank
 /// was dropped.
 pub fn clean<S: AsRef<str>>(segments: &[S]) -> (String, bool) {
     let mut dropped = false;
@@ -65,7 +65,7 @@ pub fn clean<S: AsRef<str>>(segments: &[S]) -> (String, bool) {
     (join(&kept), dropped)
 }
 
-/// `segments` without those that look invented (`invented`); `speech` is the speech detected in
+/// `segments` without those that look invented ([`invented`]); `speech` is the speech detected in
 /// the decoded audio, in its samples.
 pub fn heard<'a>(segments: &'a [Segment], speech: &[Span]) -> Vec<&'a Segment> {
     segments
@@ -74,16 +74,16 @@ pub fn heard<'a>(segments: &'a [Segment], speech: &[Span]) -> Vec<&'a Segment> {
         .collect()
 }
 
-/// A segment with `speech` samples of detected speech under it was invented, not heard: the
-/// speech is weak evidence (`WEAK_SPEECH`) and one of its tokens is unlikely (`WEAK_MIN_P`). A
-/// short word said clearly has likely tokens and stays.
+/// A segment with `speech` samples of detected speech under it was invented, not heard: the speech
+/// is weak evidence ([`WEAK_SPEECH`]) and one of its tokens is unlikely ([`WEAK_MIN_P`]). A short
+/// word said clearly has likely tokens and stays.
 pub fn invented(segment: &Segment, speech: u32) -> bool {
     speech < WEAK_SPEECH && segment.p_min < WEAK_MIN_P
 }
 
-/// The text of a draft's `segments` (`clean`, a phrase already a loop at `DRAFT_LONG_REPS`), or
-/// `None` when it is not worth showing: a segment looks invented (`invented`), its tokens are
-/// unlikely on the whole (`DRAFT_MIN_MEAN_P`) or nothing is left.
+/// The text of a draft's `segments` ([`clean`], a phrase already a loop at [`DRAFT_LONG_REPS`]), or
+/// `None` when it is not worth showing: a segment looks invented ([`invented`]), its tokens are
+/// unlikely on the whole ([`DRAFT_MIN_MEAN_P`]) or nothing is left.
 pub fn draft_text(segments: &[Segment], speech: &[Span]) -> Option<String> {
     let doubtful = segments
         .iter()
@@ -103,7 +103,7 @@ pub fn draft_text(segments: &[Segment], speech: &[Span]) -> Option<String> {
 /// grew: it does not replace it. Ours.
 pub const DRAFT_KEEP_SHARE: f32 = 0.7;
 
-/// The draft `new` takes the place of `shown` (`DRAFT_KEEP_SHARE`, counted in characters).
+/// The draft `new` takes the place of `shown` ([`DRAFT_KEEP_SHARE`], counted in characters).
 pub fn replaces(shown: &str, new: &str) -> bool {
     new.chars().count() as f32 >= shown.chars().count() as f32 * DRAFT_KEEP_SHARE
 }
@@ -120,9 +120,9 @@ pub fn speech_within(speech: &[Span], within: Span) -> u32 {
         .sum()
 }
 
-/// `text`, trimmed, with each decoder loop cut to its unit once: a unit of up to `MAX_UNIT`
-/// characters repeated right after itself `LOOP_REPS` times or more, or `long_reps` times when it
-/// is `LONG_UNIT` long or more. Case is ignored; a unit of digits or blanks only is never a loop
+/// `text`, trimmed, with each decoder loop cut to its unit once: a unit of up to [`MAX_UNIT`]
+/// characters repeated right after itself [`LOOP_REPS`] times or more, or `long_reps` times when it
+/// is [`LONG_UNIT`] long or more. Case is ignored; a unit of digits or blanks only is never a loop
 /// ("100000" stays). The longest loop at a place wins, the shorter unit on a tie.
 pub fn unloop(text: &str, long_reps: usize) -> String {
     // A space after the end lets the last repeat match a unit that ends with one.

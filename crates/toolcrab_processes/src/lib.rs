@@ -1,5 +1,5 @@
-//! Processes and ports: what listens on a port and what uses CPU or memory, for the current
-//! user, with a safe Stop. `service` holds the logic and must not import gpui; `ui` holds the
+//! Processes and ports: what listens on a port and what uses CPU or memory, for the current user,
+//! with a safe Stop. [`service`] holds the logic and must not import gpui; [`ui`] holds the
 //! section.
 
 pub mod service;

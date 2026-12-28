@@ -24,14 +24,14 @@ const CANCEL_LOOK: Duration = Duration::from_millis(50);
 pub enum Keep {
     /// Unloaded after each use, or at the end of a [`Hold`].
     AtOnce,
-    /// Unloaded once `IDLE_MS` passed without a use.
+    /// Unloaded once [`IDLE_MS`] passed without a use.
     #[default]
     FiveMinutes,
     /// Kept while the app runs.
     WhileRunning,
 }
 
-/// The idle time of `Keep::FiveMinutes`.
+/// The idle time of [`Keep::FiveMinutes`].
 pub const IDLE_MS: u64 = 5 * 60 * 1000;
 
 impl Keep {
@@ -112,7 +112,7 @@ pub trait Load: Send + Sync + 'static {
 
     /// The error of a use whose cancel flag is set while it waits for its turn, when the turn
     /// comes or during its load; the work does not run, and a model just loaded stays as its
-    /// `Keep` says.
+    /// [`Keep`] says.
     fn cancelled(&self) -> Self::Error;
 }
 
@@ -137,15 +137,15 @@ impl<K> Default for Held<K> {
 struct Inner<K> {
     chosen: Option<K>,
     keep: Keep,
-    /// `Clock::now_ms` at the end of the last use.
+    /// [`Clock::now_ms`] at the end of the last use or [`Hold`].
     used_at: u64,
     /// The uses that run or wait for their turn; `held.busy` while above 0.
     uses: usize,
     /// The uses of a shared holder whose work has returned, counted in `uses` until they end.
     ended: usize,
-    /// The `Hold`s not dropped.
+    /// The [`Hold`]s not dropped.
     holds: usize,
-    /// Counts the releases of `Holder::turn`, so a thread that could not take it (the unloading
+    /// Counts the releases of [`Holder::turn`], so a thread that could not take it (the unloading
     /// thread, a waiting use) waits for the next one.
     released: u64,
     held: Held<K>,
@@ -160,7 +160,7 @@ struct Shared<K> {
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
-/// What `Holder::turn` guards: the model in memory and its key.
+/// What [`Holder::turn`] guards: the model in memory and its key.
 type Slot<L> = Option<(<L as Load>::Key, <L as Load>::Loaded)>;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -199,8 +199,8 @@ impl<L: Load> Holder<L> {
         Self::start_with(loader, clock, thread_name, None)
     }
 
-    /// `start`, with its model counted in `budget` by `Load::bytes`: a load that does not fit
-    /// fails with `refused` of the reason, by the rules of [`budget`](crate::budget).
+    /// [`start`](Self::start), with its model counted in `budget` by [`Load::bytes`]: a load that
+    /// does not fit fails with `refused` of the reason, by the rules of [`budget`](crate::budget).
     pub fn start_sharing(
         loader: L,
         clock: Arc<dyn Clock>,
@@ -264,13 +264,13 @@ impl<L: Load> Holder<L> {
 
     /// Runs `work` on the chosen model, loading it first when it is not in memory; waits for a
     /// use that runs, or until `cancel` is set (seen within 50 ms). The load's error,
-    /// `Load::no_choice` or `Load::cancelled` comes back without `work`. The idle time counts
+    /// [`Load::no_choice`] or [`Load::cancelled`] comes back without `work`. The idle time counts
     /// from the end of the last use, a failed one too. At its end the model is unloaded when it
-    /// is no longer the chosen one or keep is `Keep::AtOnce` with no [`Hold`] on. A panic in
-    /// `load` or `work` goes on to the caller and drops the model, as an engine in an unknown
-    /// state; the holder works on. With a shared budget the holder is in
-    /// use until `work` returns: hand its result on after that, not from inside `work`, or a load
-    /// of another holder it starts is refused.
+    /// is no longer the chosen one or keep is [`Keep::AtOnce`] with no [`Hold`] on. A panic in
+    /// [`Load::load`] or `work` goes on to the caller and drops the model, as an engine in an
+    /// unknown state; the holder works on. With a shared budget the holder is in use until `work`
+    /// returns: hand its result on after that, not from inside `work`, or a load of another holder
+    /// it starts is refused.
     pub fn run<R>(
         &self,
         cancel: &AtomicBool,
@@ -295,10 +295,10 @@ impl<L: Load> Holder<L> {
     }
 
     /// Keeps the model in memory from its next load until the [`Hold`] is dropped, across any
-    /// number of uses: `Keep::AtOnce` unloads at the drop instead of after each use, the idle
+    /// number of uses: [`Keep::AtOnce`] unloads at the drop instead of after each use, the idle
     /// time counts from the drop, and a holder sharing a budget counts as in use until then. The
-    /// turn is not held: a use, `without` and the holder's drop go on as without it, and an
-    /// unload they make stays until the next use.
+    /// turn is not held: a use and [`without`](Self::without) go on as without it, and an unload
+    /// they make stays until the next use.
     pub fn hold(&self) -> Hold<'_, L> {
         lock(&self.shared.inner).holds += 1;
         Hold(self)
@@ -319,9 +319,9 @@ impl<L: Load> Holder<L> {
     }
 
     /// The model the next use loads, and how long it stays. A model in memory that is no
-    /// longer the chosen one, or any with `Keep::AtOnce` and no use waiting nor [`Hold`] on, is
-    /// unloaded now
-    /// when the turn is free, else when its holder (a use, a removal, an unload) gives it back.
+    /// longer the chosen one, or any with [`Keep::AtOnce`] and no use waiting nor [`Hold`] on, is
+    /// unloaded now when the turn is free, else when its holder (a use, a removal, an unload) gives
+    /// it back.
     pub fn configure(&self, key: L::Key, keep: Keep) {
         {
             let mut inner = lock(&self.shared.inner);
@@ -342,9 +342,9 @@ impl<L: Load> Holder<L> {
         then();
     }
 
-    /// Called after each change of `state`, from the thread that made it. With a shared
-    /// [`Budget`] that may be another holder's loading thread, with both turns held: `call` must
-    /// not start a use of any holder in the budget.
+    /// Called after each change of [`state`](Self::state), from the thread that made it. With a
+    /// shared [`Budget`] that may be another holder's loading thread, with both turns held: `call`
+    /// must not start a use of any holder in the budget.
     pub fn on_change(&self, call: Box<dyn Fn() + Send + Sync>) {
         *lock(&self.on_change) = Some(Arc::from(call));
     }
@@ -354,7 +354,7 @@ impl<L: Load> Holder<L> {
         self.try_expire();
     }
 
-    /// `expire`; false when `turn` was taken, so nothing was looked at.
+    /// [`expire`](Self::expire); false when `turn` was taken, so nothing was looked at.
     fn try_expire(&self) -> bool {
         let Some(mut turn) = self.try_take_turn() else {
             return false;
@@ -417,9 +417,9 @@ impl<L: Load> Holder<L> {
         })
     }
 
-    /// Unloads a model that is no longer the chosen one, or one with `Keep::AtOnce` and no hold
-    /// after a use (`of_use`) or with no use waiting; then gives `turn` back and wakes the unloading thread
-    /// that may wait for it.
+    /// Unloads a model that is no longer the chosen one, or one with [`Keep::AtOnce`] and no
+    /// hold after a use (`of_use`) or with no use waiting; then gives `turn` back and wakes the
+    /// threads that wait for it.
     ///
     /// Decision record: `docs/adr/0089-model-holder-turns.md`.
     fn give_back(&self, mut turn: MutexGuard<'_, Slot<L>>, of_use: bool) {
@@ -545,7 +545,7 @@ impl<L: Load> Drop for Hold<'_, L> {
     }
 }
 
-/// `Holder::turn` taken; given back through `Holder::give_back` when dropped.
+/// [`Holder::turn`] taken; given back through [`Holder::give_back`] when dropped.
 struct Turn<'a, L: Load> {
     holder: &'a Holder<L>,
     guard: Option<MutexGuard<'a, Slot<L>>>,
@@ -578,10 +578,10 @@ impl<L: Load> Drop for Turn<'_, L> {
     }
 }
 
-/// A use counted in `Inner::uses` until dropped, an unwind too.
+/// A use counted in [`Inner::uses`] until dropped, an unwind too.
 struct Counted<'a, L: Load> {
     holder: &'a Holder<L>,
-    /// Counted in `Inner::ended` too.
+    /// Counted in [`Inner::ended`] too.
     ended: bool,
 }
 

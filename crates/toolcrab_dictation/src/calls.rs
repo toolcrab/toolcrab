@@ -1,7 +1,7 @@
-//! The thread `toolcrab-dictation-calls` runs the changing calls of `DictationHandle` in
-//! order, off the main thread: they wait for the controller, and a start opens the microphone.
-//! A command answers at once with its call's number and is asked again for the answer
-//! (`dictation.status --call`); the newest `KEPT` answers are kept.
+//! The thread `toolcrab-dictation-calls` runs the changing calls of
+//! [`crate::service::DictationHandle`] in order, off the main thread: they wait for the controller,
+//! and a start opens the microphone. A command answers at once with its call's number and is asked
+//! again for the answer (`dictation.status --call`); the newest [`KEPT`] answers are kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Sender};

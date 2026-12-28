@@ -29,7 +29,6 @@ pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
     encode(&factory, &source, width, height)
 }
 
-/// `image` as PNG bytes.
 pub(crate) fn png_of_pixels(image: &Bgra) -> Result<Vec<u8>> {
     let stride = image
         .width
@@ -83,7 +82,6 @@ fn encode(
     read_all(&stream)
 }
 
-/// The pixels of `png`.
 pub(crate) fn bgra(png: &[u8]) -> Result<Bgra> {
     let _com = Com::init()?;
     let factory = factory()?;

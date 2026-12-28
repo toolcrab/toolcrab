@@ -1,4 +1,4 @@
-//! The General page's rows for what windows have behind their content (`crate::backdrop`): the
+//! The General page's rows for what windows have behind their content ([`crate::backdrop`]): the
 //! kind, and its opacity with the value beside the slider. While a control can change nothing it
 //! is disabled and its row says why.
 

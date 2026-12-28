@@ -48,15 +48,15 @@ pub fn still_held<K: PartialEq>(held: Option<&K>, drags: bool, open: Option<&K>)
 
 /// A dragged value this close to 100 % lands on 100 %.
 pub const SNAP_ZONE: u16 = 3;
-/// ← / → change the volume by this much; with ⇧ by `FINE_STEP`.
+/// ← / → change the volume by this much; with ⇧ by [`FINE_STEP`].
 pub const STEP: i32 = 5;
 pub const FINE_STEP: i32 = 1;
 /// How often levels are read while the mixer is on screen (12.5 Hz).
 pub const LEVEL_REFRESH: Duration = Duration::from_millis(80);
 /// How often the mixer is redrawn while a level indicator moves (30 Hz).
 pub const ANIMATION_FRAME: Duration = Duration::from_micros(33_333);
-/// The mixer counts as hidden when it has not been drawn for this long (another tab, or the
-/// popover closed); then it stops renewing the meters' lease.
+/// The mixer counts as hidden when it has not been drawn for this long (another tab, or the popover
+/// closed).
 pub const SHOWN_WITHIN: Duration = Duration::from_millis(250);
 /// Levels below this show no indicator at all.
 pub const LEVEL_SHOWN: f32 = 0.02;
@@ -70,9 +70,9 @@ pub fn row_key(app: &AudioApp) -> String {
     app.key().unwrap_or_else(|| format!("pid:{}", app.pid))
 }
 
-/// The name of `app` for a screen reader, which its row, strip and panel are groups of: the
-/// shown one, or without one the app id or the process (`service::apps::group` names an app the
-/// same way).
+/// The name of `app` for a screen reader, which its row, strip and panel are groups of: the shown
+/// one, or without one the app id or the process ([`crate::service::group`] names an app the same
+/// way).
 pub fn spoken_name(app: &AudioApp) -> String {
     if app.name.trim().is_empty() {
         app.key().unwrap_or_else(|| format!("Process {}", app.pid))
@@ -114,7 +114,6 @@ pub fn master_equalizer_name() -> String {
     t!("audio.master.equalizer_name")
 }
 
-/// The icon of a device's transport.
 pub fn transport_icon(transport: toolcrab_platform::Transport) -> toolcrab_ui::Lucide {
     use toolcrab_platform::Transport::*;
 
@@ -185,7 +184,6 @@ pub fn default_device_menu(
         .collect()
 }
 
-/// The tooltip of an app's device button.
 pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String {
     match chosen {
         None => t!("audio.device.plays_on_default"),
@@ -195,7 +193,8 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
 }
 
 /// Why `app` cannot be controlled, why its tap failed, or why its equalizer or its volume above
-/// 100 % is not heard, in the user's language (the commands return the English `AudioApp::reason`).
+/// 100 % is not heard, in the user's language (the commands return the English
+/// [`AudioApp::reason`]).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
     if let Some(denial) = app.denial {
         return Some(match denial {
@@ -312,9 +311,9 @@ pub fn with_manual_order(manual: &[String], automatic: &[String]) -> Vec<String>
     order
 }
 
-/// The list to save after the shown rows were put in `shown` order: those rows (without
-/// rows that have no bundle id), then the saved keys of apps not shown now, so an app that
-/// comes back keeps its place.
+/// The list to save after the shown rows were put in `shown` order: those rows (without rows that
+/// have no app id), then the saved keys of apps not shown now, so an app that comes back keeps its
+/// place.
 pub fn saved_order(shown: &[String], previous: &[String]) -> Vec<String> {
     let mut saved: Vec<String> = shown
         .iter()
@@ -408,8 +407,8 @@ pub fn sort_tooltip(mode: SortMode) -> String {
     }
 }
 
-/// Group of a row in "playing apps first": 0 playing (heard within `AUDIBLE_HOLD`), 1 changed
-/// or muted, 2 the rest. Playing wins over changed.
+/// Group of a row in "playing apps first": 0 playing (heard within [`AUDIBLE_HOLD`]), 1 changed or
+/// muted, 2 the rest. Playing wins over changed.
 pub fn active_group(heard_recently: bool, app: &AudioApp) -> u8 {
     if heard_recently {
         0
@@ -436,10 +435,11 @@ pub struct MixerOrder {
 
 impl MixerOrder {
     /// The row keys in display order now.
-    /// - `Fixed`: as `mixer_order`: sorted at the first call (and when switched to), then fixed.
-    /// - `ActiveFirst`: by `active_group`, then name, then key. Rows never move while `held` (a
-    ///   slider or another row control is pressed; new rows go to the end meanwhile), and
-    ///   groups change at most once per `REGROUP_EVERY`.
+    /// - [`SortMode::Fixed`]: as [`mixer_order`]: sorted at the first call (and when switched to),
+    ///   then fixed.
+    /// - [`SortMode::ActiveFirst`]: by [`active_group`], then name, then key. Rows never move while
+    ///   `held` (a slider or another row control is pressed; new rows go to the end meanwhile), and
+    ///   groups change at most once per [`REGROUP_EVERY`].
     ///
     /// Switching the mode sorts once at once.
     pub fn update(
@@ -503,8 +503,8 @@ impl MixerOrder {
     }
 }
 
-/// The volume a dragged slider value stands for: rounded, kept in 0–200, and pulled to 100
-/// within `SNAP_ZONE` on either side.
+/// The volume a dragged slider value stands for: rounded, kept in 0–200, and pulled to 100 within
+/// [`SNAP_ZONE`] on either side.
 pub fn snap(value: f32) -> u16 {
     if !value.is_finite() {
         return 100;
@@ -528,7 +528,7 @@ pub fn percent_text(volume: u16) -> String {
     i18n::percent(f64::from(volume))
 }
 
-/// Above 100 % the sound is amplified (and can clip), so the slider turns orange.
+/// Above 100 % the sound is amplified (and can clip).
 pub fn is_boosted(volume: u16) -> bool {
     volume > 100
 }
@@ -539,8 +539,8 @@ pub fn shows_boost(app: &AudioApp) -> bool {
     is_boosted(app.volume) && app.boost_problem.is_none()
 }
 
-/// The volume above 100 % is not in effect, so its number is struck through; one up to 100 %
-/// stays in effect when only the equalizer is lost.
+/// The volume above 100 % is not in effect; one up to 100 % stays in effect when only the equalizer
+/// is lost.
 pub fn boost_lost(app: &AudioApp) -> bool {
     is_boosted(app.volume) && app.boost_problem.is_some()
 }
@@ -566,18 +566,18 @@ pub fn output_changed(app: &AudioApp) -> bool {
     app.output.is_some()
 }
 
-/// `volume_changed`, and it is heard now: not while the app's tap failed (it plays untouched), nor
-/// at a volume above 100 % that plays at 100 %.
+/// [`volume_changed`], and it is heard now: not while the app's tap failed (it plays untouched),
+/// nor at a volume above 100 % that plays at 100 %.
 pub fn volume_heard(app: &AudioApp) -> bool {
     volume_changed(app) && app.tap_error.is_none() && !boost_lost(app)
 }
 
-/// `app`'s `balance_changed`, and it is heard now: not while the app's tap failed.
+/// `app`'s [`balance_changed`], and it is heard now: not while the app's tap failed.
 pub fn balance_heard(app: &AudioApp) -> bool {
     balance_changed(app.balance) && app.tap_error.is_none()
 }
 
-/// `output_changed`, and `app` plays there now: while its device is away or its tap failed, it
+/// [`output_changed`], and `app` plays there now: while its device is away or its tap failed, it
 /// plays on the system default.
 pub fn output_heard(app: &AudioApp) -> bool {
     output_changed(app)
@@ -624,7 +624,7 @@ pub fn list_index(order: &[String], key: &str, extra_open: Option<&str>) -> Opti
     Some(index + usize::from(above))
 }
 
-/// True while the section is on screen: it was drawn within `SHOWN_WITHIN`.
+/// True while the section is on screen: it was drawn within [`SHOWN_WITHIN`].
 pub fn on_screen(since_drawn: Duration) -> bool {
     since_drawn < SHOWN_WITHIN
 }
@@ -640,16 +640,16 @@ const BAR_WAVES: [[(f32, f32); 2]; 3] = [
     [(1.0, 4.0), (1.2, 2.7)],
 ];
 
-/// The time for `bar_heights` after `elapsed` since any fixed start: wrapped to `BAR_LOOP`,
-/// so it keeps its precision however long the app runs.
+/// The time for [`bar_heights`] after `elapsed` since any fixed start: wrapped to [`BAR_LOOP`], so
+/// it keeps its precision however long the app runs.
 pub fn bar_time(elapsed: Duration) -> f32 {
     (elapsed.as_secs_f64() % f64::from(BAR_LOOP)) as f32
 }
 
-/// The three bar heights of the level indicator at `time` seconds (shares of its full height,
-/// left, middle, right), or `None` below `LEVEL_SHOWN`: a silent app shows no indicator. Each
-/// bar swings between `MIN_BAR` and a top that grows with `level` (the smoothed level, 0..=1,
-/// already on a decibel scale), so loud sound moves the bars widely and quiet sound barely.
+/// The three bar heights of the level indicator at `time` seconds (shares of its full height, left,
+/// middle, right), or `None` below [`LEVEL_SHOWN`]: a silent app shows no indicator. Each bar
+/// swings between [`MIN_BAR`] and a top that grows with `level` (the smoothed level, 0..=1, already
+/// on a decibel scale), so loud sound moves the bars widely and quiet sound barely.
 pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
     if level.is_nan() || level < LEVEL_SHOWN {
         return None;
@@ -666,24 +666,24 @@ pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
     }))
 }
 
-/// The spectrum meter of a narrow row: one bar per band of `spectrum::BANDS`, low
+/// The spectrum meter of a narrow row: one bar per band of [`crate::service::spectrum::BANDS`], low
 /// frequencies at the left.
 pub const METER_BARS: usize = crate::service::spectrum::BANDS;
 /// A meter bar's width and the space between two bars.
 pub const METER_BAR_WIDTH: f32 = 3.0;
 pub const METER_BAR_GAP: f32 = 1.0;
-/// The meter's fixed width: 22 × 3 + 21 × 1 = 87.
+/// The meter's fixed width.
 pub const METER_WIDTH: f32 =
     METER_BARS as f32 * METER_BAR_WIDTH + (METER_BARS - 1) as f32 * METER_BAR_GAP;
-/// The meter's full height (it sits on the 22-point button line).
+/// The meter's full height (it sits on the button line).
 pub const METER_HEIGHT: f32 = 12.0;
 /// The least space between the meter and the buttons on the narrow button line.
 pub const METER_BUTTONS_GAP: f32 = 8.0;
-/// The five button slots (the widest case) and the four gaps between them: 5 × 22 + 4 × 4 = 126.
+/// The five button slots (the widest case) and the four gaps between them.
 pub const BUTTONS_WIDTH: f32 =
     ROW_BUTTONS as f32 * tokens::ICON_BUTTON + (ROW_BUTTONS - 1) as f32 * ROW_PART_GAP;
-/// The narrowest mixer whose button line holds the whole meter and the buttons:
-/// 8 + 87 + 8 + 126 = 229. Narrower, the meter is cut from the left (its lowest bands).
+/// The narrowest mixer whose button line holds the whole meter and the buttons. Narrower, the meter
+/// is cut from the left (its lowest bands).
 pub const MIN_NARROW_WIDTH: f32 =
     2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + BUTTONS_WIDTH;
 /// How fast a shown band falls towards a lower reading, per second (0–1 scale): from full to
@@ -691,8 +691,8 @@ pub const MIN_NARROW_WIDTH: f32 =
 pub const BAND_FALL_PER_SECOND: f32 = 2.0;
 
 /// The shown bands after `elapsed` since they were last moved towards `target` (the latest
-/// reading): each one rises to its target at once and falls by at most
-/// `BAND_FALL_PER_SECOND`; all stay in 0..=1, and a target that is not a number counts as 0.
+/// reading): each one rises to its target at once and falls by at most [`BAND_FALL_PER_SECOND`];
+/// all stay in 0..=1, and a target that is not a number counts as 0.
 pub fn smooth_bands(
     shown: &[f32; METER_BARS],
     target: &[f32; METER_BARS],
@@ -714,8 +714,8 @@ pub fn smooth_bands(
     })
 }
 
-/// One meter bar: its height as a share of `METER_HEIGHT` (at least `MIN_BAR`, so silence is
-/// a flat line) and whether it is lit (its band is at least `LEVEL_SHOWN`).
+/// One meter bar: its height as a share of [`METER_HEIGHT`] (at least [`MIN_BAR`], so silence is a
+/// flat line) and whether it is lit (its band is at least [`LEVEL_SHOWN`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeterBar {
     pub height: f32,
@@ -742,11 +742,11 @@ pub const HEADER_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
 /// Height of the divider row between the device rows and the apps (a line ending in the
 /// sort button) and the gap under it.
 pub const DIVIDER_ROW_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
-/// The popover may grow to this share of the visible screen for the mixer (other sections
-/// keep `POPOVER_MAX_SCREEN_FRACTION`): the device rows take a fixed part of it.
+/// The popover may grow to this share of the visible screen for the mixer (other sections keep
+/// [`tokens::POPOVER_MAX_SCREEN_FRACTION`]): the device rows take a fixed part of it.
 pub const POPOVER_SCREEN_FRACTION: f32 = 2.0 / 3.0;
 
-/// How an app's row is laid out, chosen by the mixer's width (`row_layout`).
+/// How an app's row is laid out, chosen by the mixer's width ([`row_layout`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowLayout {
     /// Two lines: grip, icon, name, slider and percent; under them the buttons, at the right.
@@ -771,17 +771,17 @@ pub const ROW_PART_GAP: f32 = 4.0;
 /// case, with both slots: the layout thresholds below use it.
 pub const ROW_BUTTONS: usize = 5;
 
-/// The number of button slots in a row: `ROW_BUTTONS`, one fewer each where the system cannot
-/// route an app to an output device (`routable` false) or has no app equalizer (`equalizer`
-/// false), whose slot is then absent.
+/// The number of button slots in a row: [`ROW_BUTTONS`], one fewer each where the system cannot
+/// route an app to an output device (`routable` false) or has no app equalizer (`equalizer` false),
+/// whose slot is then absent.
 pub const fn row_buttons(routable: bool, equalizer: bool) -> usize {
     ROW_BUTTONS - !routable as usize - !equalizer as usize
 }
 /// The slider is never narrower than this in the wide layout.
 pub const MIN_WIDE_SLIDER: f32 = 120.0;
-/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name with their
-/// two gaps, the slider at `MIN_WIDE_SLIDER`, the percent, the dB, the buttons with their gaps
-/// and the four gaps between the row's parts (8 + 150 + 120 + 32 + 56 + 126 + 16 = 508).
+/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name with their two
+/// gaps, the slider at [`MIN_WIDE_SLIDER`], the percent, the dB, the buttons with their gaps and
+/// the four gaps between the row's parts.
 pub const WIDE_ROW_MIN_WIDTH: f32 = 2.0 * ROW_PADDING
     + toolcrab_ui::sortable::GRIP_SIZE
     + tokens::APP_ICON
@@ -823,9 +823,9 @@ pub fn row_gap(layout: RowLayout) -> f32 {
     }
 }
 
-/// Height of the mixer for `rows` rows (at most `MAX_VISIBLE_ROWS`, more scroll) in `layout`,
-/// with or without the permission notice, with the header and the divider row (the device
-/// rows and the balance rows are added by the caller).
+/// Height of the mixer for `rows` rows (at most [`MAX_VISIBLE_ROWS`], more scroll) in `layout`,
+/// with or without the permission notice, with the header and the divider row (the device rows and
+/// the balance rows are added by the caller).
 pub fn mixer_height(rows: usize, notice: bool, layout: RowLayout) -> f32 {
     let list = match rows.min(MAX_VISIBLE_ROWS) {
         0 => tokens::EMPTY_STATE_HEIGHT,
@@ -1158,15 +1158,15 @@ pub fn equalizer_lines(cells: usize, width: f32) -> (usize, usize) {
     (lines, cells.div_ceil(lines))
 }
 
-/// An equalizer row's own height with `cells` cells in a mixer `width` points wide: its cell
-/// lines and the band sliders. Its state line comes on top (`processing::line_space`).
+/// An equalizer row's own height with `cells` cells in a mixer `width` points wide: its cell lines
+/// and the band sliders. Its state line comes on top ([`super::processing::line_space`]).
 pub fn equalizer_row_height(cells: usize, width: f32) -> f32 {
     let (lines, _) = equalizer_lines(cells, width);
     lines as f32 * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
 }
 
 /// The own height of an equalizer row with the switch `Sliders | Points`, showing `mode`: the
-/// switch's line, then as `equalizer_row_height` with the sliders or the graph.
+/// switch's line, then as [`equalizer_row_height`] with the sliders or the graph.
 pub fn switched_equalizer_row_height(mode: EqMode, cells: usize, width: f32) -> f32 {
     BALANCE_ROW_HEIGHT + ROW_PART_GAP + equalizer_row_height(cells, width) - EQ_SLIDERS_HEIGHT
         + mode.body_height()
@@ -1222,7 +1222,7 @@ pub fn band_accessibility_label(hz: f32) -> String {
     band_accessibility_label_in(&i18n::locale(), hz)
 }
 
-/// `band_accessibility_label` in `locale`.
+/// [`band_accessibility_label`] in `locale`.
 fn band_accessibility_label_in(locale: &str, hz: f32) -> String {
     let (value, key) = match whole_band(hz) {
         (khz, true) => (khz, key!("audio.equalizer.khz")),
@@ -1246,7 +1246,7 @@ pub fn band_value_text(db: i8) -> String {
     signed(f64::from(db), WHOLE)
 }
 
-/// The gain for a dragged band slider value, whole dB within ±`MAX_BAND_DB`.
+/// The gain for a dragged band slider value, whole dB within ±[`MAX_BAND_DB`].
 pub fn band_from_slider(value: f32) -> i8 {
     let max = MAX_BAND_DB as i8;
     (value.round() as i8).clamp(-max, max)
@@ -1323,9 +1323,9 @@ pub fn device_controls_toggle(open: bool) -> (Lucide, String) {
     }
 }
 
-/// The master rows for this OS (`capabilities`), the devices present (a default output, a
-/// default input, any input to choose) and the user's `listening` choice. Nothing here
-/// records: only `mic_meter` (and the service, by the same choice) does.
+/// The master rows for this OS (`capabilities`), the devices present (a default output, a default
+/// input, any input to choose) and the user's `listening` choice. Nothing here records: only
+/// [`MasterRows::mic_meter`] (and the service, by the same choice) does.
 pub fn master_rows(
     capabilities: &toolcrab_platform::Capabilities,
     has_output: bool,
@@ -1406,7 +1406,7 @@ pub fn shown_layout(chosen: MixerLayout, presentation: Presentation) -> MixerLay
     }
 }
 
-/// An app volume as the decibels of its gain (`gain_of_percent`), whole and with a real minus
+/// An app volume as the decibels of its gain ([`gain_of_percent`]), whole and with a real minus
 /// sign: "0 dB", "−6 dB", "+4 dB"; "−∞ dB" at 0 %.
 pub fn db_text(volume: u16) -> String {
     let gain = f64::from(gain_of_percent(f32::from(volume)));
@@ -1453,7 +1453,7 @@ pub fn db_note(volume: u16) -> String {
     format!("({})", db_text(volume))
 }
 
-/// The dB after a device's `percent`, as `db_note` writes it: `db` is what the device reports
+/// The dB after a device's `percent`, as [`db_note`] writes it: `db` is what the device reports
 /// (`None`, NaN or +∞: nothing shown); "(−∞ dB)" at 0 %, whatever floor the device reports.
 pub fn device_db_note(percent: u16, db: Option<f32>) -> Option<String> {
     let db = db.filter(|db| !db.is_nan() && *db != f32::INFINITY)?;
@@ -1644,9 +1644,11 @@ pub enum PanelLine {
     /// The system output picker.
     OutputPicker,
     Balance,
-    /// An equalizer block in this mode with this many cells (`app_eq_cells` or `master_eq_cells`).
+    /// An equalizer block in this mode with this many cells ([`app_eq_cells`] or
+    /// [`master_eq_cells`]).
     Equalizer(EqMode, usize),
-    /// The master equalizer is off, with a button to its setting (`processing::Line::MasterOff`).
+    /// The master equalizer is off, with a button to its setting
+    /// ([`super::processing::Line::MasterOff`]).
     MasterOff,
 }
 
@@ -1714,8 +1716,8 @@ pub fn panel_line_height(line: PanelLine, width: f32) -> f32 {
     }
 }
 
-/// The height the panel with `lines` adds under the strips in a mixer `width` points wide: the
-/// gap above it, its top line, and its lines (`panel_content_width` wide) with `PANEL_GAP` above
+/// The height the panel with `lines` adds under the strips in a mixer `width` points wide: the gap
+/// above it, its top line, and its lines ([`panel_content_width`] wide) with [`PANEL_GAP`] above
 /// each; none without lines.
 pub fn strip_panel_space(lines: &[PanelLine], width: f32) -> f32 {
     if lines.is_empty() {
@@ -1775,7 +1777,7 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// A scroll gliding from one distance (points scrolled down) to another over `PANEL_GLIDE`.
+/// A scroll gliding from one distance (points scrolled down) to another over [`PANEL_GLIDE`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glide {
     pub from: f32,
@@ -1790,7 +1792,7 @@ impl Glide {
         self.from + (self.to - self.from) * ease_out(gone / PANEL_GLIDE.as_secs_f32())
     }
 
-    /// True once `PANEL_GLIDE` has passed since the start.
+    /// True once [`PANEL_GLIDE`] has passed since the start.
     pub fn done(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.start) >= PANEL_GLIDE
     }
@@ -1845,7 +1847,7 @@ pub fn edge_scrolled(scrolled: f32, speed: f32, max: f32) -> f32 {
 }
 
 /// The tooltip of a strip's select button while it is `selected` or not, with a line for each of
-/// `changes` (`app_panel_changes` or `speakers_panel_changes`).
+/// `changes` ([`app_panel_changes`] or [`speakers_panel_changes`]).
 pub fn strip_select_tooltip(selected: bool, changes: &[String]) -> String {
     let click = if selected {
         t!("audio.strip.deselect")

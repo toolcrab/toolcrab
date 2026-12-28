@@ -1,9 +1,8 @@
 //! Which app made the copy that owns the X11 CLIPBOARD (or the selection that owns PRIMARY), and
-//! how far this session can tell. The
-//! owner window names its process (`_NET_WM_PID` up to its top-level, else the X-Resource
-//! client pid); where the compositor's bridge owns it (a Wayland app's copy under XWayland),
-//! only an active X window with a pid of its own names one. Plain Rust, so it builds and is
-//! tested on every OS; `clipboard.rs` does the X11 calls. An app it cannot name is `None`.
+//! how far this session can tell. The owner window names its process (`_NET_WM_PID` up to its
+//! top-level, else the X-Resource client pid); where the compositor's bridge owns it (a Wayland
+//! app's copy under XWayland), only an active X window with a pid of its own names one. Plain
+//! Rust, so it builds and is tested on every OS. An app it cannot name is `None`.
 
 use super::selection::is_own_owner;
 use super::session::{Protocol, Session};
@@ -29,7 +28,7 @@ pub trait SourceLookups {
     fn compositor_pid(&self) -> Option<Pid>;
     /// The window the root's `_NET_ACTIVE_WINDOW` names.
     fn active_window(&self) -> Option<u32>;
-    /// The app `pid` belongs to, its parents asked too (`owning_app`).
+    /// The app `pid` belongs to, its parents asked too ([`crate::owning_app`]).
     fn app(&self, pid: Pid) -> Option<AppId>;
 }
 

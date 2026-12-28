@@ -26,7 +26,8 @@ pub struct Me {
     pub uid: u32,
     /// The pid and the start time of each; `None` while they cannot be read.
     pub ancestors: Option<Vec<(i32, i64)>>,
-    /// The names the session needs, never stopped (`OsWords::session_critical`).
+    /// The names the session needs, never stopped
+    /// ([`toolcrab_platform::OsWords::session_critical`]).
     pub protected: &'static [&'static str],
 }
 
@@ -43,7 +44,7 @@ pub enum Reason {
     /// No process has the pid any more, or another one has it now.
     Ended,
     Failed(String),
-    /// The polite stop could not be sent (`toolcrab_platform::ForceNeeded`); only Force ends it.
+    /// The polite stop could not be sent ([`toolcrab_platform::ForceNeeded`]); only Force ends it.
     ForceNeeded,
     /// Still running after a SIGKILL.
     SurvivedForce,
@@ -133,8 +134,8 @@ pub fn listener_on(ports: &[Port], port: u16, pid: Option<i32>) -> Result<(i32, 
 
 /// Sends the signal and checks for the process: the real system, or a fake in tests.
 pub trait Stopper {
-    /// Stops `pid` if it is still the run that started at `started_us` (`None`: whatever runs
-    /// with that pid now) and `may_stop` allows it; the process's name on success.
+    /// Stops `pid` if it is still the run that started at `started_us` (`None`: whatever runs with
+    /// that pid now) and [`may_stop`] allows it; the process's name on success.
     fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason>;
     /// Whether the run of `pid` that started at `started_us` still exists.
     fn alive(&self, pid: i32, started_us: i64) -> bool;
@@ -152,10 +153,10 @@ pub enum Phase {
         force: bool,
         since: Instant,
     },
-    /// SIGTERM did not end it within `FORCE_AFTER` (`None`), or could not be sent (`Some`, the
+    /// SIGTERM did not end it within [`FORCE_AFTER`] (`None`), or could not be sent (`Some`, the
     /// reason): Force stop is offered.
     StillRunning(Option<Reason>),
-    /// Ended at `at`; the row goes after `STOPPED_SHOWN`.
+    /// Ended at `at`; the row goes after [`STOPPED_SHOWN`].
     Stopped {
         at: Instant,
     },
@@ -228,7 +229,7 @@ impl StopFlow {
         matches!(self.phase, Phase::Stopped { at } if now.saturating_duration_since(at) >= STOPPED_SHOWN)
     }
 
-    /// True while the flow needs a look every moment (a signal was sent).
+    /// True while the flow needs a look every moment.
     pub fn watching(&self) -> bool {
         matches!(
             self.phase,

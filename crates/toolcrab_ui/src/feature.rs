@@ -1,8 +1,9 @@
-//! The UI side of a feature (`FeatureUi`): what it shows in the popover, the island and the
+//! The UI side of a feature ([`FeatureUi`]): what it shows in the popover, the island and the
 //! main window, its quick items and widgets, its actions on a selected text, its attention items
-//! and its settings page. Each feature crate implements it next to its `Feature`; the app keeps
-//! them in a `UiRegistry` and names no feature itself. Declarations (ids, keys, ranks) are plain
-//! data; the builders run with a `cx` once `install` made the feature's models.
+//! and its settings page. Each feature crate implements it next to its [`toolcrab_core::Feature`];
+//! the app keeps them in a [`UiRegistry`] and names no feature itself. Declarations (ids, keys,
+//! ranks) are plain data; the builders run with a `cx` once [`FeatureUi::install`] made the
+//! feature's models.
 
 use std::rc::Rc;
 
@@ -20,9 +21,9 @@ use crate::{
 /// A feature's section: its tab in the popover and the island, its tool in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SectionSpec {
-    /// The key of its title (`key!(…)`).
+    /// The key of its title ([`key!`](crate::key)).
     pub title_key: &'static str,
-    /// The icon of its built `Section`.
+    /// The icon of its built [`Section`].
     pub icon: Lucide,
     /// Whether it shows clipboard content (windows that draw it may hide from screen capture).
     pub shows_clipboard: bool,
@@ -42,7 +43,7 @@ pub struct SectionContext {
 pub struct QuickSpec {
     /// Stable id in `[popover] quick` and `[island] quick`, `<feature>.<what>`.
     pub id: &'static str,
-    /// The key of its title (`key!(…)`).
+    /// The key of its title ([`key!`](crate::key)).
     pub title_key: &'static str,
     /// Its place in the Settings list and in a strip without a saved list (lower first).
     pub rank: u32,
@@ -52,7 +53,7 @@ pub struct QuickSpec {
     pub actions: &'static [&'static str],
     /// A capability it needs besides its feature's (`None`: only that one).
     pub needs: Option<toolcrab_platform::Capability>,
-    /// Only shows by itself (`FeatureUi::automatic_quick`): never offered for choosing, and a
+    /// Only shows by itself ([`FeatureUi::automatic_quick`]): never offered for choosing, and a
     /// saved list that names it is ignored.
     pub automatic_only: bool,
 }
@@ -81,7 +82,7 @@ pub struct WidgetSpec {
     pub needs: Option<toolcrab_platform::Capability>,
 }
 
-/// Something the user can do with one click, listed by name (`FeatureUi::actions`). Compiled-in
+/// Something the user can do with one click, listed by name ([`FeatureUi::actions`]). Compiled-in
 /// declarations only: never built from config text or an agent's input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
@@ -95,7 +96,7 @@ pub struct Action {
     pub run: Run,
 }
 
-/// The state of a toggle `Action` now.
+/// The state of a toggle [`Action`] now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toggle {
     pub on: bool,
@@ -104,16 +105,16 @@ pub struct Toggle {
     pub word: SharedString,
 }
 
-/// What an `Action` does.
+/// What an [`Action`] does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Run {
-    /// Runs a command (`host::dispatch`), never a destructive one.
+    /// Runs a command, never a destructive one.
     Command(Command),
-    /// Opens the section of this feature id (`host::show_tool`).
+    /// Opens the section of this feature id.
     ShowTool(&'static str),
 }
 
-/// Told once whether an `Action` succeeded, at once or later (`FeatureUi::run_action`).
+/// Told once whether an [`Action`] succeeded, at once or later ([`FeatureUi::run_action`]).
 pub type Done = Box<dyn FnOnce(bool, &mut App)>;
 
 /// Redraws or rebuilds what depends on a feature's state.
@@ -123,8 +124,9 @@ pub type OnChange = Rc<dyn Fn(&mut App)>;
 pub struct Given {
     /// The selected text.
     pub text: String,
-    /// The page blocks `text` spans, as `SelectionRead::blocks` tells them (ends ascending, on
-    /// char boundaries of `text`, the last one `text.len()`); empty when none are known.
+    /// The page blocks `text` spans, as [`toolcrab_platform::SelectionRead::blocks`] tells them
+    /// (ends ascending, on char boundaries of `text`, the last one `text.len()`); empty when none
+    /// are known.
     pub blocks: Vec<toolcrab_platform::TextBlock>,
     /// Where `text` was selected; `None` for a text that comes from no selection.
     pub origin: Option<Origin>,
@@ -145,15 +147,16 @@ pub struct Origin {
     pub pointer: (f64, f64),
 }
 
-/// An action a feature offers on a selected text (`FeatureUi::selection_actions`). Not a
+/// An action a feature offers on a selected text ([`FeatureUi::selection_actions`]). Not a
 /// command: it runs only in the app.
 #[derive(Clone)]
 pub struct SelectionAction {
-    /// Stable id, `<feature>.<what>`, `<feature>` the id of the `FeatureUi` that offers it.
+    /// Stable id, `<feature>.<what>`, `<feature>` the id of the [`FeatureUi`] that offers it.
     pub id: &'static str,
-    /// The key of its title (`key!(…)`).
+    /// The key of its title ([`key!`](crate::key)).
     pub title_key: &'static str,
-    /// The key of its tooltip (`key!(…)`): what a click does, in other words than its title.
+    /// The key of its tooltip ([`key!`](crate::key)): what a click does, in other words than its
+    /// title.
     pub hint_key: &'static str,
     pub icon: Lucide,
     /// Its place among the ready actions on a selection (lower first; equal ones in registry
@@ -165,55 +168,59 @@ pub struct SelectionAction {
     pub run: RunOnGiven,
 }
 
-/// Runs a selection action on what it is handed (`SelectionAction::run`).
+/// Runs a selection action on what it is handed ([`SelectionAction::run`]).
 pub type RunOnGiven = Rc<dyn Fn(Given, &mut App)>;
 
-/// Read aloud's action on a selected text, named here so the quick action of that name (declared
-/// by the clipboard, which does not depend on Read aloud) shows it the same way.
+/// Read aloud's action on a selected text, named here so the quick action of that name shows it
+/// the same way.
 pub mod read_given {
     use crate::Lucide;
 
-    /// Its id (`SelectionAction::id`).
+    /// Its id ([`SelectionAction::id`](super::SelectionAction::id)).
     pub const ID: &str = "read_aloud.read_given";
     /// The key of its title.
     pub const TITLE_KEY: &str = crate::key!("settings.pages.read_aloud");
     /// The key of its tooltip.
     pub const HINT_KEY: &str = crate::key!("read_aloud.quick.read_selection");
     pub const ICON: Lucide = Lucide::TextQuote;
-    /// Its rank (`SelectionAction::rank`): first, before the actions of later features.
+    /// Its rank ([`SelectionAction::rank`](super::SelectionAction::rank)): first, before the
+    /// actions of later features.
     pub const RANK: u32 = 10;
 }
 
 /// The UI of one feature. Every method has a default, so a feature declares only what it shows.
 pub trait FeatureUi {
-    /// The feature id (`Feature::id`).
+    /// The feature id ([`toolcrab_core::Feature::id`]).
     fn id(&self) -> &'static str;
 
     /// Registers the feature's key bindings; once, at app start, after gpui-component's own (so
     /// the feature's win), before any window.
     fn init(&self, _cx: &mut App) {}
 
-    /// The global hotkey that opens this feature's section (`hotkey_opens`), as its settings
-    /// say: `None` when the feature has none; an empty text is one without a key,
-    /// which a desktop that assigns the keys still lists for the user to set.
+    /// The global hotkey that opens this feature's section ([`FeatureUi::hotkey_opens`]), as its
+    /// settings say: `None` when the feature has none; an empty text is one without a key, which a
+    /// desktop that assigns the keys still lists for the user to set.
     fn hotkey(&self, _cx: &App) -> Option<String> {
         None
     }
 
     /// Called when that hotkey is pressed: `true` when the feature handled the press itself, so
-    /// nothing is opened; `false` opens the feature's section where `hotkey_opens` says.
+    /// nothing is opened; `false` opens the feature's section where [`FeatureUi::hotkey_opens`]
+    /// says.
     fn hotkey_action(&self, _cx: &mut App) -> bool {
         false
     }
 
-    /// Where the hotkey shows the section: a tab of the menu-bar panel, or `Centre`, a window of
-    /// its own in the centre of the screen, which only the launcher has.
+    /// Where the hotkey shows the section: a tab of the menu-bar panel, or
+    /// [`Presentation::Centre`], a window of its own in the centre of the screen, which only the
+    /// launcher has.
     fn hotkey_opens(&self) -> Presentation {
         Presentation::Popover
     }
 
-    /// The mark the feature wants on the tray icon now (`None`: none); `observe_quick` tells
-    /// when it may have changed. Which marks show, and in what order, is the app's call.
+    /// The mark the feature wants on the tray icon now (`None`: none);
+    /// [`FeatureUi::observe_quick`] tells when it may have changed. Which marks show, and in what
+    /// order, is the app's call.
     fn tray_mark(&self, _cx: &App) -> Option<toolcrab_platform::TrayMark> {
         None
     }
@@ -255,9 +262,9 @@ pub trait FeatureUi {
         Vec::new()
     }
 
-    /// Runs `command` of one of its `actions` as the user, sent from a section shown in `from`,
-    /// and tells `done`. A feature whose command must run without the panels (`host::close_before`)
-    /// overrides it with the way its own button waits for them.
+    /// Runs `command` of one of its [`FeatureUi::actions`] as the user, sent from a section shown
+    /// in `from`, and tells `done`. A feature whose command must run without the panels
+    /// ([`host::close_before`]) overrides it with the way its own button waits for them.
     fn run_action(&self, command: Command, from: Presentation, done: Done, cx: &mut App) {
         let succeeded = host::dispatch_from(from, command, cx);
         done(succeeded, cx);
@@ -273,7 +280,8 @@ pub trait FeatureUi {
         QuickShape::TOGGLE
     }
 
-    /// The shape `build_quick` gives item `id` now (it may change with the feature's state).
+    /// The shape [`FeatureUi::build_quick`] gives item `id` now (it may change with the feature's
+    /// state).
     fn quick_shape_now(&self, id: &str, _cx: &App) -> QuickShape {
         self.quick_shape(id)
     }
@@ -313,7 +321,7 @@ pub trait FeatureUi {
         u32::MAX
     }
 
-    /// The feature's attention items now (`Item::source` is the feature id).
+    /// The feature's attention items now ([`Item::source`] is the feature id).
     fn attention(&self, _cx: &App) -> Vec<Item> {
         Vec::new()
     }
@@ -324,7 +332,7 @@ pub trait FeatureUi {
     }
 
     /// Calls `on_change` when its automatic quick items, their shapes, its tray mark or its
-    /// `actions` may have changed.
+    /// [`FeatureUi::actions`] may have changed.
     fn observe_quick(&self, _on_change: OnChange, _cx: &mut App) -> Option<Subscription> {
         None
     }
@@ -346,12 +354,12 @@ pub trait FeatureUi {
     }
 
     /// Whether its tab and its tool's sidebar row carry the warning mark now (something to set
-    /// up there); `observe_attention` tells when it may have changed.
+    /// up there); [`FeatureUi::observe_attention`] tells when it may have changed.
     fn tab_mark(&self, _cx: &App) -> bool {
         false
     }
 
-    /// Whether its tool's row in the main window's sidebar ends with a `badge`.
+    /// Whether its tool's row in the main window's sidebar ends with a [`FeatureUi::badge`].
     fn has_badge(&self) -> bool {
         false
     }
@@ -371,14 +379,14 @@ pub trait FeatureUi {
     }
 
     /// What applies a stored change of `key` at once, in `[<id>]` or another section its
-    /// `settings` declare; `Some(nothing)` when nothing needs to, `None` for a key it does not
-    /// know.
+    /// [`FeatureUi::settings`] declare; a function that does nothing when nothing needs to, `None`
+    /// for a key it does not know.
     fn live(&self, _key: &str) -> Option<fn(&mut App)> {
         None
     }
 }
 
-/// Builds the UI of a feature (implemented by each feature next to its `Feature`).
+/// Builds the UI of a feature.
 pub trait HasUi {
     fn ui(&self) -> Rc<dyn FeatureUi>;
 }

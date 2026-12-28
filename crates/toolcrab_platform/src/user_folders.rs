@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// The user's folders; `None` for one that is switched off or cannot be told. Before `existing`
-/// one may be missing or on a disk that is not connected.
+/// The user's folders; `None` for one that is switched off or cannot be told. Before
+/// [`UserFolders::existing`] one may be missing or on a disk that is not connected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserFolders {
     pub desktop: Option<PathBuf>,

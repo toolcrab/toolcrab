@@ -1,5 +1,5 @@
-//! Facts about this Mac and its user for the main window's Home: the macOS version, model,
-//! chip, memory size and boot time from sysctl, the user's names from Foundation.
+//! Facts about this Mac and its user: the macOS version, model, chip, memory size and boot time
+//! from sysctl, the user's names from Foundation.
 
 use std::ffi::CStr;
 use std::time::{Duration, SystemTime};

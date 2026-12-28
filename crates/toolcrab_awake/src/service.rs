@@ -1,6 +1,6 @@
 //! Keeping the machine awake while "keep awake" is on, through the platform's keep-awake (on
 //! macOS a `caffeinate` child). No UI; must not import gpui. It is reached only through
-//! `Spawner` / `Child`, so the logic is tested without starting anything.
+//! [`Spawner`] / [`Child`], so the logic is tested without starting anything.
 
 use std::io;
 
@@ -17,7 +17,7 @@ pub trait Child: Send {
     fn stop(&mut self);
 }
 
-/// The system's keep-awake (`toolcrab_platform::keep_awake`): it also ends by itself when
+/// The system's keep-awake ([`toolcrab_platform::keep_awake`]): it also ends by itself when
 /// Toolcrab ends, even after a crash.
 pub struct SystemAwake;
 

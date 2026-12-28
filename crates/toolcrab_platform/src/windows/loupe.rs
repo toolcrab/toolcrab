@@ -1,6 +1,6 @@
 //! The Windows colour loupe's rules, plain Rust: the colour of a `COLORREF`, where the loupe
 //! window goes beside the pointer, which screen pixels it magnifies, and what each mouse or key
-//! event does while a pick runs. `color` does the Win32 half.
+//! event does while a pick runs. The Win32 half is elsewhere.
 
 use super::screens::{PixelRect, scale};
 
@@ -57,13 +57,13 @@ pub fn place(pointer: (i32, i32), work: PixelRect, size: i32, gap: i32) -> (i32,
 /// What the loupe magnifies: the source square and which of its cells is the pointer's pixel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Magnified {
-    /// The screen pixels to stretch, `span` square (smaller only when the screen is).
+    /// The screen pixels to stretch, [`SPAN`] square (smaller only when the screen is).
     pub source: PixelRect,
     /// The pointer's pixel as a cell of `source` (column, row from 0).
     pub marker: (i32, i32),
 }
 
-/// The `SPAN`-square around `pointer`, shifted (never shrunk, unless the screen is smaller)
+/// The [`SPAN`]-square around `pointer`, shifted (never shrunk, unless the screen is smaller)
 /// to stay inside the virtual `screen`.
 pub fn magnified(pointer: (i32, i32), screen: PixelRect) -> Magnified {
     let axis = |at: i32, start: i32, end: i32| {

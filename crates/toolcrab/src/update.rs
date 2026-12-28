@@ -1,7 +1,7 @@
-//! The in-app update in the app: the `[update]` settings, the `toolcrab_update` worker started
-//! at the GUI start, its `Status` kept on the main thread (views observe the `Update` global),
-//! the `update.*` commands, and the quit once a restart into the new version has begun. A
-//! development or source build (`Install::Unmanaged`) gets a worker that makes no request.
+//! The in-app update in the app: the `[update]` settings, the [`toolcrab_update`] worker started at
+//! the GUI start, its [`Status`] kept on the main thread (views observe the [`Update`] global), the
+//! `update.*` commands, and the quit once a restart into the new version has begun. A development
+//! or source build ([`Install::Unmanaged`]) gets a worker that makes no request.
 
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ const MAX_HOURS: u32 = 168;
 
 /// Built with the `update-test` feature: see [`facts`] and [`test_url`].
 const TEST_BUILD: bool = cfg!(feature = "update-test");
-/// The release server of an `update-test` build, as `Source::api_base`.
+/// The release server of an `update-test` build, as [`Source::api_base`].
 const TEST_URL_VAR: &str = "TOOLCRAB_UPDATE_URL";
 
 const OS: Os = if cfg!(target_os = "macos") {
@@ -72,7 +72,7 @@ const ARCH: Arch = if cfg!(target_arch = "aarch64") {
 pub struct UpdateSettings {
     /// Timed checks for a new version run.
     pub check: bool,
-    /// Hours between them; kept in `MIN_HOURS..=MAX_HOURS` when used.
+    /// Hours between them; kept in [`MIN_HOURS`]..=[`MAX_HOURS`] when used.
     pub check_every_hours: u32,
     /// A new version is downloaded and prepared without asking; the restart is still asked.
     pub automatic: bool,
@@ -173,9 +173,9 @@ pub struct Update {
     worker: Option<Worker>,
     /// The worker's status as of its last change; `None` when the worker did not start.
     status: Option<Status>,
-    /// This copy is installed in a way Toolcrab updates or links to (not `Unmanaged`).
+    /// This copy is installed in a way Toolcrab updates or links to (not [`Install::Unmanaged`]).
     managed: bool,
-    /// `Request::Restart` was sent: the app quits once the state is `Installing`.
+    /// [`Request::Restart`] was sent: the app quits once the state is [`State::Installing`].
     restart_asked: bool,
     /// The number of the last notice the user saw on the About page or through its item.
     seen_notice: u64,
@@ -195,7 +195,7 @@ pub fn managed(cx: &App) -> bool {
         .is_some_and(|update| update.managed)
 }
 
-/// The update's attention items now (`view::attention_items`).
+/// The update's attention items now ([`view::attention_items`]).
 pub fn attention_items(cx: &App) -> Vec<toolcrab_ui::attention::Item> {
     let seen = cx
         .try_global::<Update>()
@@ -204,7 +204,7 @@ pub fn attention_items(cx: &App) -> Vec<toolcrab_ui::attention::Item> {
 }
 
 /// Whether the update now warns that connected agents lose Toolcrab's tools
-/// (`view::warns_agents`); until the agents were checked it warns.
+/// ([`view::warns_agents`]); until the agents were checked it warns.
 pub fn warns_agents(cx: &App) -> bool {
     status(cx).is_some_and(|status| {
         view::warns_agents(
@@ -226,8 +226,8 @@ pub fn see_notice(cx: &mut App) -> bool {
     changed
 }
 
-/// Hands `request` to the worker when it fits the status (the buttons and the commands alike);
-/// the error says why it does not. After `Restart` the app quits by itself once the new
+/// Hands `request` to the worker when it fits the status (the buttons and the commands alike); the
+/// error says why it does not. After [`Request::Restart`] the app quits by itself once the new
 /// version has been started.
 pub fn request(request: Request, cx: &mut App) -> Result<(), CommandError> {
     asked(request, status(cx), managed(cx))?;
@@ -323,7 +323,7 @@ fn changed(cx: &mut App) {
     }
 }
 
-/// The app quits when the state is `Installing` after the user asked to restart: the new
+/// The app quits when the state is [`State::Installing`] after the user asked to restart: the new
 /// version or its installer is already running and waits for this one to go.
 fn quits(restart_asked: bool, state: &State) -> bool {
     restart_asked && matches!(state, State::Installing { .. })
@@ -347,9 +347,9 @@ pub(crate) fn this_install() -> Install {
     install::kind(&facts(TEST_BUILD))
 }
 
-/// What this program knows about itself, for `install::kind`. `test_build` (the `update-test`
-/// feature) does not count a debug or `cargo run` build as a development copy, so a test
-/// AppImage or installer build updates for the kind of install it is.
+/// What this program knows about itself, for [`install::kind`]. `test_build` (the `update-test`
+/// feature) does not count a debug or `cargo run` build as a development copy, so a test AppImage
+/// or installer build updates for the kind of install it is.
 fn facts(test_build: bool) -> ProgramFacts {
     let exe = std::env::current_exe().unwrap_or_default();
     let uninstaller_beside_exe = exe
@@ -462,7 +462,8 @@ pub fn handles(name: &str) -> bool {
     [STATUS, CHECK, INSTALL, SKIP, LATER, RESTART, CANCEL].contains(&name)
 }
 
-/// Runs an `update.*` command; the caller already refused an agent a `user_only` one.
+/// Runs an `update.*` command; the caller already refused an agent a [`CommandSpec::user_only`]
+/// one.
 pub fn run(command: &Command, cx: &mut App) -> Result<Value, CommandError> {
     let spec = specs().into_iter().find(|spec| spec.name == command.name);
     let spec = spec.ok_or_else(|| {

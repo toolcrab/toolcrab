@@ -95,7 +95,7 @@ fn is_absent(found: &io::Result<std::fs::Metadata>) -> bool {
 }
 
 /// Whether macOS takes the item for an application. A yes also registers the item with
-/// LaunchServices, and for a folder macOS reads `Contents/PkgInfo`: see `pkg_info` first.
+/// LaunchServices, and for a folder macOS reads `Contents/PkgInfo`: see [`pkg_info`] first.
 fn is_application(path: &Path) -> bool {
     autoreleasepool(|_| {
         let Some(url) = NSURL::from_file_path(path) else {

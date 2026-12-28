@@ -13,7 +13,7 @@ pub enum Delivery {
     CopyAndPaste,
 }
 
-/// What the system looks like when the dictation is done, read from the `Outlet`.
+/// What the system looks like when the dictation is done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moment {
     /// The app in front now; `None` when unknown.
@@ -45,7 +45,7 @@ pub fn takes_keys(app: &AppId, front: Option<&AppId>, toolcrab_active: bool) -> 
     front == Some(app) && !toolcrab_active
 }
 
-/// The keys of a paste for `target` must not go out now (`takes_keys` says no). Never for no
+/// The keys of a paste for `target` must not go out now ([`takes_keys`] says no). Never for no
 /// `target` (a paste into whatever is in front) nor for an unknown `front`, which some Wayland
 /// sessions never tell.
 pub fn turned_away(target: Option<&AppId>, front: Option<&AppId>, toolcrab_active: bool) -> bool {
@@ -58,13 +58,13 @@ pub struct Pending {
     /// When `phase` is due.
     pub at: u64,
     pub phase: Phase,
-    /// The app the keys are for (`turned_away`); `None`: whatever app is in front.
+    /// The app the keys are for ([`turned_away`]); `None`: whatever app is in front.
     pub target: Option<AppId>,
-    /// The dictation whose paste is stamped once delivered (`Dictation::pasted_at`); `None`:
+    /// The dictation whose paste is stamped once delivered ([`Dictation::pasted_at`]); `None`:
     /// none.
     pub dictation: Option<String>,
-    /// `dictation` gets `tags::PROMPT` too; else it is stamped only when it has the tag already
-    /// (a paste from the list).
+    /// `dictation` gets [`crate::tags::PROMPT`] too; else it is stamped only when it has the tag
+    /// already.
     pub tag: bool,
     /// An Enter follows the paste.
     pub send: bool,
@@ -74,14 +74,15 @@ pub struct Pending {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    /// `target` was asked at `since` to come to the front; looked at every `PASTE_DELAY_MS`.
+    /// The target was asked at `since` to come to the front; looked at every
+    /// [`crate::PASTE_DELAY_MS`].
     Activating {
         since: u64,
     },
     Paste,
     Enter,
     /// The keys of the paste, or its Enter when `enter`, were asked for and their answer is
-    /// awaited (`Outlet::paste`); `at` is when it counts as no.
+    /// awaited ([`crate::Outlet::paste`]); [`Pending::at`] is when it counts as no.
     Answer {
         enter: bool,
     },
@@ -96,7 +97,7 @@ pub enum NotPasted {
     AppChanged,
 }
 
-/// Why `decide` copies without pasting while a paste is wanted (`auto_paste` on where the
+/// Why [`decide`] copies without pasting while a paste is wanted (`auto_paste` on where the
 /// session offers it); `None` when it pastes, when no paste is wanted, and for a dictation
 /// started in Toolcrab itself while it is still in front (there is nothing to paste into).
 pub fn not_pasted(dictation: &Dictation, auto_paste: bool, now: &Moment) -> Option<NotPasted> {

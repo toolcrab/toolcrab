@@ -1,5 +1,5 @@
 //! A scripted engine for the tests of other crates: answers, failures and delays without a model.
-//! It measures texts in words, one token each, and bounds its answers as `engine::fit` does: each
+//! It measures texts in words, one token each, and bounds its answers as [`fit`] does: each
 //! piece of a reply is one token.
 
 use std::collections::VecDeque;
@@ -27,7 +27,7 @@ impl Clock for RealClock {
     }
 }
 
-/// What one `generate` call does.
+/// What one [`Engine::generate`] call does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     /// Streams these output pieces, as the model would write them (markers included), one per
@@ -55,17 +55,17 @@ impl Reply {
     }
 }
 
-/// One `generate` call as the fake saw it.
+/// One [`Engine::generate`] call as the fake saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub kind: ModelKind,
     pub system: String,
     pub user: String,
-    /// The call's `Options::restates`.
+    /// The call's [`Options::restates`].
     pub restates: bool,
 }
 
-/// A model loaded by `FakeEngine`.
+/// A model loaded by [`FakeEngine`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeLoaded {
     pub path: PathBuf,
@@ -80,7 +80,7 @@ struct State {
     loads: usize,
 }
 
-/// An `Engine` that plays scripted replies in order.
+/// An [`Engine`] that plays scripted replies in order.
 pub struct FakeEngine {
     clock: Arc<dyn Clock>,
     load_delay: Duration,
@@ -112,7 +112,7 @@ impl FakeEngine {
         self
     }
 
-    /// The context window, in words; `CONTEXT` by default.
+    /// The context window, in words; [`CONTEXT`] by default.
     pub fn with_window(mut self, words: usize) -> Self {
         self.window = words;
         self
@@ -122,7 +122,7 @@ impl FakeEngine {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Queues the reply of a later `generate`.
+    /// Queues the reply of a later [`Engine::generate`].
     pub fn reply(&self, reply: Reply) {
         self.state().replies.push_back(reply);
     }
@@ -132,7 +132,6 @@ impl FakeEngine {
         self.state().load_failures.push_back(error);
     }
 
-    /// The `generate` calls so far.
     pub fn calls(&self) -> Vec<Call> {
         self.state().calls.clone()
     }

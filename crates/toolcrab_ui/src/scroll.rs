@@ -112,7 +112,7 @@ fn take_box(style: &mut StyleRefinement) -> StyleRefinement {
     }
 }
 
-/// `overflow_y_chained` for the stateful div a vertical scroll area is made of.
+/// [`ChainScroll::overflow_y_chained`] for the stateful div a vertical scroll area is made of.
 pub trait ChainScroll {
     /// As `overflow_y_scroll`, but at its top or bottom the wheel scrolls the area around it.
     /// Keep text inputs out of it: one that scrolls takes the wheel before this area sees it.

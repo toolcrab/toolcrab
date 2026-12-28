@@ -1,11 +1,10 @@
-//! Audio processes from the Core Audio HAL (`objc2-core-audio`). Only reads; nothing is
-//! tapped, so no audio-capture permission is needed.
+//! Audio processes from the Core Audio HAL (`objc2-core-audio`). Reading them taps nothing, so it
+//! needs no audio-capture permission.
 //!
 //! Threading: the HAL calls our listener functions on its own internal threads, at any time.
 //! Those functions do nothing but send an empty message into a channel. One watcher thread of
-//! ours waits on that channel, merges a burst of messages into one, then does every HAL read
-//! (the process list and each process's properties) and hands the result to the caller. So
-//! HAL reads never run on the main thread and never run in parallel with each other.
+//! ours waits on that channel, merges a burst of messages into one, then does the HAL reads of a
+//! snapshot and hands the result to the caller.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -352,7 +351,6 @@ fn check(status: i32, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The default output device and its unique id.
 /// Moves the mute listener of `side` to `device` (the default device now) when it changed.
 fn follow_mute(
     listened: &mut Option<AudioObjectID>,
@@ -372,7 +370,7 @@ fn follow_mute(
     *listened = device;
 }
 
-/// Moves the volume listener to `device` (the default output device now).
+/// Moves the volume listener of `side` to `device` (the default device now) when it changed.
 fn follow_volume(
     listened: &mut Option<AudioObjectID>,
     device: Option<AudioObjectID>,
@@ -391,7 +389,6 @@ fn follow_volume(
     *listened = device;
 }
 
-/// The default input device, if there is one.
 fn mute_side(side: crate::AudioSide) -> super::mute::Side {
     match side {
         crate::AudioSide::Output => super::mute::Side::Output,
@@ -405,6 +402,7 @@ pub(crate) fn default_input() -> Option<AudioObjectID> {
         .filter(|device| *device != 0)
 }
 
+/// The default output device and its unique id.
 pub(crate) fn default_output() -> Option<(AudioObjectID, String)> {
     let device =
         read_value::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice).ok()?;
@@ -414,7 +412,6 @@ pub(crate) fn default_output() -> Option<(AudioObjectID, String)> {
     Some((device, read_string(device, kAudioDevicePropertyDeviceUID)?))
 }
 
-/// The process object of `pid`, if the process has one.
 pub(crate) fn process_object(pid: crate::Pid) -> Option<AudioObjectID> {
     let pid = i32::try_from(pid).ok()?;
     let address = address(kAudioHardwarePropertyTranslatePIDToProcessObject);
@@ -442,7 +439,7 @@ pub(crate) fn read_value<T: Copy + Default>(
     read_scoped(object, selector, kAudioObjectPropertyScopeGlobal)
 }
 
-/// `read_value` in `scope` (input or output, for a device property that differs by side).
+/// [`read_value`] in `scope` (input or output, for a device property that differs by side).
 pub(crate) fn read_scoped<T: Copy + Default>(
     object: AudioObjectID,
     selector: AudioObjectPropertySelector,
@@ -490,7 +487,6 @@ pub(crate) fn write_value<T: Copy>(
     check(status, "a property")
 }
 
-/// The ids of all process objects.
 fn read_process_objects() -> Result<Vec<AudioObjectID>> {
     let address = address(kAudioHardwarePropertyProcessObjectList);
     let mut size = 0u32;

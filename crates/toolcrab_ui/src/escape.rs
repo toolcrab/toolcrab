@@ -1,6 +1,6 @@
-//! Escape held from the platform while a floating panel wants it (`EscapeHold`), each press
+//! Escape held from the platform while a floating panel wants it ([`EscapeHold`]), each press
 //! handled on the main thread; any other platform watch held the same way, with what each of
-//! its events carries (`EscapeHold::with_payload`).
+//! its events carries ([`EscapeHold::with_payload`]).
 
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
@@ -8,10 +8,11 @@ use gpui::App;
 use toolcrab_platform::HotkeyRegistration;
 
 /// Opens a watch that calls its callback at each event, with what the event carries, until the
-/// result is dropped: `toolcrab_platform::grab_escape` or `watch_escape`; a fake in tests.
+/// result is dropped, such as [`toolcrab_platform::grab_escape`] or
+/// [`toolcrab_platform::watch_escape`].
 type Open<T> = Box<dyn Fn(Box<dyn Fn(T) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>>>;
 
-/// Escape, or another watch whose events carry a `T`, held while wanted (`set`).
+/// Escape, or another watch whose events carry a `T`, held while wanted ([`EscapeHold::set`]).
 pub struct EscapeHold<T = ()> {
     open: Open<T>,
     /// The hold while there is one; dropping it lets the watch go.
@@ -42,7 +43,7 @@ impl EscapeHold {
 }
 
 impl<T: Send + 'static> EscapeHold<T> {
-    /// As `new`, for a watch whose events each carry a `T`, handed to `on_press`.
+    /// As [`EscapeHold::new`], for a watch whose events each carry a `T`, handed to `on_press`.
     pub fn with_payload(
         open: impl Fn(Box<dyn Fn(T) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> + 'static,
         failure: &'static str,

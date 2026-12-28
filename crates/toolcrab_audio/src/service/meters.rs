@@ -8,8 +8,8 @@ use toolcrab_platform::{AudioSide, Permission, TapError};
 
 use super::volume::TapTarget;
 
-/// Meters run while the UI renewed its request within this time (it renews about 12 times a
-/// second while the mixer is on screen), so they stop well within a second after it is hidden.
+/// Meters run while the UI renewed its request within this time, so they stop well within a
+/// second after it is hidden.
 pub const METER_LEASE: Duration = Duration::from_millis(600);
 
 /// Peaks below this many dB under full scale show as level 0.
@@ -99,9 +99,8 @@ pub use toolcrab_core::lease::lease_active;
 /// The steps from the `current` meters to the wanted ones. `playing` maps each controllable
 /// app with an open output stream to its pids; apps in `volume_taps` already have a volume
 /// tap (whose meter is used instead, so they never get a second tap); `failed` holds targets
-/// whose meter could not start and must wait (see `waiting_targets`); a changed target is tried
-/// at once. Without `metering`
-/// or an output device every meter goes.
+/// whose meter could not start and must wait (see [`waiting_targets`]); a changed target is
+/// tried at once. Without `metering` or an output device every meter goes.
 pub fn plan_meters(
     playing: &BTreeMap<String, Vec<toolcrab_platform::Pid>>,
     volume_taps: &BTreeSet<String>,
@@ -137,7 +136,7 @@ pub fn plan_meters(
     actions
 }
 
-/// The meter each app should have now (see `plan_meters` for the arguments).
+/// The meter each app should have now (see [`plan_meters`] for the arguments).
 pub fn wanted_meters(
     playing: &BTreeMap<String, Vec<toolcrab_platform::Pid>>,
     volume_taps: &BTreeSet<String>,
@@ -162,7 +161,7 @@ pub fn wanted_meters(
 }
 
 /// A peak (1.0 = full scale) on a 0–1 scale that follows loudness: decibels from
-/// `LEVEL_FLOOR_DB` (0) to 0 dB (1), clamped.
+/// [`LEVEL_FLOOR_DB`] (0) to 0 dB (1), clamped.
 pub fn display_level(peak: f32) -> f32 {
     if !peak.is_finite() || peak <= 0.0 {
         return 0.0;
@@ -172,7 +171,7 @@ pub fn display_level(peak: f32) -> f32 {
 }
 
 /// The next shown level: it jumps up at once to a louder `peak` (fast attack) and falls by at
-/// most `LEVEL_RELEASE_PER_SECOND` × `elapsed` towards a quieter one (slow release).
+/// most [`LEVEL_RELEASE_PER_SECOND`] × `elapsed` towards a quieter one (slow release).
 pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
     let target = display_level(peak);
     if target >= previous {
@@ -185,13 +184,15 @@ pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
 /// What decides which device levels (the master rows' meters) run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LevelWants {
-    /// A surface showing the sound panel renewed its lease (`lease_active`).
+    /// A surface showing the sound panel renewed its lease ([`lease_active`]).
     pub shown: bool,
     /// The panel's device controls (the master rows) are open; closed, no device level runs.
     pub controls_open: bool,
     /// The user turned the microphone part on (off by default).
     pub mic_on: bool,
-    /// This OS measures the default output / input (`OutputLevel`, `InputLevel`).
+    /// This OS measures the default output / input
+    /// ([`toolcrab_platform::Capability::OutputLevel`],
+    /// [`toolcrab_platform::Capability::InputLevel`]).
     pub output_level: bool,
     pub input_level: bool,
 }
@@ -247,7 +248,7 @@ pub const ANSWER_POLL: Duration = Duration::from_secs(1);
 /// A device level as the controller keeps it: the device measured and how its start went.
 pub type DeviceLevel<T> = (String, Result<T, TapError>);
 
-/// Whether a level waits for the answer to the microphone prompt (see `ANSWER_POLL`).
+/// Whether a level waits for the answer to the microphone prompt (see [`ANSWER_POLL`]).
 pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool {
     levels
         .values()
@@ -256,7 +257,7 @@ pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool 
 
 /// Why the level of `side` did not start, from the source's `error` and the `microphone`
 /// permission read then: a microphone that failed while the permission reads blocked is
-/// `NoMicrophoneAccess`, so the notice that leads to its settings shows.
+/// [`TapError::NoMicrophoneAccess`], so the notice that leads to its settings shows.
 pub fn level_reason(side: AudioSide, error: TapError, microphone: Permission) -> TapError {
     let blocked = microphone == Permission::Missing { can_request: false };
     match error {
@@ -269,7 +270,7 @@ pub fn level_reason(side: AudioSide, error: TapError, microphone: Permission) ->
     }
 }
 
-/// `plan_levels` for the controller's `levels`. A failed level stays failed until its device
+/// [`plan_levels`] for the controller's `levels`. A failed level stays failed until its device
 /// changes or the panel shows again, except one waiting for the prompt's answer and one refused
 /// access while the permission read missing that now reads allowed (`mic_regained`): they are
 /// started again while still wanted, so they run as soon as access is granted.

@@ -1,16 +1,5 @@
-//! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
-//! hidden window on its own thread; the displays come from the monitors' work areas; the
-//! hotkeys live on their own thread, a paste is a synthetic Ctrl+V, keep awake is a power
-//! request and the island is GPUI's pop-up window made a layered, never-activated overlay. The
-//! screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers, the clipboard's
-//! formats, the naming of apps, the app list's rules, the machine load's arithmetic, the
-//! process table's rules, the colour loupe's rules, the settings pages, the media sessions'
-//! names, the sound model, the per-app volume's rules, the overlay's rules, the selection
-//! reader's rules and the key and app watches' rules are plain Rust, so they build and are
-//! tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`,
-//! `app_list`, `imaging`, `awake`, `sampler`, `processes`, `autostart`, `color`, `audio`,
-//! `audio_boost`, `overlay`, `selection` (with UI Automation), `watches` and `console` (its
-//! Win32 half) talk to Win32, `media` to WinRT.
+//! Windows backend. What talks to Win32 or WinRT builds on Windows only; the rules and models
+//! behind it are plain Rust, so they build and are tested on every OS.
 
 #[cfg(target_os = "windows")]
 pub(crate) mod app_list;

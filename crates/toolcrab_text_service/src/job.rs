@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::prompt::RewriteError;
 
 /// How long quitting waits for a run to stop after its cancel: one model step, or a prompt batch
-/// on a fast CPU; a slower one may still be inside llama.cpp then (`end_within`).
+/// on a fast CPU; a slower one may still be inside llama.cpp then ([`Job::end_within`]).
 pub const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 /// What a run reports, from its own thread: every piece of the answer as it comes, then the end.
@@ -22,7 +22,7 @@ pub enum Event {
 }
 
 /// A text-model run on a thread of its own. Dropped, it neither cancels nor waits: the run goes
-/// on and still delivers its `Event::End`.
+/// on and still delivers its [`Event::End`].
 #[derive(Debug)]
 pub struct Job {
     cancel: Arc<AtomicBool>,
@@ -33,7 +33,7 @@ pub struct Job {
 
 impl Job {
     /// Starts `run` on a thread named `name`. `run` gets the piece callback and the cancel flag
-    /// and gives the whole answer; every piece and then exactly one `Event::End` go to
+    /// and gives the whole answer; every piece and then exactly one [`Event::End`] go to
     /// `on_event`, called on that thread.
     pub fn start(
         name: &str,
@@ -58,12 +58,12 @@ impl Job {
         })
     }
 
-    /// Asks the run to stop; it ends soon with `RewriteError::Cancelled`.
+    /// Asks the run to stop; it ends soon with [`RewriteError::Cancelled`].
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    /// Whether `cancel` was called.
+    /// Whether [`Self::cancel`] was called.
     pub fn cancelling(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
@@ -74,8 +74,8 @@ impl Job {
         let _ = self.thread.join();
     }
 
-    /// Cancels and waits at most `within` for the thread (`QUIT_WAIT` when the app quits);
-    /// whether it ended. A thread still running then is left to end on its own.
+    /// Cancels and waits at most `within` for the thread ([`QUIT_WAIT`] when the app
+    /// quits); whether it ended. A thread still running then is left to end on its own.
     pub fn end_within(self, within: Duration) -> bool {
         self.cancel();
         match self.done.recv_timeout(within) {

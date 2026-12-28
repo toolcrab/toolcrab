@@ -1,11 +1,11 @@
-//! The bridge that shows Claude Code's usage and sessions in the Agents tab: Toolcrab's status
-//! line (`toolcrab claude-status-line`) and four hooks (`toolcrab claude-hook` on SessionStart,
+//! The bridge that shows Claude Code's usage and sessions in the Agents tab: Toolcrab's status line
+//! (`toolcrab claude-status-line`) and four hooks (`toolcrab claude-hook` on SessionStart,
 //! SessionEnd, SubagentStart, SubagentStop) in Claude Code's user settings, `settings.json` in
-//! `$CLAUDE_CONFIG_DIR`, else `~/.claude`. `status` reads it; `plan_install` and `plan_remove`
-//! give the whole text before and after, every other byte kept (`jsonc`). The user's own status
-//! line is kept in Toolcrab's data folder (`SAVED_FILE`): the bridge runs it and shows its text,
-//! and removal puts it back byte for byte. Pure but for `check`, `install` and `remove`, which go
-//! through `System` and block.
+//! `$CLAUDE_CONFIG_DIR`, else `~/.claude`. [`status`] reads it; [`plan_install`] and
+//! [`plan_remove`] give the whole text before and after, every other byte kept ([`jsonc`]). The
+//! user's own status line is kept in Toolcrab's data folder ([`SAVED_FILE`]): the bridge runs it
+//! and shows its text, and removal puts it back byte for byte. Pure but for [`check`], [`install`]
+//! and [`remove`], which go through [`System`] and block.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::settings_window::agent_rows::shell_quoted;
 
 /// The `toolcrab` subcommand Claude Code runs as its status line.
 pub const STATUS_LINE_ARG: &str = "claude-status-line";
-/// The `toolcrab` subcommand Claude Code runs on each of `EVENTS`.
+/// The `toolcrab` subcommand Claude Code runs on each of [`EVENTS`].
 pub const HOOK_ARG: &str = "claude-hook";
 /// The hook events the bridge listens to.
 pub const EVENTS: [&str; 4] = [
@@ -45,7 +45,7 @@ pub enum Bridge {
     Stale,
 }
 
-/// What `status` found.
+/// What [`status`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Found {
     pub bridge: Bridge,
@@ -57,7 +57,7 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     pub change: Change,
-    /// The status line the bridge takes over, to keep in `SAVED_FILE` before the change is
+    /// The status line the bridge takes over, to keep in [`SAVED_FILE`] before the change is
     /// written: `Some(None)` when there was none. `None` when the bridge already holds it.
     pub keep: Option<Option<String>>,
 }
@@ -71,7 +71,7 @@ enum Mark {
     Old,
 }
 
-/// The commands that run `arg` of this program: `command`'s form and the bare one.
+/// The commands that run `arg` of this program: [`command`]'s form and the bare one.
 type Want<'a> = (&'a str, &'a str);
 
 /// Claude Code's user settings file with `CLAUDE_CONFIG_DIR` applied; it may not exist yet.
@@ -87,11 +87,11 @@ pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
     )
 }
 
-/// The shell command that runs `cli arg`. On macOS and Linux it does nothing and exits 0 once
-/// `cli` is gone, so a removed app leaves no failing hook; it ends with ` arg` like the bare
-/// form, so `is_ours` matches both. Windows keeps the bare form: it also runs where Claude Code
-/// uses no POSIX shell, and the uninstaller removes it. The path is one POSIX word, with
-/// forward slashes on Windows as Git Bash needs.
+/// The shell command that runs `cli arg`. On macOS and Linux it does nothing and exits 0 once `cli`
+/// is gone, so a removed app leaves no failing hook; it ends with ` arg` like the bare form, so
+/// [`is_ours`] matches both. Windows keeps the bare form: it also runs where Claude Code uses no
+/// POSIX shell, and the uninstaller removes it. The path is one POSIX word, with forward slashes on
+/// Windows as Git Bash needs.
 pub fn command(os: Os, cli: &str, arg: &str) -> String {
     if os == Os::Windows {
         return bare_command(os, cli, arg);
@@ -113,8 +113,8 @@ fn quoted(os: Os, cli: &str) -> String {
     }
 }
 
-/// Whether `line` runs a Toolcrab program's `arg`, whatever its path or form (`command`, or
-/// the bare `cli arg` 0.2.1 wrote).
+/// Whether `line` runs a Toolcrab program's `arg`, whatever its path or form ([`command`], or the
+/// bare `cli arg` 0.2.1 wrote).
 fn is_ours(line: &str, arg: &str) -> bool {
     line.strip_suffix(arg)
         .is_some_and(|head| head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab"))
@@ -168,7 +168,6 @@ fn parse(path: &Path, text: &str) -> Result<Option<Value>, FileError> {
     config_file::parse(AgentId::ClaudeCode, path, text)
 }
 
-/// The value at `keys`, when there.
 fn find<'a>(path: &Path, root: &'a Value, keys: &[&str]) -> Result<Option<&'a Value>, FileError> {
     Ok(match lookup(path, root, keys)? {
         Lookup::Found { object, index } => Some(&jsonc::members(object)[index].value),
@@ -267,7 +266,7 @@ fn hooks_json(hook: &str) -> Json<'_> {
     )
 }
 
-/// What the bridge adds to Claude Code's settings, as a document: "Show what will change".
+/// What the bridge adds to Claude Code's settings, as a document.
 pub fn preview(os: Os, cli: &str) -> String {
     let (line, hook) = (
         command(os, cli, STATUS_LINE_ARG),
@@ -489,7 +488,7 @@ fn taken(line: &str, arg: &str, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
     is_ours(line, arg) && takes(program(line, arg).as_deref())
 }
 
-/// Whether `group` is Toolcrab's hook group (`group_mark`) with every program taken.
+/// Whether `group` is Toolcrab's hook group ([`group_mark`]) with every program taken.
 fn group_taken(group: &Value, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
     if group_mark(group, ("", "")).is_none() {
         return false;
@@ -502,7 +501,7 @@ fn group_taken(group: &Value, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
         .all(|hook| command_of(hook).is_some_and(|line| taken(line, HOOK_ARG, takes)))
 }
 
-/// Whether `text` still holds a status line or hook group that `plan_remove` takes.
+/// Whether `text` still holds a status line or hook group that [`plan_remove`] takes.
 fn left(path: &Path, text: &str, takes: &dyn Fn(Option<&str>) -> bool) -> Result<bool, FileError> {
     let Some(root) = parse(path, text)? else {
         return Ok(false);
@@ -525,7 +524,7 @@ fn left(path: &Path, text: &str, takes: &dyn Fn(Option<&str>) -> bool) -> Result
 }
 
 /// The program of Toolcrab's command `line` of `arg`: the last shell word before ` arg`, in the
-/// forms `command` and `bare_command` write. `None` when the words do not parse.
+/// forms [`command`] and [`bare_command`] write. `None` when the words do not parse.
 fn program(line: &str, arg: &str) -> Option<String> {
     let head = line.strip_suffix(arg)?;
     let mut words = Vec::new();
@@ -564,18 +563,18 @@ fn program(line: &str, arg: &str) -> Option<String> {
     words.pop()
 }
 
-/// The text of `SAVED_FILE` keeping `previous` (the status line's JSON text; `None`: none).
+/// The text of [`SAVED_FILE`] keeping `previous` (the status line's JSON text; `None`: none).
 pub fn saved_text(previous: Option<&str>) -> String {
     serde_json::json!({ "previous": previous }).to_string()
 }
 
-/// The status line kept in `SAVED_FILE`'s `text`.
+/// The status line kept in [`SAVED_FILE`]'s `text`.
 pub fn saved_previous(text: &str) -> Option<String> {
     let saved: serde_json::Value = serde_json::from_str(text).ok()?;
     Some(saved.get("previous")?.as_str()?.to_string())
 }
 
-/// The command of the status line kept in `SAVED_FILE`'s `text`: what the bridge runs.
+/// The command of the status line kept in [`SAVED_FILE`]'s `text`: what the bridge runs.
 pub fn saved_command(text: &str) -> Option<String> {
     let previous = saved_previous(text)?;
     let value = jsonc::parse(&previous).ok()?;
@@ -584,7 +583,6 @@ pub fn saved_command(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The settings file and its text.
 fn read(os: Os, system: &dyn System) -> Result<(PathBuf, Option<String>), FileError> {
     let path = settings_file(os, system).ok_or(FileError::NoPath)?;
     let text = config_file::read(system, &path)?;

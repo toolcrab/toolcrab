@@ -23,7 +23,7 @@ pub enum NoPicture {
 
 /// The answer to one [`Pictures::ask`].
 pub struct Picture {
-    /// The number `ask` gave.
+    /// The number [`Pictures::ask`] gave.
     pub generation: u64,
     pub path: PathBuf,
     /// A PNG.
@@ -42,7 +42,8 @@ struct Request {
 
 #[derive(Default)]
 struct Inner {
-    /// Raised by every request, by `forget` and at the end: only the answer to this one counts.
+    /// Raised by every request, by [`Pictures::forget`] and at the end: only the answer to this one
+    /// counts.
     newest: u64,
     /// The newest request, until its work starts.
     waiting: Option<Request>,
@@ -123,7 +124,8 @@ impl Pictures {
         *lock(&self.shared.on_change) = Some(Arc::new(callback));
     }
 
-    /// Drops the last answer and the requests without one. Does not call `on_change`.
+    /// Drops the last answer and the requests without one. Does not call the callback of
+    /// [`Pictures::on_change`].
     pub fn forget(&self) {
         let mut inner = lock(&self.shared.inner);
         inner.newest += 1;

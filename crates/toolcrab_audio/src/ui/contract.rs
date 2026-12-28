@@ -1,6 +1,6 @@
-//! The audio feature's `FeatureUi`: the mixer section, the mute and output quick items, the
-//! output-device widget, the Audio settings page, and the playback source the media controls
-//! read (only where the feature is available).
+//! The audio feature's [`FeatureUi`]: the mixer section, the mute and output quick items, the
+//! output-device widget, the Audio settings page, and the playback source the media controls read
+//! (only where the feature is available).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use crate::{AudioFeature, AudioHandle, AudioSettings, MIC_MUTE, MUTE_ALL, MixerL
 pub(super) const ID: &str = "audio";
 const OUTPUT_WIDGET: &str = "output";
 
-/// The app list of the audio feature as a GPUI entity, for the mixer section and settings.
+/// The app list of the audio feature as a GPUI entity.
 pub struct AudioUi(pub Entity<AudioModel>);
 
 impl Global for AudioUi {}
@@ -36,7 +36,7 @@ fn model(cx: &App) -> Entity<AudioModel> {
     cx.global::<AudioUi>().0.clone()
 }
 
-/// The `[audio]` section, or its defaults when it is broken.
+/// The `[audio]` section; a key that does not fit takes its default alone.
 fn audio_settings(cx: &App) -> AudioSettings {
     host::section(cx, ID)
 }
@@ -52,58 +52,50 @@ fn save_mixer_order(order: Vec<String>, cx: &mut App) {
     host::update(cx, |settings| settings.set_key(ID, "order", order));
 }
 
-/// Saves `[audio] listen_mic`, chosen with the sound panel's listening button.
 fn save_listen_mic(on: bool, cx: &mut App) {
     host::update(cx, |settings| settings.set_key(ID, "listen_mic", on));
 }
 
-/// Gives the service the saved `[audio] listen_mic`.
 fn apply_listen_mic(cx: &mut App) {
     let on = audio_settings(cx).listen_mic;
     model(cx).read(cx).handle().set_mic_listening(on);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Saves `[audio] device_controls_open`, chosen with the sound panel's header button.
 fn save_device_controls(open: bool, cx: &mut App) {
     host::update(cx, |settings| {
         settings.set_key(ID, "device_controls_open", open)
     });
 }
 
-/// Gives the service the saved `[audio] device_controls_open`.
 fn apply_device_controls(cx: &mut App) {
     let open = audio_settings(cx).device_controls_open;
     model(cx).read(cx).handle().set_device_controls_open(open);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Gives the mixer the saved `[audio] layout`.
 fn apply_layout(cx: &mut App) {
     let layout = audio_settings(cx).layout();
     model(cx).update(cx, |model, cx| model.set_layout(layout, cx));
 }
 
-/// Gives the mixer the saved `[audio] strip_scroll_to_panel`.
 fn apply_strip_scroll_to_panel(cx: &mut App) {
     let on = audio_settings(cx).strip_scroll_to_panel;
     model(cx).update(cx, |model, _| model.set_strip_scroll_to_panel(on));
 }
 
-/// Saves `[audio] strip_selected` (empty for none), chosen in the strips layout.
+/// Saves `[audio] strip_selected` (empty for none).
 fn save_strip_selected(key: Option<String>, cx: &mut App) {
     host::update(cx, |settings| {
         settings.set_key(ID, "strip_selected", key.unwrap_or_default())
     });
 }
 
-/// Gives the mixer the saved `[audio] strip_selected`.
 fn apply_strip_selected(cx: &mut App) {
     let key = audio_settings(cx).strip_selected();
     model(cx).update(cx, |model, cx| model.set_strip_selected(key, cx));
 }
 
-/// The label of a layout in the Settings dropdown.
 fn layout_label(layout: MixerLayout) -> String {
     match layout {
         MixerLayout::Rows => t!("settings.audio.layout_rows"),
@@ -111,21 +103,18 @@ fn layout_label(layout: MixerLayout) -> String {
     }
 }
 
-/// Gives the service the saved `[audio] allow_call_apps`.
 fn apply_allow_call_apps(cx: &mut App) {
     let on = audio_settings(cx).allow_call_apps;
     model(cx).read(cx).handle().set_call_apps_allowed(on);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Gives the service the saved `[audio] boost_above_100`.
 fn apply_boost_above_100(cx: &mut App) {
     let on = audio_settings(cx).boost_above_100;
     model(cx).read(cx).handle().set_boost_allowed(on);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Gives the service the saved `[audio] master_equalizer_on`.
 fn apply_master_equalizer_on(cx: &mut App) {
     let on = audio_settings(cx).master_equalizer_on;
     model(cx).read(cx).handle().set_master_equalizer_on(on);
@@ -133,7 +122,7 @@ fn apply_master_equalizer_on(cx: &mut App) {
 }
 
 /// Turns the master equalizer on once for a user whose saved master played before
-/// `[audio] master_equalizer_on` existed (`crate::turns_master_on`), and saves that. Nothing
+/// `[audio] master_equalizer_on` existed ([`crate::turns_master_on`]), and saves that. Nothing
 /// while the config file is unread: the user's word may be in it.
 fn keep_playing_master(store: Option<&VolumeStore>, cx: &mut App) {
     if host::loaded_at_start(cx)
@@ -145,13 +134,11 @@ fn keep_playing_master(store: Option<&VolumeStore>, cx: &mut App) {
     }
 }
 
-/// Gives the mixer the saved `[audio] order`.
 fn apply_mixer_order(cx: &mut App) {
     let order = audio_settings(cx).order;
     model(cx).update(cx, |model, cx| model.set_manual_order(order, cx));
 }
 
-/// Gives the mixer the saved `[audio] sort`.
 fn apply_sort_mode(cx: &mut App) {
     let mode = audio_settings(cx).sort_mode();
     model(cx).update(cx, |model, cx| model.set_sort_mode(mode, cx));
@@ -213,7 +200,6 @@ impl PlaybackSource for Playback {
     }
 }
 
-/// The audio feature's UI.
 pub struct AudioFeatureUi {
     handle: AudioHandle,
     /// The feature is available on this system, so it can hear the apps.
@@ -510,8 +496,7 @@ fn volumes_description(settings: &Settings) -> &'static str {
     }
 }
 
-/// The mixer order, its layout (with the strips' scroll switch only while it is strips), the
-/// listening, call-app, boost and master equalizer switches, and a reset of every remembered volume.
+/// The strips' scroll switch is there only while the layout is strips.
 fn audio_group(settings: &Settings) -> Group {
     let reset_field = Control::custom("reset-volumes", |options, _, cx| {
         let running = host::is_running(cx, ID);

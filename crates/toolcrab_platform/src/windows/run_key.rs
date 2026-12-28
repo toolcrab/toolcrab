@@ -1,6 +1,6 @@
 //! Launch at login on Windows, the plain part: the command line of the `Run` value and reading
 //! it back, and the `StartupApproved` record in which Task Manager and Settings keep their
-//! switch for it. `autostart` reads and writes the registry.
+//! switch for it. The registry is read and written elsewhere.
 
 use anyhow::{Result, bail};
 

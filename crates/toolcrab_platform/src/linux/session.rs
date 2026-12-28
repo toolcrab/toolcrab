@@ -1,5 +1,4 @@
-//! Which display protocol and desktop the session runs, read from environment variables. The
-//! backends use it to pick between X11, Wayland and portal code paths.
+//! Which display protocol and desktop the session runs, read from environment variables.
 
 /// The display protocol and desktop of a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +34,7 @@ pub enum Desktop {
 /// The protocol follows GPUI: Wayland when `WAYLAND_DISPLAY` is set, else X11 when `DISPLAY`
 /// is set, else what `XDG_SESSION_TYPE` says. Blank values count as unset. The desktop is the
 /// first known entry of the colon-separated `XDG_CURRENT_DESKTOP` (any case), else its first
-/// entry as `Other`.
+/// entry as [`Desktop::Other`].
 pub fn detect(env: impl Fn(&str) -> Option<String>) -> Session {
     let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     let protocol = if set("WAYLAND_DISPLAY").is_some() {

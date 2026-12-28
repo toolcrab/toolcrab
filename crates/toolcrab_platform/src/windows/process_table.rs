@@ -9,8 +9,8 @@ use anyhow::{Result, bail};
 
 use crate::{ForceNeeded, ListeningPort, Pid, listen_address};
 
-/// Windows has no numeric user id: the current user's processes get `OUR_UID`, which
-/// `current_uid` returns, and every other or unknown owner gets `OTHER_UID`.
+/// Windows has no numeric user id: the current user's processes get [`OUR_UID`], which
+/// [`crate::current_uid`] returns, and every other or unknown owner gets [`OTHER_UID`].
 pub const OUR_UID: u32 = 1;
 pub const OTHER_UID: u32 = u32::MAX;
 
@@ -135,7 +135,7 @@ pub struct TopWindow<W> {
 }
 
 /// The windows a polite stop of `pid` posts `WM_CLOSE` to: its visible, unowned top-level
-/// windows, in order. `ForceNeeded` when it has none (a console or background process).
+/// windows, in order. [`ForceNeeded`] when it has none (a console or background process).
 pub fn windows_to_close<W: Copy>(pid: Pid, windows: &[TopWindow<W>]) -> Result<Vec<W>> {
     let chosen: Vec<W> = windows
         .iter()

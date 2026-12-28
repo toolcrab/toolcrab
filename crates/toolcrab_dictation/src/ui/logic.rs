@@ -38,7 +38,7 @@ use toolcrab_ui::i18n::speech_language_name;
 pub const MAX_ROWS: usize = 200;
 /// A row keeps at most this many characters of its text; it shows two lines of them.
 const PREVIEW_CHARS: usize = 240;
-/// What a replacement with an empty `written` shows instead of it.
+/// What a replacement with an empty [`Replacement::written`] shows instead of it.
 pub const REPLACEMENT_REMOVED: &str = key!("settings.dictation.replacement_removed");
 
 /// One thing a dictation needs, as the setup block shows it.
@@ -74,8 +74,8 @@ impl Step {
     }
 }
 
-/// The paste permission the setup asks about: `access` while a finished dictation is to be
-/// pasted (`copy` and `auto_paste` on where the session offers pasting), else `NotNeeded`.
+/// The paste permission the setup asks about: `access` while a finished dictation is to be pasted
+/// (`copy` and `auto_paste` on where the session offers pasting), else [`Permission::NotNeeded`].
 pub fn paste_need(copy: bool, auto_paste: bool, offered: bool, access: Permission) -> Permission {
     if delivery(copy, auto_paste, offered) == Delivery::CopyAndPaste {
         access
@@ -85,10 +85,10 @@ pub fn paste_need(copy: bool, auto_paste: bool, offered: bool, access: Permissio
 }
 
 /// The steps the setup block shows for `model`, the microphone permission `mic`, the paste
-/// permission `paste` (from `paste_need`) and the `hotkey` set (a blank one counts as none),
+/// permission `paste` (from [`paste_need`]) and the `hotkey` set (a blank one counts as none),
 /// where the session offers global hotkeys (`has_hotkeys`); none once every step that
-/// `keeps_open` is done. A step the system has no use for (a permission where none is asked,
-/// the hotkey without global hotkeys) is never shown.
+/// [`Step::keeps_open`] is done. A step the system has no use for (a permission where none is
+/// asked, the hotkey without global hotkeys) is never shown.
 pub fn setup(
     model: &ModelState,
     mic: Permission,
@@ -157,7 +157,6 @@ pub enum MainButton {
     Transcribing,
 }
 
-/// The main button in `phase`, with the service `running` and the open setup `steps`.
 pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
     match phase {
         Phase::Recording => MainButton::Stop,
@@ -199,7 +198,6 @@ pub enum QuickButton {
     Setup,
 }
 
-/// The quick-strip button in `phase` with the open setup `steps`.
 pub fn quick_button(phase: Phase, steps: &[Step]) -> QuickButton {
     match phase {
         Phase::Recording => QuickButton::Stop,
@@ -267,7 +265,8 @@ pub fn hint(in_window: bool, delivery: Delivery, key: Option<&str>) -> String {
     }
 }
 
-/// The suggestion to add a language heard in a dictation (`Snapshot::language_hint`).
+/// The suggestion to add a language heard in a dictation
+/// ([`crate::service::Snapshot::language_hint`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LanguageHint {
     /// The offered code that "Add" appends to the chosen languages.
@@ -320,8 +319,8 @@ pub struct VoiceRow {
     pub own: Vec<String>,
 }
 
-/// Every command, in `voice::Command` order, with the first phrase of each `chosen` language
-/// (`voice::phrases`) and the user's phrases `own`.
+/// Every command, in [`voice::Command`] order, with the first phrase of each `chosen` language
+/// ([`voice::phrases`]) and the user's phrases `own`.
 pub fn voice_rows(chosen: &[String], own: &[UserPhrase]) -> Vec<VoiceRow> {
     let locale = toolcrab_ui::i18n::locale();
     let rows = voice::Command::ALL.map(|command| VoiceRow {
@@ -360,7 +359,7 @@ pub fn mic_problem_text(problem: &MicProblem) -> String {
     mic_problem_text_with(problem, toolcrab_platform::microphone())
 }
 
-/// `mic_problem_text` for `permission`: a microphone that did not open or stays silent while
+/// [`mic_problem_text`] for `permission`: a microphone that did not open or stays silent while
 /// the permission reads blocked says so, not the device's raw error.
 pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> String {
     if is_blocked(problem, permission) {
@@ -379,7 +378,7 @@ fn is_blocked(problem: &MicProblem, permission: Permission) -> bool {
         && permission == (Permission::Missing { can_request: false })
 }
 
-/// `mic_problem_text_with` for a phrase said for a field: short, and without the dictation.
+/// [`mic_problem_text_with`] for a phrase said for a field: short, and without the dictation.
 pub fn phrase_mic_text(problem: &MicProblem, permission: Permission) -> String {
     if is_blocked(problem, permission) {
         return t!(PHRASE_MIC_BLOCKED);
@@ -442,7 +441,7 @@ fn probe_hearing(state: &ProbeState) -> Hearing {
     })
 }
 
-/// What a row of the list needs of a dictation, kept by the model between changes.
+/// What a row of the list needs of a dictation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub id: String,
@@ -452,14 +451,14 @@ pub struct Item {
     pub state: State,
     /// Pending until the speech model is there.
     pub waiting: bool,
-    /// The text on one line, at most `PREVIEW_CHARS` characters (cut with "…").
+    /// The text on one line, at most [`PREVIEW_CHARS`] characters (cut with "…").
     pub preview: String,
     pub error: Option<String>,
-    /// Its text was changed by hand (`Dictation::edited_at`).
+    /// Its text was changed by hand ([`Dictation::edited_at`]).
     pub edited: bool,
 }
 
-/// The text on one line: runs of white space as one space, cut after `PREVIEW_CHARS`
+/// The text on one line: runs of white space as one space, cut after [`PREVIEW_CHARS`]
 /// characters.
 fn preview(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -472,7 +471,7 @@ fn preview(text: &str) -> String {
     cut
 }
 
-/// The dictations the list holds, of `dictations` (newest first): at most `MAX_ROWS`, without
+/// The dictations the list holds, of `dictations` (newest first): at most [`MAX_ROWS`], without
 /// the one that records (the button shows it).
 pub fn listed(dictations: &[Dictation]) -> Vec<Dictation> {
     dictations
@@ -504,9 +503,9 @@ pub fn items(listed: &[Dictation]) -> Vec<Item> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
     pub query: String,
-    /// Ids of the picked tags; a row needs every one (`Filter::tags`).
+    /// Ids of the picked tags; a row needs every one ([`Filter::tags`]).
     pub tags: Vec<String>,
-    /// Only the rows without a tag; never together with `tags` (`Filter::untagged`).
+    /// Only the rows without a tag; never together with `tags` ([`Filter::untagged`]).
     pub untagged: bool,
 }
 
@@ -519,7 +518,7 @@ pub enum ChipId {
 }
 
 impl Narrow {
-    /// Picks or unpicks `chip`. "Untagged" and the tags exclude each other, as `Filter` refuses
+    /// Picks or unpicks `chip`. "Untagged" and the tags exclude each other, as [`Filter`] refuses
     /// both: picking one unpicks the other.
     pub fn toggle(&mut self, chip: &ChipId) {
         match chip {
@@ -594,7 +593,7 @@ fn passing<'a>(listed: &'a [Dictation], tags: &[TagUse], narrow: &Narrow) -> Has
 
 /// The rows of `listed` that `narrow` lets through, in their order; every row but the prompts
 /// when nothing narrows. A prompt shows only while the Prompt chip is picked
-/// (`Narrow::prompts`). Picked tags that `tags` no longer has are ignored.
+/// ([`Narrow::prompts`]). Picked tags that `tags` no longer has are ignored.
 pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Shown> {
     let found = passing(listed, tags, narrow);
     let prompts = narrow.prompts();
@@ -665,7 +664,7 @@ pub fn hidden_prompts(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) ->
 }
 
 /// How many dictations "Delete all prompts" removes: the finished ones with the built-in tag
-/// (`DictationHandle::delete_prompts`).
+/// ([`crate::service::DictationHandle::delete_prompts`]).
 pub fn deletable_prompts(dictations: &[Dictation]) -> usize {
     dictations
         .iter()
@@ -703,7 +702,7 @@ pub fn tag_name(tag: &Tag) -> String {
     }
 }
 
-/// The tags of `tags`, each with the name it is shown by (`tag_name`).
+/// The tags of `tags`, each with the name it is shown by ([`tag_name`]).
 fn shown_tags(tags: &[TagUse]) -> Vec<Tag> {
     tags.iter()
         .map(|u| Tag {
@@ -713,8 +712,7 @@ fn shown_tags(tags: &[TagUse]) -> Vec<Tag> {
         .collect()
 }
 
-/// The built-in tag's use, then the user's tags in `tags`' order: the order of the tag
-/// popovers.
+/// The built-in tag's use, then the user's tags in `tags`' order.
 pub fn system_first(tags: &[TagUse]) -> Vec<TagUse> {
     let (mut order, user): (Vec<TagUse>, Vec<TagUse>) =
         tags.iter().cloned().partition(|u| u.tag.is_system());
@@ -726,7 +724,7 @@ pub fn system_first(tags: &[TagUse]) -> Vec<TagUse> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chip {
     pub id: ChipId,
-    /// The tag's whole name (`tag_name`), or "Untagged".
+    /// The tag's whole name ([`tag_name`]), or "Untagged".
     pub name: String,
     /// The dictations it finds.
     pub count: usize,
@@ -787,7 +785,7 @@ pub fn untagged(listed: &[Dictation], tags: &[TagUse]) -> usize {
 /// A chip shows at most this many characters of a name; the tooltip has the rest.
 pub const CHIP_CHARS: usize = 16;
 
-/// `name` cut to `CHIP_CHARS` characters, with "…" where it is cut.
+/// `name` cut to [`CHIP_CHARS`] characters, with "…" where it is cut.
 pub fn short_name(name: &str) -> String {
     if name.chars().count() <= CHIP_CHARS {
         return name.to_string();
@@ -798,7 +796,7 @@ pub fn short_name(name: &str) -> String {
     cut
 }
 
-/// The tags of `d` in its order, each with the name it is shown by (`tag_name`); ids no tag
+/// The tags of `d` in its order, each with the name it is shown by ([`tag_name`]); ids no tag
 /// has are left out.
 pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<Tag> {
     tags::of(&shown_tags(tags), d)
@@ -807,7 +805,7 @@ pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<Tag> {
         .collect()
 }
 
-/// The checklist of a row's tag popover: every tag, the built-in one first (`system_first`),
+/// The checklist of a row's tag popover: every tag, the built-in one first ([`system_first`]),
 /// and whether `d` has it.
 pub fn checklist(tags: &[TagUse], d: &Dictation) -> Vec<(Tag, bool)> {
     system_first(tags)
@@ -874,7 +872,7 @@ pub fn writes_so(known: &[Replacement], heard: &str, written: &str) -> bool {
 }
 
 /// The pair "Always write it this way" offers after an edit of `before` into `after`
-/// (`replacements::learn`): none for removed words, for a pair `known` already writes so, or
+/// ([`replacements::learn`]): none for removed words, for a pair `known` already writes so, or
 /// for one the service would refuse.
 pub fn replacement_offer(
     before: &str,
@@ -888,7 +886,7 @@ pub fn replacement_offer(
     offered.then_some((heard, written))
 }
 
-/// The pairs of `learned` (`Dictation::learned`) the open row names as taught: those the
+/// The pairs of `learned` ([`Dictation::learned`]) the open row names as taught: those the
 /// user's `mine` still has, its heard words in any case and spacing, with the same `written`.
 pub fn learned_lines(learned: &[Replacement], mine: &[Replacement]) -> Vec<Replacement> {
     learned
@@ -983,7 +981,7 @@ pub fn click_open(open: Option<&str>, clicked: &Dictation) -> Option<String> {
 }
 
 /// The open row over a change of `listed`: forgotten once its dictation is gone (deleted, or
-/// past the newest `MAX_ROWS`) or has no words. One hidden by a search or the chips stays open,
+/// past the newest [`MAX_ROWS`]) or has no words. One hidden by a search or the chips stays open,
 /// and shows open again when the list lets it through.
 pub fn still_open(open: Option<String>, listed: &[Dictation]) -> Option<String> {
     open.filter(|id| listed.iter().any(|d| d.id == *id && expandable(d)))
@@ -998,13 +996,13 @@ pub fn full_text(d: &Dictation, query: &str) -> (String, Vec<Range<usize>>) {
 }
 
 /// Whether the open row of `d` offers "Continue recording", as the service takes
-/// `dictation.review_continue` with no review open: a finished dictation with its audio, while
-/// nothing records, no review is open and no text action works on it (`acting`).
+/// [`crate::commands::REVIEW_CONTINUE`] with no review open: a finished dictation with its audio,
+/// while nothing records, no review is open and no text action works on it (`acting`).
 pub fn can_continue(d: &Dictation, recording: bool, review_open: bool, acting: bool) -> bool {
     d.state == State::Done && d.audio == Audio::Kept && !recording && !review_open && !acting
 }
 
-/// Whether the text of `d` can be edited: only a finished one (`Dictation::edit`).
+/// Whether the text of `d` can be edited: only a finished one ([`Dictation::edit`]).
 pub fn can_edit(d: &Dictation) -> bool {
     d.state == State::Done
 }
@@ -1012,11 +1010,11 @@ pub fn can_edit(d: &Dictation) -> bool {
 /// What Save does with the `typed` text of an editor opened on `original`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Save {
-    /// Nothing but white space: the editor stays open and says `EDIT_EMPTY`.
+    /// Nothing but white space: the editor stays open and says [`crate::commands::EDIT_EMPTY`].
     Empty,
     /// The text as it was, its ends aside: the editor just closes.
     Unchanged,
-    /// The text for `dictation.edit`, its ends trimmed as the service keeps it.
+    /// The text for [`crate::commands::EDIT`], its ends trimmed as the service keeps it.
     Send(String),
 }
 
@@ -1031,10 +1029,10 @@ pub fn save_edit(original: &str, typed: &str) -> Save {
     }
 }
 
-/// The text actions of an open row as drawn (`row_actions`).
+/// The text actions of an open row as drawn ([`row_actions`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowActions {
-    /// The line of action buttons, Cancel or nothing (`panel_actions::left`).
+    /// The line of action buttons, Cancel or nothing ([`panel_actions::left`]).
     pub left: Left,
     /// The line under it: the text model to download, or why the last action gave no text.
     pub line: Option<Line>,
@@ -1044,7 +1042,7 @@ pub struct RowActions {
     pub locked: bool,
 }
 
-/// The text actions of the open row of `d` with `actions` (`ReviewActions::of_dictation`), its
+/// The text actions of the open row of `d` with `actions` ([`ReviewActions::of_dictation`]), its
 /// editor holding `editor` (`None`: closed) and `fit` action buttons fitting; `None` for a
 /// dictation without a final text, which takes none.
 pub fn row_actions(
@@ -1072,7 +1070,7 @@ pub fn edit_changed(original: &str, typed: &str) -> bool {
 
 /// The open row after a click on the text of `clicked`, while an editor with changes
 /// (`pinned`) is open: its row stays open, so nothing typed is lost to a stray click; Cancel or
-/// Save closes the editor. Without one it is `click_open`.
+/// Save closes the editor. Without one it is [`click_open`].
 pub fn click_open_editing(open: Option<&str>, clicked: &Dictation, pinned: bool) -> Option<String> {
     if pinned {
         open.map(str::to_string)
@@ -1091,12 +1089,13 @@ pub fn keeps_editor(id: &str, open: Option<&str>, changed: bool, listed: &[Dicta
 /// What an open row shows of its recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Player {
-    /// The audio was removed (retention): `AUDIO_GONE` instead of the controls.
+    /// The audio was removed (retention): [`crate::commands::AUDIO_GONE`] instead of the controls.
     Gone,
     Controls {
         /// This dictation plays: Stop instead of Play, and the bar moves.
         playing: bool,
-        /// False while a dictation records: Play is disabled, `PLAY_RECORDING` as its tooltip.
+        /// False while a dictation records: Play is disabled, [`crate::commands::PLAY_RECORDING`]
+        /// as its tooltip.
         can_play: bool,
         /// Where the playback is, at most `duration_ms`; 0 while it does not play.
         at_ms: u64,
@@ -1177,7 +1176,7 @@ pub fn stops_playback(
     playing.is_some() && playing == shown_before && shown_before != shown_after
 }
 
-/// An item of the list: a day's header, or a row by its place in `Listing::shown`.
+/// An item of the list: a day's header, or a row by its place in [`Listing::shown`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
     Day(Day),
@@ -1211,16 +1210,16 @@ impl ListSource {
     }
 }
 
-/// The list as drawn, made once per `ListSource`.
+/// The list as drawn, made once per [`ListSource`].
 pub struct Listing {
     pub source: ListSource,
     pub shown: Vec<Shown>,
     /// Each day's header before its rows.
     pub kinds: Vec<RowKind>,
     pub keys: Vec<RowKey>,
-    /// `hidden_prompts` of the source.
+    /// [`hidden_prompts()`] of the source.
     pub hidden_prompts: usize,
-    /// `untagged` of the source.
+    /// [`untagged()`] of the source.
     pub untagged: usize,
 }
 
@@ -1282,7 +1281,7 @@ pub const LINE_HEIGHT: f32 = 16.0;
 /// A setup step: its title and its line; the model's step has a second row for its state.
 pub const STEP_HEIGHT: f32 = 40.0;
 pub const MODEL_STATE_HEIGHT: f32 = 28.0;
-/// The open paste step's hint under its line (`toolcrab_ui::permission::accessibility_hint`),
+/// The open paste step's hint under its line ([`toolcrab_ui::permission::accessibility_hint`]),
 /// wrapped to at most two lines.
 pub const PASTE_HINT_HEIGHT: f32 = 2.0 * LINE_HEIGHT;
 /// A row of the list: two lines of text and the time line, with padding.
@@ -1362,7 +1361,7 @@ pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, ch
 }
 
 /// What the line under the model's state says of the chosen model for this computer
-/// (`toolcrab_speech::models::suggest`).
+/// ([`toolcrab_speech::models::suggest`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Advice {
     /// The chosen model is the one for this computer; `light`: a lighter one, less accurate.

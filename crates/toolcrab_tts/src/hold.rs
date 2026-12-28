@@ -1,6 +1,6 @@
-//! The speech model in memory: a `toolcrab_engine_kit::Holder` that loads the chosen model at the
-//! first unit and unloads it once it has been idle for its `Keep`. With `ProcessEngine` the unload
-//! ends the helper process; the next unit starts it again.
+//! The speech model in memory: a [`toolcrab_engine_kit::Holder`] that loads the chosen model at
+//! the first unit and unloads it once it has been idle for its [`toolcrab_engine_kit::Keep`]. With
+//! [`crate::ProcessEngine`] the unload ends the helper process; the next unit starts it again.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -17,7 +17,7 @@ pub struct ModelFiles {
     pub options: LoadOptions,
 }
 
-/// Loads `ModelFiles` with the engine `E`.
+/// Loads [`ModelFiles`] with the engine `E`.
 #[derive(Debug)]
 pub struct Loads<E>(pub E);
 
@@ -52,15 +52,15 @@ impl<E: Engine + 'static> Load for Loads<E> {
     }
 }
 
-/// The holder of the speech model of `E`; `Holder::configure` chooses the files.
+/// The holder of the speech model of `E`; [`Holder::configure`] chooses the files.
 pub type SpeechHolder<E> = Holder<Loads<E>>;
 
-/// Speaks `unit` as `Engine::speak` does, on the model of `holder`, loading it first when it is
-/// not in memory. A cancel set before the turn or during the load is `Error::Cancelled` without
-/// speaking; the model, just loaded or not, stays as its `Keep` says, a cancel while it speaks
-/// too. A model gone after the unit (a death) is dropped; the next unit loads again. A model
-/// that died finishing a given-up unit, before this one was sent (`GivenUpDied`), is loaded
-/// again and the unit spoken once more on it.
+/// Speaks `unit` as [`Engine::speak`] does, on the model of `holder`, loading it first when it is
+/// not in memory. A cancel set before the turn or during the load is [`Error::Cancelled`] without
+/// speaking; the model, just loaded or not, stays as its [`toolcrab_engine_kit::Keep`] says, a
+/// cancel while it speaks too. A model gone after the unit (a death) is dropped; the next unit
+/// loads again. A model that died finishing a given-up unit, before this one was sent
+/// ([`Error::GivenUpDied`]), is loaded again and the unit spoken once more on it.
 pub fn speak<E: Engine + 'static>(
     holder: &SpeechHolder<E>,
     unit: &Unit,
@@ -70,8 +70,8 @@ pub fn speak<E: Engine + 'static>(
     speak_with_start(holder, unit, &mut || {}, on_audio, cancel)
 }
 
-/// `speak`, calling `on_start` when the engine begins the unit, past the load, the wait for the
-/// turn and the rest of a given-up unit (see `Engine::speak_with_start`).
+/// [`speak`], calling `on_start` when the engine begins the unit, past the load, the wait for the
+/// turn and the rest of a given-up unit (see [`Engine::speak_with_start`]).
 pub fn speak_with_start<E: Engine + 'static>(
     holder: &SpeechHolder<E>,
     unit: &Unit,

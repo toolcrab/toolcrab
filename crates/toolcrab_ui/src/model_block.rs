@@ -1,8 +1,8 @@
 //! The model block of a Settings page: the state row of a model downloaded as a set of files
-//! (`toolcrab_fetch::set`), with the progress of a download, a mark, the text and the button
-//! that fits (Download, Cancel, Try again), or a button that removes the files once they are
-//! there. It knows no feature: the caller gives the state, the size, the commands' names and
-//! what a click does.
+//! ([`toolcrab_fetch::set`]), with the progress of a download, a mark, the text and the button that
+//! fits (Download, Cancel, Try again), or a button that removes the files once they are there. It
+//! knows no feature: the caller gives the state, the size, the commands' names and what a click
+//! does.
 
 use std::rc::Rc;
 
@@ -113,8 +113,8 @@ pub fn failure_reason(failure: &DownloadFailure) -> String {
     }
 }
 
-/// The choices of a "keep the model in memory" dropdown: each `Keep`'s word
-/// (`Keep::as_config`) with its label, in `Keep::ALL` order.
+/// The choices of a "keep the model in memory" dropdown: each [`Keep`]'s word ([`Keep::as_config`])
+/// with its label, in [`Keep::ALL`] order.
 pub fn keep_options() -> Vec<(SharedString, SharedString)> {
     Keep::ALL
         .into_iter()
@@ -133,7 +133,7 @@ pub fn keep_options() -> Vec<(SharedString, SharedString)> {
 }
 
 /// Runs a click of the row's button with the command it names (the removal goes through
-/// `OnRemove`).
+/// [`OnRemove`]).
 pub type OnButton = Rc<dyn Fn(&'static str, &mut App)>;
 /// The removal of a model's files.
 pub type OnRemove = Rc<dyn Fn(&mut App)>;

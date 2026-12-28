@@ -1,5 +1,5 @@
 //! The media buttons: the quick-strip group and the island panel's widget. Whether something
-//! plays comes from the installed `toolcrab_ui::playback` source; without one the state is
+//! plays comes from the installed [`toolcrab_ui::playback`] source; without one the state is
 //! unknown, as with the audio feature off.
 
 pub mod contract;
@@ -18,7 +18,7 @@ use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, t, tokens};
 use crate::{NEXT, PLAY_PAUSE, PREVIOUS, QUICK_ID};
 
 /// One of the three buttons: id, icon, the key of its tooltip and the command it runs (the
-/// play button's tooltip comes from `play_action`).
+/// play button's tooltip comes from [`play_action`]).
 pub const BUTTONS: [(&str, Lucide, &str, &str); 3] = [
     (
         "quick-media-previous",
@@ -40,12 +40,10 @@ pub const BUTTONS: [(&str, Lucide, &str, &str); 3] = [
     ),
 ];
 
-/// The group's width: three toggles and the gaps between them.
 pub fn group_width() -> f32 {
     3.0 * tokens::QUICK_TOGGLE_WIDTH + 2.0 * tokens::QUICK_GAP
 }
 
-/// The quick item's shape: always a group.
 pub fn quick_shape() -> QuickShape {
     QuickShape {
         kind: QuickKind::Group,
@@ -81,7 +79,7 @@ pub fn sounds(app: &PlayingApp) -> bool {
     app.audible.unwrap_or(app.playing)
 }
 
-/// Whether the audio counts as playing at `now`: an app sounded less than `QUIET_FOR` before,
+/// Whether the audio counts as playing at `now`: an app sounded less than [`QUIET_FOR`] before,
 /// `last_sounded` being the last moment one was seen sounding.
 pub fn plays(last_sounded: Option<Instant>, now: Instant) -> bool {
     last_sounded.is_some_and(|at| now.saturating_duration_since(at) < QUIET_FOR)
@@ -135,8 +133,8 @@ pub struct Optimistic {
 }
 
 /// Whether the middle button shows Pause; `None` with the audio feature off. `audio` is
-/// whether the audio counts as playing (`plays`). A click's guess wins until the audio state
-/// differs from the one seen at the click or `OPTIMISTIC_FOR` passes.
+/// whether the audio counts as playing ([`plays`]). A click's guess wins until the audio state
+/// differs from the one seen at the click or [`OPTIMISTIC_FOR`] passes.
 pub fn shows_pause(
     audio: Option<bool>,
     optimistic: Option<Optimistic>,
@@ -191,7 +189,7 @@ pub fn widget(cx: &mut App) -> gpui::AnyView {
     buttons(true, cx).into()
 }
 
-/// The widget's text: the apps `tooltip_apps` names, each once, or that nothing plays.
+/// The widget's text: the apps [`tooltip_apps`] names, each once, or that nothing plays.
 pub fn widget_text(apps: &[&str]) -> String {
     let names = each_once(apps);
     if names.is_empty() {
@@ -292,7 +290,7 @@ impl MediaButtons {
             .unwrap_or_default()
     }
 
-    /// Whether the audio counts as playing (`plays`), `None` while the source does not run.
+    /// Whether the audio counts as playing ([`plays`]), `None` while the source does not run.
     fn audio_playing(&mut self, cx: &App) -> Option<bool> {
         let source = self.source.as_ref()?;
         if !source.running(cx) {

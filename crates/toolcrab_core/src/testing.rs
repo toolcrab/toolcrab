@@ -123,7 +123,7 @@ fn check_mode(path: &Path, meta: std::io::Result<std::fs::Metadata>, mode: u32) 
     );
 }
 
-/// Sets the permission bits of `path` to `mode`. Unix only: elsewhere a no-op.
+/// Unix only: elsewhere a no-op.
 #[track_caller]
 pub fn set_mode(path: &Path, mode: u32) {
     #[cfg(unix)]
@@ -135,7 +135,6 @@ pub fn set_mode(path: &Path, mode: u32) {
     let _ = (path, mode);
 }
 
-/// Creates the symbolic link `link` pointing at `target`.
 #[cfg(unix)]
 #[track_caller]
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {

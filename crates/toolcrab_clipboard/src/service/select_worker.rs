@@ -1,9 +1,8 @@
-//! Copy on select while the clipboard runs: a listener on the app's `SelectionHub`, watching
+//! Copy on select while the clipboard runs: a listener on the app's [`SelectionHub`], watching
 //! while the switch is on, and a thread that takes each finished selection, has the hub read it,
-//! asks `select_copy::decide` and writes the text to the pasteboard; where the text cannot be
-//! read but the app offers its own Copy, the app's `PressEngine` presses that and the app's copy
-//! is kept or undone (`copy_by_menu`), also when it comes late (`await_press`). The selected
-//! text is never logged.
+//! asks [`select_copy::decide`] and writes the text to the pasteboard; where the text cannot be
+//! read but the app offers its own Copy, the app's [`PressEngine`] presses that and the app's copy
+//! is kept or undone, also when it comes late. The selected text is never logged.
 
 use std::hash::{BuildHasher, RandomState};
 #[cfg(test)]
@@ -35,7 +34,8 @@ use super::{
 const FOREIGN_PRESS_WAIT: Duration = Duration::from_millis(100);
 
 /// Copy on select for one run of the clipboard: a reading thread from `start` on, a watch while
-/// `set_watching(true)`. Main thread only; dropping it stops both without waiting for a read.
+/// [`set_watching(true)`](SelectionCopier::set_watching). Main thread only; dropping it stops both
+/// without waiting for a read.
 pub struct SelectionCopier {
     shared: Arc<Shared>,
     listener: Listener,
@@ -48,7 +48,7 @@ struct Ends {
     inbox: Inbox,
     seen: Arc<Mutex<Option<Seen>>>,
     pressed: Arc<Mutex<Option<(Pid, SelectionEnd)>>>,
-    /// Keyed per copier, so `Seen` tells nothing outside this run.
+    /// Keyed per copier, so [`Seen`] tells nothing outside this run.
     hasher: RandomState,
     /// How many ends the reading thread dealt with (read, then copied, skipped or pressed).
     #[cfg(test)]
@@ -75,7 +75,7 @@ impl Ends {
     }
 
     /// Whether `end` in the app `pid` is the gesture that pressed Copy last again: pressed and
-    /// released where it was, within `DRAG_MIN` each.
+    /// released where it was, within [`DRAG_MIN`] each.
     fn again(&self, pid: Pid, end: SelectionEnd) -> bool {
         let near = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| {
             a.zip(b)
@@ -93,9 +93,9 @@ impl Ends {
         }
     }
 
-    /// Whether `read` is another selection than the one judged last, or `end` is one the
-    /// system told (`at: None`): a guessed end (a scrollbar or window drag) reads an old
-    /// selection again, which must not overwrite what was copied since.
+    /// Whether `read` is another selection than the one judged last, or `end` is one the system
+    /// told ([`SelectionEnd::at`] is `None`): a guessed end (a scrollbar or window drag) reads an
+    /// old selection again, which must not overwrite what was copied since.
     fn is_new(&self, end: SelectionEnd, read: &SelectionRead) -> bool {
         end.at.is_none() || lock(&self.seen).as_ref() != Some(&self.seen(read))
     }
@@ -112,11 +112,11 @@ impl Ends {
 }
 
 impl SelectionCopier {
-    /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one
-    /// read at a time), pressing an app's own Copy through `engine`; nothing is watched until
-    /// `set_watching(true)`. A click forgets the selection judged last and the gesture pressed
-    /// last, so selecting the same text again copies it. `shared` is the running service's,
-    /// reading `engine`'s marks. Errs when the hub has no source.
+    /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one read
+    /// at a time), pressing an app's own Copy through `engine`; nothing is watched until
+    /// [`set_watching(true)`](SelectionCopier::set_watching). A click forgets the selection judged
+    /// last and the gesture pressed last, so selecting the same text again copies it. `shared` is
+    /// the running service's, reading `engine`'s marks. Errs when the hub has no source.
     ///
     /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
     pub fn start(
@@ -205,10 +205,10 @@ impl Drop for SelectionCopier {
     }
 }
 
-/// What the reading thread does with one read: an error is a missing permission. Nothing is
-/// copied before the history has loaded, nor the selection judged last again. Logs the outcome
-/// at debug, with the app and the text's length only. An app's pressed Copy whose copy is still
-/// awaited, if one is. `gestures`: the count `end` got (`Inbox::next`).
+/// What the reading thread does with one read: an error is a missing permission. Nothing is copied
+/// before the history has loaded, nor the selection judged last again. Logs the outcome at debug,
+/// with the app and the text's length only. An app's pressed Copy whose copy is still awaited, if
+/// one is. `gestures`: the count `end` got ([`Inbox::next`]).
 fn handle(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -261,13 +261,13 @@ fn handle(
     None
 }
 
-/// Writes `selected` as plain text when `decide` says so and records it, as one own write the
-/// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
-/// looks like a password, concealed and out of the history. Nothing is written or recorded
-/// once the copier or the service stopped, nor while another feature's press of an app's Copy
-/// is still awaited after `FOREIGN_PRESS_WAIT`; that skip has no retry of its own, so the
-/// selection is copied only when it is read again. Whether it was judged for good: written, or
-/// skipped for a reason other than the clipboard's state, which may change.
+/// Writes `selected` as plain text when [`select_copy::decide`] says so and records it, as one own
+/// write the watcher leaves alone: in the history marked [`super::Origin::Selection`] with
+/// "Copied", or, when it looks like a password, concealed and out of the history. Nothing is
+/// written or recorded once the copier or the service stopped, nor while another feature's press of
+/// an app's Copy is still awaited after [`FOREIGN_PRESS_WAIT`]; that skip has no retry of its own,
+/// so the selection is copied only when it is read again. Whether it was judged for good: written,
+/// or skipped for a reason other than the clipboard's state, which may change.
 ///
 /// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 fn copy(
@@ -345,8 +345,8 @@ fn copy(
     Ok(true)
 }
 
-/// Records `selected`, now on the clipboard: in the history marked `Origin::Selection` with
-/// "Copied", or, `keep_out_of_history`, only the password notice. Nothing once the copier or
+/// Records `selected`, now on the clipboard: in the history marked [`super::Origin::Selection`]
+/// with "Copied", or, `keep_out_of_history`, only the password notice. Nothing once the copier or
 /// the service stopped.
 fn record(
     shared: &Shared,
@@ -392,11 +392,11 @@ fn record(
     Ok(())
 }
 
-/// Has `engine` press the app's own Copy (`offer`) for a selection Toolcrab cannot read, when
-/// the gesture may (`gesture_may_press`), `may_press` allows it and the engine can put what the
-/// clipboard holds back exactly, and no gesture came after `end`'s (counted `gestures`). A copy
-/// within `PRESS_WAIT` is judged at once (`judge_change`); else the press is returned, awaited
-/// until `PRESS_PENDING` (`await_press`). Logs the outcome at debug.
+/// Has `engine` press the app's own Copy (`offer`) for a selection Toolcrab cannot read, when the
+/// gesture may ([`gesture_may_press`]), [`select_copy::may_press`] allows it and the engine can put
+/// what the clipboard holds back exactly, and no gesture came after `end`'s (counted `gestures`). A
+/// copy within [`toolcrab_core::selection::PRESS_WAIT`] is judged at once; else the press is
+/// returned, awaited until [`toolcrab_core::selection::PRESS_PENDING`]. Logs the outcome at debug.
 fn copy_by_menu(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -462,8 +462,8 @@ fn copy_by_menu(
     Ok(None)
 }
 
-/// Checks an awaited `press` once: a change is judged (`judge_change`); without one it is
-/// awaited further until its time is up. The press still awaited, if it is.
+/// Checks an awaited `press` once: a change is judged; without one it is awaited further until its
+/// time is up. The press still awaited, if it is.
 fn await_press(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -487,11 +487,11 @@ fn await_press(
     }
 }
 
-/// Judges the clipboard change that came while `press` was awaited (`PressEngine::judge`):
-/// plain text `decide` copies is kept and recorded as `record` does (a likely password is
-/// written again concealed, as a selection copy is); text that is the selection judged last
-/// again, or that `decide` skips, is put back, except `Skip::Same`, which is kept and not
-/// recorded.
+/// Judges the clipboard change that came while `press` was awaited ([`PressEngine::judge`]): plain
+/// text [`select_copy::decide`] copies is kept and recorded as [`record`] does (a likely password
+/// is written again concealed, as a selection copy is); text that is the selection judged last
+/// again, or that [`select_copy::decide`] skips, is put back, except [`Skip::Same`], which is kept
+/// and not recorded.
 fn judge_change(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -607,11 +607,11 @@ fn judge_change(
     )
 }
 
-/// How `judge_change` records a kept copy.
+/// How [`judge_change`] records a kept copy.
 enum Kept {
     /// The clipboard held the same text: marked as judged, never recorded.
     Same,
-    /// Recorded as `record` does.
+    /// Recorded as [`record`] does.
     Copied { keep_out_of_history: bool },
 }
 
@@ -620,7 +620,7 @@ fn app_name(app: Option<&AppId>) -> String {
 }
 
 impl Shared {
-    /// `Current::kept` for what the clipboard held at `prepared`: Toolcrab wrote it, it holds
+    /// [`Current::kept`] for what the clipboard held at `prepared`: Toolcrab wrote it, it holds
     /// nothing at all, or the history holds its content (none while the service is stopped).
     pub fn kept(&self, prepared: &Prepared) -> bool {
         current(
@@ -634,10 +634,10 @@ impl Shared {
     }
 }
 
-/// The clipboard as `decide` sees it. `empty`: it holds nothing at all (`Pasteboard::is_empty`),
-/// unlike an `Empty` read of content Toolcrab cannot read, which is never overwritten;
-/// `selection`: the selected text's kind (`None` when it is not stored); `ours`: Toolcrab wrote
-/// what it holds, which is never lost.
+/// The clipboard as [`select_copy::decide`] sees it. `empty`: it holds nothing at all
+/// ([`Pasteboard::is_empty`]), unlike a [`PasteboardRead::Empty`] read of content Toolcrab cannot
+/// read, which is never overwritten; `selection`: the selected text's kind (`None` when it is not
+/// stored); `ours`: Toolcrab wrote what it holds, which is never lost.
 fn current(
     read: &PasteboardRead,
     empty: bool,

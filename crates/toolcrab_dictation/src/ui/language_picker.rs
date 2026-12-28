@@ -28,8 +28,8 @@ const SUMMARY_CHARS: usize = 20;
 /// Names the summary shows at most.
 const SUMMARY_NAMES: usize = 3;
 
-/// The chosen languages in one short line: the first names that fit `SUMMARY_CHARS` (at least
-/// one, at most `SUMMARY_NAMES`), then "+N" for the rest; empty for none.
+/// The chosen languages in one short line: the first names that fit [`SUMMARY_CHARS`] (at least
+/// one, at most [`SUMMARY_NAMES`]), then "+N" for the rest; empty for none.
 pub fn summary(names: &[&str]) -> String {
     let mut used = 0;
     let mut shown = 0;
@@ -144,7 +144,6 @@ impl SearchableListItem for Language {
     }
 }
 
-/// The mark of a weaker language, in its row and beside the warning under the list.
 fn weak_mark(cx: &App) -> Icon {
     Icon::new(IconName::TriangleAlert)
         .xsmall()
@@ -180,7 +179,7 @@ fn weak_warning(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The two groups of `offered` and, per group with a match, its matching rows.
+/// The two groups of [`offered`] and, per group with a match, its matching rows.
 pub struct Languages {
     groups: [Vec<Language>; 2],
     matched: Vec<(usize, Vec<usize>)>,

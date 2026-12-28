@@ -7,9 +7,9 @@
 //! [`percent`], [`clock`], [`minutes`], [`ago`], [`count`] and [`pixels`], so each kind is
 //! formatted in one place.
 //!
-//! A text that names a thing of the OS takes the OS's words (`toolcrab_platform::os_words`)
-//! as placeholders, `%{file_manager}` or `%{cmd}P` (see [`text_for`]); where the grammar of a
-//! language changes with the word, the key has a `macos` and an `others` text instead.
+//! A text that names a thing of the OS takes the OS's words ([`toolcrab_platform::os_words()`]) as
+//! placeholders, `%{file_manager}` or `%{cmd}P` (see [`text_for`]); where the grammar of a language
+//! changes with the word, the key has a `macos` and an `others` text instead.
 //!
 //! Tests must not change the current locale (it is one global for every test thread): they
 //! assert through English, the locale until something sets another one, or name a locale with
@@ -298,7 +298,7 @@ pub fn label_text(label: &Label) -> String {
     }
 }
 
-/// The OS words the texts take: this OS's (`toolcrab_platform::os_words`), or another's when
+/// The OS words the texts take: this OS's ([`toolcrab_platform::os_words()`]), or another's when
 /// `TOOLCRAB_OS_WORDS` names one (`macos`, `linux`, `windows`), read once. The tests that check
 /// English texts run with `macos` on other systems (CI sets it); it also previews another OS's
 /// texts.
@@ -703,8 +703,9 @@ macro_rules! t {
     };
 }
 
-/// A key kept as data, looked up later with `t!` (`title_key: toolcrab_ui::key!("timer.section.title")`);
-/// it is the key itself, written this way so the key check sees it.
+/// A key kept as data, looked up later with [`t!`](crate::t)
+/// (`title_key: toolcrab_ui::key!("timer.section.title")`); it is the key itself, written this way
+/// so the key check sees it.
 #[macro_export]
 macro_rules! key {
     ($key:literal) => {

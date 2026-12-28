@@ -1,6 +1,6 @@
 //! The client side of the `toolcrab-tts` protocol: the request line and the frame decoder. The
-//! contract lives in the crate docs of `toolcrab_tts_helper` (`Request`, `Frame::read`); this is
-//! a copy because depending on that crate would link its ggml into the app.
+//! contract lives in the crate docs of the helper; this is a copy because depending on that crate
+//! would link its ggml into the app.
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -16,10 +16,10 @@ const KIND_START: u8 = 1;
 const KIND_AUDIO: u8 = 2;
 const KIND_END: u8 = 3;
 const KIND_READY: u8 = 4;
-/// Longest `Audio` payload: one second of s16 samples, the helper's own cap.
+/// Longest [`Frame::Audio`] payload: one second of s16 samples, the helper's own cap.
 const MAX_AUDIO_BYTES: usize = 2 * SAMPLE_RATE as usize;
-/// Longest `End` payload (the status byte and an error message): the client's own cap; the helper
-/// sends short messages.
+/// Longest [`Frame::End`] payload (the status byte and an error message): the client's own cap;
+/// the helper sends short messages.
 const MAX_END_BYTES: usize = 64 * 1024;
 
 #[derive(Serialize)]

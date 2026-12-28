@@ -45,7 +45,7 @@ pub fn find_program(
 }
 
 /// The terminal to open: `chosen` (`$TERMINAL`: a name looked up on `path`, or an absolute
-/// path) when `is_executable` finds it, else the first of `TERMINALS` on `path`. A `chosen`
+/// path) when `is_executable` finds it, else the first of [`TERMINALS`] on `path`. A `chosen`
 /// with arguments or a relative folder is passed over, as it cannot be run without a shell.
 pub fn find_terminal(
     chosen: Option<&str>,

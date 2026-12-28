@@ -1,8 +1,8 @@
 //! A finished text selection told from the left mouse button's presses, drags and releases alone
-//! (`SelectGesture`), and the loop that feeds it from an OS event channel (`pump_gestures`): the OS
-//! layers only report what the mouse did and where the windows and which of them are full screen,
-//! this decides when a read is worth doing and whether a window moved under the press
-//! (`press_window`).
+//! ([`SelectGesture`]), and the loop that feeds it from an OS event channel ([`pump_gestures`]):
+//! the OS layers only report what the mouse did and where the windows and which of them are full
+//! screen, this decides when a read is worth doing and whether a window moved under the press
+//! ([`press_window`]).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ pub const TITLE_BAR: f64 = 28.0;
 /// How far outside a window's edge, in points, a press may still grab it to resize it.
 pub const EDGE: f64 = 6.0;
 /// How far, in points, each edge of a window may lie from a display's edge for the window to
-/// cover that display (`covers_display`); also how far each edge of a full-screen window may
+/// cover that display ([`covers_display`]); also how far each edge of a full-screen window may
 /// shift during a press without it counting as a move.
 pub const FULL_SCREEN_SLACK: f64 = 2.0;
 
@@ -59,7 +59,6 @@ impl GestureInput {
     }
 }
 
-/// The press in progress.
 #[derive(Debug, Clone, Copy)]
 struct Press {
     from: (f64, f64),
@@ -70,10 +69,10 @@ struct Press {
     dragged: bool,
 }
 
-/// Watches the left button for the end of a selection: a drag of at least `DRAG_MIN`, the
-/// release of a double or triple click, or a Shift-click. The end is due `SETTLE` after the
-/// release (`due`); a newer press cancels it. A plain click selects nothing and is due as a
-/// `Click` at its release.
+/// Watches the left button for the end of a selection: a drag of at least [`DRAG_MIN`], the
+/// release of a double or triple click, or a Shift-click. The end is due [`SETTLE`] after the
+/// release ([`SelectGesture::due`]); a newer press cancels it. A plain click selects nothing and
+/// is due as a [`SelectionGesture::Click`] at its release.
 #[derive(Debug, Clone)]
 pub struct SelectGesture {
     double_click: Duration,
@@ -178,7 +177,7 @@ impl SelectGesture {
         self.scheduled.map(|(_, due)| due)
     }
 
-    /// Takes the waiting gesture once `now` (the origin of `feed`) has reached its time.
+    /// Takes the waiting gesture once `now` (the origin of [`Self::feed`]) has reached its time.
     pub fn due(&mut self, now: Duration) -> Option<SelectionGesture> {
         let (gesture, due) = self.scheduled?;
         (now >= due).then(|| {
@@ -193,12 +192,12 @@ fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// Whether `frame` covers one of `displays` (their frames): each of its edges lies within
-/// `FULL_SCREEN_SLACK` of the same edge of that display.
+/// [`FULL_SCREEN_SLACK`] of the same edge of that display.
 pub fn covers_display(frame: ScreenRect, displays: &[ScreenRect]) -> bool {
     displays.iter().any(|display| near(frame, *display))
 }
 
-/// Whether every edge of `frame` lies within `FULL_SCREEN_SLACK` of the same edge of `other`.
+/// Whether every edge of `frame` lies within [`FULL_SCREEN_SLACK`] of the same edge of `other`.
 fn near(frame: ScreenRect, other: ScreenRect) -> bool {
     let edges = |rect: ScreenRect| [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
     edges(frame)
@@ -207,12 +206,12 @@ fn near(frame: ScreenRect, other: ScreenRect) -> bool {
         .all(|(a, b)| (a - b).abs() <= FULL_SCREEN_SLACK)
 }
 
-/// What the window under a press at `from` did: `Moved` when any window whose frame, grown by
-/// `EDGE`, holds `from` in `pressed` (the windows at the press, front to back) has another
-/// frame in `released` (a window that closed meanwhile did not move); else where in the
-/// frontmost window holding `from` the press landed. A window told full screen at the press or
-/// at the release has no title bar, and a shift of its edges within `FULL_SCREEN_SLACK` is no
-/// move (activating a full-screen window may redraw its frame).
+/// What the window under a press at `from` did: [`PressWindow::Moved`] when any window whose
+/// frame, grown by [`EDGE`], holds `from` in `pressed` (the windows at the press, front to back)
+/// has another frame in `released` (a window that closed meanwhile did not move); else where in
+/// the frontmost window holding `from` the press landed. A window told full screen at the press
+/// or at the release has no title bar, and a shift of its edges within [`FULL_SCREEN_SLACK`] is
+/// no move (activating a full-screen window may redraw its frame).
 pub fn press_window(
     from: (f64, f64),
     pressed: &[WindowFrame],
@@ -249,7 +248,7 @@ pub fn press_window(
     }
 }
 
-/// Feeds `events` (what the left button did and when) to a `SelectGesture` with `double_click`,
+/// Feeds `events` (what the left button did and when) to a [`SelectGesture`] with `double_click`,
 /// with `windows` (those on screen now, front to back) asked right after each press and before each
 /// release, and calls `on_gesture` with each gesture once it is due. Returns when every sender is
 /// gone, dropping an end still waiting. Blocks: for its own thread.
@@ -262,7 +261,7 @@ pub fn pump_gestures(
     pump_gestures_except(events, double_click, || 1.0, windows, |_| false, on_gesture);
 }
 
-/// `pump_gestures` where `events` come in device pixels: each press asks `scale` (device pixels
+/// [`pump_gestures`] where `events` come in device pixels: each press asks `scale` (device pixels
 /// per point; 1 until the first press) and turns its own point, its drags' and its release's
 /// into points with it, so one gesture keeps one scale. A press at a point `ours` holds (a
 /// window of Toolcrab's own, which a system-wide hook sees too) is dropped with its drags and

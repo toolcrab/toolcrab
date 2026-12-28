@@ -14,7 +14,6 @@ pub enum Entry {
     Separator,
 }
 
-/// The native entries for `items`.
 pub fn entries(items: &[TrayMenuItem]) -> Vec<Entry> {
     items
         .iter()

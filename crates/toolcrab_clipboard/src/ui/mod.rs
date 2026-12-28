@@ -1,8 +1,9 @@
-//! The clipboard section of the menu-bar popover (gpui + gpui-component). Reads go through a
-//! `ClipboardHandle`; every change is a command sent through `Dispatch`, the same commands the
-//! CLI and MCP use, except "never save from <App>" and its undo, which only the UI offers and
-//! which go through the handle. Keys are GPUI actions bound to the section's key context (see
-//! `init`).
+//! The clipboard section of the popover, the main window and the island (gpui + gpui-component).
+//! Reads go through a [`ClipboardHandle`]; a change is a command sent through [`Dispatch`], the
+//! same commands the CLI and MCP use, except what only the UI offers and what goes through the
+//! handle: "never save from `<App>`", "always delete passwords from `<App>`", Keep, and the undo of
+//! the two rules, of a password held back by a rule and of an agent's deletes. Keys are GPUI
+//! actions bound to the section's key context (see [`init`]).
 
 pub mod app_rules;
 pub mod apps_logic;
@@ -73,9 +74,9 @@ actions!(
         SelectPrevious,
         /// Select the row below.
         SelectNext,
-        /// Copy the selected row and close.
+        /// Copy the selected row and close; the main window stays.
         CopySelected,
-        /// Copy the selected row without its formatting and close.
+        /// Copy the selected row without its formatting and close; the main window stays.
         CopySelectedPlain,
         /// Delete the selected row.
         DeleteSelected,
@@ -86,7 +87,8 @@ actions!(
     ]
 );
 
-/// Copy the `n`-th visible row (1-based) and close; `plain`: without its formatting.
+/// Copy the `n`-th visible row (1-based) and close (the main window stays); `plain`: without its
+/// formatting.
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, gpui::Action)]
 #[action(namespace = clipboard, no_json)]
 pub struct CopyNth {
@@ -129,8 +131,8 @@ pub fn init(cx: &mut App) {
 /// deepest context, and at equal depth the one registered last, so ours must name the field's
 /// context and come after gpui-component's.
 ///
-/// The island's cards (`ClipboardCards`) move the selection with ← / → instead of ↑ / ↓; there
-/// the search field gives up its cursor keys to the cards.
+/// The island's cards ([`cards::ClipboardCards`]) move the selection with ← / → instead of ↑ / ↓;
+/// there the search field gives up its cursor keys to the cards.
 fn key_bindings() -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     let contexts = [
@@ -187,16 +189,16 @@ pub struct AppLook {
 pub struct ClipboardModel {
     handle: ClipboardHandle,
     entries: Vec<Entry>,
-    /// Whether choosing an entry pastes it (`toolcrab_ui::paste::wants_paste`), kept here by
+    /// Whether choosing an entry pastes it ([`toolcrab_ui::paste::wants_paste`]), kept here by
     /// the app.
     paste_on_select: bool,
-    /// By bundle id, fetched once (off the main thread) for the entries' and the rules' apps.
+    /// Fetched once (off the main thread) for the entries' and the rules' apps.
     looks: HashMap<AppId, AppLook>,
-    /// The undo bar of "never save from <App>", in every view of the history.
+    /// The undo bar of "never save from `<App>`", in every view of the history.
     banner: Option<Banner>,
     /// Ends the undo window; dropping it cancels the timer.
     banner_timer: Option<Task<()>>,
-    /// The bar of entries an agent deleted, while the service holds them (`agent_banner`).
+    /// The bar of entries an agent deleted, while the service holds them ([`agent_banner`]).
     agent_bar: Option<Banner>,
     /// Takes `agent_bar` away at its `until`; dropping it cancels the timer.
     agent_timer: Option<Task<()>>,
@@ -262,7 +264,7 @@ impl ClipboardModel {
 }
 
 impl ClipboardModel {
-    /// Whether "Clear all" has something to remove (`can_clear`).
+    /// Whether "Clear all" has something to remove ([`can_clear`]).
     fn can_clear(&self) -> bool {
         can_clear(&self.entries, self.handle.load_damage().as_ref())
     }
@@ -272,7 +274,6 @@ impl ClipboardModel {
         &self.entries
     }
 
-    /// How many entries the history has.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -371,7 +372,7 @@ impl ClipboardModel {
         }
     }
 
-    /// The one bar to show above the history (`shown_banner`).
+    /// The one bar to show above the history ([`shown_banner`]).
     pub fn banner(&self) -> Option<&Banner> {
         shown_banner(self.banner.as_ref(), self.agent_bar.as_ref())
     }
@@ -398,9 +399,9 @@ impl ClipboardModel {
         deletes_in(entry, now, mode == PasswordMode::Expire)
     }
 
-    /// "Never save from <App>" (`rule` `Never`) or "Always delete passwords from <App>"
-    /// (`Passwords`) on `entry`: takes the entry out and sets the rule, with Undo for
-    /// `UNDO_WINDOW`. Does nothing for an entry that does not show that button.
+    /// "Never save from `<App>`" (`rule` [`AppRule::Never`]) or "Always delete passwords from
+    /// `<App>`" ([`AppRule::Passwords`]) on `entry`: takes the entry out and sets the rule, with
+    /// Undo for [`UNDO_WINDOW`]. Does nothing for an entry that does not show that button.
     pub fn start_rule(&mut self, entry: &Entry, rule: AppRule, cx: &mut Context<Self>) {
         let actions = self.actions(entry);
         let shown = match rule {
@@ -576,8 +577,8 @@ fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// The "Never save from <App>" (`Never`) or "Always delete passwords from <App>"
-/// (`Passwords`) button of an entry; `None` unless `shown`.
+/// The "Never save from `<App>`" ([`AppRule::Never`]) or "Always delete passwords from `<App>`"
+/// ([`AppRule::Passwords`]) button of an entry; `None` unless `shown`.
 fn rule_button(
     model: &Entity<ClipboardModel>,
     entry: &Entry,
@@ -736,27 +737,26 @@ fn selection_mark(id: SharedString, muted: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// Tooltip of an entry's Delete button.
 fn delete_tooltip() -> String {
     t!("clipboard.entry.delete")
 }
 
-/// True when there is something for "Clear all" to remove: an unpinned entry, or entries a
-/// damaged load kept aside (`damage` with `dropped`), which a clear deletes too. A whole history
-/// moved aside is never deleted, so it does not count.
+/// True when there is something for "Clear all" to remove: an unpinned entry, or entries a damaged
+/// load kept aside (`damage` with [`LoadDamage::dropped`]), which a clear deletes too. A whole
+/// history moved aside is never deleted, so it does not count.
 pub fn can_clear(entries: &[Entry], damage: Option<&LoadDamage>) -> bool {
     damage.is_some_and(|damage| damage.dropped.is_some())
         || entries.iter().any(|entry| !entry.pinned)
 }
 
 /// The "Clear all" button of the popover list and the island cards, one per view: the first
-/// click arms it (see `ClearArm`), a second click runs `clipboard.clear` (pinned entries stay).
-/// Disabled unless `can_clear`.
+/// click arms it (see [`ClearArm`]), a second click runs `clipboard.clear` (pinned entries stay).
+/// Disabled unless [`can_clear`].
 struct ClearButton {
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
     arm: ClearArm,
-    /// Disarms the button when `CONFIRM_WINDOW` is over; dropped with the button.
+    /// Disarms the button when [`CONFIRM_WINDOW`] is over; dropped with the button.
     expiry: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -853,7 +853,7 @@ impl Render for ClearButton {
 }
 
 /// The "Privacy mode" toggle in the header of every history view: flips the mode in the
-/// model (so every view follows at once) and hands the new value to `OnPrivacyChange`.
+/// model (so every view follows at once) and hands the new value to [`OnPrivacyChange`].
 fn privacy_button(model: &Entity<ClipboardModel>, id: &'static str, cx: &App) -> Button {
     let on = model.read(cx).privacy();
     let (icon, tooltip) = if on {
@@ -870,7 +870,7 @@ fn privacy_button(model: &Entity<ClipboardModel>, id: &'static str, cx: &App) ->
         })
 }
 
-/// Flips privacy mode in the model and hands the new value to `OnPrivacyChange`.
+/// Flips privacy mode in the model and hands the new value to [`OnPrivacyChange`].
 fn toggle_privacy(model: &Entity<ClipboardModel>, cx: &mut App) {
     let (on, save) = model.update(cx, |model, cx| {
         let on = !model.privacy;
@@ -945,7 +945,6 @@ fn placeholder_bar(width: f32, color: gpui::Hsla) -> gpui::Div {
         .bg(color)
 }
 
-/// Tooltip of a row's pin button.
 pub fn pin_tooltip(pinned: bool) -> String {
     if pinned {
         t!("clipboard.entry.unpin")
@@ -965,10 +964,9 @@ pub fn section_height(rows: usize) -> f32 {
     tokens::SEARCH_HEIGHT + tokens::GAP + list
 }
 
-/// The clipboard's section: the list for the popover and the main window, the cards for the
-/// island. `model` is
-/// the app's one `ClipboardModel`; `close` closes the window it is shown in (after an entry
-/// was chosen); `debug` logs the island's scroll events.
+/// The clipboard's section: the list for the popover and the main window, the cards for the island.
+/// `model` is the app's one [`ClipboardModel`]; `close` closes the window it is shown in (after an
+/// entry was chosen); `debug` logs the island's scroll events.
 pub fn section(
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
@@ -1105,7 +1103,6 @@ impl ClipboardSection {
             .sync(ids.into_iter().map(str::to_string).collect());
     }
 
-    /// The entry of shown row `ix`.
     fn shown_entry<'a>(&self, ix: usize, cx: &'a App) -> Option<&'a Entry> {
         let index = *self.shown.get(ix)?;
         self.model.read(cx).entries.get(index)
@@ -1126,7 +1123,6 @@ impl ClipboardSection {
         cx.notify();
     }
 
-    /// The selected entry.
     fn selected<'a>(&self, cx: &'a App) -> Option<&'a Entry> {
         self.shown_entry(self.selected?, cx)
     }
@@ -1209,7 +1205,7 @@ impl ClipboardSection {
 }
 
 /// Looks at whether `paths` are there off the main thread, records each answer in the view's
-/// `FileChecks` (`checks`) and draws the view again when the answer changed.
+/// [`FileChecks`] (`checks`) and draws the view again when the answer changed.
 fn look_at_files<V: 'static>(
     paths: Vec<PathBuf>,
     checks: fn(&mut V) -> &mut FileChecks,

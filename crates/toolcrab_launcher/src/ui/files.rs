@@ -136,7 +136,8 @@ pub(super) fn end_drag(drag: &WeakEntity<DraggedName>, window: &mut Window, cx: 
 }
 
 impl LauncherModel {
-    /// Asks for the files that match `text`; the number of the request (`FileSearch::ask_phrase`).
+    /// Asks for the files that match `text`; the number of the request
+    /// ([`crate::service::files::search::FileSearch::ask_phrase`]).
     pub fn ask_files(
         &self,
         text: &str,
@@ -155,7 +156,8 @@ impl LauncherModel {
         self.file_results.clone()
     }
 
-    /// Asks for the files to go on with; the number of the request (`FileSearch::ask_recent`).
+    /// Asks for the files to go on with; the number of the request
+    /// ([`crate::service::files::search::FileSearch::ask_recent`]).
     pub fn ask_recent_files(&self) -> u64 {
         self.file_search.ask_recent()
     }
@@ -651,7 +653,7 @@ impl LauncherSection {
     }
 
     /// Whether the row of what was understood in the text has its room above the list, where files
-    /// alone are listed. Among all matches it is a row of the list (`Row::Understood`).
+    /// alone are listed. Among all matches it is a row of the list ([`Row::Understood`]).
     pub(super) fn has_understood(&self) -> bool {
         self.filter == Filter::Files && logic::shows_understood(&self.asked, self.file_state)
     }

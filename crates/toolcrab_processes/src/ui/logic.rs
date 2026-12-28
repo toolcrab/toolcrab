@@ -113,7 +113,7 @@ pub fn stop_question(name: &str, pid: i32, force: bool) -> String {
     }
 }
 
-/// The section's height for `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
+/// The section's height for `rows` rows (at least one, at most [`VISIBLE_ROWS`]; more scroll).
 pub fn section_height(rows: usize) -> f32 {
     let gap = toolcrab_ui::tokens::GAP;
     let shown = rows.clamp(1, VISIBLE_ROWS);
@@ -165,7 +165,7 @@ pub fn process_tooltip(row: &Row) -> String {
     }
 }
 
-/// The process row's title: the name, with the helper count of an app.
+/// The process row's title: the name, with the process count of an app that has helpers.
 pub fn row_title(row: &Row) -> String {
     if row.count > 1 {
         format!("{} ({})", row.name, row.count)
@@ -221,9 +221,9 @@ pub fn port_table(ports: &[Port]) -> String {
     text.trim_end().to_string()
 }
 
-/// The rows to draw. While `held` (the pointer is over the list or a confirm is open) the
-/// shown rows keep their places: each takes its fresh values, a row that is gone stays (marked
-/// `true`), and new rows wait. Otherwise the fresh rows, as they come.
+/// The rows to draw. While `held` the shown rows keep their places: each takes its fresh values, a
+/// row that is gone stays (marked `true`), and new rows wait. Otherwise the fresh rows, as they
+/// come.
 pub fn hold<T: Clone, K: Eq + Hash>(
     shown: &[(T, bool)],
     fresh: Vec<T>,

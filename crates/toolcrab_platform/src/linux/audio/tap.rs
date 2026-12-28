@@ -1,17 +1,16 @@
 //! Volume taps and meter taps over the PulseAudio protocol. A tap covers every stream (sink
-//! input) of its processes, also streams that start later (`Hub::wake`, from the source's
-//! event watch).
+//! input) of its processes, also streams that start later ([`Hub::wake`]).
 //!
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
-//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapGain::relative`) scales the
+//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap ([`TapGain::relative`]) scales the
 //! volume the stream had before by `cbrt(gain)` instead, and a volume changed from outside
-//! meanwhile becomes the one before (`Worker::rebase`). A tap keeps its streams on its output
+//! meanwhile becomes the one before ([`Worker::rebase`]). A tap keeps its streams on its output
 //! device, moving them there (and back there when the server moves them, as on a new default). When
-//! the tap ends every stream it changed gets back what it had (`restore`). Both kinds read
-//! levels from recordings of the streams (`meter`).
+//! the tap ends every stream it changed gets back what it had ([`restore`]). Both kinds read
+//! levels from recordings of the streams ([`super::meter`]).
 //!
-//! Threading: one worker thread per tap applies gain changes (polled from the `TapMeter`, as
+//! Threading: one worker thread per tap applies gain changes (polled from the [`TapMeter`], as
 //! the macOS audio thread reads it) and new streams; one thread per recording measures it.
 
 use std::collections::BTreeMap;
@@ -28,7 +27,7 @@ use crate::audio::{ChannelGains, TapError, TapGain, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
 const GAIN_POLL: Duration = Duration::from_millis(100);
-/// How often it looks while the gain moves (a slider drag, a ducking ramp): for `MOVING_FOR`
+/// How often it looks while the gain moves (a slider drag, a ducking ramp): for [`MOVING_FOR`]
 /// after each change.
 const MOVING_POLL: Duration = Duration::from_millis(20);
 const MOVING_FOR: Duration = Duration::from_secs(1);
@@ -42,10 +41,10 @@ fn gain_poll(since_change: Option<Duration>) -> Duration {
     }
 }
 /// How long after a gain change a read may still show an earlier write of the tap: no volume
-/// is taken as changed from outside meanwhile (`Worker::rebase`).
+/// is taken as changed from outside meanwhile ([`Worker::rebase`]).
 const SETTLING: Duration = Duration::from_millis(150);
 
-/// Whether the tap's writes have settled on the server; `since_change` as in `gain_poll`.
+/// Whether the tap's writes have settled on the server; `since_change` as in [`gain_poll`].
 fn settled(since_change: Option<Duration>) -> bool {
     since_change.is_none_or(|since| since >= SETTLING)
 }
@@ -90,7 +89,7 @@ fn channel_gains(stream: &Stream, gain: f32, balance: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The volumes a stream gets for `gain` and `balance` (see `channel_gains`).
+/// The volumes a stream gets for `gain` and `balance` (see [`channel_gains`]).
 pub fn targets(stream: &Stream, gain: f32, balance: f32) -> Vec<u32> {
     channel_gains(stream, gain, balance)
         .into_iter()
@@ -98,8 +97,8 @@ pub fn targets(stream: &Stream, gain: f32, balance: f32) -> Vec<u32> {
         .collect()
 }
 
-/// The raw volume of a channel that had `before`, scaled by `gain`: `relative_level` on the
-/// cubic scale, `before × cbrt(gain)`, so a gain of 1 keeps `before` exactly.
+/// The raw volume of a channel that had `before`, scaled by `gain`: [`crate::relative_level`] on
+/// the cubic scale, `before × cbrt(gain)`, so a gain of 1 keeps `before` exactly.
 pub fn scaled_volume(before: u32, gain: f32) -> u32 {
     if before == 0 || gain.is_nan() || gain <= 0.0 {
         return 0;
@@ -109,8 +108,8 @@ pub fn scaled_volume(before: u32, gain: f32) -> u32 {
         .min(f64::from(VOLUME_MAX)) as u32
 }
 
-/// `targets` for a relative tap: each channel's volume before the tap (`before`, in the form
-/// `current` gives; the loudest when the layout changed since) scaled by its factor.
+/// [`targets`] for a relative tap: each channel's volume before the tap (`before`, in the form
+/// [`current`] gives; the loudest when the layout changed since) scaled by its factor.
 pub fn relative_targets(stream: &Stream, before: &[u32], gain: f32, balance: f32) -> Vec<u32> {
     let gains = channel_gains(stream, gain, balance);
     let loudest = before.iter().copied().max().unwrap_or(VOLUME_NORM);
@@ -122,7 +121,8 @@ pub fn relative_targets(stream: &Stream, before: &[u32], gain: f32, balance: f32
         .collect()
 }
 
-/// The volumes a tap with `settings` gives `stream`, which had `before` (see `Worker::settings`).
+/// The volumes a tap with `settings` gives `stream`, which had `before` (see
+/// [`Worker::settings`]).
 fn wanted(stream: &Stream, before: Option<&Touched>, settings: (f32, f32, bool)) -> Vec<u32> {
     let (gain, balance, relative) = settings;
     match before {
@@ -149,7 +149,7 @@ pub struct Hub {
     ledger: Mutex<Ledger>,
     wakers: Mutex<Vec<Waker>>,
     next_owner: AtomicU64,
-    /// A tap's give-back outlasted `FINISH_WAIT`: the server stalls, the next ends do not wait.
+    /// A tap's give-back outlasted [`FINISH_WAIT`]: the server stalls, the next ends do not wait.
     stalled: AtomicBool,
 }
 
@@ -186,7 +186,7 @@ impl Hub {
     }
 
     /// Tells every tap that streams came or went, and gives the remembered volumes back
-    /// (`give_back_remembered`). Lock order: the ledger, then the wakers.
+    /// ([`Ledger::give_back_remembered`]). Lock order: the ledger, then the wakers.
     ///
     /// Decision record: `docs/adr/0008-linux-audio-streams.md`.
     pub fn wake(&self) {
@@ -202,9 +202,9 @@ impl Hub {
         }
     }
 
-    /// Makes the calls of `Ledger::give_back_remembered`, forgetting the keys of each whose
+    /// Makes the calls of [`Ledger::give_back_remembered`], forgetting the keys of each whose
     /// call went through, and forgets the keys the server no longer keeps lowered
-    /// (`Ledger::forget_moved`).
+    /// ([`Ledger::forget_moved`]).
     fn give_back_remembered(&self, ledger: &mut Ledger, streams: &[Stream], covered: &[u32]) {
         for (keys, call) in ledger.give_back_remembered(streams, covered) {
             if self.server.call(&call).is_ok() {
@@ -241,8 +241,8 @@ impl Hub {
         self.recover_unless(|| false);
     }
 
-    /// `recover`, unless `taken` says, once it is this hub's turn, that another hub of this run
-    /// keeps the file now (its live streams must not be given back as left over).
+    /// [`Hub::recover`], unless `taken` says, once it is this hub's turn, that another hub of
+    /// this run keeps the file now (its live streams must not be given back as left over).
     pub fn recover_unless(&self, taken: impl FnOnce() -> bool) {
         let _turn = lock(&RECOVERING);
         if taken() {
@@ -510,7 +510,7 @@ impl Worker {
     }
 
     /// Keeps a volume changed from outside on held stream `index` as the stream's own while
-    /// the tap is relative (`Ledger::rebase`), unless the tap's last write there was at other
+    /// the tap is relative ([`Ledger::rebase`]), unless the tap's last write there was at other
     /// settings than the applied ones, and sets the tap's volume from it.
     fn rebase(&self, index: u32) {
         let (gain, balance, relative) = self.applied;
@@ -569,7 +569,7 @@ impl Worker {
     }
 
     /// Sets the current gain and balance on every stream it holds, when they changed; when
-    /// they did not, the volumes set are kept in the state file (`Ledger::settle`).
+    /// they did not, the volumes set are kept in the state file ([`Ledger::settle`]).
     fn apply_settings(&mut self) {
         let settings = self.settings();
         let (gain, balance, relative) = settings;
@@ -625,7 +625,7 @@ impl Worker {
     }
 
     /// Ends the recordings and gives every stream this tap still holds what it had. A stream
-    /// whose give-back fails stays listed for `Hub::recover`, unless it is gone.
+    /// whose give-back fails stays listed for [`Hub::recover`], unless it is gone.
     fn finish(&mut self) {
         self.streams.clear();
         let held = lock(&self.hub.ledger).held(self.owner);
@@ -784,7 +784,6 @@ pub fn start_volume(
     )
 }
 
-/// Starts a meter tap on `pids`.
 pub fn start_meter(hub: &Arc<Hub>, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
     start(hub, pids, TapGain::centred(1.0), Kind::Meter)
 }

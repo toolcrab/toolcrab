@@ -1,10 +1,10 @@
-//! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
-//! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
-//! description of a popover section, reorder by drag (`sortable`), the user's plain copy of a
-//! text (`copy`), pasting what a choice copied (`paste`), a feature's floating panel window
-//! (`panel`), who asked for what a window shows (`opener`), the state row of a downloaded model
-//! (`model_block`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
-//! macros).
+//! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come from
+//! gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
+//! description of a popover section, reorder by drag ([`sortable`]), the user's plain copy of a
+//! text ([`copy`]), pasting what a choice copied ([`paste`]), a feature's floating panel window
+//! ([`panel`]), who asked for what a window shows ([`opener`]), the state row of a downloaded model
+//! ([`model_block`]), and the UI texts in the user's language ([`i18n`], with the [`t!`](crate::t)
+//! and [`tn!`](crate::tn) macros).
 //!
 //! Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 
@@ -74,7 +74,7 @@ pub use gpui_kit_assets::IconName as Lucide;
 /// Sizes in points. Controls that come from gpui-component keep its own scale; these tokens
 /// are where that scale has no value or the layout must know a height in advance.
 pub mod tokens {
-    /// Popover width: this OS's (`toolcrab_platform::sizes`).
+    /// Popover width: this OS's ([`toolcrab_platform::sizes`]).
     pub const PANEL_WIDTH: f32 = toolcrab_platform::sizes::PANEL_WIDTH;
     /// Padding inside the popover.
     pub const PANEL_PADDING: f32 = 12.0;
@@ -88,13 +88,12 @@ pub mod tokens {
     pub const SEARCH_HEIGHT: f32 = 24.0;
     /// Height of the "nothing here" text block.
     pub const EMPTY_STATE_HEIGHT: f32 = 64.0;
-    /// Footer button height.
     pub const FOOTER_BUTTON_HEIGHT: f32 = 28.0;
     /// Square size of an icon button.
     pub const ICON_BUTTON: f32 = 22.0;
     /// Corner radius of rows and other small controls drawn by the app.
     pub const RADIUS_CONTROL: f32 = 8.0;
-    /// Corner radius of a floating panel (the dictation panel, the player bar).
+    /// Corner radius of a floating panel.
     pub const RADIUS_PANEL: f32 = 12.0;
     /// Body text size in lists.
     pub const TEXT_BODY: f32 = 13.0;
@@ -107,17 +106,16 @@ pub mod tokens {
     pub const POPOVER_MAX_SCREEN_FRACTION: f32 = 0.5;
     /// The popover is never shorter than this, unless the screen is.
     pub const MIN_PANEL_HEIGHT: f32 = 220.0;
-    /// Height of one mixer row.
     pub const MIXER_ROW_HEIGHT: f32 = 32.0;
     /// App icon size in the mixer.
     pub const APP_ICON: f32 = 20.0;
     /// Square size of a tab button in the popover's section strip.
     pub const TAB_BUTTON: f32 = 26.0;
-    /// Diameter of the warning mark on a tab (`warning_mark`).
+    /// Diameter of the warning mark on a tab ([`crate::warning_mark`]).
     pub const TAB_MARK: f32 = 7.0;
     /// Height of an inline notice (for example a missing permission).
     pub const NOTICE_HEIGHT: f32 = 84.0;
-    /// Height of a floating panel's top row (`panel_top_row`).
+    /// Height of a floating panel's top row ([`crate::panel_top_row`]).
     pub const PANEL_TOP_ROW: f32 = 32.0;
 
     /// A clipboard card in the island: size, the bar at its bottom, the space between cards.
@@ -144,14 +142,14 @@ pub mod tokens {
     pub const QUICK_INDICATOR_MIN_WIDTH: f32 = 64.0;
     /// Width of one character of an indicator's text, for laying it out before it is drawn.
     pub const QUICK_CHAR_WIDTH: f32 = 7.0;
-    /// A container of same-kind quick items: its padding around them and the space between
-    /// two of them inside it (the space between containers is `QUICK_GAP`).
+    /// A container of same-kind quick items: its padding around them and the space between two of
+    /// them inside it (the space between containers is [`QUICK_GAP`]).
     pub const QUICK_GROUP_PADDING: f32 = 2.0;
     pub const QUICK_GROUP_GAP: f32 = 2.0;
     /// One row of the quick strip: a container's height.
     pub const QUICK_ROW_HEIGHT: f32 = QUICK_ITEM_HEIGHT + 2.0 * QUICK_GROUP_PADDING;
-    /// The hairline between the quick strip and the tabs, and the space above it (below it is
-    /// the panel's `GAP`).
+    /// The hairline between the quick strip and the tabs, and the space above it (below it is the
+    /// panel's [`GAP`]).
     pub const DIVIDER: f32 = 1.0;
     pub const QUICK_DIVIDER_SPACE: f32 = 6.0;
 
@@ -175,8 +173,8 @@ pub mod tokens {
     pub const WINDOW_PADDING: f32 = 16.0;
     pub const WINDOW_PINNED_ROW: f32 = 49.0;
     /// The app icon's image at the top of the main window's sidebar (its tile is
-    /// `APP_ICON_TILE` of that, about 64), and the height of that header (tile, top padding
-    /// and a small gap before the first label).
+    /// [`crate::APP_ICON_TILE`] of that, about 64), and the height of that header (tile, top
+    /// padding and a small gap before the first label).
     pub const WINDOW_APP_ICON: f32 = 80.0;
     pub const WINDOW_SIDEBAR_HEADER: f32 = 84.0;
 
@@ -222,7 +220,7 @@ pub fn icon_button(
 }
 
 /// [`icon_button`] without a tooltip, for a caller that shows it its own way
-/// (`popup_tip::PopupTips::tipped`): `label` names the action for assistive technology.
+/// ([`popup_tip::PopupTips::tipped`]): `label` names the action for assistive technology.
 pub fn labelled_icon_button(
     id: impl Into<ElementId>,
     icon: impl Into<Icon>,
@@ -312,9 +310,8 @@ pub fn wrapped_lines_in(
         })
 }
 
-/// The row at the top of a floating panel, over its text, `tokens::PANEL_TOP_ROW` tall: its
-/// icon buttons in a line. The caller adds a spacer, then [`panel_close_button`] at the right
-/// end.
+/// The row at the top of a floating panel, over its text, [`tokens::PANEL_TOP_ROW`] tall: its icon
+/// buttons in a line. The caller adds a spacer, then [`panel_close_button`] at the right end.
 pub fn panel_top_row() -> gpui::Div {
     h_flex()
         .flex_none()
@@ -330,9 +327,10 @@ pub fn panel_close_button(id: impl Into<ElementId>, label: impl Into<SharedStrin
     labelled_icon_button(id, Lucide::X, label)
 }
 
-/// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the
-/// theme's popover colours for its background, at the chosen opacity, and its text. Only for a
-/// `Place::Shaped` window: it adds an unseen child that lays the blur or glass under the surface.
+/// `element` drawn as a popup's surface: corners of `radius`, a one-point border and the theme's
+/// popover colours for its background, at the chosen opacity, and its text. Only for a
+/// [`glass::Place::Shaped`] window: it adds an unseen child that lays the blur or glass under the
+/// surface.
 pub fn popup_surface<E: Styled + ParentElement>(element: E, radius: Pixels, cx: &App) -> E {
     let theme = cx.theme();
     element
@@ -364,10 +362,9 @@ pub type DebugLog = Rc<dyn Fn(&str)>;
 /// panel does not show it.
 pub type ShowSection = Rc<dyn Fn(&str, &mut Window, &mut App) -> bool>;
 
-/// One section (for example the clipboard or the mixer), offered by a feature's `ui` module
-/// and shown in the popover or the island, one at a time, chosen in a tab strip.
+/// One section (for example the clipboard or the mixer), offered by a feature's `ui` module.
 pub struct Section {
-    /// The feature id, also used to remember the last section and to find its settings page.
+    /// The feature id.
     pub id: &'static str,
     /// The key of its title (`key!("timer.section.title")`), shown as the tab's tooltip and
     /// looked up when drawn.
@@ -432,7 +429,7 @@ pub struct QuickItem {
 }
 
 /// The width of an indicator showing `text` (icon, text, padding), at least
-/// `QUICK_INDICATOR_MIN_WIDTH`.
+/// [`tokens::QUICK_INDICATOR_MIN_WIDTH`].
 pub fn indicator_width(text: &str) -> f32 {
     let text = text.chars().count() as f32 * tokens::QUICK_CHAR_WIDTH;
     (tokens::ICON_BUTTON + text + 2.0 * tokens::QUICK_GAP).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
@@ -533,9 +530,9 @@ pub fn divider(cx: &App) -> gpui::Div {
         .bg(cx.theme().border)
 }
 
-/// The strip itself, `available` wide, laid out by `quick_layout` and closed by the divider;
-/// `None` without items, so no empty row and no divider. `sortable` lets the user drag the
-/// items into another order, across containers and rows.
+/// The strip itself, `available` wide, laid out by [`quick_layout`] and closed by the divider;
+/// `None` without items, so no empty row and no divider. `sortable` lets the user drag the items
+/// into another order, across containers and rows.
 ///
 /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn quick_strip(
@@ -582,7 +579,7 @@ pub fn quick_strip(
     )
 }
 
-/// The ids of quick items, for a `Sortable`.
+/// The ids of quick items, for a [`sortable::Sortable`].
 pub fn quick_ids(items: &[QuickItem]) -> Vec<SharedString> {
     items
         .iter()
@@ -590,7 +587,7 @@ pub fn quick_ids(items: &[QuickItem]) -> Vec<SharedString> {
         .collect()
 }
 
-/// The ids of sections, for a `Sortable`.
+/// The ids of sections, for a [`sortable::Sortable`].
 pub fn section_ids(sections: &[Section]) -> Vec<SharedString> {
     sections
         .iter()
@@ -676,7 +673,7 @@ pub fn tab_strip(
 }
 
 /// The small warning dot on a tab or a sidebar row whose feature asks to be set up
-/// (`FeatureUi::tab_mark`).
+/// ([`feature::FeatureUi::tab_mark`]).
 pub fn warning_mark(cx: &App) -> gpui::Div {
     div()
         .flex_none()
@@ -690,8 +687,8 @@ const BALANCE_ICON: &str = "icons/toolcrab/balance.svg";
 const LANGUAGES_ICON: &str = "icons/toolcrab/languages.svg";
 
 /// The app icon (`bundle/icon/toolcrab.png`) as a PNG made by `scripts/make-icon.sh` at 2x of
-/// `tokens::WINDOW_APP_ICON`; its tile, inside the art's transparent margin, is
-/// `APP_ICON_TILE` of its width. Draw it with `gpui::img`.
+/// [`tokens::WINDOW_APP_ICON`]; its tile, inside the art's transparent margin, is [`APP_ICON_TILE`]
+/// of its width. Draw it with `gpui::img`.
 pub const APP_ICON_IMAGE: &str = "images/toolcrab/app-icon.png";
 
 /// The part of the app icon's width its tile covers (824 of 1024 in `bundle/icon/toolcrab.png`).

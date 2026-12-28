@@ -1,9 +1,8 @@
-//! Commands for what the user does with the app's own windows: open and close the island,
-//! the menu-bar popover and the launcher window, show a tool or a settings page in the main window
-//! or close it, edit the widget panels by name and position, and list what the attention indicator
-//! shows. Each reuses the action the UI runs (the island hotkey, the tray click, the window's
-//! `show_*`, the panel's buttons); a widget change is stored through `settings_commands::change`,
-//! so it is checked and applied like `settings.set` of the same key.
+//! Commands for what the user does with the app's own windows: open and close the island, the
+//! menu-bar popover and the launcher window, show a tool or a settings page in the main window or
+//! close it, edit the widget panels by name and position, and list what the attention indicator
+//! shows. Each reuses the action the UI runs; a widget change is stored through
+//! [`settings_commands::change`], so it is checked and applied like `settings.set` of the same key.
 
 use gpui::App;
 use serde_json::{Value, json};
@@ -297,7 +296,7 @@ pub fn handles(name: &str) -> bool {
         .any(|spec| spec.name == name)
 }
 
-/// Runs one of these commands (`handles` is true for its name).
+/// Runs one of these commands ([`handles`] is true for its name).
 pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
     let capabilities = toolcrab_platform::capabilities();
     checked(&command, crate::settings::get(cx), &capabilities)?;
@@ -492,10 +491,10 @@ fn window_open(
     }
 }
 
-/// What `run` checks of `command` before it acts, with `settings` where the session offers
-/// `capabilities`: the command is offered, a named real settings page is listed (one this
-/// system hides is `unsupported`, which the schema's enum of listed pages would call invalid)
-/// and the arguments fit the schema (an id of no page gets the schema's list of pages).
+/// What [`run`] checks of `command` before it acts, with `settings` where the session offers
+/// `capabilities`: the command is offered, a named real settings page is listed (one this system
+/// hides is `unsupported`, which the schema's enum of listed pages would call invalid) and the
+/// arguments fit the schema (an id of no page gets the schema's list of pages).
 fn checked(
     command: &Command,
     settings: &toolcrab_core::Settings,
@@ -626,8 +625,8 @@ fn offered_widgets(list: Vec<Widget>, capabilities: &Capabilities) -> Vec<Widget
         .collect()
 }
 
-/// `widgets::edited` of the offered widgets of the stored `list` and `wide`, with the widgets
-/// `capabilities` lacks kept in their places (`merge_shown`, the rule `settings.set` keeps).
+/// [`widgets::edited`] of the offered widgets of the stored `list` and `wide`, with the widgets
+/// `capabilities` lacks kept in their places ([`merge_shown`], the rule `settings.set` keeps).
 pub(crate) fn edited_keeping(
     place: Place,
     list: &[Widget],

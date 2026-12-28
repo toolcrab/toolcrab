@@ -1,21 +1,21 @@
-//! The recording panel: a small window at the bottom centre of the primary display (or by the
-//! text caret, `PanelPlace`) while a dictation records or awaits its text. Recording, its row
-//! holds the level, the time, the "After stopping" choice (`[dictation] after_stop`: show the
-//! text, paste, paste and send; stored like the Settings page, so it holds from this stop on),
-//! Stop, whose tooltip says what follows, and Cancel, which asks first on a long recording; the
-//! draft and the suggestion to add a language heard grow it upward. After a stop in review
-//! (`Snapshot::review`) it grows into a field with the text, the same choice in its top row (for
-//! the next dictation), and Paste and send, Paste and Copy at the right edge; the dictation
-//! hotkey then does what `[dictation] review_hotkey` says (`press`). Beside the choice, on its
-//! inner side, a button with a menu switches the automatic actions (`[dictation] auto_actions`). A
-//! dictation started with Toolcrab in front has nothing to paste into: its row hides the choice
-//! and its stop shows the text (`review::ending`). "Continue recording" in the review records
-//! more words into it, at the field's cursor (`continues`, `continue_at`): the panel is the
-//! recording one again, without either choice, then the review with the merged text. It takes
-//! the keyboard from the app the user dictates into only when the user clicks into that field,
-//! and gives it back before a paste. After Escape stopped a recording it says for a few seconds
-//! that the recording is kept in the list, with Open and ✕ (`note_line`). A review yields the one
-//! panel place to the read-aloud player (`firmness`); the hotkey then only asks the place back.
+//! The recording panel: a small window at the bottom centre of the primary display (or by the text
+//! caret, [`toolcrab_core::PanelPlace`]) while a dictation records or awaits its text. Recording,
+//! its row holds the level, the time, the "After stopping" choice (`[dictation] after_stop`: show
+//! the text, paste, paste and send; stored like the Settings page, so it holds from this stop on),
+//! Pause, Stop, whose tooltip says what follows, and Cancel, which asks first on a long recording;
+//! the draft and the suggestion to add a language heard grow it upward. After a stop in review
+//! ([`Snapshot::review`]) it grows into a field with the text, the same choice in its top row (for
+//! the next dictation), and Paste and send, Paste and Copy at the right edge; the dictation hotkey
+//! then does what `[dictation] review_hotkey` says ([`press()`]). Beside the choice, on its inner
+//! side, a button with a menu switches the automatic actions (`[dictation] auto_actions`). A
+//! dictation started with Toolcrab in front has nothing to paste into: its row hides the choice and
+//! its stop shows the text ([`review::ending`]). "Continue recording" in the review records more
+//! words into it, at the field's cursor ([`continues`], [`continue_at`]): the panel is the
+//! recording one again, without either choice, then the review with the merged text. It takes the
+//! keyboard from the app the user dictates into only when the user clicks into that field, and
+//! gives it back before a paste. After Escape stopped a recording it says for a few seconds that
+//! the recording is kept in the list, with Open and ✕ ([`note_line`]). A review yields the one
+//! panel place to the read-aloud player ([`firmness`]); the hotkey then only asks the place back.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -73,11 +73,11 @@ pub enum Phase {
     Recording,
     /// A dictation of this session waits for or runs its decoding.
     Transcribing,
-    /// A stopped dictation is in review (`Snapshot::review`); `decoding` as in `Transcribing`.
+    /// A stopped dictation is in review ([`Snapshot::review`]); `decoding` as in `Transcribing`.
     Review {
         decoding: bool,
     },
-    /// After a quiet stop (`Snapshot::saved_note`); `decoding` as in `Transcribing`.
+    /// After a quiet stop ([`Snapshot::saved_note`]); `decoding` as in `Transcribing`.
     Note {
         state: NoteState,
         decoding: bool,
@@ -88,17 +88,17 @@ pub enum Phase {
 /// beside it, and for the time beside the question before a discard.
 pub const SIZE: (f64, f64) = (464.0, 40.0);
 /// The panel's least width in review, in points; wider when the labels need it
-/// (`panel_actions::review_width`), up to `MAX_REVIEW_WIDTH`.
+/// ([`panel_actions::review_width`]), up to [`MAX_REVIEW_WIDTH`].
 pub const REVIEW_WIDTH: f64 = 560.0;
 pub const MAX_REVIEW_WIDTH: f64 = 760.0;
-/// Lines of text the review field shows, short and tall (`Shape::Review`).
+/// Lines of text the review field shows, short and tall ([`Shape::Review`]).
 pub const REVIEW_LINES: usize = 8;
 pub const REVIEW_TALL_LINES: usize = 18;
 /// Height of the review's top row (↕ and ✕), in points.
 const REVIEW_TOP: f64 = toolcrab_ui::tokens::PANEL_TOP_ROW as f64;
 /// The review field's padding, top and bottom together, in points.
 const FIELD_PADDING: f64 = 16.0;
-/// Height of the line that a paste from review failed, in points.
+/// Height of one line over the review's buttons, in points.
 const FAILURE_HEIGHT: f64 = 24.0;
 /// Lines of the draft shown; older ones are cut off at the top.
 pub const TEXT_LINES: usize = 3;
@@ -118,7 +118,7 @@ const SMALL_BUTTON: f64 = 24.0;
 /// The widest the button of the automatic actions grows in the recording row, in points; the
 /// row's fixed controls keep their room.
 const AUTO_MAX_WIDTH: f64 = 120.0;
-/// Characters of the draft's end handed to the view: more than `TEXT_LINES` hold, so the box
+/// Characters of the draft's end handed to the view: more than [`TEXT_LINES`] hold, so the box
 /// is full, yet a long dictation is not laid out whole on every tick.
 pub const TAIL_CHARS: usize = 400;
 /// How often the level meter and the time are redrawn while recording.
@@ -151,7 +151,7 @@ pub fn guards(now_ms: u64, returned_at_ms: Option<u64>) -> bool {
         .is_some_and(|since| since < RETURN_GUARD_MS)
 }
 
-/// The height the caret anchor is chosen for (`toolcrab_ui::panel::caret_anchor`): the panel
+/// The height the caret anchor is chosen for ([`toolcrab_ui::panel::caret_anchor`]): the panel
 /// with a draft and a suggestion, so either arriving later grows it away from the caret.
 fn caret_height() -> f64 {
     panel_size(Above::ALL).1
@@ -208,9 +208,10 @@ pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
 }
 
 /// The text decoded so far of the busy dictation of `snapshot` and the draft of its words after
-/// that (`Snapshot::preview`, only while it records); `None` while nothing is busy or neither
-/// has words yet. For a continuation: the kept text up to its insert place, and all its new
-/// words (`Dictation::added` and the preview) as the draft, as none is in the text yet.
+/// that ([`Snapshot::preview`], only while it records); `None` while nothing is busy, neither has
+/// words yet or the note after a quiet stop shows. For a continuation: the kept text up to its
+/// insert place, and all its new words ([`Dictation::added`] and the preview) as the draft, as none
+/// is in the text yet.
 pub fn draft(snapshot: &Snapshot) -> Option<(&str, String)> {
     if matches!(phase(snapshot), Phase::Note { .. }) {
         return None;
@@ -257,7 +258,7 @@ pub fn after_stop_choices(sends: bool) -> Vec<AfterStop> {
 
 /// The "After stopping" choices the panel offers beside a dictation: none for one with no app
 /// to paste into (`no_target`: started with Toolcrab in front, whose stop always shows the
-/// text, `review::ending`; in review, `no_paste_target`), so the control is hidden there.
+/// text, [`review::ending`]; in review, [`no_paste_target`]), so the control is hidden there.
 pub fn ending_choices(sends: bool, no_target: bool) -> Vec<AfterStop> {
     if no_target {
         Vec::new()
@@ -269,7 +270,7 @@ pub fn ending_choices(sends: bool, no_target: bool) -> Vec<AfterStop> {
 /// What the recording row shows beside the level, the time, Stop and Cancel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingRow {
-    /// What Stop leads to (`stop_tooltip`).
+    /// What Stop leads to ([`stop_tooltip`]).
     pub ending: AfterStop,
     /// The "After stopping" choices; none hides the control.
     pub choices: Vec<AfterStop>,
@@ -280,7 +281,7 @@ pub struct RecordingRow {
 }
 
 /// The row for a recording with `after` set, where the session `sends`, started with Toolcrab
-/// in front or not, `continuing` a review (`ReviewState::Continuing`) or not. A continuation
+/// in front or not, `continuing` a review ([`ReviewState::Continuing`]) or not. A continuation
 /// always goes back to its review and runs no automatic action, so it offers neither choice.
 pub fn recording_row(
     after: AfterStop,
@@ -358,7 +359,7 @@ pub fn pause_control(paused: bool) -> (Lucide, &'static str, &'static str) {
 }
 
 /// The line beside the frozen time of a recording paused for `paused_for`, its time as
-/// `elapsed_text` writes it.
+/// [`elapsed_text`] writes it.
 pub fn paused_text(paused_for: Duration) -> String {
     t!("dictation.panel.paused", time = elapsed_text(paused_for))
 }
@@ -423,8 +424,9 @@ pub fn tick_every(phase: Phase, reviewed: Option<&Reviewed>) -> Option<Duration>
     }
 }
 
-/// The whole seconds before `review` is sent by itself at `now_ms` (`Clock::now_ms`), rounded
-/// up: 0 once its time is up; `None` without a countdown.
+/// The whole seconds before `review` is sent by itself at `now_ms`
+/// ([`crate::service::Clock::now_ms`]), rounded up: 0 once its time is up; `None` without a
+/// countdown.
 pub fn countdown(review: &Review, now_ms: u64) -> Option<u64> {
     match review.state {
         ReviewState::Sending { until_ms } => Some(until_ms.saturating_sub(now_ms).div_ceil(1000)),
@@ -440,13 +442,13 @@ pub fn hold_command(review: &Review) -> Option<Command> {
 }
 
 /// Whether the field holding `field` now differs from what the countdown of `reviewed` would
-/// send, so it is held (`hold_command`).
+/// send, so it is held ([`hold_command`]).
 pub fn holds_on_edit(reviewed: &Reviewed, field: &str) -> bool {
     matches!(reviewed.review.state, ReviewState::Sending { .. })
         && reviewed.text.as_deref() != Some(field)
 }
 
-/// The command of `press` for review `id` with the field's `field`; `None` for `Ignore`.
+/// The command of [`press()`] for review `id` with the field's `field`; `None` for `Ignore`.
 pub fn press_command(press: Press, id: &str, field: Option<&str>) -> Option<Command> {
     Some(match press {
         Press::Toggle => Command::new(TOGGLE, json!({})),
@@ -496,7 +498,7 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
 }
 
 /// Whether the review in `phase` is hidden by another panel in the one place or aside (`holds`:
-/// `may_show`): the hotkey then takes no action on it, it only brings the panel back.
+/// [`may_show`]): the hotkey then takes no action on it, it only brings the panel back.
 pub fn review_hidden(phase: Phase, holds: bool) -> bool {
     matches!(phase, Phase::Review { .. }) && !holds
 }
@@ -504,7 +506,7 @@ pub fn review_hidden(phase: Phase, holds: bool) -> bool {
 /// How long the panel stays aside while the main window has not become the active window.
 pub const ASIDE_GRACE_MS: u64 = 2_000;
 
-/// The panel stepped aside for the Settings window (`step_aside`) at `at_ms` (`now_ms`);
+/// The panel stepped aside for the Settings window ([`step_aside`]) at `at_ms` ([`now_ms`]);
 /// `main_seen` once the main window was the active window since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Aside {
@@ -514,7 +516,7 @@ pub struct Aside {
 
 /// `aside` after a poll at `now_ms` with the main window `main_active` or not; `None` ends it:
 /// the main window is not active after it was, or did not become active within
-/// `ASIDE_GRACE_MS`.
+/// [`ASIDE_GRACE_MS`].
 pub fn aside_after(aside: Aside, main_active: bool, now_ms: u64) -> Option<Aside> {
     if main_active {
         return Some(Aside {
@@ -546,7 +548,7 @@ const SAVED_IN_LIST: &str = key!("dictation.panel.saved_in_list");
 /// The line during the countdown of a paste-and-send, and once its time is up.
 const SENDING_IN: &str = key!("dictation.panel.sending_in");
 const SENDING_NOW: &str = key!("dictation.panel.sending_now");
-/// The note after a quiet stop (`note_line`).
+/// The note after a quiet stop ([`note_line`]).
 const SAVING: &str = key!("dictation.panel.saving");
 const SAVED_NOTE: &str = key!("dictation.panel.saved_note");
 
@@ -656,7 +658,8 @@ pub fn fills(filled_for: Option<&str>, reviewed: &Reviewed) -> bool {
 pub struct ReviewButtons {
     pub paste: bool,
     pub send: bool,
-    /// They take a click: the field holds text and no paste is under way.
+    /// They take a click: the field holds text and no paste, continuation or text action is under
+    /// way.
     pub enabled: bool,
     /// `Some(send)` while a paste is under way: the button that started it is shown busy.
     pub pasting: Option<bool>,
@@ -689,7 +692,7 @@ pub enum ReviewAction {
     Send,
     Paste,
     Copy,
-    /// Stops the countdown (`hold_command`).
+    /// Stops the countdown ([`hold_command`]).
     DontSend,
     /// Pastes and sends at once, as Send.
     SendNow,
@@ -720,8 +723,8 @@ impl ReviewButtons {
         .collect()
     }
 
-    /// Every right group these buttons may show for this review: the one of `order` and, where
-    /// a countdown can come or go, the other; the left group is fitted beside the widest.
+    /// Every right group these buttons may show for this review: the one of [`Self::order`] and,
+    /// where a countdown can come or go, the other; the left group is fitted beside the widest.
     pub fn groups(&self) -> Vec<Vec<ReviewAction>> {
         let normal = Self {
             sending: false,
@@ -752,7 +755,7 @@ fn right_label(action: ReviewAction) -> &'static str {
     }
 }
 
-/// Unix milliseconds, the service clock's time (`Clock::now_ms`).
+/// Unix milliseconds, the service clock's time ([`crate::service::Clock::now_ms`]).
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -770,9 +773,9 @@ pub fn no_paste_target(review: &Review) -> bool {
     review.app.is_none()
 }
 
-/// The key of the line over the review's buttons: why the last paste did not happen; else, with
-/// `no_paste_target`, that the text is kept and Copy takes it; else that the user pastes the copy
-/// themselves where the panel cannot paste; `None` otherwise.
+/// The key of the line over the review's buttons: why the last paste did not happen, or that a
+/// countdown runs; else, with [`no_paste_target`], that the text is kept and Copy takes it; else
+/// that the user pastes the copy themselves where the panel cannot paste; `None` otherwise.
 pub fn review_line(review: &Review) -> Option<&'static str> {
     match &review.state {
         ReviewState::Failed(why) => Some(match why {
@@ -789,7 +792,7 @@ pub fn review_line(review: &Review) -> Option<&'static str> {
     }
 }
 
-/// The text of the line over the review's buttons (`review_line`) at `now_ms`: the countdown
+/// The text of the line over the review's buttons ([`review_line`]) at `now_ms`: the countdown
 /// with its seconds left.
 pub fn review_line_text(review: &Review, now_ms: u64) -> Option<String> {
     match countdown(review, now_ms) {
@@ -812,7 +815,7 @@ pub fn review_args(id: &str, text: Option<&str>, send: Option<bool>) -> serde_js
     args
 }
 
-/// The arguments of the `review_close` that `front` in front asks for (`review::lost`), with
+/// The arguments of the `review_close` that `front` in front asks for ([`review::lost`]), with
 /// the field's `text` so an edit is kept; `None` while the review is not lost, while it is
 /// `hidden` by another claim on the panel place or aside (the user never saw it go), and during a
 /// continuation, which refuses a close (Stop and Cancel end it).
@@ -851,7 +854,7 @@ pub fn closing_holds(closing: Option<Closing>, id: &str, front: Option<&AppId>) 
     })
 }
 
-/// The `tail` of `text` and `preview` joined by a space, and the byte index in it where the
+/// The [`tail`] of `text` and `preview` joined by a space, and the byte index in it where the
 /// preview's part starts (its length when none of the preview is in it).
 pub fn joined(text: &str, preview: &str, max: usize) -> (String, usize) {
     let (text, preview) = (text.trim(), preview.trim());
@@ -936,7 +939,7 @@ pub fn panel_size(above: Above) -> (f64, f64) {
 
 /// How far above the button of the automatic actions in the control row its menu opens, in
 /// points, so that it stands in the clear room over a panel box `box_height` tall
-/// (`panel_size` without the menu): the draft and the row stay in view.
+/// ([`panel_size`] without the menu): the draft and the row stay in view.
 pub fn auto_menu_offset(box_height: f64) -> f64 {
     let button_top = (SIZE.1 + SMALL_BUTTON) / 2.0;
     box_height - button_top + AUTO_MENU_GAP
@@ -946,8 +949,8 @@ pub fn auto_menu_offset(box_height: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Recording(Above),
-    /// `tall` shows `REVIEW_TALL_LINES` of text, else `REVIEW_LINES`; `lines` over the buttons
-    /// (`review_line`, `panel_actions::action_line`), 0 to 2; `width` in whole points.
+    /// `tall` shows [`REVIEW_TALL_LINES`] of text, else [`REVIEW_LINES`]; `lines` over the buttons
+    /// ([`review_line`], [`panel_actions::action_line`]), 0 to 2; `width` in whole points.
     Review {
         tall: bool,
         lines: usize,
@@ -988,7 +991,7 @@ pub fn shape_size(shape: Shape) -> (f64, f64) {
 /// in front and Toolcrab itself active or not: hidden only while a third app is in front, one
 /// the text does not go to. Toolcrab in front never hides it (a dictation started from its
 /// window, or the user clicked into the panel); an unknown origin or front app hides nothing.
-/// A review stays up until it ends (`close_on_switch` ends it when another app comes forward).
+/// A review stays up until it ends ([`close_on_switch`] ends it when another app comes forward).
 pub fn panel_visible(
     phase: Phase,
     origin: Option<&AppId>,
@@ -1023,7 +1026,7 @@ pub enum EscapeDoes {
     CloseMenu,
     /// Answers the Cancel button's question with "keep recording".
     KeepRecording,
-    /// Stops the recording and closes the panel, keeping the words (`STOP` with `quiet`).
+    /// Stops the recording and closes the panel, keeping the words ([`STOP`] with `quiet`).
     StopQuietly,
     /// Stops the countdown of a paste-and-send: nothing is sent.
     Hold,
@@ -1061,9 +1064,9 @@ pub fn escape_does(
     }
 }
 
-/// Whether the panel takes Escape from every app (`grab_escape`): only while its window is up
-/// (`window_open`) in a phase where Escape does something to it. Never for the note after a
-/// quiet stop, which leaves the key to the app in front and closes by itself.
+/// Whether the panel takes Escape from every app ([`toolcrab_platform::grab_escape`]): only while
+/// its window is up (`window_open`) in a phase where Escape does something to it. Never for the
+/// note after a quiet stop, which leaves the key to the app in front and closes by itself.
 pub fn takes_escape(phase: Phase, window_open: bool) -> bool {
     window_open && matches!(phase, Phase::Recording | Phase::Review { .. })
 }
@@ -1084,9 +1087,10 @@ pub fn elapsed_text(elapsed: Duration) -> String {
 pub struct Levels([f32; BARS]);
 
 impl Levels {
-    /// Moves each bar to its band of `bands`, in dB: on a scale from `FLOOR_DB` (empty) to
-    /// `TOP_DB` (full) with the high bands raised by `TILT_DB_PER_BAR` each, rising at once and falling
-    /// to `FALL` times the bar before; a missing or NaN band is silence, like `NEG_INFINITY`.
+    /// Moves each bar to its band of `bands`, in dB: on a scale from [`FLOOR_DB`] (empty) to
+    /// [`TOP_DB`] (full) with the high bands raised by [`TILT_DB_PER_BAR`] each, rising at once and
+    /// falling to [`FALL`] times the bar before; a missing or NaN band is silence, like
+    /// `NEG_INFINITY`.
     pub fn push(&mut self, bands: Option<[f32; BARS]>) {
         let bands = bands.unwrap_or([f32::NEG_INFINITY; BARS]);
         for (i, (bar, db)) in self.0.iter_mut().zip(bands).enumerate() {
@@ -1142,9 +1146,9 @@ struct Panel {
     front: Option<AppId>,
     /// Reads the app in front.
     watch: Option<Task<()>>,
-    /// The review field shows `REVIEW_TALL_LINES`; until the panel closes.
+    /// The review field shows [`REVIEW_TALL_LINES`]; until the panel closes.
     tall: bool,
-    /// The close a switch of apps asked for, so it is asked once per switch (`closing_holds`).
+    /// The close a switch of apps asked for, so it is asked once per switch ([`closing_holds`]).
     closing: Option<Closing>,
     /// The caret anchor, read once as the panel's dictation starts; `None` places it at the
     /// bottom centre.
@@ -1155,14 +1159,14 @@ struct Panel {
     review_width: Option<u32>,
     /// The menu of the automatic actions is open; the recording window makes room for it.
     auto_open: bool,
-    /// Escape taken from every app while `takes_escape` (`install`); none before.
+    /// Escape taken from every app while [`takes_escape`] ([`install`]); none before.
     escape: Option<EscapeHold>,
     shared: Option<Arc<Shared>>,
-    /// Whether the window was last said to be on screen (`Shared::review_on_screen`).
+    /// Whether the window was last said to be on screen ([`Shared::review_on_screen`]).
     on_screen: Option<bool>,
-    /// Stepped aside for the Settings window (`step_aside`).
+    /// Stepped aside for the Settings window ([`step_aside`]).
     aside: Option<Aside>,
-    /// The tooltips of the window's buttons, each in a window of its own (`PopupTips::tipped`).
+    /// The tooltips of the window's buttons, each in a window of its own ([`PopupTips::tipped`]).
     tips: PopupTips,
 }
 
@@ -1205,8 +1209,8 @@ pub fn firmness(phase: Phase) -> Firmness {
     }
 }
 
-/// The panel's claim on the one panel place: only while its window would show (`panel_visible`
-/// with `origin`, `front` and Toolcrab `active`), as firm as `firmness` says.
+/// The panel's claim on the one panel place: only while its window would show ([`panel_visible`]
+/// with `origin`, `front` and Toolcrab `active`), as firm as [`firmness`] says.
 pub fn claim(
     phase: Phase,
     origin: Option<&AppId>,
@@ -1216,7 +1220,7 @@ pub fn claim(
     panel_visible(phase, origin, front, active).then(|| firmness(phase))
 }
 
-/// `claim`, none while the panel is `aside`: its window is hidden then in every phase.
+/// [`claim`], none while the panel is `aside`: its window is hidden then in every phase.
 pub fn claim_now(
     phase: Phase,
     origin: Option<&AppId>,
@@ -1227,9 +1231,9 @@ pub fn claim_now(
     claim(phase, origin, front, active).filter(|_| !aside)
 }
 
-/// Steps the panel aside for the Settings window while a session runs (the front watch, which
-/// ends it, polls): its window hides in every phase and the session goes on, until
-/// `aside_after` ends it or the dictation hotkey on a review brings it back.
+/// Steps the panel aside for the Settings window while a session runs: its window hides in every
+/// phase and the session goes on, until [`aside_after`] ends it or the dictation hotkey on a review
+/// brings it back.
 ///
 /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
 pub(super) fn step_aside(cx: &mut App) {
@@ -1375,7 +1379,7 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
 }
 
 /// What the window is sized for in `phase`: in review by `tall`, the lines over its buttons
-/// for `reviewed` and the `width` its row was measured for (`REVIEW_WIDTH` before that), else
+/// for `reviewed` and the `width` its row was measured for ([`REVIEW_WIDTH`] before that), else
 /// by `above`.
 pub fn shape(
     phase: Phase,
@@ -1397,15 +1401,15 @@ pub fn shape(
     }
 }
 
-/// Opens, hides or resizes the panel's window as `panel_visible`, the suggestion, the draft and
-/// the review say now, and takes or gives back Escape with it (`follow_escape`).
+/// Opens, hides or resizes the panel's window as [`panel_visible`], the suggestion, the draft and
+/// the review say now, and takes or gives back Escape with it.
 fn place(model: &Entity<DictationModel>, cx: &mut App) {
     place_window(model, cx);
     follow_escape(model.read(cx).phase, cx);
 }
 
-/// Takes Escape from every app while `takes_escape` says so in `phase`, where the platform
-/// can (`escape_grab_offered`); gives it back the moment it does not.
+/// Takes Escape from every app while [`takes_escape`] says so in `phase`, where the platform
+/// can ([`toolcrab_platform::escape_grab_offered`]); gives it back the moment it does not.
 fn follow_escape(phase: Phase, cx: &mut App) {
     let panel = cx.global::<Panel>();
     let wanted = toolcrab_platform::escape_grab_offered()
@@ -1415,7 +1419,7 @@ fn follow_escape(phase: Phase, cx: &mut App) {
     }
 }
 
-/// A press of the taken Escape: to the panel, as `escape_does` says.
+/// A press of the taken Escape: to the panel, as [`escape_does`] says.
 fn escape(cx: &mut App) {
     let panel = cx.global::<Panel>();
     let (Some(window), Some(view)) = (panel.window.handle(), panel.view.clone()) else {
@@ -1471,7 +1475,6 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     panel.tips.clone().set_body(body, cx);
 }
 
-/// The panel's window, for `toolcrab_ui::panel::place`.
 fn window(cx: &mut App) -> &mut PanelWindow<Shape> {
     &mut cx.global_mut::<Panel>().window
 }
@@ -1518,23 +1521,23 @@ pub(super) fn translate_to(translate: &Translate, code: &str, cx: &mut App) {
 struct PanelView {
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
-    /// Redraws every so often (`tick_every`), with that interval.
+    /// Redraws every so often ([`tick_every`]), with that interval.
     tick: Option<(Duration, Task<()>)>,
     /// The phase last followed, to drop `confirming` when it changes.
     phase: Phase,
-    /// The meter's bars.
     levels: Levels,
     /// Cancel was clicked on a long recording: the panel asks before discarding it.
     confirming: bool,
     /// The review field, once its text has come.
     field: Option<Field>,
-    /// The window can take the keyboard (false once `focus_overlay` said it cannot).
+    /// The window can take the keyboard (false once [`toolcrab_platform::focus_overlay`] said it
+    /// cannot).
     takes_keys: bool,
     /// The continuation asked for, to put the cursor after its words once they are in.
     continued: Option<Continued>,
     /// The recording in `phase` continues a review.
     continuing: bool,
-    /// When (`now_ms`) the panel last came back from a continuation's recording (`guards`).
+    /// When ([`now_ms`]) the panel last came back from a continuation's recording ([`guards`]).
     returned_at_ms: Option<u64>,
     /// The last render outside review drew the language suggestion (review does not draw it,
     /// so the value from before review is kept).
@@ -1547,11 +1550,12 @@ struct Continued {
     id: String,
     text: String,
     at: usize,
-    /// The review was seen `Continuing`: an `Open` one after that has the words in.
+    /// The review was seen [`ReviewState::Continuing`]: a [`ReviewState::Open`] one after that has
+    /// the words in.
     began: bool,
 }
 
-/// The review field, filled for review `id` (`fills`) at `stamp` (`panel_actions::refills`).
+/// The review field, filled for review `id` ([`fills`]) at `stamp` ([`panel_actions::refills`]).
 struct Field {
     id: String,
     stamp: Stamp,
@@ -1837,8 +1841,8 @@ impl PanelView {
 
     /// The button of the automatic actions (`[dictation] auto_actions`), its menu of check items
     /// opening from its `anchor` corner — over the whole panel box when `above_box` gives that
-    /// box's height (`auto_menu_offset`) — at most `max_w` points wide; `None` where there is
-    /// nothing to switch (`text_actions::auto_menu`). It stores the setting as the Settings page
+    /// box's height ([`auto_menu_offset`]) — at most `max_w` points wide; `None` where there is
+    /// nothing to switch ([`text_actions::auto_menu`]). It stores the setting as the Settings page
     /// does. No tooltip while the menu is open: it would cover the menu.
     ///
     /// Decision record: `docs/adr/0080-dictation-panel-layout.md`.
@@ -1956,7 +1960,7 @@ impl PanelView {
         Some(field.state.read(cx).value().to_string())
     }
 
-    /// Drops the field of a review that ended and fills the field of the one open (`fills`).
+    /// Drops the field of a review that ended and fills the field of the one open ([`fills`]).
     ///
     /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
     fn sync_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2064,9 +2068,8 @@ impl PanelView {
         }
     }
 
-    /// Sends review command `name` with the field's text, after giving the keyboard back so a
-    /// paste reaches the app.
-    /// `review_command` for a click on Paste and send, Paste or Copy; none while `guards`.
+    /// Sends review command `name` with the field's text, after giving the keyboard back so a paste
+    /// reaches the app; does nothing while [`guards`] says so.
     fn clicked(
         &mut self,
         name: &'static str,
@@ -2129,7 +2132,7 @@ impl PanelView {
         host::dispatch(command, cx);
     }
 
-    /// Escape pressed, in the field or anywhere while the panel takes it (`escape_does`).
+    /// Escape pressed, in the field or anywhere while the panel takes it ([`escape_does`]).
     ///
     /// Decision record: `docs/adr/0083-gpui-component-workarounds.md`.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2453,7 +2456,7 @@ impl PanelView {
     }
 
     /// The answer of the action at work over the field, from the top while it fits, else with the
-    /// newest words in view (`answer_pinned`); the field's `text` muted until the answer starts.
+    /// newest words in view ([`answer_pinned`]); the field's `text` muted until the answer starts.
     /// `None` while the field is to edit.
     fn answer(
         &self,
@@ -2501,7 +2504,7 @@ impl PanelView {
         )
     }
 
-    /// The left group of the button row for `reviewed` (`panel_actions::left`): the action
+    /// The left group of the button row for `reviewed` ([`panel_actions::left`]): the action
     /// buttons that fit beside the `right` group, "More", Undo; or Cancel while one runs.
     fn actions_group(
         &self,
@@ -2652,8 +2655,6 @@ impl Render for PanelView {
 }
 
 impl PanelView {
-    /// What the window shows in the phase.
-    ///
     /// Decision record: `docs/adr/0080-dictation-panel-layout.md`.
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let model = self.model.read(cx);

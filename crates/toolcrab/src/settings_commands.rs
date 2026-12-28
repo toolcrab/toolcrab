@@ -1,10 +1,10 @@
 //! The app's settings registry (each module's declarations, collected here), the
 //! `settings.list`, `settings.get`, `settings.set` and `settings.reset` commands and
 //! `toolcrab.capabilities` for the CLI and agents. A change is checked, stored and applied at
-//! once (`change`); the Settings window writes through the same path (`change_by_user`). Writes from
-//! an agent pass the guard of `toolcrab_core::setting::check_write`, also for the commands
+//! once ([`change`]); the Settings window writes through the same path ([`change_by_user`]). Writes
+//! from an agent pass the guard of [`toolcrab_core::setting::check_write`], also for the commands
 //! that edit a protected table; any other call of an agent needs the switches its command's
-//! spec declares (`CommandSpec::gated`, checked in `check_agent_call`).
+//! spec declares ([`CommandSpec::gated`], checked in [`check_agent_call`]).
 
 use std::time::Instant;
 
@@ -88,7 +88,7 @@ fn feature_settings(uis: &UiRegistry) -> Vec<SettingSpec> {
     uis.iter().flat_map(|ui| ui.settings()).collect()
 }
 
-/// The settings commands and `toolcrab.capabilities`, for the command list and the MCP tools.
+/// The settings commands and `toolcrab.capabilities`.
 ///
 /// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn specs() -> Vec<CommandSpec> {
@@ -175,15 +175,12 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// The commands the app itself runs, next to the features': the settings commands,
-/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`), `agents.log`,
-/// `events.list` and `report.open`, whatever this system offers.
+/// The commands the app itself runs, next to the features', whatever this system offers.
 pub fn app_specs() -> Vec<CommandSpec> {
     app_specs_on(&toolcrab_platform::Capabilities::ALL)
 }
 
-/// `app_specs` where the session offers `capabilities` (`ui_commands::specs_on`): what the app
-/// offers the CLI and agents.
+/// [`app_specs`] where the session offers `capabilities`: what the app offers the CLI and agents.
 pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<CommandSpec> {
     let mut all = specs();
     all.extend(crate::ui_commands::specs_on(capabilities));
@@ -195,9 +192,8 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
     all
 }
 
-/// Runs a command that arrived over the socket: the settings and window commands here, every
-/// other one through the feature registry. `commands` lists both. The CLI's path; an allowed
-/// agent's call goes through [`dispatch_agent`].
+/// Runs a command that arrived over the socket, the app's or a feature's; an allowed agent's call
+/// goes through [`dispatch_agent`].
 pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
     dispatch_as(command, caller, None, cx)
 }
@@ -388,7 +384,7 @@ pub(crate) fn declared(name: &str) -> Option<&'static CommandSpec> {
     .find(|spec| spec.name == name)
 }
 
-/// The property of a command whose entry the guard judges (`When::NamesPrivate`).
+/// The property of a command whose entry the guard judges ([`When::NamesPrivate`]).
 fn names_entry(spec: Option<&CommandSpec>) -> Option<&'static str> {
     spec?.rules.gates.iter().find_map(|gate| match gate.when {
         When::NamesPrivate(arg) => Some(arg),
@@ -423,7 +419,7 @@ pub(crate) fn compared_entry(spec: Option<&CommandSpec>) -> Option<&'static str>
 
 /// `command`'s arguments as a grant is matched, over the clipboard `entries` (`None`: the
 /// clipboard is not running); `None` (nothing to ask) when its entry is gone or its feature is
-/// not `running`. `command` already names the entry `names_entry` judges by its lasting name.
+/// not `running`. `command` already names the entry [`names_entry`] judges by its lasting name.
 fn compared_args(
     spec: Option<&CommandSpec>,
     command: &Command,
@@ -444,9 +440,9 @@ fn compared_args(
 }
 
 /// The guard for an agent's call of a feature command (the CLI passes): every switch `spec`
-/// declares (`CommandSpec::gated`) that the call needs must be on, and a command that edits a
-/// protected table passes `check_write`. `names_private` says whether a text argument names
-/// something private (a likely password in the clipboard history). A refusal says what, why
+/// declares ([`CommandSpec::gated`]) that the call needs must be on, and a command that edits a
+/// protected table passes [`setting::check_write`]. `names_private` says whether a text argument
+/// names something private (a likely password in the clipboard history). A refusal says what, why
 /// and where the user allows it.
 fn check_agent_command(
     specs: &[SettingSpec],
@@ -476,9 +472,9 @@ fn check_agent_command(
     )
 }
 
-/// The refusal of an agent's call of a `user_only` feature command (`dictation.start`), or
-/// of one whose `args` make it the user's (`CommandSpec::user_only_in`): no switch and no grant
-/// lets it run.
+/// The refusal of an agent's call of a command only the user runs (`dictation.start`), or of one
+/// whose `args` make it the user's ([`CommandSpec::user_only_in`]): no switch and no grant lets it
+/// run.
 fn user_only_refusal(spec: Option<&CommandSpec>, args: &Value) -> Option<String> {
     let spec = spec.filter(|spec| spec.user_only_in(args))?;
     let what = match spec.rules.user_only_with {
@@ -523,7 +519,7 @@ fn refused_gates(
 /// What [`check_agent_call`] needs to allow a call once or ask the user to.
 struct Asking<'a> {
     call: Call,
-    /// The call's arguments as a grant is matched (`compared_args`); `None` asks nothing.
+    /// The call's arguments as a grant is matched ([`compared_args`]); `None` asks nothing.
     compared: &'a dyn Fn() -> Option<Value>,
     /// The agent log's line for the call, for a new request.
     summary: &'a dyn Fn() -> String,
@@ -680,7 +676,8 @@ fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandE
 }
 
 /// The value `settings.set` stores for `given`: text is read like the CLI's text, a boolean,
-/// number or list is taken as it is (then `validate` checks it). Null and objects are refused.
+/// number or list is taken as it is (then [`setting::validate`] checks it). Null and objects are
+/// refused.
 fn set_value(spec: &SettingSpec, given: &Value) -> Result<Value, String> {
     let name = spec.name();
     match given {
@@ -696,7 +693,8 @@ fn set_value(spec: &SettingSpec, given: &Value) -> Result<Value, String> {
     }
 }
 
-/// What a registry setting needs that this system lacks (`settings_window::setting_lacks`).
+/// What a registry setting needs that this system lacks
+/// ([`crate::settings_window::setting_lacks`]).
 type Lacks<'a> = &'a dyn Fn(&SettingSpec) -> Option<Capability>;
 
 /// Setting `name` among `specs`, if this system offers it (`lacks`): one it does not is
@@ -717,7 +715,7 @@ fn offered<'a>(
 }
 
 /// `settings.list`: every setting this system offers (`lacks`), or those of `section`, each as
-/// `shown` with `capabilities`. A section with none of them offered is `unsupported`.
+/// [`shown`] with `capabilities`. A section with none of them offered is `unsupported`.
 fn list(
     specs: &[SettingSpec],
     section: Option<&str>,
@@ -847,8 +845,8 @@ const NEVER_OFFERED: [&str; 1] = ["clipboard"];
 
 /// Adds to each saved list whose new defaults are offered once (`[island] sections`,
 /// `[island] quick`, `[popover] quick`) the defaults `capabilities` offers that it was not
-/// offered yet (`choice::with_new_defaults`), and records them in `<key>_offered` beside it.
-/// Whether a saved list changed.
+/// offered yet ([`toolcrab_core::choice::with_new_defaults`]), and records them in
+/// `<key>_offered` beside it. Whether a saved list changed.
 pub(crate) fn offer_new_defaults(
     settings: &mut Settings,
     capabilities: &toolcrab_platform::Capabilities,
@@ -926,8 +924,8 @@ fn shown(
 }
 
 /// The value `given` for `spec` checked as the caller sent it (a word of a list this system
-/// lacks is `unsupported`, then `validate`), with the words of `stored` this system lacks kept
-/// as they are, in their places (`merge_shown`).
+/// lacks is `unsupported`, then [`setting::validate`]), with the words of `stored` this system
+/// lacks kept as they are, in their places ([`merge_shown`]).
 fn with_hidden_words(
     spec: &SettingSpec,
     given: Value,
@@ -970,7 +968,7 @@ pub(crate) fn change(
     guarded_store(spec, value, caller, cx)
 }
 
-/// `change` of a value already checked: the agent guard, then `store`.
+/// [`change`] of a value already checked: the agent guard, then [`store`].
 fn guarded_store(
     spec: &SettingSpec,
     value: Value,
@@ -982,7 +980,7 @@ fn guarded_store(
     store(spec, value, cx)
 }
 
-/// The user's change of setting `name` in the Settings window: `change` without the agent
+/// The user's change of setting `name` in the Settings window: [`change`] without the agent
 /// guard, which is only for agents.
 pub(crate) fn change_by_user(
     name: &str,
@@ -1060,10 +1058,10 @@ fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> Str
     }
 }
 
-/// What applies a stored change of `[section] key` live, for a command and the Settings window
-/// alike: the app's own sections here, a feature's sections by its `FeatureUi::live`. `None`: no
-/// apply function is known (a new setting without one; a test keeps this from happening).
-/// `[features]` goes through `set_feature_enabled` instead.
+/// What applies a stored change of `[section] key` live: the app's own sections here, a feature's
+/// sections by its [`toolcrab_ui::feature::FeatureUi::live`]. `None`: no apply function is known
+/// (a new setting without one; a test keeps this from happening). `[features]` goes through
+/// [`crate::set_feature_enabled`] instead.
 ///
 /// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {

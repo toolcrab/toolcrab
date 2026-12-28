@@ -1,4 +1,4 @@
-//! Turns a window of recorded audio into chunk texts through a Vad and a Recognizer.
+//! Turns a window of recorded audio into chunk texts through a [`Vad`] and a [`Recognizer`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -9,9 +9,9 @@ use crate::filter::{clean, draft_text, heard, speech_within};
 use crate::language::{Detection, Source, confident, hint, resolve};
 use crate::{LangCode, SAMPLE_RATE, Span};
 
-/// Speech the unfinished audio needs before `preview` decodes it while its last span still runs:
-/// 0.7 s. Ours. Closed spans need none: a lone word of 0.3-0.8 s otherwise showed only as its
-/// final chunk, 3.6-4.8 s after it was said.
+/// Speech the unfinished audio needs before [`preview`] decodes it while its last span still runs:
+/// 0.7 s. Ours. Closed spans need none: a lone word of 0.3-0.8 s otherwise showed only as its final
+/// chunk, 3.6-4.8 s after it was said.
 pub const PREVIEW_MIN_SPEECH: u32 = SAMPLE_RATE * 7 / 10;
 /// Speech after the end of the last draft's that makes a new draft worth decoding: 0.25 s,
 /// Silero's shortest span; less is the detector's jitter at the end of the same words. Ours.
@@ -28,10 +28,10 @@ pub const SPAN_CLOSED: u32 = SAMPLE_RATE / 5;
 #[derive(Debug, Clone)]
 pub struct Policy {
     /// The languages detection chooses among; with exactly one there is no detection but for
-    /// `Carry::listen`. Never empty.
+    /// [`Carry::listen`]. Never empty.
     pub languages: Vec<LangCode>,
     /// The language when nothing better is known; `None`: the weak detection of the chunk
-    /// (`language::resolve`).
+    /// ([`resolve`]).
     pub fallback: Option<LangCode>,
     /// The last confident language of an earlier dictation.
     pub remembered: Option<LangCode>,
@@ -53,7 +53,7 @@ pub struct Carry {
     /// several chosen languages, or with one from a single detection of the first chunk, which
     /// turns this off. Off: no detection runs for it.
     pub listen: bool,
-    /// The language to suggest (`language::hint`) from the first chunk that gave one while
+    /// The language to suggest ([`crate::language::hint`]) from the first chunk that gave one while
     /// `listen`; never changes the language a chunk is decoded in.
     pub hint: Option<LangCode>,
 }
@@ -69,19 +69,18 @@ pub struct ChunkText {
     pub source: Source,
     /// Never empty.
     pub text: String,
-    /// A stock phrase or an invented segment was dropped from the text (`filter::clean`,
-    /// `filter::heard`).
+    /// A stock phrase or an invented segment was dropped from the text ([`clean`], [`heard()`]).
     pub dropped_stock: bool,
     pub decode_ms: u32,
 }
 
-/// Decodes the final chunks (`cut::final_chunks`) of `audio`, a window that starts at absolute
-/// sample `offset` of a dictation, from absolute sample `from` on (the chunks before it are
-/// reported), and reports each one with text through `on_chunk`, in order. `last`: the dictation
-/// ended, every chunk is final. Without `last`, final chunks wait in `carry.held` until a
-/// confident language is known, since a weak chunk may take a later chunk's. Returns the absolute
-/// sample up to which the audio is consumed, at least `from`. Once `abort` is set it returns
-/// early, the chunks reported so far consumed. An error leaves the chunks already reported.
+/// Decodes the final chunks ([`final_chunks`]) of `audio`, a window that starts at absolute sample
+/// `offset` of a dictation, from absolute sample `from` on (the chunks before it are reported), and
+/// reports each one with text through `on_chunk`, in order. `last`: the dictation ended, every
+/// chunk is final. Without `last`, final chunks wait in [`Carry::held`] until a confident language
+/// is known, since a weak chunk may take a later chunk's. Returns the absolute sample up to which
+/// the audio is consumed, at least `from`. Once `abort` is set it returns early, the chunks
+/// reported so far consumed. An error leaves the chunks already reported.
 ///
 /// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
 #[allow(clippy::too_many_arguments)]
@@ -207,7 +206,7 @@ pub fn transcribe_window(
     Ok(consumed.max(offset + next))
 }
 
-/// A draft `preview` decoded.
+/// A draft [`preview`] decoded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     /// The absolute sample up to which its speech needs no new draft: where the speech it
@@ -215,25 +214,24 @@ pub struct Draft {
     /// once closed is decoded again with all its words.
     pub speech_to: u32,
     /// The non-speech after its last span up to the end of the audio, in samples: the pause the
-    /// speaker is in; under `SPAN_CLOSED` while that span runs.
+    /// speaker is in; under [`SPAN_CLOSED`] while that span runs.
     pub silence: u32,
-    /// `None`: the text looks invented or loops (`filter::draft_text`); the draft shown before
-    /// stays.
+    /// `None`: the text looks invented or loops ([`draft_text`]); the draft shown before stays.
     pub text: Option<String>,
 }
 
 /// A draft of `audio`, the end of a dictation after its reported chunks that starts at absolute
-/// sample `offset`: text that a later chunk replaces. Only the last `MAX_CHUNK` of `audio` is
+/// sample `offset`: text that a later chunk replaces. Only the last [`MAX_CHUNK`] of `audio` is
 /// looked at, and only its speech is decoded: from the first speech to the end of the last plus
-/// `DRAFT_PAD`. `None`, with nothing decoded, when that holds less than `PREVIEW_MIN_SPEECH` of
-/// speech while its last span still runs (ends within `SPAN_CLOSED` of the end), less than
-/// `NEW_SPEECH` of it after absolute sample `after` (the last draft's `Draft::speech_to`; 0 when
-/// no draft stands) or `abort` is set. Closed speech, decoded once per pause, goes through
-/// `Recognizer::decode`: the narrow audio context of `Recognizer::preview` gave a lone comma or
-/// "'s" for 11 of 12 reads of four lone words. Running speech goes through the cheaper preview.
-/// The language is the only one, the last confident one when the dictation follows its first
-/// chunk, else the draft's own detection; `carry` is not changed, so the chunks' languages are
-/// what they would be without drafts.
+/// [`DRAFT_PAD`]. `None`, with nothing decoded, when that holds less than [`PREVIEW_MIN_SPEECH`] of
+/// speech while its last span still runs (ends within [`SPAN_CLOSED`] of the end), less than
+/// [`NEW_SPEECH`] of it after absolute sample `after` (the last draft's [`Draft::speech_to`]; 0
+/// when no draft stands) or `abort` is set. Closed speech, decoded once per pause, goes through
+/// [`Recognizer::decode`]: the narrow audio context of [`Recognizer::preview`] gave a lone comma or
+/// "'s" for 11 of 12 reads of four lone words. Running speech goes through the cheaper preview. The
+/// language is the only one, the last confident one when the dictation follows its first chunk,
+/// else the draft's own detection; `carry` is not changed, so the chunks' languages are what they
+/// would be without drafts.
 #[allow(clippy::too_many_arguments)]
 pub fn preview(
     audio: &[f32],
@@ -318,7 +316,7 @@ fn within(speech: &[Span], span: Span) -> Vec<Span> {
         .collect()
 }
 
-/// The language of each chunk: `resolve` over the window, with the earlier windows' last
+/// The language of each chunk: [`resolve`] over the window, with the earlier windows' last
 /// confident language standing as a confident chunk before the first.
 fn languages(
     detections: &[Option<Detection>],

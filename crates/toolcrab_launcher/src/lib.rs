@@ -1,6 +1,7 @@
-//! App launcher: finds an installed app by a few typed letters and puts the most used ones
-//! first. The usage is stored under `<state>/launcher/`. `service` holds the logic and must not
-//! import gpui; `ui` is the "Launcher" section with its hotkey and settings page.
+//! App launcher: finds an installed app, an action of Toolcrab or a file of the chosen folders by a
+//! few typed letters and puts the most used ones first. The usage is stored under
+//! `<state>/launcher/`. [`service`] holds the logic and must not import gpui; [`ui`] is the
+//! "Launcher" section with its hotkey and settings page.
 
 pub mod service;
 pub mod ui;
@@ -180,17 +181,17 @@ impl LauncherFeature {
         }
     }
 
-    /// The list, its order and opening, for the UI.
+    /// The list, its order and opening.
     pub fn launcher_handle(&self) -> Arc<Launcher> {
         self.launcher.clone()
     }
 
-    /// The files of the chosen folders, for the UI, which gives it the settings.
+    /// The files of the chosen folders; the caller gives it the settings.
     pub fn files_handle(&self) -> Arc<Files> {
         self.files.clone()
     }
 
-    /// The search in those files, for the UI.
+    /// The search in those files.
     pub fn file_search_handle(&self) -> Arc<FileSearch> {
         self.file_search.clone()
     }

@@ -45,7 +45,7 @@ pub fn folders(paths: &[PathBuf]) -> Vec<&Path> {
 /// Whether a reveal opens the files' folders instead, after the file manager's `answer` to
 /// `ShowItems`: only a refusal does. No answer in time (`None`) counts as shown: the call is
 /// still on its way and a file manager that starts slowly opens the window when it gets it; a
-/// later refusal opens the folders then (`late_reveal`).
+/// later refusal opens the folders then ([`late_reveal`]).
 pub fn reveal_falls_back<E>(answer: &Option<Result<(), E>>) -> bool {
     matches!(answer, Some(Err(_)))
 }
@@ -117,7 +117,7 @@ pub fn answer_within<T: Send + 'static>(
     }
 }
 
-/// Where `answer_within`'s answer stands.
+/// Where [`answer_within`]'s answer stands.
 enum Slot<T> {
     Waiting,
     Answered(T),
@@ -168,7 +168,8 @@ mod os {
     /// The longest a reveal waits for the file manager's answer.
     const SHOW_TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// Opens `path` in its default app; an error when `xdg-open` fails within `OPEN_WAIT`.
+    /// Opens `path` in its default app; an error when `xdg-open` fails within
+    /// [`crate::launch::OPEN_WAIT`].
     pub(crate) fn open_file(path: &Path) -> Result<()> {
         let command = super::super::in_session(super::xdg_open(path));
         crate::spawn_detached_and_check(command, crate::launch::OPEN_WAIT)
@@ -188,7 +189,7 @@ mod os {
         reveal_files_answered(paths, || {}).map(drop)
     }
 
-    /// `reveal_files`, and whether the file manager answered in time (`false`: still waiting;
+    /// [`reveal_files`], and whether the file manager answered in time (`false`: still waiting;
     /// `shown_late` runs if it then says it showed them).
     fn reveal_files_answered(
         paths: &[PathBuf],

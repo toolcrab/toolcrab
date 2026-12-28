@@ -91,12 +91,10 @@ impl<K: PartialEq> Rows<K> {
         }
     }
 
-    /// How many rows the list has.
     pub fn len(&self) -> usize {
         self.keys.len()
     }
 
-    /// Whether the list has no rows.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }

@@ -1,5 +1,5 @@
 //! Running `brew`: where it is, which package names may be passed to it, the argv of each
-//! action, and the `Runner` that starts it (the system, or a fake in tests). `brew` always
+//! action, and the [`Runner`] that starts it (the system, or a fake in tests). `brew` always
 //! runs without a shell, with stdin closed and auto-update and analytics off.
 
 use std::io::{self, BufRead, BufReader, Read};
@@ -35,7 +35,7 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const DRAIN: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(50);
 
-/// The first `brew` among `KNOWN_PLACES`, then the directories of `path_var`, for which
+/// The first `brew` among [`KNOWN_PLACES`], then the directories of `path_var`, for which
 /// `is_file` holds.
 pub fn locate(is_file: impl Fn(&Path) -> bool, path_var: Option<&str>) -> Option<PathBuf> {
     let known = KNOWN_PLACES.iter().map(PathBuf::from);
@@ -64,7 +64,6 @@ pub fn valid_name(name: &str) -> bool {
         })
 }
 
-/// Formula or cask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -121,7 +120,6 @@ impl Action {
 /// renews it.
 pub const INDEX_FILE: &str = "api/formula.jws.json";
 
-/// The arguments of the two reads.
 pub const OUTDATED_ARGS: [&str; 2] = ["outdated", "--json=v2"];
 pub const INSTALLED_ARGS: [&str; 3] = ["info", "--json=v2", "--installed"];
 
@@ -149,11 +147,11 @@ pub trait Runner: Send + Sync {
         timeout: Duration,
         stop: &AtomicBool,
     ) -> io::Result<Output>;
-    /// When the package index (`INDEX_FILE`) was last renewed; `None` when that cannot be told
+    /// When the package index ([`INDEX_FILE`]) was last renewed; `None` when that cannot be told
     /// (no such file: Homebrew without its API, or never updated).
     fn index_updated(&self, brew: &Path, stop: &AtomicBool) -> Option<SystemTime>;
     /// Runs `brew args`, handing each output line (stdout and stderr) to `line` as it comes.
-    /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after `CANCEL_GRACE`.
+    /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after [`CANCEL_GRACE`].
     /// Returns the exit code (`None` when ended by a signal).
     fn stream(
         &self,
@@ -204,7 +202,7 @@ const TERM_GRACE: Duration = Duration::from_secs(1);
 
 /// Ends `child` and, on Unix, its process group: the read's own (`process_group(0)`), so a
 /// grandchild such as `brew update`'s `git fetch` does not live on holding the pipes. The group
-/// gets SIGTERM, then SIGKILL for whatever is left after `TERM_GRACE`; returns as soon as it is
+/// gets SIGTERM, then SIGKILL for whatever is left after a grace time; returns as soon as it is
 /// gone. Never reads the pipes.
 ///
 /// Decision record: `docs/adr/0085-homebrew-processes.md`.

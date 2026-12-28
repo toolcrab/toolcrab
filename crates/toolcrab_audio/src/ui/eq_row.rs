@@ -1,5 +1,5 @@
 //! The switch `Sliders | Points` and the graph of the equalizer on screen: the open row's, or in
-//! strips the panel's (`eq_mode` decides what they do).
+//! strips the panel's ([`eq_mode`] decides what they do).
 
 use std::time::Instant;
 
@@ -19,7 +19,7 @@ use crate::service::{AudioApp, EqChoice, EqPoints};
 pub(super) struct EqGraph {
     target: EqTarget,
     pub(super) view: Entity<GraphView>,
-    /// What the graph set last, and when (see `eq_mode::takes_over`).
+    /// What the graph set last, and when (see [`eq_mode::takes_over`]).
     sent: Option<(EqPoints, Instant)>,
     /// Whether it was last shown in strips.
     strips: bool,
@@ -144,7 +144,6 @@ impl MixerSection {
         }
     }
 
-    /// The switch in `target`'s row was pressed.
     fn switch_eq_mode(&mut self, target: &EqTarget, to: EqMode, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let Some(shown) = model.equalizer_shown(target) else {
@@ -171,7 +170,7 @@ impl MixerSection {
         self.take_eq_step(target, step, cx);
     }
 
-    /// `chip` in `target`'s row was pressed (`eq_mode::chip_step`).
+    /// `chip` in `target`'s row was pressed ([`eq_mode::chip_step`]).
     pub(super) fn pick_eq_chip(&mut self, target: &EqTarget, chip: EqChip, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let Some(shown) = model.equalizer_shown(target) else {

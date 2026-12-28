@@ -46,9 +46,9 @@ pub struct Server {
 impl Server {
     /// Listens on `endpoint`. A Unix socket file gets mode 0600 and its directory is created;
     /// a file left by a crashed run is replaced. A named pipe is open only to the current user.
-    /// If a live instance answers there, the error is an `AlreadyRunning`. A peer that is not this
-    /// program counts as an unnamed agent; the user is checked by the server on a socket (another
-    /// user is closed out) and by the access list on a pipe.
+    /// If a live instance answers there, the error is an [`AlreadyRunning`]. A peer that is not
+    /// this program counts as an unnamed agent; the user is checked by the server on a socket
+    /// (another user is closed out) and by the access list on a pipe.
     pub fn start(endpoint: &Endpoint, handler: Handler) -> Result<Server> {
         Self::start_checked(endpoint, handler, Arc::new(transport::checker()))
     }

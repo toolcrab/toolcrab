@@ -30,7 +30,7 @@ impl AppRow {
     }
 }
 
-/// Finds the owning app of a process (`toolcrab_platform::owning_app` in the app).
+/// Finds the owning app of a process.
 pub type OwnerLookup = Arc<dyn Fn(Pid) -> Option<AppInfo> + Send + Sync>;
 
 /// Rows keyed by who they stand for, so helpers of one app land in the same row.
@@ -50,7 +50,7 @@ pub fn clean_name(name: &str) -> String {
 }
 
 /// Groups `processes` into app rows, sorted: playing first, then by name (case-insensitive),
-/// then bundle id, then pid. Processes of `self_pid` (Toolcrab) are left out; a process
+/// then app id, then pid. Processes of `self_pid` (Toolcrab) are left out; a process
 /// without an owning app keeps a row of its own, named after the process. A process's own
 /// `app` is its owner without a lookup; owned rows of one app id are one row.
 pub fn group(

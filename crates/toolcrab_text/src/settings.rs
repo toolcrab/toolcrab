@@ -13,9 +13,9 @@ use crate::ID;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TextSettings {
-    /// The text model's id (`ModelKind::id`).
+    /// The text model's id ([`ModelKind::id`]).
     pub model: String,
-    /// How long the model stays in memory after an answer (`Keep::as_config`).
+    /// How long the model stays in memory after an answer ([`Keep::as_config`]).
     pub keep: String,
     /// The language a selection is translated into: `auto` or the language code last picked.
     pub translate_to: String,
@@ -55,7 +55,6 @@ impl TextSettings {
     }
 }
 
-/// The `[text]` settings for the settings registry.
 pub fn specs() -> Vec<SettingSpec> {
     let defaults = TextSettings::default();
     let spec = |key, label, kind, default, description| {

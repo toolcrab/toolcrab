@@ -33,7 +33,7 @@ pub(super) const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
 /// The session's screensaver, which KDE and XFCE serve; also its interface.
 pub(super) const SCREENSAVER: &str = "org.freedesktop.ScreenSaver";
 
-/// The app id for the portal calls made without one (`register_app`), set once at start.
+/// The app id for the portal calls made without one ([`register_app`]), set once at start.
 static APP_ID: OnceLock<String> = OnceLock::new();
 
 pub(crate) fn remember_app_id(app_id: &str) {
@@ -73,7 +73,6 @@ pub(super) fn interface_on(
     }
 }
 
-/// Whether `name` has an owner on the bus now.
 pub(super) fn has_owner(connection: &zbus::blocking::Connection, name: &'static str) -> bool {
     let owned = || -> zbus::Result<bool> {
         let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
@@ -82,11 +81,11 @@ pub(super) fn has_owner(connection: &zbus::blocking::Connection, name: &'static 
     owned().unwrap_or(false)
 }
 
-/// The pause before the one retry of a failed connection (`shortcuts::retries`).
+/// The pause before the one retry of a failed connection ([`shortcuts::retries`]).
 const RETRY_AFTER: Duration = Duration::from_secs(3);
 
 /// Whether the portal offers GlobalShortcuts, asked so that a portal not running yet is not
-/// started (every CLI run asks).
+/// started.
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     shortcuts::hotkeys_support(portal_seen(connection).unwrap_or(PortalSeen::Missing))
 }
@@ -194,7 +193,8 @@ enum Ask {
 
 struct PortalHotkeys {
     shared: Arc<Shared>,
-    /// The id the desktop knows the app by, and its entry's name (`desktop_entry::install`).
+    /// The id the desktop knows the app by, and its entry's name
+    /// ([`super::desktop_entry::install`]).
     app_id: String,
     /// Dropping the handle ends the portal thread.
     ask: mpsc::Sender<Ask>,
@@ -371,7 +371,7 @@ enum Ended {
     Stopped,
     /// The bound hotkeys stopped after working for `worked`.
     Lost { worked: Duration },
-    /// The connection is of no use any more, nothing bound on it (`shortcuts::AfterSign::Stale`).
+    /// The connection is of no use any more, nothing bound on it ([`AfterSign::Stale`]).
     Stale,
 }
 
@@ -438,10 +438,10 @@ fn serve_session(
 }
 
 /// A connection to the portal, the status saying each failure. After one, the next
-/// `Ask::Bind` connects anew: the registration under `app_id` is a new connection's first call,
-/// so only a new one repeats it (after `desktop_entry::install`, with one more try a moment
-/// later while the desktop notices the new entry). `after_loss`: the hotkeys worked until the
-/// portal went away, so a failure that `shortcuts::retries` is tried again by itself, the
+/// [`Ask::Bind`] connects anew: the registration under `app_id` is a new connection's first call,
+/// so only a new one repeats it (after [`super::desktop_entry::install`], with one more try a
+/// moment later while the desktop notices the new entry). `after_loss`: the hotkeys worked until
+/// the portal went away, so a failure that [`shortcuts::retries`] is tried again by itself, the
 /// pause growing. `None` once the handle is gone.
 fn connected(
     app_id: &str,
@@ -484,7 +484,7 @@ fn connected(
     }
 }
 
-/// Waits for the next `Ask::Bind`, skipping the rest; `false` once the handle is gone.
+/// Waits for the next [`Ask::Bind`], skipping the rest; `false` once the handle is gone.
 fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
     loop {
         match asked.recv() {
@@ -495,7 +495,7 @@ fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
     }
 }
 
-/// Waits `pause`, cut short by an `Ask::Bind`; `false` once the handle is gone.
+/// Waits `pause`, cut short by an [`Ask::Bind`]; `false` once the handle is gone.
 fn rest(asked: &mpsc::Receiver<Ask>, pause: Duration) -> bool {
     let until = Instant::now() + pause;
     loop {
@@ -515,7 +515,7 @@ async fn portal_owner(connection: &zbus::Connection) -> Option<String> {
     Some(owner.to_string())
 }
 
-/// `shortcuts::hotkey_setup` in this session, for a portal of GlobalShortcuts `version`.
+/// [`shortcuts::hotkey_setup`] in this session, for a portal of GlobalShortcuts `version`.
 fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
     let session = super::session::current()?;
     shortcuts::hotkey_setup(version, &session.desktop, app_id, |program| {

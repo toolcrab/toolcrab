@@ -9,7 +9,7 @@ pub type Step = fn(&mut toml::Table);
 /// The top-level key that holds the number of applied steps.
 pub const VERSION_KEY: &str = "config_version";
 
-/// What `migrate` found and did.
+/// What [`migrate()`] found and did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Migrated {
     /// The version the table had before (0 when the key is missing or invalid).

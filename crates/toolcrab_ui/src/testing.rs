@@ -1,4 +1,4 @@
-//! A quiet `Host`, a registry of fake selection actions, a shared fake pasteboard and a fake
+//! A quiet [`Host`], a registry of fake selection actions, a shared fake pasteboard and a fake
 //! phrase source for UI tests (feature `test-support`; not part of the app).
 
 use std::cell::{Cell, RefCell};
@@ -24,7 +24,7 @@ pub struct TestSettings(pub Settings);
 
 impl Global for TestSettings {}
 
-/// A host that reads `TestSettings` and otherwise does nothing: commands fail, nothing leaves
+/// A host that reads [`TestSettings`] and otherwise does nothing: commands fail, nothing leaves
 /// the panels, every feature runs and the settings loaded at start. Override a field with
 /// struct update (`Host { dispatch: …, ..quiet_host() }`).
 pub fn quiet_host() -> Host {
@@ -106,7 +106,7 @@ pub fn check_actions(actions: &[Action], commands: &[CommandSpec]) {
     }
 }
 
-/// A fake pasteboard (`keeper::Board`) that every board `open` gives shares.
+/// A fake pasteboard ([`Board`]) that every board [`SharedBoard::open`] gives shares.
 #[derive(Clone)]
 pub struct SharedBoard(pub Arc<Board>);
 

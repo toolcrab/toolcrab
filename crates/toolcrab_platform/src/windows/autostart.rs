@@ -1,6 +1,6 @@
-//! Launch at login on Windows: the value `ENTRY_NAME` under
-//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Task Manager and Settings switch it off
-//! in `...\Explorer\StartupApproved\Run`, which is read here and only removed with the value.
+//! Launch at login on Windows: the value [`ENTRY_NAME`] under
+//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Task Manager and Settings switch it off in
+//! `...\Explorer\StartupApproved\Run`, which is read here and only removed with the value.
 
 use ::windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND};
 use ::windows::Win32::System::Registry::{
@@ -70,7 +70,7 @@ pub(crate) fn remove() -> Result<()> {
     delete(APPROVED).context("cannot remove the Startup apps record")
 }
 
-/// Deletes the value `ENTRY_NAME` of `HKCU\<subkey>`; none there is no error.
+/// Deletes the value [`ENTRY_NAME`] of `HKCU\<subkey>`; none there is no error.
 fn delete(subkey: PCWSTR) -> Result<()> {
     // SAFETY: `subkey` is a NUL-terminated constant and the name outlives the call.
     let status =

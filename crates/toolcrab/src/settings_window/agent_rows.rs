@@ -1,7 +1,7 @@
 //! The rows of the Agents page's "Connect agents" group as plain data: what the page knows of an
 //! agent goes in, its status word, button, note and the text "Show what will change" shows come
-//! out, and its permission (`permission_row`) with what Connect and Disconnect store
-//! (`before_run`, `after_run`), and the calls waiting for "Allow once" (`once_row`). No GPUI
+//! out, and its permission ([`permission_row`]) with what Connect and Disconnect store
+//! ([`before_run`], [`after_run`]), and the calls waiting for "Allow once" ([`once_row`]). No GPUI
 //! and no OS access, so every state and route is tested.
 
 use std::ffi::OsString;
@@ -49,9 +49,8 @@ pub struct AgentState {
     pub outcome: Option<Result<Action, Error>>,
     /// When the last operation ended: a Connect or Update had written the entry by then.
     pub ended: Option<SystemTime>,
-    /// Whether Claude Desktop and its Toolcrab server run, read with its status, when the page
-    /// or tab is shown and when it calls; `None` for the other agents, before the first read and
-    /// when the process list cannot be read.
+    /// Whether Claude Desktop and its Toolcrab server run; `None` for the other agents, before
+    /// the first read and when the process list cannot be read.
     pub seen: Option<Seen>,
     /// The newest MCP call of this agent in this run.
     pub heard: Option<SystemTime>,
@@ -89,7 +88,7 @@ impl AgentState {
     }
 
     /// Whether the row asks to restart the agent to load its entry (only Claude Desktop, which
-    /// reads its config file at start), per `needs_restart`.
+    /// reads its config file at start), per [`needs_restart`].
     pub fn asks_restart(&self) -> bool {
         self.id.agent().route == Route::ConfigMerge
             && matches!(self.status, Some(Ok(Status::Connected | Status::Stale)))
@@ -425,8 +424,9 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
 }
 
 /// What Connect or Update also changes in Claude Code's `settings.json` for its usage (the
-/// status line and hooks, `status_bridge::preview`): for Claude Code while it offers Connect, or
-/// Update with a `Stale` bridge, and the press touches the bridge (`with_bridge`), else `None`.
+/// status line and hooks, [`status_bridge::preview`]): for Claude Code while it offers Connect, or
+/// Update with a [`Bridge::Stale`] bridge, and the press touches the bridge (`with_bridge`), else
+/// `None`.
 pub fn connect_bridge(
     state: &AgentState,
     os: Os,

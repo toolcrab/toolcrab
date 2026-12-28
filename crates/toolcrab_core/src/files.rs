@@ -19,13 +19,13 @@ pub fn keep_copy(path: &Path) -> Result<PathBuf> {
     keep_copy_as(path, "broken")
 }
 
-/// `keep_copy` with the copy named `<path>.<suffix>` (`.1`, `.2`, … when taken).
+/// [`keep_copy`] with the copy named `<path>.<suffix>` (`.1`, `.2`, … when taken).
 pub fn keep_copy_as(path: &Path, suffix: &str) -> Result<PathBuf> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     keep_bytes_as(path, suffix, &bytes)
 }
 
-/// Keeps `bytes` where `keep_copy_as` would keep a copy of `path`, and as it does: never over
+/// Keeps `bytes` where [`keep_copy_as`] would keep a copy of `path`, and as it does: never over
 /// another copy, and once when a copy with the same bytes is there.
 pub fn keep_bytes_as(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf> {
     for number in 0u32.. {
@@ -58,7 +58,7 @@ pub fn keep_bytes_as(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf>
 }
 
 /// Renames `path` (a file or a directory) to the first free name of `<path>.broken`,
-/// `<path>.broken.1`, `.2`, … (the names `keep_copy` uses): an earlier broken copy is never
+/// `<path>.broken.1`, `.2`, … (the names [`keep_copy`] uses): an earlier broken copy is never
 /// replaced. Returns the new path.
 pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     for number in 0u32.. {
@@ -79,9 +79,9 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     unreachable!("every broken name is taken")
 }
 
-/// Whether a copy of `path` that `move_aside` or `keep_copy` made (`<path>.broken`,
-/// `<path>.broken.1`, …) is still next to it. A folder that cannot be read counts as having
-/// one, so its files are kept.
+/// Whether a copy of `path` that [`move_aside`] or [`keep_copy`] made (`<path>.broken`,
+/// `<path>.broken.1`, …) is still next to it. A folder that cannot be read counts as having one, so
+/// its files are kept.
 pub fn has_broken_copy(path: &Path) -> bool {
     match kept_copies(path, "broken") {
         Ok(copies) => !copies.is_empty(),
@@ -89,8 +89,8 @@ pub fn has_broken_copy(path: &Path) -> bool {
     }
 }
 
-/// The copies of `path` named `<path>.<suffix>*` next to it: with `"broken"`, those
-/// `move_aside` or `keep_copy` made. None for a `path` without a folder or a name.
+/// The copies of `path` named `<path>.<suffix>*` next to it: with `"broken"`, those [`move_aside`]
+/// or [`keep_copy`] made. None for a `path` without a folder or a name.
 pub fn kept_copies(path: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Ok(Vec::new());

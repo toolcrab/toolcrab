@@ -140,7 +140,6 @@ pub fn configured_themes(
     }
 }
 
-/// A theme found in `bases`: its name and folders.
 struct Theme {
     name: String,
     dirs: Vec<ThemeDir>,

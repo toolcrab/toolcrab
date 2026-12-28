@@ -1,6 +1,6 @@
-//! The X11 screen as `Display`s: RandR monitors and `_NET_WORKAREA` in device pixels, turned
+//! The X11 screen as [`Display`]s: RandR monitors and `_NET_WORKAREA` in device pixels, turned
 //! into the logical points GPUI uses under X11 (one scale for the whole X screen). Plain Rust, so
-//! it builds and is tested on every OS; `x11` reads the facts.
+//! it builds and is tested on every OS.
 
 use crate::{Display, DisplayId, LocalRect, ScreenRect, TopOfScreen};
 
@@ -44,8 +44,9 @@ pub fn root_monitor(width: u16, height: u16, width_mm: u16, height_mm: u16) -> M
 
 /// The device pixels per logical point GPUI uses for every window on the X screen, in its
 /// order: `GPUI_X11_SCALE_FACTOR` (`env`) when it is a positive number, the RandR scale when it
-/// is `randr`; else `Xft.dpi` / 96 when that is a positive number; else the RandR scale; else 1. The RandR scale is the primary
-/// monitor's DPI factor, else the first monitor's with a physical size.
+/// is `randr`; else `Xft.dpi` / 96 when that is a positive number; else the RandR scale; else 1.
+/// The RandR scale is the primary monitor's DPI factor, else the first monitor's with a physical
+/// size.
 pub fn gpui_scale(env: Option<&str>, xft_dpi: Option<f32>, monitors: &[Monitor]) -> f64 {
     let env = env.map(str::trim).filter(|value| !value.is_empty());
     if let Some(value) = env {
@@ -149,11 +150,10 @@ pub fn pixels(frame: ScreenRect, scale: f64) -> PixelRect {
     }
 }
 
-/// The top of the first of `displays` (the primary one, as `displays_from` orders them) for
-/// `top_of_screen` on Linux and on Windows: its frame, the height of the panel above its
-/// visible area (0 where nothing covers its top), no notch, the middle of its visible area's
-/// span (where the desktop centres its clock) and the top belonging to the panel or the
-/// windows; `None` without displays.
+/// The top of the first of `displays` (the primary one, as [`displays_from`] orders them): its
+/// frame, the height of the panel above its visible area (0 where nothing covers its top), no
+/// notch, the middle of its visible area's span (where the desktop centres its clock) and the top
+/// belonging to the panel or the windows; `None` without displays.
 pub fn top_from(displays: &[Display]) -> Option<TopOfScreen> {
     let primary = displays.first()?;
     let bar = (primary.visible.y - primary.frame.y).clamp(0.0, primary.frame.height);

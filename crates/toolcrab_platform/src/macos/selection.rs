@@ -1,14 +1,11 @@
-//! Copy on select on macOS: a global monitor of the left mouse button feeds `pump_gestures`
-//! (no permission), and `read` asks the Accessibility API (`ax`) for the selected text of the
-//! focused element, else of the element under the release point: its `AXSelectedText`, else the
-//! string of its selected range or text markers; else whether the app's own Copy menu item is
-//! enabled, which `press_copy` presses, unless the gesture worked a control
-//! (`control_sign`). A drag's too-short text read while the focus lies away from both its ends
-//! (`held_back`) counts as nothing until no Copy is offered. The window server's window list
-//! (`on_screen_windows`) tells the gesture whether a window moved under it. Apps that show no
-//! tree to a reader get the switch that builds it (`TreeFlag`) while a watch or a hold is alive,
-//! as soon as they come to the front. `selection_bounds` reads the selection's rect on screen by
-//! the same walk up from the element under the release point (`walk_up`).
+//! Copy on select on macOS: a global monitor of the left mouse button feeds [`pump_gestures`] (no
+//! permission), and [`SelectionSource::read`] asks the Accessibility API ([`ax`]) for the selected
+//! text of the focused element, else of the element under the release point; else whether the app's
+//! own Copy menu item is enabled, which [`SelectionSource::press_copy`] presses, unless the gesture
+//! worked a control ([`control_sign`]). A drag's too-short text read while the focus lies away from
+//! both its ends ([`held_back`]) counts as nothing until no Copy is offered. Apps that show no tree
+//! to a reader get the switch that builds it ([`TreeFlag`]) while a watch or a hold is alive, as
+//! soon as they come to the front. [`selection_bounds`] reads the selection's rect on screen.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -83,7 +80,6 @@ enum TreeFlag {
 }
 
 impl TreeFlag {
-    /// The flag for the app with bundle id `bundle`.
     fn of(bundle: Option<&str>) -> Self {
         if bundle.is_some_and(|bundle| CHROMIUM_BROWSERS.contains(&bundle)) {
             Self::Enhanced
@@ -100,8 +96,9 @@ impl TreeFlag {
     }
 }
 
-/// The tree flags while a holder (a watch or a hold) is alive: each app asked once (again when
-/// it did not tell its flag), and those we switched it on in (it was off), switched off again when the last holder stops.
+/// The tree flags while a holder (a watch or a hold) is alive: each app asked once (again when it
+/// did not tell its flag), and those we switched it on in (it was off), switched off again when the
+/// last holder stops.
 #[derive(Default)]
 struct Trees {
     holders: usize,
@@ -109,7 +106,7 @@ struct Trees {
     /// When we set about switching the flag on, per app, while it may be ours.
     since: HashMap<i32, Instant>,
     switched: Vec<(i32, TreeFlag)>,
-    /// Handed out by `stop` and not yet switched off (`switched_off`).
+    /// Handed out by [`Trees::stop`] and not yet switched off ([`Trees::switched_off`]).
     stopping: Vec<(i32, TreeFlag)>,
     /// Each app's Copy menu item found while a holder is alive.
     copy_items: HashMap<i32, MenuItem>,
@@ -134,8 +131,8 @@ impl Trees {
             && !self.stopping.iter().any(|(stopping, _)| *stopping == pid)
     }
 
-    /// Whether `pid` is to be asked now (`can_ask`); it then counts as being switched on from
-    /// `now` until `not_switched`.
+    /// Whether `pid` is to be asked now ([`Trees::can_ask`]); it then counts as being switched on
+    /// from `now` until [`Trees::not_switched`].
     fn ask(&mut self, pid: i32, now: Instant) -> bool {
         if !self.can_ask(pid) {
             return false;
@@ -145,7 +142,7 @@ impl Trees {
         true
     }
 
-    /// The flag of `pid` was on already or the app refused it.
+    /// The flag of `pid` was on already, the app refused it, or whether it took it is not known.
     fn not_switched(&mut self, pid: i32) {
         self.since.remove(&pid);
     }
@@ -161,7 +158,7 @@ impl Trees {
         self.since.get(&pid).copied()
     }
 
-    /// `flag` of `pid`, handed out by `stop`, is off now.
+    /// `flag` of `pid`, handed out by [`Trees::stop`], is off now.
     fn switched_off(&mut self, pid: i32, flag: TreeFlag) {
         self.stopping.retain(|&stopping| stopping != (pid, flag));
     }
@@ -177,7 +174,7 @@ impl Trees {
     }
 
     /// Ends a holder: the flags to switch off again, all of them when it was the last; each is
-    /// reported back with `switched_off`.
+    /// reported back with [`Trees::switched_off`].
     fn stop(&mut self) -> Vec<(i32, TreeFlag)> {
         self.holders = self.holders.saturating_sub(1);
         if self.holders > 0 {
@@ -194,10 +191,10 @@ impl Trees {
 
 type SharedTrees = Arc<Mutex<Trees>>;
 
-/// The process's one `Trees`, so every source's watches and holds count together.
+/// The process's one [`Trees`], so every source's watches and holds count together.
 static TREES: LazyLock<SharedTrees> = LazyLock::new(SharedTrees::default);
 
-/// Tree flags being switched in other apps, which `finish_tree_work` waits out.
+/// Tree flags being switched in other apps, which [`finish_tree_work`] waits out.
 static TREE_WORK: Pending = Pending::new();
 
 /// Jobs in flight that can be waited out.
@@ -206,7 +203,7 @@ struct Pending {
     idle: Condvar,
 }
 
-/// One job of a `Pending`, done when dropped.
+/// One job of a [`Pending`], done when dropped.
 struct Busy(&'static Pending);
 
 impl Pending {
@@ -255,11 +252,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// The system's selections through Accessibility; reading needs the Accessibility permission.
-/// While a watch or a hold of any source is alive, switches `TreeFlag`s on in other apps as
-/// `SelectionSource` tells: when an app comes to the front (and in the app in front when the
-/// holder starts), or at a read that finds no focused element; off again when the last holder
-/// is dropped.
+/// The system's selections through Accessibility; reading needs the Accessibility permission. While
+/// a watch or a hold of any source is alive, switches [`TreeFlag`]s on in other apps as
+/// [`SelectionSource`] tells: when an app comes to the front (and in the app in front when the
+/// holder starts), or at a read that finds no focused element; off again when the last holder is
+/// dropped.
 pub(crate) struct MacSelection(SharedTrees);
 
 impl Default for MacSelection {
@@ -268,7 +265,7 @@ impl Default for MacSelection {
     }
 }
 
-/// The way into `pump_gestures`; emptied when the watch stops.
+/// The way into [`pump_gestures`]; emptied when the watch stops.
 type Events = Rc<RefCell<Option<Sender<(GestureInput, Instant)>>>>;
 
 struct MacSelectionWatch {
@@ -493,7 +490,7 @@ impl SelectionSource for MacSelection {
 
 impl MacSelection {
     /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
-    /// Nothing, without asking, after a press with a hand cursor (`selected_after`). Logs the
+    /// Nothing, without asking, after a press with a hand cursor ([`selected_after`]). Logs the
     /// gesture's cursor and what the read gave at debug.
     fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
@@ -513,11 +510,11 @@ impl MacSelection {
         read
     }
 
-    /// The selection the focused element gives, else the element under the release point, else
-    /// the app's Copy (`copy_offer`). A text `held_back` (a drag's too-short text while the focus
-    /// lies away from the pointer: a page that draws its own text, Google Docs) counts as
-    /// nothing; the first one held comes back only when no Copy is offered. `cursor` (at the
-    /// press) decides on the Copy only, never on a text.
+    /// The selection the focused element gives, else the element under the release point, else the
+    /// app's Copy ([`MacSelection::copy_offer`]). A text [`held_back`] (a drag's too-short text
+    /// while the focus lies away from the pointer: a page that draws its own text, Google Docs)
+    /// counts as nothing; the first one held comes back only when no Copy is offered. `cursor` (at
+    /// the press) decides on the Copy only, never on a text.
     fn read_unlogged(
         &self,
         asked: &Owned,
@@ -610,11 +607,10 @@ impl MacSelection {
             .or_else(|| held.map(Selected::Text)))
     }
 
-    /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
-    /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
-    /// (`control_sign`; `pressed` and `cursor`: the element and the cursor at its press). Asked
-    /// when no text was read or the text read was held back (`held_back`). Logs why not at
-    /// debug.
+    /// The app in front's own Copy, when it is enabled and `under` (the element at the end of the
+    /// gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
+    /// ([`control_sign`]; `pressed` and `cursor`: the element and the cursor at its press). Logs
+    /// why not at debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
@@ -747,7 +743,7 @@ fn roles_up(element: &Owned, deadline: Instant, subroles: bool) -> Vec<(String, 
     roles
 }
 
-/// A chain from `roles_up` for the log, as `[AXRole/AXSubrole > AXRole > …]`; `[none]` when
+/// A chain from [`roles_up`] for the log, as `[AXRole/AXSubrole > AXRole > …]`; `[none]` when
 /// there is no element.
 fn chain_text(chain: Option<&[(String, Option<String>)]>) -> String {
     let Some(chain) = chain else {
@@ -764,7 +760,7 @@ fn chain_text(chain: Option<&[(String, Option<String>)]>) -> String {
 }
 
 /// Why a gesture worked a control rather than selected text, in words for the log; `None` when
-/// nothing tells so. `cursor` and `pressed` (roles as for `on_control`) are those at its press,
+/// nothing tells so. `cursor` and `pressed` (roles as for [`on_control`]) are those at its press,
 /// `released` the role under its release, `focus` the focused element's own role. A page's slider
 /// may show only plain groups under the pointer: then the pointing hand or the focus tells it.
 /// A button with the focus is no sign: it keeps the focus through later selections.
@@ -1016,8 +1012,8 @@ fn focus_of(focused: &Owned) -> Option<CopyFocus> {
     copy_focus(traits, empty)
 }
 
-/// `focus_of` on what the element tells: whether it tells nothing is selected in it (`empty`,
-/// an empty selected range or selected text) is asked of a text field only.
+/// [`focus_of`] on what the element tells: whether it tells nothing is selected in it (`empty`, an
+/// empty selected range or selected text) is asked of a text field only.
 fn copy_focus(traits: Traits, empty: impl FnOnce() -> bool) -> Option<CopyFocus> {
     if is_secure(traits.subrole) {
         None
@@ -1033,7 +1029,7 @@ fn copy_focus(traits: Traits, empty: impl FnOnce() -> bool) -> Option<CopyFocus>
 }
 
 /// [`SelectionSource::read_click`] asking `system` for its focused element, for a plain click
-/// pressed at `from` and released at `at`, within `READ_BUDGET`. Logs one line at debug.
+/// pressed at `from` and released at `at`, within [`READ_BUDGET`]. Logs one line at debug.
 fn read_click_in(system: &Owned, from: (f64, f64), at: (f64, f64)) -> ClickRead {
     let deadline = Instant::now() + READ_BUDGET;
     let in_time = || Instant::now() < deadline;
@@ -1141,7 +1137,6 @@ fn pressed_in_field_in(system: &Owned, from: (f64, f64)) -> bool {
     refusal.is_none()
 }
 
-/// The focused element `system` tells, with its role and subrole.
 struct Focus {
     element: Owned,
     role: Option<String>,
@@ -1189,7 +1184,7 @@ fn focus_holds(focused: &Owned, end: SelectionEnd, deadline: Instant) -> Option<
     Some((press, release))
 }
 
-/// Whether a read's `text` counts as nothing: a drag's text that is `too_short` while the
+/// Whether a read's `text` counts as nothing: a drag's text that is [`too_short`] while the
 /// focused element's known frame (`inside`, asked only then) holds neither the press nor the
 /// release. A page that draws its own text keeps the focus on a hidden target of one character.
 fn held_back(kind: GestureKind, text: &str, inside: impl FnOnce() -> Option<(bool, bool)>) -> bool {
@@ -1211,7 +1206,7 @@ fn selected_after(
     read()
 }
 
-/// Why a drag's too-short text was not `held_back`, for the log: whether there is a focused
+/// Why a drag's too-short text was not [`held_back`], for the log: whether there is a focused
 /// element (`focused`) and what its frame holds of the press and the release (`inside`).
 fn kept_why(focused: bool, inside: Option<(bool, bool)>) -> &'static str {
     match (focused, inside) {
@@ -1224,7 +1219,6 @@ fn kept_why(focused: bool, inside: Option<(bool, bool)>) -> &'static str {
     }
 }
 
-/// The app that owns `element`, by its process.
 fn element_app(element: &Owned) -> Option<AppId> {
     ax::pid(element)
         .and_then(|pid| super::owning_app(Pid(pid as u32)))
@@ -1290,7 +1284,7 @@ struct ClickSeen<'a> {
     /// The field's length; `None` when not asked or untold.
     total: Option<i64>,
     verdict: ClickVerdict,
-    /// Whether the text of a `Whole` field was read.
+    /// Whether the text of a [`ClickVerdict::Whole`] field was read.
     text_read: bool,
     app: &'a str,
 }
@@ -1436,7 +1430,7 @@ fn set_on(
     taken
 }
 
-/// How long `switch_off` waits before it asks a busy app a second time.
+/// How long to wait before a busy app is asked a second time to switch a flag off.
 const OFF_RETRY: Duration = Duration::from_millis(300);
 
 /// Switches `flag` back off in `pid`; nothing when the process has exited.
@@ -1483,7 +1477,7 @@ fn app_name(pid: i32) -> String {
 }
 
 enum Found {
-    /// The text read, with the route that read it (`selected_text`).
+    /// The text read, with the route that read it ([`selected_text`]).
     Text(SelectionRead, &'static str),
     /// A password field: nothing was read.
     Secure,
@@ -1561,7 +1555,7 @@ fn walk_up<T>(
 
 /// The rect of the selected text on screen in global top-left points, as the app reports it:
 /// of the focused element, else of the element at `at` (where the selecting button went up) or
-/// one of its `MAX_PARENTS` parents, the first that gives a `solid` one within `READ_BUDGET`;
+/// one of its [`MAX_PARENTS`] parents, the first that gives a [`solid`] one within [`READ_BUDGET`];
 /// `None` without the permission or when none does.
 pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     if !super::paste::accessibility_granted() {
@@ -1584,7 +1578,7 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     })
 }
 
-/// The `solid` rect of `element`'s selected text, asked while `deadline` lasts: by its text
+/// The [`solid`] rect of `element`'s selected text, asked while `deadline` lasts: by its text
 /// marker range (web content, Electron), else by its selected character range (native text
 /// views).
 fn selected_bounds(element: &Owned, deadline: Instant) -> Option<ScreenRect> {
@@ -1612,7 +1606,7 @@ fn selected_bounds(element: &Owned, deadline: Instant) -> Option<ScreenRect> {
         .or_else(|| by_range().filter(|rect| solid(*rect)))
 }
 
-/// The selected text of `element`, its blocks (`SelectionRead::blocks`) and how it was read: its
+/// The selected text of `element`, its blocks ([`SelectionRead::blocks`]) and how it was read: its
 /// `AXSelectedText`, else the string of its `AXSelectedTextRange`, else of its text markers; the
 /// `AXSelectedText` and text-marker strings are [`web_repaired`] with [`blocks`] when it has text
 /// markers. Empty only when all the browser gave lay outside the selection.
@@ -1728,7 +1722,7 @@ fn web_repaired(
 #[cfg(test)]
 static SHAPES_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the test-only `SHAPES_OFF` is set; never outside tests.
+/// Whether reads leave kinds and markers unasked; never outside tests.
 fn shapes_off() -> bool {
     #[cfg(test)]
     return SHAPES_OFF.load(std::sync::atomic::Ordering::Relaxed);
@@ -2002,7 +1996,6 @@ fn block_kind(role: Option<&str>, subrole: impl FnOnce() -> Option<String>) -> T
 
 /// The text leaf a text marker lies in, and how far into it.
 struct Leaf {
-    /// The leaf itself.
     element: Owned,
     /// The page's text (`AXValue`), without the hyphens the browser draws.
     page: String,
@@ -2137,9 +2130,9 @@ fn editability(traits: Traits) -> Editability {
     }
 }
 
-/// What the system cursor looked like: `Hand` at a press selects nothing (`selected_after`),
-/// `PointingHand` gets no offer of the app's Copy (`control_sign`); the debug log tells every
-/// kind.
+/// What the system cursor looked like: [`CursorKind::Hand`] at a press selects nothing
+/// ([`selected_after`]), [`CursorKind::PointingHand`] gets no offer of the app's Copy
+/// ([`control_sign`]); the debug log tells every kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CursorKind {
     IBeam,
@@ -2178,7 +2171,8 @@ struct CursorShape {
     size: (f64, f64),
 }
 
-/// One reading of the system cursor; `shape` is `None` for `NoneReturned` and `NotRead`.
+/// One reading of the system cursor; `shape` is `None` for [`CursorKind::NoneReturned`] and
+/// [`CursorKind::NotRead`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CursorReading {
     kind: CursorKind,
@@ -2192,10 +2186,10 @@ impl CursorReading {
     };
 }
 
-/// The cursor at the last gesture's press (`from`, the same point as its `SelectionEnd::from`)
-/// and at its release. The press is read at the press itself for a shift or a double press or
-/// while debug logging is on, else at the gesture's first drag; the release only for the debug
-/// log.
+/// The cursor at the last gesture's press (`from`, the same point as the `from` of its
+/// [`SelectionEnd`]) and at its release. The press is read at the press itself for a shift or a
+/// double press or while debug logging is on, else at the gesture's first drag; the release only
+/// for the debug log.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GestureCursor {
     from: (f64, f64),
@@ -2203,15 +2197,14 @@ struct GestureCursor {
     release: Option<CursorReading>,
 }
 
-/// Filled by the mouse monitor at each press; read by `read_in` for `selected_after`,
-/// `control_sign` and the debug log.
+/// Filled by the mouse monitor at each press.
 static GESTURE_CURSOR: Mutex<Option<GestureCursor>> = Mutex::new(None);
 
 /// How far a hot spot or size may be from a standard cursor's and still be it, in points.
 const CURSOR_TOLERANCE: f64 = 0.5;
 
 /// The kind of `shape` among `standards`: the first whose hot spot and size are both within
-/// `CURSOR_TOLERANCE`, else `Other`.
+/// [`CURSOR_TOLERANCE`], else [`CursorKind::Other`].
 fn cursor_kind(shape: CursorShape, standards: &[(CursorKind, CursorShape)]) -> CursorKind {
     let near = |a: (f64, f64), b: (f64, f64)| {
         (a.0 - b.0).abs() <= CURSOR_TOLERANCE && (a.1 - b.1).abs() <= CURSOR_TOLERANCE
@@ -2260,8 +2253,9 @@ fn read_cursor() -> CursorReading {
     }
 }
 
-/// The readings at the press and the release of the gesture pressed at `from`: `NotRead` both
-/// when `cell` holds another gesture's (or none), the release `NotRead` when not yet read.
+/// The readings at the press and the release of the gesture pressed at `from`:
+/// [`CursorKind::NotRead`] both when `cell` holds another gesture's (or none), the release
+/// [`CursorKind::NotRead`] when not yet read.
 fn cursor_of(
     cell: Option<&GestureCursor>,
     from: Option<(f64, f64)>,
@@ -2296,7 +2290,7 @@ fn cursor_line(press: CursorReading, release: CursorReading, gave: &str, app: &s
 }
 
 /// AppKit's global point (origin bottom-left of the primary screen, y up) as global top-left
-/// points (`SelectionEnd::at`); `primary_height` is the primary screen's height in points.
+/// points ([`SelectionEnd::at`]); `primary_height` is the primary screen's height in points.
 fn top_left(point: NSPoint, primary_height: f64) -> (f64, f64) {
     (point.x, primary_height - point.y)
 }

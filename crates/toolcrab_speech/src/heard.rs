@@ -1,9 +1,9 @@
-//! Tells whether someone speaks into the microphone from the loudness of 16 kHz audio alone:
-//! cheap enough for the recorder's writer thread, with hysteresis so it does not flicker.
+//! Tells whether someone speaks into the microphone from the loudness of 16 kHz audio alone: cheap,
+//! with hysteresis so it does not flicker.
 
 use crate::SAMPLE_RATE;
 
-/// Samples the level is measured over: 10 ms at `SAMPLE_RATE`.
+/// Samples the level is measured over: 10 ms at [`SAMPLE_RATE`].
 pub const FRAME: usize = SAMPLE_RATE as usize / 100;
 /// A frame this many dB over the noise floor is loud. Ours.
 pub const MARGIN_DB: f32 = 12.0;
@@ -20,10 +20,10 @@ pub const OFF_FRAMES: u32 = 60;
 /// The level of digital silence, in place of minus infinity.
 const SILENCE_DB: f32 = -120.0;
 
-/// A speech detector over a stream of mono samples at `SAMPLE_RATE`. The noise floor starts at the
-/// first frame's level, drops at once to any quieter frame and rises by `FLOOR_RISE_DB_PER_S`
-/// otherwise. A frame is loud at `max(floor + MARGIN_DB, MIN_LOUD_DB)` and above, compared with
-/// the floor before that frame moves it.
+/// A speech detector over a stream of mono samples at [`SAMPLE_RATE`]. The noise floor starts at
+/// the first frame's level, drops at once to any quieter frame and rises by [`FLOOR_RISE_DB_PER_S`]
+/// otherwise. A frame is loud from the higher of [`MIN_LOUD_DB`] and [`MARGIN_DB`] over the floor,
+/// compared with the floor before that frame moves it.
 #[derive(Debug, Default)]
 pub struct Heard {
     on: bool,
@@ -52,7 +52,6 @@ impl Heard {
         (self.on != was).then_some(self.on)
     }
 
-    /// Whether speech is heard now.
     pub fn on(&self) -> bool {
         self.on
     }

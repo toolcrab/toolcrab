@@ -1,6 +1,6 @@
 //! Text preparation: input text (plain or markdown) to the pieces the model speaks, each with its
 //! own time budget in a budgeted language. Pure and synchronous. Order: clean → paragraphs and
-//! sentences → language per sentence → expand (when `PrepareOptions::expand`) → syllables →
+//! sentences → language per sentence → expand (when [`PrepareOptions::expand`]) → syllables →
 //! pieces → budgets; the limits and budgets see the text the model gets.
 
 mod clean;
@@ -15,14 +15,13 @@ use clean::{Ch, LINK};
 
 pub use language::{Language, text_language};
 
-/// How `prepare` cuts and budgets.
+/// How [`prepare`] cuts and budgets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PrepareOptions {
     /// The language of sentences that neither their letters nor the rest of the text decide.
     pub default_language: Language,
-    /// The speed the model speaks at: 1.0, or 1.5 on a slow machine. Clamped to [0.5, 2.0]; a
-    /// value that is not finite counts as 1.0. Not the listener's speed setting, which the player
-    /// applies.
+    /// The speed the model speaks at. Clamped to \[0.5, 2.0\]; a value that is not finite counts as
+    /// 1.0. Not the listener's speed setting, which the player applies.
     pub model_speed: f64,
     /// Numbers, dates and short forms are written as words. Off: the text goes to the model as
     /// written; cleaning, the cut into pieces and the budgets still run.
@@ -89,17 +88,16 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
     }
 }
 
-/// The pieces to speak for `text`, in order; empty when it has nothing to say. The first
-/// sentence is a piece alone, so speech starts fast, unless it is short: then it joins the next
-/// one. A first sentence with a clause mark that `split::first_clause` takes is cut after that
-/// mark instead: its first part is a piece never joined to another, its rest is grouped as any
-/// later sentence is (a short sentence after it may join it). After it, pieces of two sentences,
-/// never across a paragraph or a change of language; an odd last sentence of a paragraph joins
-/// the pair before it when it fits. A
-/// short (`SHORT_UNITS`) sentence is never alone in a paragraph with others: it joins the next
-/// sentence, the last one of a paragraph the one before, when they fit together. A sentence
-/// over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause mark,
-/// else between words, else between characters.
+/// The pieces to speak for `text`, in order; empty when it has nothing to say. The first sentence
+/// is a piece alone, so speech starts fast, unless it is short: then it joins the next one. A first
+/// sentence with a clause mark that [`split::first_clause`] takes is cut after that mark instead:
+/// its first part is a piece never joined to another, its rest is grouped as any later sentence is
+/// (a short sentence after it may join it). After it, pieces of two sentences, never across a
+/// paragraph or a change of language; an odd last sentence of a paragraph joins the pair before it
+/// when it fits. A short ([`SHORT_UNITS`]) sentence is never alone in a paragraph with others: it
+/// joins the next sentence, the last one of a paragraph the one before, when they fit together. A
+/// sentence over a limit is cut after a Japanese or Chinese end mark inside it, else at a clause
+/// mark, else between words, else between characters.
 pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     let speed = if options.model_speed.is_finite() {
         options.model_speed.clamp(0.5, 2.0)
@@ -422,7 +420,7 @@ struct Item {
     text: String,
     language: Language,
     source: Range<usize>,
-    /// May pair with a neighbour in `group`: a whole sentence, not the first of the text.
+    /// May pair with a neighbour in [`group`]: a whole sentence, not the first of the text.
     open: bool,
     /// Whole sentences, not a part of one.
     whole: bool,
@@ -546,10 +544,10 @@ impl Measure {
     }
 }
 
-/// `text`, the sentence to speak (expanded when `expand` is on), as items within the limits. A part
-/// with nothing to say joins the part before it when they fit together, else is dropped. `chars` is
-/// the sentence before expansion, if any; a part's source is mapped through it by its share of the
-/// characters.
+/// `text`, the sentence to speak (expanded when [`PrepareOptions::expand`] is on), as items within
+/// the limits. A part with nothing to say joins the part before it when they fit together, else is
+/// dropped. `chars` is the sentence before expansion, if any; a part's source is mapped through it
+/// by its share of the characters.
 fn cut(text: &str, language: Language, chars: &[Ch], first: bool, speed: f64) -> Vec<Item> {
     let mut parts: Vec<Range<usize>> = Vec::new();
     for part in self::parts(text, language, speed) {

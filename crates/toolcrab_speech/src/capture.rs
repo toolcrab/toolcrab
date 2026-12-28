@@ -20,7 +20,7 @@ pub struct Format {
 pub struct Signals {
     /// Samples lost because the ring was full, counted in ring samples.
     pub dropped: AtomicU64,
-    /// Device glitches (`Severity::Glitch`) so far; the stream kept running through each.
+    /// Device glitches ([`Severity::Glitch`]) so far; the stream kept running through each.
     pub glitches: AtomicU64,
     /// The last device error not yet reported.
     pub error: Mutex<Option<String>>,
@@ -80,7 +80,7 @@ pub fn severity(kind: cpal::ErrorKind) -> Severity {
 
 /// A source of live audio.
 pub trait Capture: Send {
-    /// The format of the samples `start` pushes.
+    /// The format of the samples [`Capture::start`] pushes.
     fn format(&self) -> Format;
     /// Starts pushing samples into `ring`. A full ring drops samples into `signals.dropped`;
     /// pushing never blocks.

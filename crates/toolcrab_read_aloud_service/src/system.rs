@@ -36,8 +36,8 @@ pub fn this_tier() -> Option<Tier> {
     toolcrab_tts::tier(gpu, toolcrab_platform::machine_facts().memory)
 }
 
-/// The default output device. A cue opens it on a thread of its own, as the open may take a
-/// moment and a cue may be asked for on the main thread. A notice goes to `Tell`.
+/// The default output device. A cue opens it on a thread of its own, as the open may take a moment
+/// and a cue may be asked for on the main thread. A notice goes to [`Tell`].
 struct SystemSounds(Arbiter, Tell);
 
 impl Sounds for SystemSounds {

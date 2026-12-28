@@ -54,7 +54,7 @@ fn get(port: u16, path: &str) -> Option<String> {
 }
 
 /// The body of a raw HTTP response: only for status 200, a complete header, at most
-/// `MAX_RESPONSE` bytes in all and valid UTF-8.
+/// [`MAX_RESPONSE`] bytes in all and valid UTF-8.
 pub fn body_of(response: &[u8]) -> Option<&str> {
     if response.len() > MAX_RESPONSE {
         return None;

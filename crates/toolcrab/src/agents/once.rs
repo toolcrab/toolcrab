@@ -1,9 +1,9 @@
-//! "Allow once": an allowed agent's call refused only because the agent may not read the
-//! clipboard history (`permission::decide`) or because a switch its command needs is off
-//! (`settings_commands::check_agent_call`) becomes a request the user may allow. Allowed, the
-//! same call (agent key, command, arguments as the guard compares them) passes the rules the user
-//! was shown, once. Nothing else is bypassed and nothing is saved: requests and grants live in
-//! memory, and a change of the agent's record drops them.
+//! "Allow once": an allowed agent's call refused only because the agent may not read the clipboard
+//! history ([`crate::agents::permission::decide`]) or because a switch its command needs is off
+//! (the command guard of [`crate::settings_commands`]) becomes a request the user may allow.
+//! Allowed, the same call (agent key, command, arguments as the guard compares them) passes the
+//! rules the user was shown, once. Nothing else is bypassed and nothing is saved: requests and
+//! grants live in memory, and a change of the agent's record drops them.
 
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ pub const LIFETIME: Duration = Duration::from_secs(5 * 60);
 pub const MAX_WAITING: usize = 5;
 
 /// An allowed agent's call on its way to the guard: the agent's record key and the refusal
-/// `permission::decide` gave it for reading the clipboard history, if any.
+/// [`crate::agents::permission::decide`] gave it for reading the clipboard history, if any.
 #[derive(Debug, Clone)]
 pub struct Call {
     pub key: &'static str,
@@ -29,7 +29,7 @@ pub struct Call {
 pub enum Rule {
     /// The agent's record does not allow reading the clipboard history.
     ClipboardReads,
-    /// The `[agents]` switch with this key is off (a `Gate`'s switch).
+    /// The `[agents]` switch with this key is off (a [`toolcrab_core::Gate`]'s switch).
     Switch(&'static str),
 }
 
@@ -37,7 +37,7 @@ pub enum Rule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub id: u64,
-    /// The agent's record key (`permission::key`).
+    /// The agent's record key ([`crate::agents::permission::key()`]).
     pub agent: &'static str,
     pub command: String,
     /// The agent log's one-line summary of the call (it leaves out a clipboard entry).
@@ -95,7 +95,7 @@ pub enum Asked {
     Full,
 }
 
-/// The requests and grants, oldest first. Every method drops what has expired at `now`.
+/// The requests and grants, oldest first. What has expired at `now` never counts.
 #[derive(Debug, Default)]
 pub struct Once {
     requests: Vec<Request>,
@@ -239,7 +239,7 @@ const ASKED: &str = "Toolcrab asked the user to allow this one call; once they a
                      the same call again.";
 const DECLINED: &str = "The user declined to allow this call a moment ago.";
 
-/// Redraws the windows, so whatever lists the requests follows (as `permission::ask` does).
+/// Redraws the windows, so whatever lists the requests follows.
 pub(crate) fn changed(cx: &mut App) {
     cx.refresh_windows();
 }

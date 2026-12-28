@@ -1,4 +1,4 @@
-//! "Never save from <App>" on an entry: when its button shows, the undo bar, the confirm
+//! "Never save from `<App>`" on an entry: when its button shows, the undo bar, the confirm
 //! the settings page asks for a protected app, and how an entry's source app is named. Pure
 //! functions, no GPUI.
 
@@ -17,23 +17,23 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
 /// Height of the undo line above the history.
 pub const UNDO_BAR_HEIGHT: f32 = 32.0;
 
-/// The bar above the history, shared by every window that shows it. Each offers Undo.
+/// The bar above the history, shared by every window that shows it. Each offers Undo or Keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Banner {
     /// "Never save": the entry is gone and the rule set; Undo brings both back while it shows.
     Undo { app: String, name: String },
-    /// "Always delete passwords": the entry is gone and the `Passwords` rule set; Undo brings
-    /// both back.
+    /// "Always delete passwords": the entry is gone and the [`AppRule::Passwords`] rule set; Undo
+    /// brings both back.
     PasswordsRule { app: String, name: String },
-    /// A likely password from an app with the `Passwords` rule was not saved; Undo brings it
-    /// back. It lasts `PASSWORD_UNDO_WINDOW`; `id` is the held copy's.
+    /// A likely password from an app with the [`AppRule::Passwords`] rule was not saved; Undo
+    /// brings it back. It lasts [`crate::service::PASSWORD_UNDO_WINDOW`]; `id` is the held copy's.
     Held {
         id: String,
         app: String,
         name: String,
     },
-    /// A likely password was not saved (`PasswordMode::Skip`); Keep stores it. It lasts
-    /// `PASSWORD_UNDO_WINDOW`.
+    /// A likely password was not saved ([`crate::service::PasswordMode::Skip`]); Keep stores it. It
+    /// lasts [`crate::service::PASSWORD_UNDO_WINDOW`].
     Skipped { id: String },
     /// Entries agent `agent` (its settings key) deleted are held until `until`; Undo brings
     /// them back. `name`: the agent's display name, `None` for an unnamed agent.
@@ -50,7 +50,6 @@ impl Banner {
         UNDO_BAR_HEIGHT
     }
 
-    /// The bar's sentence.
     pub fn text(&self) -> String {
         match self {
             Banner::Undo { name, .. } => undo_text(name),

@@ -1,7 +1,7 @@
 //! What a selection read decides the same way on every OS layer that asks an accessibility API
 //! (macOS: Accessibility; Windows: UI Automation): how far up from an element it looks, how
 //! long it may ask, and whether a plain click left a whole text field selected
-//! (`click_verdict`).
+//! ([`click_verdict`]).
 
 use std::time::Duration;
 
@@ -17,13 +17,11 @@ pub enum Field {
     Secure,
     /// Not a text field.
     Other,
-    /// A text field of one line.
     SingleLine,
-    /// A text field that holds more than one line.
     MultiLine,
 }
 
-/// What a plain click left in its focused element (`click_verdict`): one variant per refusal,
+/// What a plain click left in its focused element ([`click_verdict`]): one variant per refusal,
 /// in the order they are checked, then the two passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickVerdict {
@@ -47,8 +45,9 @@ pub enum ClickVerdict {
     Whole,
 }
 
-/// The first refusals of a focused `field` (`Secure`, `NotField`, `Outside`), `None` when it is
-/// a text field holding the points: asks `inside` only for a field that is no password field.
+/// The first refusals of a focused `field` ([`ClickVerdict::Secure`], [`ClickVerdict::NotField`],
+/// [`ClickVerdict::Outside`]), `None` when it is a text field holding the points: asks `inside`
+/// only for a text field.
 pub fn field_refusal(field: Field, inside: impl FnOnce() -> bool) -> Option<ClickVerdict> {
     match field {
         Field::Secure => Some(ClickVerdict::Secure),

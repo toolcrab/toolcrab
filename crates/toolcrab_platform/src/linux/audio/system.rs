@@ -322,8 +322,8 @@ impl Server for NativeServer {
 
 const DEFAULT_SINK: &str = "@DEFAULT_SINK@";
 
-/// A meter's record stream on `source`: mono s16le at `meter::RATE` in fragments of
-/// `meter::LATENCY_MSEC`, only the sink input `direct` when given, named as a level meter.
+/// A meter's record stream on `source`: mono s16le at [`meter::RATE`] in fragments of
+/// [`meter::LATENCY_MSEC`], only the sink input `direct` when given, named as a level meter.
 fn record_params(source: pulse_native::Source, direct: Option<u32>) -> RecordParams {
     let spec = SampleSpec {
         format: SampleFormat::S16Le,
@@ -394,7 +394,6 @@ fn native_source(state: Option<PathBuf>) -> PulseAudioSource {
     )
 }
 
-/// Where the changed streams are listed.
 fn changed_streams_file() -> Option<PathBuf> {
     crate::app_dirs()
         .ok()

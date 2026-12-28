@@ -29,7 +29,6 @@ pub fn tooltip(on: bool) -> String {
     }
 }
 
-/// The keep-awake quick item.
 pub fn quick_item(handle: AwakeHandle, dispatch: Dispatch, cx: &mut App) -> QuickItem {
     let view = cx.new(|cx| AwakeButton::new(handle, dispatch, cx));
     QuickItem {

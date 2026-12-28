@@ -1,10 +1,9 @@
 //! The dictations on disk under `<root>` (the feature's data folder): one folder per dictation,
-//! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
-//! `audio.wav`, `state.json` with what outlives a dictation, `tags.json` with the tags and
-//! `replacements.json` with the replacements, `voice_phrases.json` with the user's phrases of
-//! the built-in voice commands, `voice_commands.json` with the user's own voice commands,
-//! `actions.json` with the text actions (`actions::SavedActions`). There is no index: the list
-//! is a scan of the folders.
+//! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its `audio.wav`,
+//! `state.json` with what outlives a dictation, `tags.json` with the tags and `replacements.json`
+//! with the replacements, `voice_phrases.json` with the user's phrases of the built-in voice
+//! commands, `voice_commands.json` with the user's own voice commands, `actions.json` with the text
+//! actions ([`SavedActions`]). There is no index: the list is a scan of the folders.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -143,7 +142,7 @@ struct StateFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wav {
     Missing,
-    /// Samples at `toolcrab_speech::SAMPLE_RATE`.
+    /// Samples at [`toolcrab_speech::SAMPLE_RATE`].
     Samples(u32),
     /// There, but not a wav this app writes.
     Broken(String),
@@ -279,8 +278,7 @@ impl Store {
     }
 
     /// The saved `tags.json`; none without one. A broken one is moved aside like a broken
-    /// `dictation.json`: the caller starts without tags and the dictations keep their ids until
-    /// they are written again.
+    /// `dictation.json`.
     pub fn load_tags(&self) -> Result<Vec<Tag>> {
         let tags = TAGS.load(&self.tags_path(), |file: TagsFile| Ok(file.tags))?;
         Ok(tags.unwrap_or_default())
@@ -298,8 +296,8 @@ impl Store {
         self.root.join("replacements.json")
     }
 
-    /// The saved `replacements.json`; empty without one. A broken one is moved aside like a
-    /// broken `dictation.json` and the caller starts without replacements.
+    /// The saved `replacements.json`; empty without one. A broken one is moved aside like a broken
+    /// `dictation.json`.
     pub fn load_replacements(&self) -> Result<SavedReplacements> {
         let path = self.replacements_path();
         let saved = REPLACEMENTS.load(&path, |file: ReplacementsFile| Ok(file.saved))?;
@@ -318,8 +316,8 @@ impl Store {
         self.root.join("voice_phrases.json")
     }
 
-    /// The saved `voice_phrases.json`; none without one. A broken one is moved aside like a
-    /// broken `dictation.json` and the caller starts without them.
+    /// The saved `voice_phrases.json`; none without one. A broken one is moved aside like a broken
+    /// `dictation.json`.
     pub fn load_voice_phrases(&self) -> Result<Vec<UserPhrase>> {
         let path = self.voice_phrases_path();
         let phrases = VOICE_PHRASES.load(&path, |file: VoicePhrasesFile| Ok(file.phrases))?;
@@ -338,8 +336,8 @@ impl Store {
         self.root.join("voice_commands.json")
     }
 
-    /// The saved `voice_commands.json`; none without one. A broken one is moved aside like a
-    /// broken `dictation.json` and the caller starts without them; the phrases stay.
+    /// The saved `voice_commands.json`; none without one. A broken one is moved aside like a broken
+    /// `dictation.json`.
     pub fn load_voice_commands(&self) -> Result<Vec<OwnCommand>> {
         let path = self.voice_commands_path();
         let commands = VOICE_COMMANDS.load(&path, |file: VoiceCommandsFile| Ok(file.commands))?;
@@ -358,8 +356,8 @@ impl Store {
         self.root.join("actions.json")
     }
 
-    /// The saved `actions.json`; none of the user's without one. A broken one is moved aside
-    /// like a broken `dictation.json` and the caller starts with the built-in actions only.
+    /// The saved `actions.json`; none of the user's without one. A broken one is moved aside like a
+    /// broken `dictation.json`.
     pub fn load_actions(&self) -> Result<SavedActions> {
         let saved = ACTIONS.load(&self.actions_path(), |file: ActionsFile| Ok(file.saved))?;
         Ok(saved.unwrap_or_default())
@@ -398,7 +396,7 @@ pub fn new_id(started_at: u64, random: u16) -> String {
     )
 }
 
-/// The start of `id`'s second in unix ms; `None` when `id` is not exactly what `new_id` makes.
+/// The start of `id`'s second in unix ms; `None` when `id` is not exactly what [`new_id`] makes.
 pub fn parse_id(id: &str) -> Option<u64> {
     let bytes = id.as_bytes();
     let digits = |range: std::ops::Range<usize>| -> Option<i64> {

@@ -13,7 +13,6 @@ pub enum PanelPlace {
 impl PanelPlace {
     pub const ALL: [Self; 2] = [Self::BottomCentre, Self::Caret];
 
-    /// The config word.
     pub fn as_config(self) -> &'static str {
         match self {
             Self::BottomCentre => "bottom_centre",

@@ -1,7 +1,7 @@
-//! The notification-area icon. A hidden top-level window on the `toolcrab-tray` thread owns it
-//! (a message-only window would miss `TaskbarCreated`, which Explorer broadcasts when it
-//! restarts) and calls `on_event` from that thread. Dropping the tray closes the window, which
-//! removes the icon and ends the thread.
+//! The notification-area icon. A hidden top-level window on the `toolcrab-tray` thread owns it (a
+//! message-only window would miss `TaskbarCreated`, which Explorer broadcasts when it restarts) and
+//! calls the event callback from that thread. Dropping the tray closes the window, which removes
+//! the icon and ends the thread.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -39,7 +39,7 @@ use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMe
 const CLASS: PCWSTR = w!("ToolcrabTray");
 /// The message the shell sends the window about the icon.
 const CALLBACK: u32 = WM_APP + 1;
-/// Posted to the window with the new mark in `WPARAM` (`mark_word`).
+/// Posted to the window with the new mark in `WPARAM` ([`mark_word`]).
 const SET_MARK: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;

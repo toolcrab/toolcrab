@@ -29,11 +29,9 @@ pub const CUE_MARGIN: Duration = Duration::from_secs(2);
 pub enum Cue {
     /// A request was taken, such as a reading about to start.
     Accepted,
-    /// There is nothing to read.
     NothingToRead,
     /// Something failed, such as a reading that could not start.
     Error,
-    /// A download finished.
     DownloadFinished,
     /// A text was read only up to a limit: the rest is not read. Three quick falling notes, higher
     /// than `NothingToRead` and `Error`.
@@ -80,9 +78,9 @@ impl CuePlaying {
     }
 }
 
-/// Plays `cue` on `output` at the output's rate and returns at once; the output is stopped when
-/// the cue ends, when the output fails, when a recording starts meanwhile, or [`CUE_MARGIN`]
-/// past the cue's length. Refused while a recording is on (`output` is not started); `Failed`
+/// Plays `cue` on `output` at the output's rate and returns at once; the output is stopped when the
+/// cue ends, when the output fails, when a recording starts meanwhile, or [`CUE_MARGIN`] past the
+/// cue's length. Refused while a recording is on (`output` is not started); [`Refused::Failed`]
 /// when the output cannot start.
 pub fn play_cue(
     arbiter: &Arbiter,
@@ -140,7 +138,7 @@ fn play_within(
         .map_err(|e| Refused::Failed(e.into()))
 }
 
-/// Stops the output when dropped: at the cue's end, on a failed thread start or a panic.
+/// Stops the output when dropped.
 struct Stopping(Box<dyn Output>);
 
 impl Drop for Stopping {

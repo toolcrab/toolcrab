@@ -1,8 +1,8 @@
 //! What windows have behind their content: `[general] window_background` (the kind) and
-//! `window_opacity`, for every window. What is shown also depends on what the system offers and
-//! on its Reduce Transparency and Increase Contrast, followed while the app runs
-//! (`toolcrab_ui::glass`); the stored word stays as the user chose it. The defaults are
-//! `toolcrab_ui::glass::DEFAULT_BACKDROP` and `DEFAULT_OPACITY`.
+//! `window_opacity`, for every window. What is shown also depends on what the system offers and on
+//! its Reduce Transparency and Increase Contrast, followed while the app runs
+//! ([`toolcrab_ui::glass`]); the stored word stays as the user chose it. The defaults are
+//! [`DEFAULT_BACKDROP`] and [`DEFAULT_OPACITY`].
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -181,7 +181,7 @@ pub(crate) fn system_changed(now: System, cx: &mut App) {
     }
 }
 
-/// Gives the saved choice to every window; part of showing a theme (`theme::reshow`), which
+/// Gives the saved choice to every window; part of showing a theme ([`theme::reshow`]), which
 /// strengthens the text colours for it.
 pub(crate) fn show(cx: &mut App) {
     let (kind, opacity) = chosen(settings::get(cx));

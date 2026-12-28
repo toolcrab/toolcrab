@@ -1,4 +1,4 @@
-//! The keyboard selection in the popover list. Pure logic, no GPUI.
+//! The keyboard selection in the history's list or cards. Pure logic, no GPUI.
 //!
 //! The selection remembers the entry id, so it stays on the same entry when rows above it
 //! appear or disappear. When the selected entry itself goes away, the row now at the same
@@ -48,13 +48,13 @@ impl Selection {
         self.index = 0;
     }
 
-    /// The selected entry id after `sync`.
+    /// The selected entry id after [`Selection::sync`].
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()
     }
 }
 
-/// The id of the `n`-th visible row, counting from 1 (for ⌘1 … ⌘9).
+/// The id of the `n`-th visible row, counting from 1.
 pub fn nth<'a>(visible: &[&'a str], n: usize) -> Option<&'a str> {
     n.checked_sub(1)
         .and_then(|index| visible.get(index))

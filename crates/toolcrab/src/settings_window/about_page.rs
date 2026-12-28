@@ -1,6 +1,6 @@
-//! The About page: a found error report (`crash::view::Notice`), the app's name and version
+//! The About page: a found error report ([`crash::view::Notice`]), the app's name and version
 //! with a link to the release notes, and, on a copy that updates, the update panel
-//! (`update::view::Panel`) and the `[update]` settings.
+//! ([`update::view::Panel`]) and the `[update]` settings.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -265,7 +265,7 @@ fn support_row() -> Row {
 /// How long "Copied" stays on the copy button, as on the app's other copy buttons.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// "Copy last lines", which reads "Copied" for `COPIED_FOR` after a click.
+/// "Copy last lines", which reads "Copied" for [`COPIED_FOR`] after a click.
 fn copy_log_button(window: &mut Window, cx: &mut App) -> Button {
     let copied = window.use_keyed_state("about-copy-log", cx, |_, _| false);
     let done = *copied.read(cx);
@@ -298,8 +298,8 @@ fn copy_log_button(window: &mut Window, cx: &mut App) -> Button {
         })
 }
 
-/// Shows the log as `how` says (`Reveal` or `OpenFolder`), making its folder before the first
-/// line.
+/// Shows the log as `how` says ([`LogButton::Reveal`] or [`LogButton::OpenFolder`]), making its
+/// folder before the first line.
 fn show_log(how: LogButton) {
     let Some(path) = app_log::path() else {
         return;
@@ -370,7 +370,7 @@ fn update_panel(cx: &mut App) -> AnyElement {
     draw_panel(panel, warns_agents, cx)
 }
 
-/// `warns_agents`: the state line is followed by `view::AGENTS_WARNING`.
+/// `warns_agents`: the state line is followed by [`view::AGENTS_WARNING`].
 fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let failed = matches!(panel.detail, Some(view::Detail::Failure(_)));
@@ -460,7 +460,7 @@ fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
     body.into_any_element()
 }
 
-/// The release notes, scrolling past `NOTES_MAX_HEIGHT`.
+/// The release notes, scrolling past [`NOTES_MAX_HEIGHT`].
 fn notes(lines: &[Line], muted: gpui::Hsla) -> impl IntoElement + use<> {
     let rows: Vec<AnyElement> = lines
         .iter()

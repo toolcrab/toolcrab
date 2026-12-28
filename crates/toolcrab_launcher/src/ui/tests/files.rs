@@ -309,7 +309,6 @@ impl FileRig {
         self.rig.click(at.x.into(), at.y.into());
     }
 
-    /// Clicks the row of the file `name`.
     pub(super) fn click_file(&mut self, name: &str) {
         let row = self.drawn(name, "").expect("drawn");
         self.click_at(row.center());
@@ -847,7 +846,6 @@ impl FileRig {
         idle.map(|at| (at, false)).or(reading.map(|at| (at, true)))
     }
 
-    /// Whether the drawn refresh button has the look of a reading.
     #[track_caller]
     fn looks_reading(&mut self) -> bool {
         self.refresh_button().expect("drawn").1
@@ -859,7 +857,6 @@ impl FileRig {
         self.click_at(at.center());
     }
 
-    /// The walks begun so far.
     fn walks(&self) -> usize {
         self.disk.get(|world| world.walks.len())
     }

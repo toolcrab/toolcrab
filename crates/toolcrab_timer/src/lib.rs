@@ -1,7 +1,7 @@
 //! Countdown timers: several at once, kept on wall-clock time across sleep and restarts,
 //! shown on the closed island and signalled with a notice (a system notification when no
-//! island shows it) and a sound. Stored under `<app data>/timer/`. `service` holds the logic
-//! and must not import gpui; `ui` holds the section and the quick-strip item.
+//! island shows it, except on Windows) and a sound. Stored under `<app data>/timer/`. [`service`]
+//! holds the logic and must not import gpui; [`ui`] holds the section and the quick-strip item.
 
 pub mod service;
 pub mod ui;
@@ -47,7 +47,7 @@ pub struct TimerSettings {
     pub default_minutes: i64,
     /// The preset buttons, in minutes.
     pub presets: Vec<i64>,
-    /// A `KeepDone` word: how long a finished timer stays in the list. A value that is not a
+    /// A [`KeepDone`] word: how long a finished timer stays in the list. A value that is not a
     /// string reads as an unknown word.
     #[serde(deserialize_with = "any_word")]
     pub keep_done: String,
@@ -77,7 +77,7 @@ impl Default for TimerSettings {
 }
 
 impl TimerSettings {
-    /// The presets within 1–1440 minutes, each once, at most `MAX_PRESETS`; the default
+    /// The presets within 1–1440 minutes, each once, at most [`MAX_PRESETS`]; the default
     /// presets when none is left.
     pub fn presets(&self) -> Vec<u64> {
         let mut presets: Vec<u64> = Vec::new();
@@ -102,7 +102,7 @@ impl TimerSettings {
         Duration::from_secs(self.default_minutes.clamp(1, 1440) as u64 * 60)
     }
 
-    /// `keep_done`; `Forever` for an unknown word, so a typo removes nothing.
+    /// `keep_done`; [`KeepDone::Forever`] for an unknown word, so a typo removes nothing.
     pub fn keep_done(&self) -> KeepDone {
         KeepDone::from_config(&self.keep_done).unwrap_or_else(|| {
             if !UNKNOWN_KEEP_LOGGED.swap(true, Ordering::Relaxed) {
@@ -125,8 +125,8 @@ impl TimerSettings {
         self
     }
 
-    /// Writes into `raw` the `keep_done` that `keep_unless_chosen(false, raw)` applies when
-    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    /// Writes into `raw` the `keep_done` that [`Self::keep_unless_chosen`] applies after a failed
+    /// load when `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
         raw.set_key_if_missing(ID, "keep_done", KeepDone::Forever.as_config());
     }
@@ -229,7 +229,8 @@ impl TimerHandle {
         self.shared.set_on_change(Arc::new(callback));
     }
 
-    /// Gets each "Timer done" notice that no island showed, on the waiter's thread.
+    /// Gets each "Timer done" notice that no island showed, on the thread that ended the timers:
+    /// the waiter's, or the one that called [`Shared::change`].
     pub fn on_unshown(&self, callback: impl Fn(Notice) + Send + Sync + 'static) {
         self.shared.set_on_unshown(Arc::new(callback));
     }

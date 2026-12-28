@@ -1,7 +1,7 @@
 //! The colour pick on the `toolcrab-color` thread: low-level mouse and keyboard hooks feed the
-//! `loupe` rules, a topmost click-through window beside the pointer shows the magnified screen,
-//! and the click's pixel is read with `GetPixel`. The hooks, the window and the device contexts
-//! are owned by `run`, so every way out of it removes them before the callback runs.
+//! [`loupe`] rules, a topmost click-through window beside the pointer shows the magnified screen,
+//! and the click's pixel is read with `GetPixel`. The hooks, the window and the device contexts are
+//! owned by [`run`], so every way out of it removes them before the callback runs.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -176,7 +176,7 @@ fn holding() -> bool {
     })
 }
 
-/// A thread timer that wakes the loop to `poll`, killed when dropped.
+/// A thread timer that wakes the loop to [`poll`], killed when dropped.
 struct Timer(usize);
 
 impl Timer {

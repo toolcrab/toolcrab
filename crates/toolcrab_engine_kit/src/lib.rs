@@ -1,7 +1,7 @@
 //! What the local model engines share (speech to text, text models, text to speech): the CPU
 //! thread count, and holding a loaded model in memory until it has been idle for its [`Keep`]
-//! (`hold`), with one memory limit shared between the holders (`budget`), and why a text-model run
-//! gave no text (`rewrite`). Portable and std only.
+//! ([`hold`]), with one memory limit shared between the holders ([`budget`]), and why a text-model
+//! run gave no text ([`rewrite`]). Portable and std only.
 
 pub mod budget;
 pub mod hold;
@@ -18,7 +18,7 @@ pub fn cpu_threads(cores: usize) -> usize {
     cores.div_ceil(2).clamp(1, 8)
 }
 
-/// `cpu_threads` of this machine, taken as 4 cores when it cannot tell.
+/// [`cpu_threads`] of this machine, taken as 4 cores when it cannot tell.
 pub fn cpu_threads_here() -> usize {
     cpu_threads(std::thread::available_parallelism().map_or(4, usize::from))
 }

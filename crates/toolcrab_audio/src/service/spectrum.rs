@@ -1,5 +1,5 @@
-//! The spectrum of a narrow mixer row's meter: `toolcrab_platform::spectrum`'s analysis of a
-//! tap's latest mono samples in logarithmic bands from `LOWEST_HZ` to `HIGHEST_HZ`, mapped from
+//! The spectrum of a narrow mixer row's meter: [`toolcrab_platform::spectrum`]'s analysis of a
+//! tap's latest mono samples in logarithmic bands from [`LOWEST_HZ`] to [`HIGHEST_HZ`], mapped from
 //! dB to 0..=1.
 
 use toolcrab_platform::spectrum;
@@ -24,13 +24,13 @@ pub fn unit_from_db(db: f32) -> f32 {
     ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
 
-/// An amplitude (1 = full scale) as `unit_from_db` shows it: 0 and below the floor are 0,
-/// 1 and above are 1, not a number is 0.
+/// An amplitude (1 = full scale) as [`unit_from_db`] shows it: 0 and below the floor are 0, 1 and
+/// above are 1, not a number is 0.
 pub fn unit_from_amplitude(amplitude: f32) -> f32 {
     unit_from_db(20.0 * amplitude.abs().log10())
 }
 
-/// The analysis of `BANDS` bands at `FFT_SIZE`; `new` allocates once.
+/// The analysis of [`BANDS`] bands at [`FFT_SIZE`]; [`Analyzer::new`] allocates once.
 pub struct Analyzer(spectrum::Analyzer<BANDS>);
 
 impl Default for Analyzer {
@@ -44,14 +44,14 @@ impl Analyzer {
         Self(spectrum::Analyzer::new(FFT_SIZE, LOWEST_HZ, HIGHEST_HZ))
     }
 
-    /// The bands of `samples` (the latest `FFT_SIZE`, oldest first; fewer are padded with
-    /// silence at the front, more use the newest) at `rate` Hz, as 0..=1 (`unit_from_db`).
+    /// The bands of `samples` (the latest [`FFT_SIZE`], oldest first; fewer are padded with silence
+    /// at the front, more use the newest) at `rate` Hz, as 0..=1 ([`unit_from_db`]).
     pub fn bands(&mut self, samples: &[f32], rate: f32) -> [f32; BANDS] {
         self.band_db(samples, rate).map(unit_from_db)
     }
 
-    /// Like `bands`, in dB (`toolcrab_platform::spectrum::Analyzer::band_db`). A `rate` that is
-    /// not finite and positive is `FALLBACK_RATE`.
+    /// Like [`Self::bands`], in dB ([`toolcrab_platform::spectrum::Analyzer::band_db`]). A `rate`
+    /// that is not finite and positive is [`FALLBACK_RATE`].
     fn band_db(&mut self, samples: &[f32], rate: f32) -> [f32; BANDS] {
         let rate = if rate.is_finite() && rate > 0.0 {
             rate

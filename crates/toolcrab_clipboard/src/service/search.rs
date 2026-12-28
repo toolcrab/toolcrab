@@ -1,4 +1,4 @@
-//! Text search over history entries, shared by `clipboard.list --query` and the popover.
+//! Text search over history entries.
 //!
 //! Rules: the query is trimmed and split on whitespace; every word must appear (in any order)
 //! as a case-insensitive substring of the entry's text, URL or file paths. Case-insensitive
@@ -17,7 +17,7 @@ pub fn matches(query: &str) -> impl Fn(&Entry) -> bool + use<> {
     move |entry| matches_words(entry, &words)
 }
 
-/// `matches`, where an entry marked as a likely password matches only a blank query, so a
+/// [`matches()`], where an entry marked as a likely password matches only a blank query, so a
 /// search cannot probe its hidden text.
 pub fn matches_shown(query: &str) -> impl Fn(&Entry) -> bool + use<> {
     let words = words(query);

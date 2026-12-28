@@ -1,5 +1,5 @@
 //! Test helpers for the crates whose models download through this crate: a sparse install of a
-//! model file and a scripted `set::Fetch`.
+//! model file and a scripted [`Fetch`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,8 @@ pub enum Step {
     Stall(Receiver<()>),
 }
 
-/// Puts each file as its next `Step` says; `Install` once none is left.
+/// Puts each file as the last [`Step`] left in the list says and takes it off;
+/// [`Step::Install`] once none is left.
 #[derive(Default)]
 pub struct FakeFetch(pub Mutex<Vec<Step>>);
 

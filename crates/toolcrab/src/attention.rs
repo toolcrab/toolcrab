@@ -1,9 +1,9 @@
-//! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
-//! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! permission, agents' questions, the update, an error report), merged into the model
-//! `toolcrab_ui::attention::Attention`, and the button with a count that lists them in a menu
-//! (in the popover's header row and the island's quick strip), in the look of their highest
-//! tone.
+//! Things that want the user's attention: the features' items
+//! ([`toolcrab_ui::feature::FeatureUi::attention`], by
+//! [`toolcrab_ui::feature::FeatureUi::attention_rank`]) and the app's own (a config file that could
+//! not be read, a missing permission, agents' questions, the update, an error report), merged into
+//! the model [`Attention`], and the button with a count that lists them in a menu (in the popover's
+//! header row and the island's quick strip), in the look of their highest tone.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,7 +22,8 @@ use crate::agents::{once, permission};
 
 pub const PERMISSIONS: &str = "permissions";
 pub const SETTINGS: &str = "settings";
-/// The places of the app's own sources among the features' (`FeatureUi::attention_rank`).
+/// The places of the app's own sources among the features'
+/// ([`toolcrab_ui::feature::FeatureUi::attention_rank`]).
 const SETTINGS_RANK: u32 = 30;
 const PERMISSIONS_RANK: u32 = 40;
 const AGENTS_RANK: u32 = 50;
@@ -67,9 +68,9 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
     }]
 }
 
-/// The items of the permissions besides Accessibility (`accessibility_items`): one for each that
-/// a feature that is on needs and the system has not given (`Entry::warns`). Notifications may
-/// be off on purpose, so theirs can be dismissed.
+/// The items of the permissions besides Accessibility ([`accessibility_items`]): one for each that
+/// a feature that is on needs and the system has not given ([`crate::permissions::Entry::warns`]).
+/// Notifications may be off on purpose, so theirs can be dismissed.
 pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
     use crate::permissions::Need;
     entries
@@ -106,8 +107,8 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
         .collect()
 }
 
-/// The item for a config file that failed to load, naming its `copy`, until the user has looked
-/// at the copy (`Target::RevealConfigCopy`); a later save does not clear it.
+/// The item for a config file that failed to load, naming its `copy`, until the user has looked at
+/// the copy ([`Target::RevealConfigCopy`]); a later save does not clear it.
 pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     copy_item(
         copy,
@@ -118,8 +119,8 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     )
 }
 
-/// The item while the last write of the config file `failed`: changes apply for this session
-/// only until a write succeeds; its button writes again (`Target::SaveSettings`).
+/// The item while the last write of the config file `failed`: changes apply for this session only
+/// until a write succeeds; its button writes again ([`Target::SaveSettings`]).
 pub fn unsaved_items(failed: bool) -> Vec<Item> {
     if !failed {
         return Vec::new();
@@ -144,7 +145,7 @@ pub fn unsaved_items(failed: bool) -> Vec<Item> {
 }
 
 /// The item while saving is `held` since the start: the config file is not saved over until the
-/// user says so (Start fresh, Copy and save: `Target::SaveSettings`) or fixes it and restarts.
+/// user says so (Start fresh, Copy and save: [`Target::SaveSettings`]) or fixes it and restarts.
 /// Once saying so found that no copy of the file at `not_copied` could be made, it says that.
 pub fn held_items(
     held: Option<crate::settings::Held>,
@@ -193,8 +194,8 @@ pub fn held_items(
     }]
 }
 
-/// The item for a config file a migration changed at start, naming the `copy` kept of the old
-/// one, until the user has looked at it (`Target::RevealMigratedCopy`).
+/// The item for a config file a migration changed at start, naming the `copy` kept of the old one,
+/// until the user has looked at it ([`Target::RevealMigratedCopy`]).
 pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     copy_item(
         copy,
@@ -235,7 +236,7 @@ fn copy_item(
     }]
 }
 
-/// The item while calls wait for "Allow once" (`once::waiting`), opening the Agents page: the
+/// The item while calls wait for "Allow once" ([`once::waiting`]), opening the Agents page: the
 /// calls of one known agent name it ("Codex asks to allow 1 call"), any others are counted.
 pub fn once_items(waiting: &[once::Request]) -> Vec<Item> {
     let Some(first) = waiting.first() else {
@@ -315,9 +316,9 @@ pub fn current(cx: &App) -> Attention {
     attention
 }
 
-/// The items of `attention` that `dismissed` (what each Dismiss hid, `Item::state`) does not
-/// hide, in their order: an item not dismissible always shows, a dismissed one again once its
-/// count or version changed.
+/// The items of `attention` that `dismissed` (what each Dismiss hid, [`Item::state`]) does not
+/// hide, in their order: an item not dismissible always shows, a dismissed one again once its count
+/// or version changed.
 pub fn visible(attention: &Attention, dismissed: &[State]) -> Attention {
     let mut shown = attention.clone();
     shown.retain(|item| !(item.dismissible && dismissed.contains(&item.state())));
@@ -349,7 +350,7 @@ struct Layer {
 
 impl gpui::Global for Layer {}
 
-/// The items every surface shows now: `current` less the dismissed ones (`visible`).
+/// The items every surface shows now: [`current`] less the dismissed ones ([`visible`]).
 pub fn shown(cx: &App) -> Attention {
     let all = current(cx);
     match cx.try_global::<Layer>() {
@@ -358,9 +359,9 @@ pub fn shown(cx: &App) -> Attention {
     }
 }
 
-/// Takes a fresh look at the items: when the visible ones changed, the island asks again (its
-/// quick strip too when its button comes or goes) and the tray follows. A dismissal whose item
-/// changed is forgotten (`still_dismissed`).
+/// Takes a fresh look at the items: when the visible ones changed, the island asks again (its quick
+/// strip too when its button comes or goes) and the tray follows. A dismissal whose item changed is
+/// forgotten ([`still_dismissed`]).
 ///
 /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn refresh(cx: &mut App) {
@@ -384,24 +385,24 @@ pub fn refresh(cx: &mut App) {
     crate::tray::update_mark(cx);
 }
 
-/// The visible items last told (`refresh`): what the island and the tray show.
+/// The visible items last told ([`refresh`]).
 pub fn told(cx: &App) -> Attention {
     cx.try_global::<Layer>()
         .map(|layer| layer.told.clone())
         .unwrap_or_default()
 }
 
-/// The highest tone of the visible items last told (`refresh`), for the tray.
+/// The highest tone of the visible items last told ([`refresh`]).
 pub fn told_tone(cx: &App) -> Option<Tone> {
     cx.try_global::<Layer>()
         .and_then(|layer| layer.told.highest())
 }
 
-/// Follows the items: at once, on every feature's change, and every `RECHECK` for the sources
-/// that tell of none, such as a permission granted in the system's settings. At the same times
-/// the pill follows Read aloud's readiness, every window redrawn when it changed
-/// (`pill::follow`), and at each `RECHECK` a pill that could not start tries again
-/// (`pill::retry`).
+/// Follows the items: at once, on every feature's change, and every [`RECHECK`] for the sources
+/// that tell of none, such as a permission granted in the system's settings. At the same times the
+/// pill follows Read aloud's readiness, every window redrawn when it changed
+/// ([`crate::pill::follow`]), and at each [`RECHECK`] a pill that could not start tries again
+/// ([`crate::pill::retry`]).
 pub fn watch(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow: Vec<Subscription> = uis
@@ -460,8 +461,9 @@ fn run_command(name: &'static str, cx: &mut App) {
     }
 }
 
-/// Starts what pasting needs (`prepare_paste`) and redraws every window when the permission
-/// changes off a redraw (a grant at the portal), so the item and the settings row follow.
+/// Starts what pasting needs ([`toolcrab_platform::prepare_paste`]) and redraws every window when
+/// the permission changes off a redraw (a grant at the portal), so the item and the settings row
+/// follow.
 pub fn watch_permission(cx: &mut App) {
     use futures::StreamExt;
     toolcrab_ui::paste::report_closed_windows(cx);
@@ -497,8 +499,8 @@ pub fn observe<V: 'static>(cx: &mut Context<V>) -> Vec<Subscription> {
         .collect()
 }
 
-/// The text of `item` in `locale`, from its id and count; `attention.list` gives the English.
-/// An item that counts one agent's things reads the plural `attention.<id>.agent`.
+/// The text of `item` in `locale`. An item that counts one agent's things reads the plural
+/// `attention.<id>.agent`.
 pub fn text_in(item: &Item, locale: &str) -> String {
     let key = match (item.count, &item.agent) {
         (Some(_), Some(_)) => format!("attention.{}.agent", item.id),
@@ -673,7 +675,6 @@ pub fn run(target: Target, cx: &mut App) {
     }
 }
 
-/// The button's tooltip for `count` items.
 fn tooltip(count: usize) -> String {
     tn!("attention.button.tooltip", count as u64)
 }
@@ -681,9 +682,9 @@ fn tooltip(count: usize) -> String {
 /// Closes the panel the button sits in after a choice.
 pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The icon of the highest tone with the count in its colour, `height` points tall and `width`
-/// wide (`None`: as needed), nothing without items; a click lists the items as rows
-/// (`toolcrab_ui::attention::row`), redrawn while open so a dismissed one leaves; an action, or
+/// The icon of the highest tone with the count in its colour, `height` points tall and `width` wide
+/// (`None`: as needed), nothing without items; a click lists the items as rows
+/// ([`toolcrab_ui::attention::row`]), redrawn while open so a dismissed one leaves; an action, or
 /// dismissing the last row, closes the list (`done` runs after an action).
 ///
 /// Decision record: `docs/adr/0056-deferred-window-updates.md`.

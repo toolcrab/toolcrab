@@ -11,7 +11,6 @@ use toolcrab_ui::t;
 
 use crate::Features;
 
-/// One switch per offered feature; turning it on or off takes effect at once.
 pub(super) fn modules_page(title: String, capabilities: &Capabilities, cx: &App) -> SettingPage {
     let items = listed(cx.global::<Features>().0.features(), capabilities)
         .into_iter()

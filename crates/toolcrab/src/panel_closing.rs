@@ -292,7 +292,7 @@ fn opener_frame(now: Option<ScreenRect>, at_open: Option<ScreenRect>) -> Option<
 }
 
 /// Whether `event` is a press that closes the panel: both where it happened and where the
-/// pointer was before it are off the panel and its opener (`press_closes`). A polled watch sees
+/// pointer was before it are off the panel and its opener ([`press_closes`]). A polled watch sees
 /// a press late, so either point alone may be past an edge the press never crossed: a quick move
 /// in then a click, or a slider knob dragged out.
 fn event_closes(event: PointerEvent, panel: ScreenRect, opener: Option<ScreenRect>) -> bool {

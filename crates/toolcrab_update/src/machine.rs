@@ -6,7 +6,7 @@ use crate::version::Version;
 /// Where the update stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// Nothing checked since the start.
+    /// Nothing checked since the start, or the user skipped the offered version.
     Idle,
     /// `asked`: by the user, not by the timer.
     Checking {
@@ -34,7 +34,7 @@ pub enum State {
     Installing {
         version: Version,
     },
-    /// At start: the last run installed `version`; waits for `Event::Started`.
+    /// At start: the last run installed `version`; waits for [`Event::Started`].
     Pending {
         version: Version,
     },
@@ -50,12 +50,12 @@ pub enum State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// The check timer says a check is due (see `due`).
+    /// The check timer says a check is due (see [`due`]).
     TimerDue,
     /// The user asked for a check.
     CheckAsked,
-    /// The check answered: the release to offer (see `release::choose`), if any. `automatic`:
-    /// the `update.automatic` setting, which downloads an offer without asking.
+    /// The check answered: the release to offer (see [`crate::release::choose`]), if any.
+    /// `automatic`: the `update.automatic` setting, which downloads an offer without asking.
     Checked {
         offer: Option<Version>,
         automatic: bool,
@@ -83,7 +83,7 @@ pub enum Event {
     Launched,
     /// Running the plan failed before the program could quit.
     RunFailed,
-    /// The program started at version `running` (sent once, in `State::Pending`).
+    /// The program started at version `running` (sent once, in [`State::Pending`]).
     Started {
         running: Version,
     },
@@ -101,7 +101,7 @@ pub enum Effect {
     /// Stop the download and drop its partial file.
     Cancel,
     Persist(Record),
-    /// Run the plan for `version` (`install::plan`).
+    /// Run the plan for `version` ([`crate::install::plan`]).
     RunPlan {
         version: Version,
     },

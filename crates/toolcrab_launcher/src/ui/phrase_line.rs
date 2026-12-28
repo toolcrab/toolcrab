@@ -65,9 +65,9 @@ impl LauncherSection {
         }
     }
 
-    /// Around a button drawn as `on`: notes the presses that begin on it, for `is_released_on`. One
-    /// just after the line's button took the place of another was meant for that one, and a repeat
-    /// of a held key begins none.
+    /// Around a button drawn as `on`: notes the presses that begin on it, for
+    /// [`Self::is_released_on`]. One just after the line's button took the place of another was
+    /// meant for that one, and a repeat of a held key begins none.
     fn noting_press(around: Div, on: Pressed, cx: &Context<Self>) -> Div {
         around
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -157,7 +157,7 @@ impl LauncherSection {
     }
 
     /// The line under the field. The words about the speech model show whole; others are cut to
-    /// `PHRASE_LINES` lines, and the tooltip has all of them.
+    /// [`logic::PHRASE_LINES`] lines, and the tooltip has all of them.
     pub(super) fn render_phrase_line(
         &self,
         window: &Window,

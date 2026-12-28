@@ -1,6 +1,5 @@
-//! What one feature hears play and another acts on (the mixer's apps for the media controls),
-//! so neither crate names the other: the feature that hears installs a `Playback`, the other
-//! reads it.
+//! What one feature hears play and another acts on, so neither crate names the other: the feature
+//! that hears installs a [`Playback`], the other reads it.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -17,7 +16,7 @@ pub struct PlayingApp {
     pub audible: Option<bool>,
 }
 
-/// The apps that play, read by the media controls.
+/// The apps that play.
 pub trait PlaybackSource {
     /// Whether the source runs (its state is unknown otherwise).
     fn running(&self, cx: &App) -> bool;
@@ -26,7 +25,7 @@ pub trait PlaybackSource {
     fn played_at(&self, cx: &App) -> Option<Instant>;
     /// Re-reads the apps now.
     fn refresh(&self, cx: &mut App);
-    /// Keeps the sound measured for every open stream for a while (renewed while drawn).
+    /// Keeps the sound measured for every open stream for a while.
     fn keep_metering(&self, cx: &App);
     /// How often a view that shows the measured sound re-reads it.
     fn refresh_every(&self) -> Duration;

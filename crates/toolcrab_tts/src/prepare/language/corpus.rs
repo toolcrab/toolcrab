@@ -2,7 +2,7 @@
 
 use super::Language::{self, De, En, Es, Fr, It, Other, Pt, Tr};
 
-/// Short Latin sentences (3–6 words) per language; the last ones of each hold digits.
+/// Short Latin sentences (2–6 words) per language; the last ones of each hold digits.
 pub(super) const SHORT: &[(Language, [&str; 10])] = &[
     (
         En,

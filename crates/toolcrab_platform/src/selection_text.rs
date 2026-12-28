@@ -3,9 +3,10 @@
 //! `AXSelectedText` and its text markers walked paragraph by paragraph) passes both to
 //! [`split_repair`], which keeps the plain text but for the block breaks it lost, the hyphens the
 //! browser only drew, the characters the browser cut off its end ([`end_of`]) and those it put in
-//! front of its start ([`start_of`]), and tells where each block ends in it. Both ends are told by the page text of the leaf they lie in,
-//! which the OS layer passes only once it proved the browser counts its offsets in that text; a
-//! selection with both ends in one leaf is that leaf's page text between them ([`within_leaf`]).
+//! front of its start ([`start_of`]), and tells where each block ends in it. Both ends are told by
+//! the page text of the leaf they lie in, which the OS layer passes only once it proved the browser
+//! counts its offsets in that text; a selection with both ends in one leaf is that leaf's page text
+//! between them ([`within_leaf`]).
 
 const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
@@ -16,7 +17,7 @@ const INVISIBLE: [char; 7] = [
 ];
 
 /// The hyphen Chrome puts into its accessibility text where `hyphens: auto` splits a word at a
-/// line end. A page can type it too: only [`end_of`] and [`start_of`] tell the two apart.
+/// line end. A page can type it too: only the page text tells the two apart.
 const DRAWN_HYPHEN: char = '\u{2010}';
 
 fn solid(c: char) -> bool {
@@ -39,8 +40,7 @@ fn drawn_or_cut(text: &[char], i: usize) -> bool {
     drawn(text, i) || (text[i] == DRAWN_HYPHEN && cut)
 }
 
-/// How many solid characters `text` has, not counting [`drawn`] hyphens: an OS layer reads blocks
-/// until they hold as many as the plain text.
+/// How many solid characters `text` has, not counting [`drawn`] hyphens.
 pub(crate) fn solid_len(text: &str) -> usize {
     solid_count(&text.chars().collect::<Vec<char>>())
 }
@@ -342,7 +342,7 @@ pub(crate) enum Reach {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
     /// It holds no solid character once what the browser put in front of it is dropped, so no
-    /// block can be told in it; from the test-only [`repair`], also: the blocks change nothing.
+    /// block can be told in it.
     Unchanged,
     /// It is not, solid character by solid character, the start of the blocks laid end to end.
     Mismatch,

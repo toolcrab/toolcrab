@@ -1,10 +1,9 @@
 //! The plain parts of Windows sound: the icon of an endpoint's form factor, the balance of an
-//! endpoint's channel volumes, the snapshot built from device and session records, and when a
-//! burst of change notifications is pushed, whether choosing the default device works
-//! (`PolicyCheck`, `choice_verdict`) and whether sending an app to another device works
-//! (`AppPolicyCheck`, `route_outcome`), and which failures point at those interfaces
-//! (`interface_fault`). Plain Rust, so it builds and is tested on every OS;
-//! `audio` reads the records through the Core Audio APIs.
+//! endpoint's channel volumes, the snapshot built from device and session records, and when a burst
+//! of change notifications is pushed, whether choosing the default device works ([`PolicyCheck`],
+//! [`choice_verdict`]) and whether sending an app to another device works ([`AppPolicyCheck`],
+//! [`route_outcome`]), and which failures point at those interfaces ([`interface_fault`]). Plain
+//! Rust, so it builds and is tested on every OS.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -183,8 +182,8 @@ pub fn processes(
         .collect()
 }
 
-/// When a burst of change notifications that began at `first` and last had one at `last` is
-/// pushed: a quiet `MERGE_WINDOW` after the last, at most `MAX_MERGE` after the first.
+/// When a burst of change notifications that began at `first` and last had one at `last` is pushed:
+/// a quiet [`MERGE_WINDOW`] after the last, at most [`MAX_MERGE`] after the first.
 pub fn burst_deadline(first: Instant, last: Instant) -> Instant {
     (last + MERGE_WINDOW).min(first + MAX_MERGE)
 }
@@ -249,11 +248,11 @@ pub enum ChoiceVerdict {
     Broken,
 }
 
-/// The verdict on one choice of the default device: each role's call answered `results`
-/// (HRESULTs), the default reads back `now_default` per role; `waited_out` once the read-back
-/// had a clearly sufficient time, and whether the device `asked` for is `still_active` then.
-/// Only interface-level evidence breaks it: an `interface_fault`, or every call succeeded and the
-/// default never followed while the device stayed active.
+/// The verdict on one choice of the default device: each role's call answered `results` (HRESULTs),
+/// the default reads back `now_default` per role; `waited_out` once the read-back had a clearly
+/// sufficient time, and whether the device `asked` for is `still_active` then. Only interface-level
+/// evidence breaks it: an [`interface_fault`], or every call succeeded and the default never
+/// followed while the device stayed active.
 pub fn choice_verdict(
     results: &[i32],
     asked: &str,
@@ -352,7 +351,7 @@ pub enum RouteOutcome {
     /// No live process took it, each for a reason of its own (one the audio service does not
     /// know or refuses): this app stays where it plays, the others can still be sent.
     Refused,
-    /// The interface itself failed (`interface_fault`), or a call succeeded and the device did
+    /// The interface itself failed ([`interface_fault`]), or a call succeeded and the device did
     /// not read back as asked: the per-app device buttons are withdrawn for the rest of the run.
     Broken,
 }

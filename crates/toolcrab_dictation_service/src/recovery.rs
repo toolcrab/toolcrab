@@ -19,7 +19,7 @@ pub enum Decision {
     Skip,
 }
 
-/// The length of `samples` at `SAMPLE_RATE`, in whole milliseconds.
+/// The length of `samples` at [`SAMPLE_RATE`], in whole milliseconds.
 fn millis(samples: u32) -> u64 {
     u64::from(samples) * 1000 / u64::from(SAMPLE_RATE)
 }

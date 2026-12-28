@@ -1,8 +1,8 @@
 //! Error reports. A panic hook writes `<state>/crashes/<unix>-<pid>.txt`; `toolcrab report`
-//! and the About page (`view`) file one (`Filing`): an empty GitHub issue form opens and the
+//! and the About page ([`view`]) file one ([`Filing`]): an empty GitHub issue form opens and the
 //! report's details, or without one this system's details, go to the clipboard (printed by the
-//! CLI) with the log's last lines (`app_log::tail`). The app sends nothing itself: the user
-//! pastes the details, reads them and submits. A panic in a thread does not end the
+//! CLI) with the log's last lines ([`crate::app_log::tail`]). The app sends nothing itself: the
+//! user pastes the details, reads them and submits. A panic in a thread does not end the
 //! app, so the words are "Toolcrab hit an error", not "crashed".
 //!
 //! A report holds the version, OS and architecture, install kind, thread name, panic location,
@@ -29,9 +29,9 @@ use crate::doctor;
 const FOLDER: &str = "crashes";
 /// The first line of every report; a file without it is not ours.
 const HEADER: &str = "Toolcrab hit an error";
-/// How many reports `prune` keeps.
+/// How many reports [`prune`] keeps.
 pub const KEEP: usize = 10;
-/// The most characters `scrub` leaves in a message, its "…" included.
+/// The most characters [`scrub`] leaves in a message, its "…" included.
 pub const MESSAGE_CAP: usize = 300;
 const NEW_ISSUE: &str = "https://github.com/toolcrab/toolcrab/issues/new";
 /// `.github/ISSUE_TEMPLATE/crash.yml` and `bug.yml`, the blank forms a report opens.
@@ -44,7 +44,7 @@ const LOG_HEADING: &str = "Last log lines";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     /// The file name without `.txt`: `<unix>-<pid>`, or `<unix>-<pid>-<n>` for the process's
-    /// `n`-th error. What `dismiss` takes.
+    /// `n`-th error. What [`dismiss`] takes.
     pub id: String,
     pub path: PathBuf,
     /// When the error happened, in Unix seconds.
@@ -52,19 +52,19 @@ pub struct Report {
     pub version: String,
     /// `macOS 15.1 (aarch64)`.
     pub os: String,
-    /// `app bundle`, `AppImage`, … (`install_word`).
+    /// `app bundle`, `AppImage`, … ([`install_word`]).
     pub install: String,
     pub thread: String,
     /// `crates/toolcrab/src/x.rs:12:5`, `unknown` when the panic had none.
     pub location: String,
-    /// One line, through `scrub`.
+    /// One line, through [`scrub`].
     pub message: String,
     /// Without the frames of the panic machinery, home folder as `~`.
     pub backtrace: String,
 }
 
 impl Report {
-    /// The file's text; `parse` reads it back.
+    /// The file's text; [`parse`] reads it back.
     pub fn text(&self) -> String {
         format!(
             "{HEADER}\nVersion: {}\nOS: {}\nInstall: {}\nThread: {}\nLocation: {}\nTime: {}\nMessage: {}\n\nBacktrace:\n{}\n",
@@ -116,17 +116,17 @@ pub fn dismiss(id: &str) -> std::io::Result<()> {
     dismiss_in(&folder, id)
 }
 
-/// The reports the app shows, read at the start (`load`) and after a dismiss rather than at
-/// each draw; process-wide because the About page's groups are built without `cx`.
+/// The reports the app shows, kept rather than read at each draw; process-wide because the About
+/// page's groups are built without `cx`.
 struct Shown {
     reports: Vec<Report>,
-    /// `WRITTEN` when `reports` were read.
+    /// [`WRITTEN`] when `reports` were read.
     written: u64,
     /// The newest report's id when the About page last showed it.
     seen: Option<String>,
 }
 
-/// `None` until `load`, so tests and command-line runs never read the real folder.
+/// `None` until [`load`], so tests and command-line runs never read the real folder.
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 /// Reports the hook wrote in this process.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
@@ -149,7 +149,7 @@ pub fn load() {
 }
 
 /// The reports as last read, newest first, read again when the hook wrote one since; empty
-/// before `load`.
+/// before [`load`].
 pub fn shown() -> Vec<Report> {
     let mut state = shown_state();
     let Some(shown) = state.as_mut() else {
@@ -177,7 +177,7 @@ pub fn see() -> bool {
     changed
 }
 
-/// The attention items now (`view::attention_items`).
+/// The attention items now ([`view::attention_items`]).
 pub fn attention_items() -> Vec<toolcrab_ui::attention::Item> {
     let reports = shown();
     let seen = shown_state().as_ref().and_then(|shown| shown.seen.clone());
@@ -195,7 +195,7 @@ pub fn dismiss_shown() -> std::io::Result<()> {
     result
 }
 
-/// Deletes all but the newest `KEEP` reports.
+/// Deletes all but the newest [`KEEP`] reports.
 pub fn prune() {
     if let Some(folder) = folder() {
         prune_in(&folder, KEEP);
@@ -235,7 +235,7 @@ fn save(folder: &Path, report: &Report, n: u32) -> Option<()> {
     toolcrab_core::write_atomically(&folder.join(name), report.text().as_bytes()).ok()
 }
 
-/// What a panic hook sees, for `build`.
+/// What a panic hook sees, for [`build`].
 struct PanicFacts<'a> {
     message: &'a str,
     location: Option<(&'a str, u32, u32)>,
@@ -351,7 +351,7 @@ fn prune_in(folder: &Path, keep: usize) {
     }
 }
 
-/// Reads `Report::text` back; `None` when `text` is not a report.
+/// Reads [`Report::text`] back; `None` when `text` is not a report.
 fn parse(id: String, path: PathBuf, time: u64, text: &str) -> Option<Report> {
     let (head, backtrace) = text.split_once("\n\nBacktrace:\n")?;
     let mut lines = head.lines();
@@ -421,15 +421,15 @@ fn utc_parts(time: u64) -> (String, String) {
 ///    `/Users/alice`); its last part, the user name, becomes `<user>` wherever it is a whole
 ///    path part (`/Volumes/x/Users/<user>/`). Both match without regard to case (a different
 ///    case is over-scrubbed, never leaked); a Windows home (`C:\…`) also matches `\` against `/`.
-/// 4. Line breaks become spaces, and more than `MESSAGE_CAP` characters are cut to
-///    `MESSAGE_CAP - 1` and "…".
+/// 4. Line breaks become spaces, and more than [`MESSAGE_CAP`] characters are cut to
+///    one fewer and "…".
 ///
 /// Plain text a panic formats in by itself (`panic!("{text}")`) stays beyond these rules.
 pub fn scrub(text: &str, home: &str) -> String {
     cap(&scrub_uncapped(text, home), MESSAGE_CAP)
 }
 
-/// `scrub` without rule 4's cut, for a caller with a cap of its own.
+/// [`scrub`] without rule 4's cut, for a caller with a cap of its own.
 pub fn scrub_uncapped(text: &str, home: &str) -> String {
     let text = blank_literals(&cut_payload(text));
     one_line(&scrub_paths(&text, home))
@@ -537,7 +537,7 @@ fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
 }
 
-/// `home` as `~` and the user name as `<user>` (rule 3 of `scrub`).
+/// `home` as `~` and the user name as `<user>` (rule 3 of [`scrub`]).
 fn scrub_paths(text: &str, home: &str) -> String {
     let home = home.trim_end_matches(is_separator);
     let Some((_, user)) = home.rsplit_once(is_separator) else {
@@ -645,7 +645,7 @@ fn repo_relative(path: &str) -> String {
 }
 
 /// The backtrace without the frames above the panicking function (the hook, the panic
-/// machinery) and below the thread's or `main`'s start; source paths `repo_relative`.
+/// machinery) and below the thread's or `main`'s start; source paths [`repo_relative`].
 fn trim_frames(backtrace: &str) -> String {
     let mut frames: Vec<Vec<String>> = Vec::new();
     for line in backtrace.lines() {
@@ -752,8 +752,8 @@ pub fn issue_filing(report: &Report, log: &str) -> Filing {
     }
 }
 
-/// The `bug.yml` filing with `before` (heading, text), then `environment` (`doctor::summary`),
-/// then the lines of `log`.
+/// The `bug.yml` filing with `before` (heading, text), then `environment`
+/// ([`doctor::summary`]), then the lines of `log`.
 pub fn bug_filing(before: &[(&str, &str)], environment: &str, log: &str) -> Filing {
     let mut sections = before.to_vec();
     sections.push(("Environment", environment));
@@ -770,7 +770,7 @@ pub fn bug_page(app: doctor::AppState) -> Filing {
 }
 
 /// Text to paste into an issue form: each non-blank section under `### <heading>`, then the
-/// non-blank lines of `log` under `LOG_HEADING`.
+/// non-blank lines of `log` under [`LOG_HEADING`].
 fn details(sections: &[(&str, &str)], log: &str) -> String {
     let lines: Vec<&str> = log.lines().filter(|line| !line.trim().is_empty()).collect();
     let log = lines.join("\n");

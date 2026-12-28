@@ -1,7 +1,4 @@
-//! The text caret of the focused app through the Accessibility API (`ax`): the system-wide
-//! focused element, the start of its selected text range, the bounds of that range on screen
-//! and the element's own frame. `rect_value` reads such a bounds value for the selection reader
-//! too.
+//! The text caret of the focused app through the Accessibility API ([`ax`](super::ax)).
 
 use std::ffi::c_void;
 use std::ptr;
@@ -158,7 +155,7 @@ fn screen(rect: CGRect) -> ScreenRect {
     }
 }
 
-/// The rect `object` holds when it is a rect AXValue, taken as `screen` takes it.
+/// The rect `object` holds when it is a rect AXValue, taken as [`screen()`] takes it.
 pub(super) fn rect_value(object: &Owned) -> Option<ScreenRect> {
     Some(screen(value(object)?))
 }

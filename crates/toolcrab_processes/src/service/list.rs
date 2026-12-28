@@ -21,7 +21,7 @@ pub struct Process {
     pub cpu_percent: Option<f64>,
     /// Resident memory in bytes.
     pub resident: u64,
-    /// The app the process belongs to (`toolcrab_platform::app_group_of`).
+    /// The app the process belongs to ([`toolcrab_platform::app_group_of`]).
     #[serde(skip)]
     pub app: Option<AppGroup>,
 }

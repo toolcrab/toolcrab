@@ -21,7 +21,7 @@ use logic::{
 const FADER_WIDTH: f32 = 24.0;
 /// The microphone strip's key in element ids; it cannot be selected.
 const MIC_STRIP: &str = "@microphone";
-/// The panel's index among the items `MixerSection::page_scroll` scrolls.
+/// The panel's index among the items [`MixerSection::page_scroll`] scrolls.
 const PANEL_ITEM: usize = 1;
 /// The drag group of the app strips.
 const STRIPS_GROUP: &str = "mixer-strips";
@@ -55,7 +55,7 @@ struct Fader {
 }
 
 impl MixerSection {
-    /// Makes `change` to the strip selection unless `logic::strip_change_allowed` refuses it
+    /// Makes `change` to the strip selection unless [`logic::strip_change_allowed`] refuses it
     /// while a pointer is held on a mixer control or one of its sliders is dragged.
     pub(super) fn change_strip(&mut self, change: StripChange, cx: &mut Context<Self>) {
         let held =
@@ -89,15 +89,15 @@ impl MixerSection {
         self.scroll_to_panel(cx);
     }
 
-    /// Selects strip `key`, or clears it when it is the selected one (a click on its name or
-    /// select button); a new selection may bring its panel into view (`scroll_to_panel`).
+    /// Selects strip `key`, or clears it when it is the selected one; a new selection may bring
+    /// its panel into view ([`Self::scroll_to_panel`]).
     fn toggle_strip(&mut self, key: &str, cx: &mut Context<Self>) {
         self.model
             .update(cx, |model, cx| model.toggle_strip(key, cx));
         self.scroll_to_panel(cx);
     }
 
-    /// Glides the page to the panel once laid out, when `logic::scrolls_to_panel` says so; a
+    /// Glides the page to the panel once laid out, when [`logic::scrolls_to_panel`] says so; a
     /// glide under way starts again from where it is.
     fn scroll_to_panel(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
@@ -310,8 +310,8 @@ impl MixerSection {
     }
 
     /// The panel under the strips for the selected strip (`None` without one shown): a top line,
-    /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`
-    /// (an equalizer with a line at its end is `AudioModel::state_space` higher).
+    /// then the lines of [`logic::strip_panel`], each as high as [`logic::panel_line_height`]
+    /// (an equalizer with a line at its end is [`AudioModel::state_space`] higher).
     pub(super) fn render_strip_panel(
         &self,
         apps: &[AudioApp],
@@ -839,7 +839,6 @@ fn corner_mark(mark: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     mark.absolute().top(px(-STRIP_GAP)).right_0()
 }
 
-/// The strip's icon buttons, centred.
 fn button_line(buttons: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
     h_flex()
         .h(px(tokens::ICON_BUTTON))

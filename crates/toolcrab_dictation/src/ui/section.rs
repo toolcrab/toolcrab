@@ -62,7 +62,7 @@ use crate::{ID, Shared};
 /// How often the player's bar and time are redrawn while its row plays.
 const PLAY_TICK: Duration = Duration::from_millis(100);
 /// The editor grows with its text up to this many lines, then scrolls; it stays within
-/// `logic::OPEN_TEXT_MAX_HEIGHT`.
+/// [`logic::OPEN_TEXT_MAX_HEIGHT`].
 const EDITOR_ROWS: usize = 6;
 
 pub(super) fn has_hotkeys() -> bool {
@@ -102,7 +102,7 @@ fn offset_at(unix_ms: u64) -> i32 {
     toolcrab_platform::utc_offset(i64::try_from(unix_ms / 1000).unwrap_or(i64::MAX))
 }
 
-/// The line under the open paste step (`permission::accessibility_hint`), if any.
+/// The line under the open paste step ([`permission::accessibility_hint`]), if any.
 fn paste_hint(step: &Step, cx: &App) -> Option<String> {
     matches!(step, Step::Paste { done: false })
         .then(|| permission::accessibility_hint(cx))
@@ -243,8 +243,7 @@ fn allow_microphone(cx: &mut App) {
     permission::ask(permission::Asked::Microphone, cx);
 }
 
-/// Why a start from the section (or of a probe) did not happen, when the dispatch says only
-/// that it failed.
+/// Why a start did not happen, when the dispatch says only that it failed.
 pub(super) fn refusal_text(running: bool) -> String {
     match mic_access(toolcrab_platform::microphone()) {
         MicAccess::Ask => t!(MIC_ASKED),
@@ -268,11 +267,10 @@ fn toggle(model: &Entity<DictationModel>, cx: &mut App) -> bool {
     toggled
 }
 
-/// A start or stop from `from` (the section's button, the quick item, the action), which tells
-/// `done` whether it succeeded. When it closes the
-/// panel (`host::close_before`), the toggle waits until the focus left Toolcrab, so the app the
-/// user dictates into is in front when the recording starts (it is the one pasted into) or
-/// stops (the paste needs it in front again).
+/// A start or stop from `from`, which tells `done` whether it succeeded. When it closes the panel
+/// ([`host::close_before`]), the toggle waits until the focus left Toolcrab, so the app the user
+/// dictates into is in front when the recording starts (it is the one pasted into) or stops (the
+/// paste needs it in front again).
 pub(super) fn toggle_from(
     from: Presentation,
     model: Entity<DictationModel>,
@@ -327,7 +325,7 @@ struct Editor {
     /// Its text when Edit was pressed or an action or undo last changed it, the ends trimmed;
     /// Save sends only a change of it.
     original: String,
-    /// When `original` was taken (`panel_actions::refreshed`).
+    /// When `original` was taken ([`panel_actions::refreshed`]).
     stamp: Stamp,
     field: Entity<TextareaState>,
     /// Why the last Save was refused.
@@ -336,7 +334,7 @@ struct Editor {
 }
 
 /// "Always write it this way" in the open row of dictation `id`, after a saved edit taught
-/// `heard → written` (`logic::replacement_offer`).
+/// `heard → written` ([`logic::replacement_offer`]).
 struct Offer {
     id: String,
     heard: String,
@@ -361,36 +359,35 @@ pub struct DictationSection {
     /// Redraws the player's bar and time once; set again by each draw while a row plays in sight,
     /// so nothing ticks while the section is not drawn.
     tick: Option<Task<()>>,
-    /// While recording: pushes the bands to `levels` and redraws every `TICK`. Ends by itself
+    /// While recording: pushes the bands to `levels` and redraws every [`TICK`]. Ends by itself
     /// once the service stops recording, drawn or not, and clears `recording` so a new
     /// recording starts it again.
     meter: Option<Task<()>>,
-    /// The meter's bars.
     levels: Levels,
     /// The last draw saw a recording, until `meter` ends by itself: the edge that starts and
     /// stops `meter`.
     recording: bool,
     fields: Option<Fields>,
     narrow: Narrow,
-    /// The list's items, made again when its `ListSource` changes.
+    /// The list's items, made again when its [`ListSource`] changes.
     listing: Option<Listing>,
     rows: Rows<RowKey>,
     /// The open row whose height the list was last told about.
     measured_open: Option<String>,
     /// The row whose tag popover is open; its "+" stays shown.
     tagging: Option<String>,
-    /// The row open to its whole text (`logic::click_open`, `logic::still_open`).
+    /// The row open to its whole text ([`logic::click_open`], [`logic::still_open`]).
     open: Option<String>,
     /// Why the tag popover's last name was refused.
     tag_error: Option<String>,
     manage: Manage,
     /// Why the last rename was refused.
     rename_error: Option<String>,
-    /// The open row's editor (`logic::keeps_editor`).
+    /// The open row's editor ([`logic::keeps_editor`]).
     editor: Option<Editor>,
     /// Until its row closes, Edit is pressed again, or it is taken or dismissed.
     offer: Option<Offer>,
-    /// The open row as last drawn, while the search and chips keep it (`logic::stops_playback`).
+    /// The open row as last drawn, while the search and chips keep it ([`logic::stops_playback`]).
     shown_open: Option<String>,
     /// The open row's progress bar, a click on which seeks.
     bar: toolcrab_ui::seek::SeekTrack,
@@ -501,7 +498,7 @@ impl DictationSection {
     }
 
     /// A click on the text of row `id`: opens it to its whole text or closes it; while the
-    /// editor has changes its row stays open (`logic::click_open_editing`).
+    /// editor has changes its row stays open ([`logic::click_open_editing`]).
     fn click_text(&mut self, id: &str, cx: &mut Context<Self>) {
         let listed = self.model.read(cx).listed.clone();
         if let Some(clicked) = listed.iter().find(|d| d.id == id) {
@@ -554,7 +551,6 @@ impl DictationSection {
         cx.notify();
     }
 
-    /// The text actions of `d` (`ReviewActions::of_dictation`).
     fn actions_of(&self, d: &Dictation, cx: &App) -> ReviewActions {
         let state = &self.model.read(cx).text_actions;
         ReviewActions::of_dictation(state, &d.id, Some(d))
@@ -1020,8 +1016,8 @@ impl DictationSection {
     /// One row: its text (or the snippet around a search's match, the match marked), its time,
     /// status and tags; then Try again when it failed, "+" for its tags (shown on hover or while
     /// open), More and Copy nearest the edge. A click on the text of a row with words
-    /// (`expandable`) opens it: `text` is then its whole text (`logic::full_text`), wrapped and
-    /// scrolling past `logic::OPEN_TEXT_MAX_HEIGHT`, with a chevron before the time saying so,
+    /// (`expandable`) opens it: `text` is then its whole text ([`logic::full_text`]), wrapped and
+    /// scrolling past [`logic::OPEN_TEXT_MAX_HEIGHT`], with a chevron before the time saying so,
     /// and `open` holds its editor (in place of the text, when editing) and its controls.
     ///
     /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
@@ -1224,9 +1220,9 @@ impl DictationSection {
             .into_any_element()
     }
 
-    /// The open row of `d`: its editor while editing, and under it the player (or the line that
-    /// its audio is gone) with Edit nearest the edge, or Cancel and Save while editing, then the
-    /// editor's refusal and the speaker's problem. A click in them does not close the row.
+    /// The open row of `d`: what stands in place of its text (the answer of a text action at work,
+    /// else its editor while editing), and its controls. A click in the editor or the controls does
+    /// not close the row.
     ///
     /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn open_parts(
@@ -1527,7 +1523,7 @@ impl DictationSection {
         (answer.or(field), keep_open(controls).into_any_element())
     }
 
-    /// The line of text actions of the open row of `d` (`action_group`), measured for the next
+    /// The line of text actions of the open row of `d` ([`action_group`]), measured for the next
     /// draw; `None` without buttons.
     fn actions_line(
         &self,
@@ -1597,7 +1593,7 @@ impl DictationSection {
     }
 
     /// The "+" of row `id` and its popover: every tag as a checkbox, then a field for a new one.
-    /// Open while `tagging` names the row, so the view can close it.
+    /// Open while [`Self::tagging`] names the row, so the view can close it.
     fn tag_popover(&self, id: &str, cx: &Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let row = id.to_string();

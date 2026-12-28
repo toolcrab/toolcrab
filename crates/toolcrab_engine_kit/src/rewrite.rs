@@ -11,7 +11,7 @@ pub enum RewriteError {
     NoModel,
     /// The text and the instruction do not fit the model's context.
     TooLong,
-    /// `cancel` was set.
+    /// The cancel flag was set.
     Cancelled,
     /// The model answered nothing but whitespace.
     Empty,

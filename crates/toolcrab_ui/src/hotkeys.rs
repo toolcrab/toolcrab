@@ -1,8 +1,8 @@
-//! The global hotkeys as the Settings rows and the tray show them: why one from the settings
-//! did not register (the log alone is not seen), and the app's registered set with its latest
-//! status, which says the keys where the desktop assigns them. Keyed by the owner: `"open"`,
-//! `"island"` or a feature id. Where Toolcrab registers the keys itself, a row records a new
-//! combination from a key press and stores it in the owner's setting (`SETTINGS`).
+//! The global hotkeys as the Settings rows and the tray show them: why one from the settings did
+//! not register (the log alone is not seen), and the app's registered set with its latest status,
+//! which says the keys where the desktop assigns them. Keyed by the owner: `"open"`, `"island"` or
+//! a feature id. Where Toolcrab registers the keys itself, a row records a new combination from a
+//! key press and stores it in the owner's setting ([`SETTINGS`]).
 
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ pub const SETTINGS: [(&str, &str); 5] = [
     ("launcher", "launcher.hotkey"),
 ];
 
-/// The setting of `owner`'s hotkey; `None` for an owner `SETTINGS` does not name.
+/// The setting of `owner`'s hotkey; `None` for an owner [`SETTINGS`] does not name.
 pub fn setting(owner: &str) -> Option<&'static str> {
     SETTINGS
         .iter()
@@ -85,8 +85,8 @@ pub fn set_problem(cx: &mut App, owner: &'static str, text: &str, problem: Optio
     cx.default_global::<Problems>().set(owner, text, problem);
 }
 
-/// What went wrong registering `owner`'s hotkey, when it was `text` (surrounding spaces aside):
-/// a text changed since (applied after a restart) was never tried.
+/// What went wrong registering `owner`'s hotkey, when it was `text` (surrounding spaces aside): a
+/// text changed since was never tried.
 pub fn problem(cx: &App, owner: &str, text: &str) -> Option<HotkeyProblem> {
     cx.try_global::<Problems>()?.get(owner, text)
 }
@@ -105,7 +105,7 @@ pub fn set_registered(cx: &mut App, hotkeys: Box<dyn Hotkeys>, status: HotkeysSt
     cx.set_global(Registered { hotkeys, status });
 }
 
-/// Records the status the hotkeys reported last (`HotkeyEvent::Changed`).
+/// Records the status the hotkeys reported last ([`HotkeyEvent::Changed`]).
 pub fn set_status(cx: &mut App, status: HotkeysStatus) {
     if cx.has_global::<Registered>() {
         cx.global_mut::<Registered>().status = status;
@@ -118,15 +118,14 @@ pub fn status(cx: &App) -> Option<&HotkeysStatus> {
         .map(|registered| &registered.status)
 }
 
-/// Unregisters the app's hotkeys (their handle is dropped) until `set_registered`.
+/// Unregisters the app's hotkeys (their handle is dropped) until [`set_registered`].
 pub fn unregister(cx: &mut App) {
     if cx.has_global::<Registered>() {
         drop(cx.remove_global::<Registered>());
     }
 }
 
-/// Registers the app's hotkeys again as the settings give them now (the app does it): the
-/// `FeatureUi::live` of a hotkey setting.
+/// Registers the app's hotkeys again as the settings give them now.
 pub fn rebind(cx: &mut App) {
     host::rebind_hotkeys(cx);
 }
@@ -148,7 +147,7 @@ pub fn bound(cx: &App) -> &[(&'static str, String)] {
 }
 
 /// `owner`'s hotkey while it works, as the app shows keys: the key the desktop assigned, else the
-/// text registered last (`shown_text`).
+/// text registered last ([`shown_text`]).
 pub fn working_key(cx: &App, owner: &str) -> Option<String> {
     let (_, text) = bound(cx).iter().find(|(bound, _)| *bound == owner)?;
     working_in(status(cx), owner, text)
@@ -170,7 +169,7 @@ pub fn ask_again(cx: &App) {
     }
 }
 
-/// Whether the desktop's place for changing the keys can be opened (`configure`).
+/// Whether the desktop's place for changing the keys can be opened ([`configure`]).
 pub fn can_configure(cx: &App) -> bool {
     cx.try_global::<Registered>()
         .is_some_and(|registered| registered.hotkeys.can_configure())
@@ -183,7 +182,7 @@ pub fn configure(cx: &App) {
     }
 }
 
-/// Whether the desktop would assign the keys once Toolcrab is in its apps menu (`install`).
+/// Whether the desktop would assign the keys once Toolcrab is in its apps menu ([`install`]).
 pub fn can_install(cx: &App) -> bool {
     cx.try_global::<Registered>()
         .is_some_and(|registered| registered.hotkeys.can_install())
@@ -238,12 +237,11 @@ pub fn assigned(status: Option<&HotkeysStatus>, owner: &str) -> Assigned {
     }
 }
 
-/// The value of `owner`'s hotkey row. Where the desktop assigns the keys it is the key the
-/// desktop gave with the buttons that lead on, and the row's description follows the hotkeys'
-/// status (`desktop_description`). Elsewhere it records a combination into the owner's
-/// setting: `current`, the setting's text, shows as key caps (else `configured`, the page's
-/// text for it: none, invalid), with why it did not register. A `current` that needs Fn held
-/// says so under the row's description (`fn_note`).
+/// The value of `owner`'s hotkey row. Where the desktop assigns the keys it is the key the desktop
+/// gave with the buttons that lead on, and the row's description follows the hotkeys' status.
+/// Elsewhere it records a combination into the owner's setting: `current`, the setting's text,
+/// shows as key caps (else `configured`, the page's text for it: none, invalid), with why it did
+/// not register. A `current` that needs Fn held says so under the row's description.
 pub fn field(owner: &'static str, configured: String, current: String) -> Control {
     let note = fn_note(&current, &crate::i18n::words());
     let desktop_assigns = crate::i18n::words().desktop_assigns_hotkeys;
@@ -283,8 +281,8 @@ fn desktop_description(shows: &Assigned, installs: bool, configures: bool) -> Ve
     }
 }
 
-/// What to press for hotkey text `current` in `words`, where `suggestion_hint` says the key
-/// needs Fn held: "Press Fn + F5 …"; `None` otherwise.
+/// What to press for hotkey text `current` in `words`, where [`suggestion_hint`] says the key needs
+/// Fn held: "Press Fn + F5 …"; `None` otherwise.
 fn fn_note(current: &str, words: &OsWords) -> Option<String> {
     let hotkey = Hotkey::parse(current).ok().flatten()?;
     suggestion_hint(&hotkey, words)?;
@@ -424,8 +422,8 @@ fn recorder(
         .into_any_element()
 }
 
-/// The menu of `offered` combinations, each with its `suggestion_hint` muted after it;
-/// choosing one stores it in `setting`.
+/// The menu of `offered` combinations, each with its [`suggestion_hint`] muted after it; choosing
+/// one stores it in `setting`.
 fn suggestions_button(
     owner: &'static str,
     setting: &'static str,
@@ -469,7 +467,7 @@ pub fn suggestion_hint(hotkey: &Hotkey, words: &OsWords) -> Option<&'static str>
 }
 
 /// The row that listens for a combination, with the interceptor that takes every key press
-/// meanwhile and the watch of double taps (`watch_taps`; none where double taps do not exist),
+/// meanwhile and the watch of double taps ([`watch_taps`]; none where double taps do not exist),
 /// and the row whose last press was refused, with the line that says why.
 #[derive(Default)]
 struct Recorder {
@@ -498,9 +496,9 @@ fn refused(cx: &App, owner: &str) -> Option<String> {
     (*refused == owner).then(|| line.clone())
 }
 
-/// Makes `owner`'s row listen: each key press of the app goes to it (no key binding, no text
-/// field gets it), and a double tap of a modifier's left or right key anywhere, until a valid
-/// combination is stored in `setting`, Escape, a click elsewhere or `end_with_row`.
+/// Makes `owner`'s row listen: each key press of the app goes to it (no key binding, no text field
+/// gets it), and a double tap of a modifier's left or right key anywhere, until a valid combination
+/// is stored in `setting`, Escape, a click elsewhere or [`end_with_row`].
 ///
 /// Decision record: `docs/adr/0058-hotkey-registration.md`.
 fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &mut App) {
@@ -509,7 +507,7 @@ fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &
     listen_with(owner, setting, taps, window, cx);
 }
 
-/// `listen` once the app's keys are off, with the double taps' watch `taps`.
+/// [`listen`] once the app's keys are off, with the double taps' watch `taps`.
 ///
 /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 fn listen_with(
@@ -543,7 +541,7 @@ const RECORDED_TAPS: [(&str, ModifierKey, KeySide); 8] = [
     ("right_command", ModifierKey::Command, KeySide::Right),
 ];
 
-/// The double tap `RECORDED_TAPS` names `id`.
+/// The double tap [`RECORDED_TAPS`] names `id`.
 fn recorded_tap(id: &str) -> Option<Hotkey> {
     let &(_, key, side) = RECORDED_TAPS.iter().find(|(known, ..)| *known == id)?;
     Some(Hotkey {
@@ -568,7 +566,7 @@ fn tap_requests(offered: bool) -> Vec<HotkeyRequest> {
         .collect()
 }
 
-/// Registers a watch of each double tap of `tap_requests` that `owner`'s listening row takes
+/// Registers a watch of each double tap of [`tap_requests`] that `owner`'s listening row takes
 /// (into `setting`) until the result is dropped; `None` when there is none to watch.
 fn watch_taps(owner: &'static str, setting: &'static str, cx: &mut App) -> Option<TapWatch> {
     use futures::StreamExt;
@@ -639,7 +637,7 @@ fn end_with_row(owner: &'static str, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// `stop` when `owner`'s row is the one listening.
+/// [`stop`] when `owner`'s row is the one listening.
 fn stop_listening(owner: &str, cx: &mut App) {
     if is_listening(cx, owner) {
         stop(cx);
@@ -656,8 +654,8 @@ fn stop(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Ends listening and stores `text` in `setting`, whose `live` registers the keys again.
-/// When the store is refused, it registers them itself.
+/// Ends listening and stores `text` in `setting`; the app's keys are registered again, also when
+/// the store is refused.
 fn save(setting: &'static str, text: String, cx: &mut App) {
     cx.set_global(Recorder::default());
     host::store(setting, Value::from(text), cx);
@@ -676,12 +674,12 @@ pub enum Recorded {
     Cancel,
     /// Not a hotkey; the key of the text that says why.
     Refused(&'static str),
-    /// The setting's text of the combination (`Hotkey::text`).
+    /// The setting's text of the combination ([`Hotkey::text`]).
     Text(String),
 }
 
-/// What `keystroke` records, written with `words`; what `Hotkey::parse` refuses is refused.
-/// The Fn modifier is left out: macOS sets it for every function and arrow key.
+/// What `keystroke` records, written with `words`; what [`Hotkey::parse`] refuses is refused. The
+/// Fn modifier is left out: macOS sets it for every function and arrow key.
 pub fn recorded(keystroke: &Keystroke, words: &OsWords) -> Recorded {
     let key = keystroke.key.to_lowercase();
     match key.as_str() {
@@ -745,7 +743,7 @@ fn twice_words(side: Option<KeySide>) -> (String, String) {
     (before.trim().to_string(), after.trim().to_string())
 }
 
-/// Hotkey text `text` as `shown` writes it; `None` when blank, the text itself when it does not
+/// Hotkey text `text` as [`shown`] writes it; `None` when blank, the text itself when it does not
 /// parse.
 pub fn shown_text(text: &str) -> Option<String> {
     match Hotkey::parse(text) {
@@ -755,7 +753,7 @@ pub fn shown_text(text: &str) -> Option<String> {
     }
 }
 
-/// `hotkey`'s key caps; a double tap's modifier cap is worded as `shown` words it.
+/// `hotkey`'s key caps; a double tap's modifier cap is worded as [`shown`] words it.
 fn caps(hotkey: &Hotkey) -> AnyElement {
     let cap = Kbd::new(stroke(hotkey)).outline();
     let Key::Twice(_, side) = hotkey.key else {
@@ -803,7 +801,7 @@ fn stroke(hotkey: &Hotkey) -> Keystroke {
 }
 
 /// Whether an owner in `bound` other than `owner` has a combination that overlaps `hotkey`'s
-/// (`Hotkey::overlaps`).
+/// ([`Hotkey::overlaps`]).
 fn used_by_other(owner: &str, hotkey: &Hotkey, bound: &[(&'static str, String)]) -> bool {
     bound.iter().any(|(other, text)| {
         *other != owner
@@ -852,9 +850,9 @@ fn configured_text(text: &str, problem: Option<HotkeyProblem>) -> Div {
     div().text_sm().child(shown)
 }
 
-/// The description of a hotkey row: where the desktop assigns the keys, where to change them
-/// (the window shows `field`'s description for the status instead); elsewhere `own`, the key
-/// of the text that says what the hotkey does.
+/// The description of a hotkey row: where the desktop assigns the keys, where to change them (the
+/// window shows [`field`]'s description for the status instead); elsewhere `own`, the key of the
+/// text that says what the hotkey does.
 pub fn description(own: &'static str) -> Text {
     if crate::i18n::words().desktop_assigns_hotkeys {
         Text::Key(crate::key!("settings.hotkeys.desktop_description"))

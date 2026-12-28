@@ -1,5 +1,5 @@
 //! CLI client mode: `toolcrab <feature> <command> [positional...] [--key value] [--flag]`.
-//! It asks the running app for its command specs, builds a `Command` from argv with them,
+//! It asks the running app for its command specs, builds a [`Command`] from argv with them,
 //! sends it over the socket and prints the result. It never starts GPUI.
 //!
 //! Rules (all derived from the specs, nothing per command):
@@ -36,10 +36,10 @@ pub const BACKGROUND: &str = "--background";
 pub enum Start {
     /// Opens the main window, or asks the running app to.
     Window,
-    /// `BACKGROUND`: opens no window.
+    /// [`BACKGROUND`]: opens no window.
     Background,
-    /// `service::AFTER_UPDATE_ARG`, the new version started by the old one: like `Window`,
-    /// after waiting for the old instance to quit (`ipc::start_when_free`).
+    /// [`toolcrab_update::service::AFTER_UPDATE_ARG`], the new version started by the old one: like
+    /// `Window`, after waiting for the old instance to quit ([`crate::ipc::start_when_free`]).
     AfterUpdate,
 }
 
@@ -114,7 +114,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Runs a call answered without the app (`local_call`) with its flag, or explains its misuse.
+/// Runs a call answered without the app ([`local_call`]) with its flag, or explains its misuse.
 fn run_local(call: Result<bool, String>, run: fn(bool) -> i32) -> i32 {
     match call {
         Ok(flag) => run(flag),
@@ -125,12 +125,12 @@ fn run_local(call: Result<bool, String>, run: fn(bool) -> i32) -> i32 {
     }
 }
 
-/// Runs one command; an error answer becomes a `Failure` with its exit code.
+/// Runs one command; an error answer becomes a [`Failure`] with its exit code.
 fn run_one(endpoint: &Endpoint, command: &Command) -> Result<Value, Failure> {
     answer_of(send(endpoint, command)?)
 }
 
-/// The result of an answer; an error answer becomes a `Failure` with its exit code.
+/// The result of an answer; an error answer becomes a [`Failure`] with its exit code.
 fn answer_of(response: Response) -> Result<Value, Failure> {
     match response {
         Response {
@@ -160,7 +160,6 @@ struct Failure {
     message: String,
 }
 
-/// Sends a command to the app.
 fn send(endpoint: &Endpoint, command: &Command) -> Result<Response, Failure> {
     toolcrab_ipc::send(endpoint, &Request::new(&command.name, command.args.clone())).map_err(
         |error| {
@@ -206,7 +205,7 @@ pub fn version_call(args: &[String]) -> bool {
     matches!(args, [flag] if flag == "--version" || flag == "-V")
 }
 
-/// The answer to `version_call`: `toolcrab <version>` and a newline.
+/// The answer to [`version_call`]: `toolcrab <version>` and a newline.
 pub fn version_text() -> String {
     format!("toolcrab {}\n", env!("CARGO_PKG_VERSION"))
 }
@@ -238,9 +237,10 @@ pub fn disconnect_agents_call(args: &[String]) -> Option<Result<(), String>> {
 
 const DISCONNECT_AGENTS: &str = "disconnect-agents";
 
-/// Takes this copy of Toolcrab out of every agent on this computer (`connect::disconnect_all`:
-/// another copy's entries stay) and puts Claude Code's own status line back; the Windows
-/// uninstaller runs it. One line per agent (`disconnect_report`); exit 1 when one failed.
+/// Takes this copy of Toolcrab out of every agent on this computer
+/// ([`crate::agents::connect::disconnect_all`]: another copy's entries stay) and puts Claude Code's
+/// own status line back; the Windows uninstaller runs it. One line per agent
+/// ([`disconnect_report`]); exit 1 when one failed.
 fn disconnect_agents() -> i32 {
     use crate::agents::{Os, RealSystem, connect, detect, status_bridge};
     let os = Os::CURRENT;
@@ -258,8 +258,8 @@ fn disconnect_agents() -> i32 {
 }
 
 /// Writes one line per agent of `results`: `<agent>: disconnected` or `not installed` to `out`,
-/// `<agent>: <why>` to `err` for a failure, which the Windows uninstaller shows. `EXIT_COMMAND_ERROR`
-/// when one failed, else `EXIT_OK`.
+/// `<agent>: <why>` to `err` for a failure, which the Windows uninstaller shows.
+/// [`EXIT_COMMAND_ERROR`] when one failed, else [`EXIT_OK`].
 fn disconnect_report(
     results: &[(
         crate::agents::AgentId,
@@ -318,7 +318,7 @@ pub fn help_topic(args: &[String]) -> Option<Vec<String>> {
     )
 }
 
-/// Builds the `Command` for `args` using the specs. When no spec has the name (unknown or
+/// Builds the [`Command`] for `args` using the specs. When no spec has the name (unknown or
 /// disabled feature, unknown command), the command is sent without arguments so the app can
 /// say exactly what is wrong.
 pub fn parse(args: &[String], specs: &[CommandSpec]) -> Result<Invocation, String> {
@@ -551,10 +551,10 @@ fn write_out(result: &Value, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Human-readable result: a `text` field as is, lists one line per item (well-known fields
-/// `index`, `type`, `pinned`, `playing`, `name`, `value`, `preview`; an equalizer preset with its
-/// kind and who uses it), other objects as `key: value` lines in the app's field order
-/// (serde_json keeps insertion order in this build: gpui enables `preserve_order`).
+/// Human-readable result: a `text` field as is, lists one line per item (its well-known
+/// fields only; an item with none of them as JSON), other objects as `key: value` lines in the
+/// app's field order (serde_json keeps insertion order in this build: gpui enables
+/// `preserve_order`).
 pub fn render(result: &Value) -> String {
     match result {
         Value::String(text) => text.clone(),
@@ -693,7 +693,7 @@ fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
     print_text(&text).err().unwrap_or(EXIT_OK)
 }
 
-/// The general usage; `{tray}` is where the tray icon sits, as `usage` writes it.
+/// The general usage; `{tray}` is where the tray icon sits, as [`usage`] writes it.
 const USAGE: &str = "\
 Toolcrab: {tray} utilities with a command interface for scripts and agents.
 

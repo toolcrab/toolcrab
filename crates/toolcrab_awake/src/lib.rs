@@ -1,6 +1,6 @@
-//! Keep the computer awake (`toolcrab_platform::keep_awake`) while it is switched on (a
+//! Keep the computer awake ([`toolcrab_platform::keep_awake`]) while it is switched on (a
 //! quick-strip button, a command, the CLI and MCP).
-//! `service` holds the logic and must not import gpui; `ui` holds the quick-strip button.
+//! [`service`] holds the logic and must not import gpui; [`ui`] holds the quick-strip button.
 
 pub mod service;
 pub mod ui;
@@ -53,7 +53,6 @@ impl AwakeFeature {
         self
     }
 
-    /// A read handle for the UI.
     pub fn awake_handle(&self) -> AwakeHandle {
         self.handle.clone()
     }
@@ -68,7 +67,8 @@ pub struct AwakeHandle {
     observers: Arc<Observers>,
 }
 
-/// The senders of everyone waiting for a change, by id; `set` may run on any thread.
+/// The senders of everyone waiting for a change, by id; [`AwakeHandle::set`] may run on
+/// any thread.
 #[derive(Default)]
 struct Observers {
     next_id: AtomicU64,
@@ -83,7 +83,8 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// Waits for the next change made through `set`; `None` once the signal is closed.
+    /// Waits for the next change made through [`AwakeHandle::set`]; `None` once the signal is
+    /// closed.
     pub async fn next(&mut self) -> Option<()> {
         use futures::StreamExt;
         self.receiver.next().await
@@ -108,8 +109,8 @@ impl AwakeHandle {
         on
     }
 
-    /// A signal that fires once per `set` that flipped keep awake, from any thread. A process
-    /// that ends by itself sends none: the observer looks again by itself while it is on.
+    /// A signal that fires once per [`Self::set`] that flipped keep awake, from any thread. A
+    /// process that ends by itself sends none: the observer looks again by itself while it is on.
     pub fn changes(&self) -> Changes {
         let (sender, receiver) = unbounded();
         let id = self.observers.next_id.fetch_add(1, Ordering::Relaxed);

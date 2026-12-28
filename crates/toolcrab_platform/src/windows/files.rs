@@ -1,6 +1,6 @@
 //! Opening and showing files: the shell's "open" opens a file in its default app and a folder in
 //! Explorer; `SHOpenFolderAndSelectItems` shows files selected in an Explorer window per folder.
-//! Both run on a shell thread of their own (`on_shell_thread`).
+//! Both run on a shell thread of their own ([`super::on_shell_thread`]).
 
 use std::path::{Path, PathBuf};
 

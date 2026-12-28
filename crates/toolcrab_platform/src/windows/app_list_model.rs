@@ -1,7 +1,6 @@
-//! The plain parts of listing and starting Windows apps: which entries of the Start menu's
-//! folder are apps, which `AppId`s name an entry, what a refused activation means and the
-//! alpha of an entry's icon. Plain Rust, so it builds and is tested on every OS; `app_list`
-//! does the shell calls.
+//! The plain parts of listing and starting Windows apps: which entries of the Start menu's folder
+//! are apps, which [`AppId`]s name an entry, what a refused activation means and the alpha of an
+//! entry's icon. Plain Rust, so it builds and is tested on every OS.
 
 use crate::{AppId, AppIdKind, AppListing};
 

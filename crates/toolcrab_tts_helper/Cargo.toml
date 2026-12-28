@@ -11,6 +11,7 @@ links = "toolcrab_omnivoice"
 [[bin]]
 name = "toolcrab-tts"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 serde.workspace = true

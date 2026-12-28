@@ -37,7 +37,6 @@ fn v2() -> Version {
     version("0.2.0")
 }
 
-/// One state of each kind.
 fn every_state() -> Vec<State> {
     vec![
         State::Idle,
@@ -68,7 +67,6 @@ const REQUESTS: [Request; 6] = [
     Request::Restart,
 ];
 
-/// The requests that fit `state`, by `fits`.
 fn fitting(state: State) -> Vec<Request> {
     let status = status(state);
     REQUESTS

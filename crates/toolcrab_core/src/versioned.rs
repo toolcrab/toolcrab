@@ -1,5 +1,5 @@
-//! A feature's saved state as one JSON file `{"version": N, …}`: loading it (a broken or newer
-//! file is moved aside, never written over) and saving it through `write_atomically`.
+//! A feature's saved state as one JSON file `{"version": N, …}`: loading it (a broken or newer file
+//! is moved aside, never written over) and saving it through [`write_atomically`].
 
 use std::fs;
 use std::io::ErrorKind;
@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::files::{move_aside, write_atomically};
 
-/// Where `VersionedFile::load` moved a broken file: `error.downcast_ref::<MovedAside>()`.
+/// Where [`VersionedFile::load`] moved a broken file: `error.downcast_ref::<MovedAside>()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovedAside(pub PathBuf);
 
@@ -35,11 +35,11 @@ pub struct VersionedFile {
 }
 
 impl VersionedFile {
-    /// Reads `path` as `F` and turns it into `T` with `convert`. A missing file is `Ok(None)`.
-    /// A broken file (unreadable, not JSON, another version, `F` or `convert` fails) is moved
-    /// aside with `move_aside` and the error names the file and where it went, or why it could
-    /// not be moved (then the file stays); the caller starts empty. Where it went is also the
-    /// error's `MovedAside` context.
+    /// Reads `path` as `F` and turns it into `T` with `convert`. A missing file is `Ok(None)`. A
+    /// broken file (unreadable, not JSON, another version, `F` or `convert` fails) is moved aside
+    /// with [`move_aside`] and the error names the file and where it went, or why it could not be
+    /// moved (then the file stays); the caller starts empty. Where it went is also the error's
+    /// [`MovedAside`] context.
     pub fn load<F: DeserializeOwned, T>(
         &self,
         path: &Path,

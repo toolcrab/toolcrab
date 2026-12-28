@@ -1,9 +1,9 @@
 //! Writes the recording to a wav file and reads sample ranges back from it.
 //!
-//! The format is fixed: 16 kHz mono 16-bit PCM with the data chunk last. Readers take the
-//! sample count from the file size, so a file whose header was not fixed before a crash still
-//! reads up to its last write. `decode` reads an in-memory wav of that layout at another rate;
-//! `encode_pcm` and `read_pcm` keep a whole wav at any rate, read only when not cut short.
+//! The format is fixed: 16 kHz mono 16-bit PCM with the data chunk last. Readers take the sample
+//! count from the file size, so a file whose header was not fixed before a crash still reads up to
+//! its last write. [`decode`] reads an in-memory wav of that layout at another rate; [`encode_pcm`]
+//! and [`read_pcm`] keep a whole wav at any rate, read only when not cut short.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -23,7 +23,7 @@ pub(crate) fn i16_to_f32(v: i16) -> f32 {
 /// while it grows (0.25 s).
 pub const FLUSH_EVERY: u32 = SAMPLE_RATE / 4;
 
-/// A growing wav file. Every `FLUSH_EVERY` samples it hands the data to the OS and fixes the
+/// A growing wav file. Every [`FLUSH_EVERY`] samples it hands the data to the OS and fixes the
 /// header, so the file survives the process dying; it is not synced for a power loss.
 pub struct WavSink<W: Write + Seek = File> {
     out: W,
@@ -60,7 +60,7 @@ impl WavSink<File> {
     }
 }
 
-/// The length of the header `WavSink` writes, after which its samples start.
+/// The length of the header [`WavSink`] writes, after which its samples start.
 const HEADER: u64 = 44;
 
 impl<W: Write + Seek> WavSink<W> {
@@ -233,7 +233,7 @@ pub fn encode_pcm(rate: u32, samples: &[i16]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// All samples of a whole mono 16-bit wav at `rate`, as `encode_pcm` makes it: refused when the
+/// All samples of a whole mono 16-bit wav at `rate`, as [`encode_pcm`] makes it: refused when the
 /// size its data chunk declares is not what follows, as in a file cut short or grown.
 pub fn read_pcm(path: &Path, rate: u32) -> io::Result<Vec<i16>> {
     let bytes = std::fs::read(path)?;

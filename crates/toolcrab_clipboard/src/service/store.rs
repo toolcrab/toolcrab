@@ -11,9 +11,9 @@ use toolcrab_core::{VersionedFile, keep_bytes_as, kept_copies, write_atomically}
 
 use super::history::Entry;
 
-/// `history.json`; a file with another version is broken. Entries gained the optional `rich`
-/// and `secret` fields without a version change: older files load (no formatting, no mark), and
-/// serde ignores the fields in an older app.
+/// `history.json`; a file with another version is broken. Entries gained the optional
+/// [`Entry::rich`], [`Entry::secret`] and [`Entry::origin`] fields without a version change: older
+/// files load (no formatting, no marks), and serde ignores the fields in an older app.
 const FILE: VersionedFile = VersionedFile {
     version: 1,
     not_this_file: "not a history file",
@@ -30,7 +30,7 @@ struct HistoryFile<E = Entry> {
     entries: Vec<E>,
 }
 
-/// What `Store::load` read.
+/// What [`Store::load`] read.
 #[derive(Debug)]
 pub struct Loaded {
     pub entries: Vec<Entry>,
@@ -76,20 +76,20 @@ impl Store {
     /// Loads the saved entries. A missing file gives an empty history, and the images and
     /// formatting files in `images/` and `rich/` no entry owns are deleted (also those a crash
     /// between a save and its deletes left behind, and the `.tmp` files of a write a crash cut
-    /// off), except those a kept
-    /// `history.json.broken*` or `history.json.unread*` file may name; while one of them cannot
-    /// be read as a history file of this version, nothing is deleted.
+    /// off), except those a kept `history.json.broken*` or `history.json.unread*` file may name;
+    /// while one of them cannot be read as a history file of this version, nothing is deleted.
     ///
     /// Entries are read one by one: those that cannot be read are left out, and they alone are
-    /// written as a history file to `history.json.unread` (`.unread.1`, … when taken) first;
-    /// when even that fails, the file stays and `Loaded::kept` names it, so the caller must not save
+    /// written as a history file to `history.json.unread` (`.unread.1`, … when taken) first; when
+    /// even that fails, the file stays and [`Loaded::kept`] names it, so the caller must not save
     /// over it.
     ///
     /// On error (unreadable, not JSON, unknown version) the file is renamed to
-    /// `history.json.broken` (or `.broken.1`, … when taken, see `move_aside`; the error's
-    /// `MovedAside` context) so a later save cannot overwrite it, images are left alone so
-    /// nothing more is lost, and the caller starts with an empty history. If even the rename
-    /// fails, `history.json` stays and `has_history_file` tells the caller not to save.
+    /// `history.json.broken` (or `.broken.1`, … when taken, see [`toolcrab_core::move_aside`]; the
+    /// error's [`toolcrab_core::MovedAside`] context) so a later save cannot overwrite it, images
+    /// are left alone so nothing more is lost, and the caller starts with an empty history. If even
+    /// the rename fails, `history.json` stays and [`Store::has_history_file`] tells the caller not
+    /// to save.
     pub fn load(&self) -> Result<Loaded> {
         let path = self.history_path();
         let values = FILE
@@ -181,12 +181,11 @@ impl Store {
             .count()
     }
 
-    /// The path of `history.json`.
     pub fn history_path(&self) -> PathBuf {
         self.dir.join("history.json")
     }
 
-    /// Whether `history.json` exists (after a failed `load`: it could not be moved aside).
+    /// Whether `history.json` exists (after a failed [`Store::load`]: it could not be moved aside).
     pub fn has_history_file(&self) -> bool {
         self.history_path().exists()
     }
@@ -313,7 +312,7 @@ pub fn is_stored_image(images_dir: &Path, path: &Path) -> bool {
         }
 }
 
-/// The suffix `write_atomically` adds to the temp file it writes beside its target.
+/// The suffix [`write_atomically`] adds to the temp file it writes beside its target.
 const TEMP_SUFFIX: &str = ".tmp";
 
 /// Deletes the file at `path`; one already gone is not an error.

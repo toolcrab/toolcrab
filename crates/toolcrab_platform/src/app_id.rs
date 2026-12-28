@@ -1,10 +1,10 @@
-//! `AppId`: which app, in the identity scheme of the OS that names it.
+//! [`AppId`]: which app, in the identity scheme of the OS that names it.
 
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The identity scheme of an `AppId`.
+/// The identity scheme of an [`AppId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AppIdKind {
     /// macOS: the bundle id, e.g. `com.apple.Safari` (letters, digits, `-` and `.`, never `:`).
@@ -33,10 +33,11 @@ impl AppIdKind {
     }
 }
 
-/// An app as the OS identifies it. Its text form (`Display` / `parse`, for config keys, CLI
-/// output and stored JSON, where it is a string) is the bare value for a `Bundle` (so macOS
-/// text is the bundle id) and `desktop:<id>`, `aumid:<id>` or `exe:<path>` for the others; a
-/// `Bundle` whose value starts with one of these prefixes or `bundle:` is `bundle:<value>`.
+/// An app as the OS identifies it. Its text form (`Display` / [`AppId::parse`], for config keys,
+/// CLI output and stored JSON, where it is a string) is the bare value for a [`AppIdKind::Bundle`]
+/// (so macOS text is the bundle id) and `desktop:<id>`, `aumid:<id>` or `exe:<path>` for the
+/// others; a [`AppIdKind::Bundle`] whose value starts with one of these prefixes or `bundle:` is
+/// `bundle:<value>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AppId {
     pub kind: AppIdKind,
@@ -51,13 +52,12 @@ impl AppId {
         }
     }
 
-    /// A macOS bundle id.
     pub fn bundle(value: impl Into<String>) -> Self {
         Self::new(AppIdKind::Bundle, value)
     }
 
-    /// Reads the text form: a known prefix picks its kind (the rest is the value, kept as
-    /// is); any other text is a `Bundle`.
+    /// Reads the text form: a known prefix picks its kind (the rest is the value, kept as is); any
+    /// other text is a [`AppIdKind::Bundle`].
     pub fn parse(text: &str) -> Self {
         AppIdKind::ALL
             .into_iter()
@@ -65,12 +65,12 @@ impl AppId {
             .unwrap_or_else(|| Self::bundle(text))
     }
 
-    /// The bundle id, for a `Bundle`.
+    /// The bundle id, for a [`AppIdKind::Bundle`].
     pub fn as_bundle(&self) -> Option<&str> {
         (self.kind == AppIdKind::Bundle).then_some(self.value.as_str())
     }
 
-    /// For an `Exe`, its file name without a Windows `.exe` in any case: `Spotify` for
+    /// For an [`AppIdKind::Exe`], its file name without a Windows `.exe` in any case: `Spotify` for
     /// `C:\App\Spotify.exe`, `mpv` for `/usr/bin/mpv`; `None` without a file name.
     pub fn exe_name(&self) -> Option<&str> {
         let name = self.value.rsplit(['/', '\\']).next()?;
@@ -90,7 +90,7 @@ impl fmt::Display for AppId {
     }
 }
 
-/// The text form, so a file of bundle ids reads as it did before `AppId`.
+/// The text form, so a file of bundle ids reads as it did before [`AppId`].
 impl Serialize for AppId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
@@ -103,7 +103,7 @@ impl<'de> Deserialize<'de> for AppId {
     }
 }
 
-/// `AppId::parse`.
+/// [`AppId::parse`].
 impl From<&str> for AppId {
     fn from(text: &str) -> Self {
         Self::parse(text)

@@ -2,7 +2,7 @@
 //! (`~/.local/share` without it) from `bundle/linux`'s entry, starting this program, and the
 //! icon in the user's hicolor theme under the name the entry uses. A desktop that assigns
 //! global shortcuts only to an app it finds there needs it for a binary run from anywhere.
-//! The paths, the entry's text and whether it must be written are plain Rust; only `install`
+//! The paths, the entry's text and whether it must be written are plain Rust; only installing it
 //! touches the files.
 
 use std::path::{Path, PathBuf};
@@ -23,7 +23,6 @@ pub fn data_home(env: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
         .context("the data folder has no parent")
 }
 
-/// The entry of `app_id` in `data_home`.
 pub fn entry_file(data_home: &Path, app_id: &str) -> PathBuf {
     data_home
         .join("applications")

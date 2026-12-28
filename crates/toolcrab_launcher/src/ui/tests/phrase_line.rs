@@ -55,7 +55,6 @@ impl Rig {
         self.window.update(|window, _| focus.is_focused(window))
     }
 
-    /// A press of the left mouse button at `at` that is not released.
     fn mouse_down(&mut self, at: Point<Pixels>) {
         self.window.simulate_event(MouseDownEvent {
             position: at,

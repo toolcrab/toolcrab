@@ -1,6 +1,7 @@
-//! The Homebrew logic: one worker thread that reads the package lists (on the first show, on
-//! Refresh, and every `check_every_hours`) and runs one operation at a time (upgrade one,
-//! upgrade all, update), streaming its output into a bounded log. Must not import gpui.
+//! The Homebrew logic: one worker thread that reads the package lists (when the section shows, on
+//! Refresh, and every [`crate::HomebrewSettings::check_every_hours`]) and runs one operation at a
+//! time (upgrade one, upgrade all, update), streaming its output into a bounded log. Must not
+//! import gpui.
 
 pub mod brew;
 pub mod parse;
@@ -24,7 +25,7 @@ pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 /// Showing the section reads Homebrew again unless the last read ended less than this ago, so
 /// flipping between surfaces does not start `brew` each time.
 pub const SHOW_FRESH: Duration = Duration::from_secs(10);
-/// At most this many stderr lines go into an error message.
+/// At most this many lines of brew's output go into an error message.
 const ERROR_LINES: usize = 3;
 
 /// Where `brew` is.
@@ -131,7 +132,7 @@ pub struct Operation {
 }
 
 /// Why an operation could not run brew. `Display` is the English line the log's Copy carries;
-/// the UI shows its own sentence (`ui::logic::failure_text`).
+/// the UI shows its own sentence ([`crate::ui::logic::failure_text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunFailure {
     NotFound,
@@ -272,7 +273,7 @@ impl State {
         self.packages.iter().filter(|p| p.upgradable()).count()
     }
 
-    /// The upgradable packages that are not dependencies: what the badges and the header count.
+    /// The upgradable packages that are not dependencies.
     pub fn upgradable_top_level(&self) -> usize {
         self.packages
             .iter()
@@ -310,7 +311,7 @@ impl Stamp {
 }
 
 /// Whether the timer asks for a check at `now`: never without an interval or a `brew`; first
-/// `FIRST_CHECK_DELAY` after `started`, then `interval` after the last attempt.
+/// [`FIRST_CHECK_DELAY`] after `started`, then `interval` after the last attempt.
 pub fn due(
     interval: Option<Duration>,
     last_attempt: Option<Stamp>,
@@ -328,7 +329,7 @@ pub fn due(
 
 /// Whether showing the section at `now` reads Homebrew again: packages change outside
 /// Toolcrab (`brew install` in a terminal), so every surface reads when it shows, unless a
-/// read was attempted within `SHOW_FRESH`.
+/// read was attempted within [`SHOW_FRESH`].
 pub fn stale_on_show(last_attempt: Option<Stamp>, now: Stamp) -> bool {
     last_attempt.is_none_or(|at| now.since(at) >= SHOW_FRESH)
 }
@@ -382,7 +383,7 @@ struct Inner {
     state: State,
     interval: Option<Duration>,
     last_attempt: Option<Stamp>,
-    /// When a check last tried `brew update` (`index_stale`).
+    /// When a check last tried `brew update` ([`index_stale`]).
     last_update: Option<Stamp>,
     /// An operation was started and the worker has not taken it yet.
     queued: bool,
@@ -478,7 +479,7 @@ impl Shared {
         lock(&self.inner).state.clone()
     }
 
-    /// `f` on the state now, without copying it. `f` holds the lock: it must not call `Shared`.
+    /// `f` on the state now, without copying it. `f` holds the lock: it must not call [`Shared`].
     pub fn read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
         f(&lock(&self.inner).state)
     }
@@ -507,8 +508,8 @@ impl Shared {
         asked
     }
 
-    /// A surface (main window, popover, island) shows the section: asks for a check when the
-    /// last one is older than `SHOW_FRESH`. True when asked.
+    /// A surface shows the section: asks for a check when the last one is older than
+    /// [`SHOW_FRESH`]. True when asked.
     pub fn shown(&self) -> bool {
         let stale = stale_on_show(lock(&self.inner).last_attempt, Stamp::now());
         stale && self.refresh()
@@ -593,7 +594,7 @@ impl Shared {
         self.notify();
     }
 
-    /// Runs `brew update` when the package index is older than the interval (`index_stale`), so
+    /// Runs `brew update` when the package index is older than the interval ([`index_stale`]), so
     /// the check sees new versions; a failure is logged and the check goes on with the old index.
     fn update_index(&self, brew: &std::path::Path) {
         let (max_age, last_update) = {
@@ -627,8 +628,8 @@ impl Shared {
         }
     }
 
-    /// Renews an old package index (`update_index`), then reads both lists and stores them (or
-    /// the error).
+    /// Renews an old package index ([`Self::update_index`]), then reads both lists and stores them
+    /// (or the error).
     fn check(&self) {
         let brew = self.runner.locate();
         let unreadable = |error: anyhow::Error| CheckError::Unreadable(format!("{error:#}"));

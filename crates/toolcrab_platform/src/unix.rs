@@ -13,7 +13,6 @@ pub(crate) fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The signal `mode` sends.
 fn signal_of(mode: StopMode) -> c_int {
     match mode {
         StopMode::AskToClose => libc::SIGTERM,
@@ -21,7 +20,7 @@ fn signal_of(mode: StopMode) -> c_int {
     }
 }
 
-/// Sends `signal_of(mode)`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
+/// Sends the signal of `mode`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
 /// turn negative: a process group).
 pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     let raw = i32::try_from(pid).ok().filter(|&raw| raw > 1);

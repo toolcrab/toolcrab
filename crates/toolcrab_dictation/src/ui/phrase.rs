@@ -1,4 +1,4 @@
-//! Hears a phrase for a field of any feature (`toolcrab_ui::phrase`) with the service's probe.
+//! Hears a phrase for a field of any feature ([`toolcrab_ui::phrase`]) with the service's probe.
 
 use std::cell::Cell;
 use std::rc::Rc;

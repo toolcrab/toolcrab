@@ -1,5 +1,5 @@
 //! System monitor: GPU, CPU, memory, swap and the models local runners (Ollama, LM Studio)
-//! have loaded. Read only. `service` holds the logic and must not import gpui; `ui` holds the
+//! have loaded. Read only. [`service`] holds the logic and must not import gpui; [`ui`] holds the
 //! section and the quick-strip indicators.
 
 pub mod service;
@@ -21,7 +21,7 @@ pub const STATUS: &str = "monitor.status";
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct MonitorSettings {
-    /// Ask Ollama and LM Studio on this Mac which models they have loaded.
+    /// Ask Ollama and LM Studio on this computer which models they have loaded.
     pub models: bool,
     /// The card order by id (`cpu`, `memory`, `gpu`); `None`: the default order.
     pub cards: Option<Vec<String>>,
@@ -144,8 +144,8 @@ fn session() -> toolcrab_platform::Capabilities {
     }
 }
 
-/// The status answer: the snapshot, plus `text`, the table the CLI prints; without
-/// `gpu_percent` where `capabilities` lacks the GPU load.
+/// The status answer: the snapshot, plus `memory_percent` (one decimal) and `text`, the table the
+/// CLI prints; without `gpu_percent` where `capabilities` lacks the GPU load.
 fn status_value(
     snapshot: &service::snapshot::Snapshot,
     capabilities: &toolcrab_platform::Capabilities,

@@ -1,9 +1,10 @@
 //! Registers Toolcrab's MCP server in an agent, checks it and removes it, as `toolcrab` with the
 //! command `<Toolcrab's CLI> mcp --agent <id>` (any entry whose first argument is `mcp` counts as
-//! ours, so an older `mcp` or `mcp --full` stays as it is), by
-//! the agent's route: its own CLI (Claude Code, Codex, Hermes), its config file (Claude Desktop),
-//! or the CLI to add and the config file for the rest (OpenCode). Every run goes through `System::run` with a time limit, in the user's home folder
-//! so that no agent writes a project-level config; every file edit goes through `config_file`.
+//! ours, so an older `mcp` or `mcp --full` stays as it is), by the agent's route: its own CLI
+//! (Claude Code, Codex, Hermes), its config file (Claude Desktop), or the CLI to add and the config
+//! file for the rest (OpenCode). Every run goes through [`System::run`] with a time limit, in the
+//! user's home folder so that no agent writes a project-level config; every file edit goes through
+//! [`config_file`].
 
 use std::ffi::OsString;
 use std::fmt;
@@ -181,13 +182,13 @@ fn args(id: AgentId, op: Op, cli: &Path) -> Option<Vec<OsString>> {
     })
 }
 
-/// The arguments `connect` gives `id`'s CLI to add the server with `cli` as its program; `None`
+/// The arguments [`connect`] gives `id`'s CLI to add the server with `cli` as its program; `None`
 /// for an agent whose route adds by editing its config file.
 pub fn add_args(id: AgentId, cli: &Path) -> Option<Vec<OsString>> {
     args(id, Op::Add, cli)
 }
 
-/// The arguments `connect` and `disconnect` give `id`'s CLI to remove the server; `None` for an
+/// The arguments [`connect`] and [`disconnect`] give `id`'s CLI to remove the server; `None` for an
 /// agent whose route removes by editing its config file.
 pub fn remove_args(id: AgentId, cli: &Path) -> Option<Vec<OsString>> {
     args(id, Op::Remove, cli)
@@ -267,7 +268,7 @@ fn runs_cli(line: &str, cli: &str) -> bool {
     })
 }
 
-/// The program of the entry a status run of `id`'s CLI shows, read as `parse_status` reads it;
+/// The program of the entry a status run of `id`'s CLI shows, read as [`parse_status`] reads it;
 /// for Hermes the absolute path that ends before the word `mcp`. `None` when not told.
 fn registered_program(os: Os, id: AgentId, ran: &Ran) -> Option<String> {
     match id {
@@ -376,7 +377,6 @@ fn toolcrab_like(os: Os, process: &ProcessSample) -> bool {
         .any(|name| name.to_ascii_lowercase().starts_with(SERVER_NAME))
 }
 
-/// The last part of `path` on `os`.
 fn file_name(os: Os, path: &str) -> &str {
     let separators: &[char] = if os == Os::Windows {
         &['\\', '/']
@@ -437,7 +437,7 @@ fn is_claude_desktop(os: Os, process: &ProcessSample) -> bool {
 }
 
 /// Whether the server is registered in the agent, by its CLI or its config file; `cli` is
-/// Toolcrab's own CLI program (absolute). Blocking (one run, up to `STATUS_TIMEOUT`, or a file
+/// Toolcrab's own CLI program (absolute). Blocking (one run, up to [`STATUS_TIMEOUT`], or a file
 /// read): never on the UI thread.
 pub fn status(
     os: Os,
@@ -448,7 +448,7 @@ pub fn status(
     registration(os, system, detection, cli).map(|(status, _)| status)
 }
 
-/// `status`, with the program the entry runs as the agent's CLI tells it (`None` for a config
+/// [`status`], with the program the entry runs as the agent's CLI tells it (`None` for a config
 /// file route, or when not told).
 fn registration(
     os: Os,
@@ -516,7 +516,7 @@ pub fn disconnect(
     disconnect_owned(os, system, detection, cli, Owner::Any)
 }
 
-/// `disconnect` of the entries `owner` takes; another entry stays.
+/// [`disconnect`] of the entries `owner` takes; another entry stays.
 fn disconnect_owned(
     os: Os,
     system: &dyn System,
@@ -540,10 +540,10 @@ fn disconnect_owned(
     }
 }
 
-/// Removes this copy of Toolcrab from every agent of `detections`, Claude Code's usage bridge
-/// first (`status_bridge::remove` with `saved`, also when its CLI is missing): the entries that
-/// `Owner::This(cli)` takes, so another copy's stay. Each agent's result; `NotInstalled` for an
-/// agent whose CLI was not found. Blocking.
+/// Removes this copy of Toolcrab from every agent of `detections`, Claude Code's usage bridge first
+/// ([`crate::agents::status_bridge::remove`] with `saved`, also when its CLI is missing): the
+/// entries that [`Owner::This`] of `cli` takes, so another copy's stay. Each agent's result;
+/// [`Error::NotInstalled`] for an agent whose CLI was not found. Blocking.
 pub fn disconnect_all(
     os: Os,
     system: &dyn System,
@@ -569,10 +569,10 @@ pub fn disconnect_all(
 /// Which of Toolcrab's entries a removal takes, by the program an entry runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner<'a> {
-    /// Every one, whatever it runs: Disconnect in Settings → Agents.
+    /// Every one, whatever it runs.
     Any,
     /// One that runs this program (Toolcrab's CLI), or no existing file by an absolute path:
-    /// another copy of Toolcrab keeps its entries. `toolcrab disconnect-agents`.
+    /// another copy of Toolcrab keeps its entries.
     This(&'a Path),
 }
 
@@ -621,7 +621,8 @@ fn file_status(os: Os, system: &dyn System, id: AgentId, cli: &str) -> Result<St
     config_file::status(id, &path, text.as_deref(), cli)
 }
 
-/// `cli` as text, so a config file can hold it; `CliUnknown` unless it is absolute and Unicode.
+/// `cli` as text, so a config file can hold it; [`Error::CliUnknown`] unless it is absolute and
+/// Unicode.
 fn cli_text(os: Os, cli: &Path) -> Result<&str, Error> {
     cli.to_str()
         .filter(|cli| is_absolute(os, cli))
@@ -750,7 +751,6 @@ mod tests {
         ran(0, "Added stdio MCP server toolcrab\n", "")
     }
 
-    /// The arguments of every run, in order.
     fn run_args(system: &FakeSystem) -> Vec<Vec<OsString>> {
         system
             .runs

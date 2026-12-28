@@ -1,6 +1,6 @@
 //! The macOS app bundle: unpacking a release zip, checking a bundle (bundle id, version, our
 //! Developer ID signature, Gatekeeper) and swapping a new bundle in with a rollback. The macOS
-//! tools run through `Tools` and renames through a function, so every step is tested on every
+//! tools run through [`Tools`] and renames through a function, so every step is tested on every
 //! OS.
 
 use std::ffi::OsString;
@@ -45,11 +45,11 @@ pub struct Output {
 /// Runs the macOS tools.
 pub trait Tools: Send + Sync {
     /// Runs `program` (an absolute path) with `args`; `None` when it could not start or ran
-    /// past `TOOL_TIMEOUT`.
+    /// past [`TOOL_TIMEOUT`].
     fn run(&self, program: &str, args: &[OsString]) -> Option<Output>;
 }
 
-/// `Tools` of the running program: no shell, an empty environment but a fixed `PATH`, no
+/// [`Tools`] of the running program: no shell, an empty environment but a fixed `PATH`, no
 /// input, a timeout.
 pub struct RealTools;
 
@@ -186,7 +186,7 @@ pub fn bundle_version(version: &Version) -> String {
 }
 
 /// The bundle at `app` has a valid signature, sealed resources included, that meets
-/// `REQUIREMENT`.
+/// [`REQUIREMENT`].
 pub fn signed_by_us(tools: &dyn Tools, app: &Path) -> bool {
     let requirement = format!("-R={REQUIREMENT}");
     let args = with_path(&["--verify", "--deep", "--strict", &requirement], app);
@@ -231,8 +231,7 @@ pub enum SwapError {
 
 /// Puts the bundle `new` at `target` (same volume): the installed bundle is renamed to
 /// `aside` first and back again when `new` cannot follow, so a working app stays at `target`.
-/// `aside` is left for the caller to remove once this program has quit. `rename` is
-/// `fs::rename` outside tests.
+/// `aside` is left for the caller to remove once this program has quit.
 pub fn swap(
     new: &Path,
     target: &Path,

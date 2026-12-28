@@ -1,5 +1,4 @@
-//! Waits until changes stop for a moment before acting once (used to save volumes while a
-//! slider is dragged). Pure: the caller passes the clock.
+//! Waits until changes stop for a moment before acting once. Pure: the caller passes the clock.
 
 use std::time::{Duration, Instant};
 

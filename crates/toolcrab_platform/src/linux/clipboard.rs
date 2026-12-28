@@ -1,10 +1,10 @@
 //! The X11 CLIPBOARD selection, also under XWayland (mutter bridges Wayland copies to it). One
 //! watcher thread per process counts owner changes through XFIXES, and opens its connection again
 //! after it breaks or fails to open; each read asks the owner on
-//! its own short connection, bounded by `READ_TIMEOUT`. A write hands its offer to one owner
+//! its own short connection, bounded by [`READ_TIMEOUT`]. A write hands its offer to one owner
 //! thread, which holds the CLIPBOARD with a hidden window on its own connection and serves it.
-//! The rules live in `selection.rs`; which app made a copy, in `source.rs`. The owner watch and
-//! the reader serve the PRIMARY selection too (`primary.rs`).
+//! The rules live in [`selection`]; which app made a copy, in [`source`]. The owner watch and
+//! the reader serve the PRIMARY selection too ([`super::primary`]).
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -50,14 +50,14 @@ const POLL_PAUSE: Duration = Duration::from_millis(5);
 /// The longest a write waits for the X server to confirm the ownership.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Owner changes seen, a burst counted once; shared by every `X11Clipboard`.
+/// Owner changes seen, a burst counted once; shared by every [`X11Clipboard`].
 static CHANGES: AtomicI64 = AtomicI64::new(0);
 /// Held around an own claim with its count, and around a burst's settling with its count, so a
 /// burst never counts once an own write has overwritten it.
 static COUNTING: Mutex<()> = Mutex::new(());
 /// Every owner change, counted at once: a read checks it did not span one.
 static OWNER_EVENTS: AtomicU64 = AtomicU64::new(0);
-/// Another app's owner change is seen and its burst not settled yet, so `CHANGES` lags it.
+/// Another app's owner change is seen and its burst not settled yet, so [`CHANGES`] lags it.
 static BURST_OPEN: AtomicBool = AtomicBool::new(false);
 static WATCHER: OnceLock<Result<(), String>> = OnceLock::new();
 /// The watch's connection is open; while it is not, a copy can go uncounted.
@@ -67,7 +67,7 @@ static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
 static OWNER: OnceLock<Result<Owner, String>> = OnceLock::new();
 /// The owner thread's window, 0 while there is none: the watcher skips its owner changes.
 static OWN_WINDOW: AtomicU32 = AtomicU32::new(0);
-/// The owner thread's last claim offers nothing (a `clear`).
+/// The owner thread's last claim offers nothing (a [`Pasteboard::clear`]).
 static OWN_EMPTY: AtomicBool = AtomicBool::new(false);
 
 x11rb::atom_manager! {
@@ -108,7 +108,7 @@ pub(super) fn has_xfixes() -> bool {
 }
 
 /// The clipboard, its watcher started at the first call; a watcher that cannot open its
-/// connection yet keeps trying in the background, `change_pending` true meanwhile.
+/// connection yet keeps trying in the background, [`Pasteboard::change_pending`] true meanwhile.
 pub(crate) fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
     if !crate::capabilities().pasteboard_watch.usable() {
         return Err(Unsupported("the pasteboard").into());
@@ -366,7 +366,7 @@ struct Claim {
     done: mpsc::SyncSender<Result<(), String>>,
 }
 
-/// What `write` holds of the owner thread, which lives for the process.
+/// What [`Pasteboard::write`] holds of the owner thread, which lives for the process.
 struct Owner {
     conn: Arc<RustConnection>,
     window: Window,
@@ -473,7 +473,8 @@ struct Serving {
     conn: Arc<RustConnection>,
     window: Window,
     atoms: Atoms,
-    /// The names of `OWN_TARGETS`, `TARGETS` and `TIMESTAMP` by atom, and back.
+    /// The names of [`OWN_TARGETS`], [`selection::TARGETS`] and [`selection::TIMESTAMP`] by
+    /// atom, and back.
     names: HashMap<Atom, &'static str>,
     by_name: HashMap<&'static str, Atom>,
     chunk: usize,
@@ -852,7 +853,7 @@ impl Reader {
         Some(selection::decode_text(target, bytes))
     }
 
-    /// The app of the selection's owner when the read began (`source::source_app`); Toolcrab's
+    /// The app of the selection's owner when the read began ([`source::source_app`]); Toolcrab's
     /// own selection is named `own_app`.
     pub(super) fn source_app(&self, own_app: Option<&AppId>) -> Option<AppId> {
         let own = Own {
@@ -888,7 +889,7 @@ impl Reader {
     }
 }
 
-/// The fetches `read_offer` makes, each only for a target the owner offers.
+/// The fetches [`read_offer`] makes, each only for a target the owner offers.
 struct Offer<'a> {
     reader: &'a Reader,
     types: &'a [String],

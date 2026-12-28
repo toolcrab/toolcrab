@@ -193,3 +193,6 @@ The ADRs of 2026-12-28 made from code comments have no "Options considered": the
 | [0106](0106-whisper-encoder-and-previews.md) | Whisper reuses an encoder pass and bounds its previews | Accepted |
 | [0107](0107-session-decisions-become-adrs.md) | A decision made in a working session becomes an ADR | Accepted |
 | [0108](0108-no-silent-shortcuts.md) | A shortcut is done properly, not done, or recorded as a known limit | Accepted |
+| [0109](0109-doc-comments-state-the-contract.md) | A doc comment states the contract, and its references are checked links | Accepted |
+| [0110](0110-launcher-typo-check.md) | The typo check tries an edit only at the first letter that differs | Accepted |
+| [0111](0111-dictation-final-chunks.md) | A chunk of a growing dictation is final when no later audio can change it | Accepted |

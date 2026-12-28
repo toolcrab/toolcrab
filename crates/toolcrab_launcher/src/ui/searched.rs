@@ -16,7 +16,6 @@ use crate::service::files::service::FolderStatus;
 
 const LINE: f32 = 15.0;
 
-/// The height of `lines` lines of the text.
 pub(super) fn height(lines: usize) -> f32 {
     lines as f32 * LINE
 }

@@ -33,8 +33,9 @@ pub struct Used {
     pub last_used: u64,
 }
 
-/// The opens of all items by `Item::key` and of files by `file_key`. An app that is gone keeps
-/// its entry: it may come back. Of the files only the [`MAX_FILES`] used last are kept.
+/// The opens of all items by [`crate::service::Item::key`] and of files by
+/// [`crate::service::file_key`]. An app that is gone keeps its entry: it may come back. Of the
+/// files only the [`MAX_FILES`] used last are kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Usage {
     items: BTreeMap<String, Used>,

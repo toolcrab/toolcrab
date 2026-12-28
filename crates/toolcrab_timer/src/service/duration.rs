@@ -12,9 +12,9 @@ pub const MAX_LABEL_CHARS: usize = 60;
 pub enum DurationError {
     /// Nothing typed.
     Empty,
-    /// Under `MIN_DURATION`.
+    /// Under [`MIN_DURATION`].
     TooShort,
-    /// Over `MAX_DURATION`, or too big to count.
+    /// Over [`MAX_DURATION`], or too big to count.
     TooLong,
     /// A part that should be digits (may be empty, as in `:30`).
     NotANumber(String),
@@ -157,7 +157,7 @@ pub fn parse_start(text: &str) -> Result<(Duration, Option<String>), DurationErr
     parse_duration(words.first().copied().unwrap_or_default()).map(|duration| (duration, None))
 }
 
-/// A label without control characters and surrounding spaces, at most `MAX_LABEL_CHARS`;
+/// A label without control characters and surrounding spaces, at most [`MAX_LABEL_CHARS`];
 /// `None` when nothing is left.
 pub fn clean_label(label: &str) -> Option<String> {
     let cleaned: String = label.chars().filter(|c| !c.is_control()).collect();

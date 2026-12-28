@@ -77,7 +77,6 @@ pub(crate) fn running_apps() -> Vec<AppInfo> {
     })
 }
 
-/// The active app.
 pub(crate) fn frontmost_app() -> Option<AppId> {
     autoreleasepool(|_| {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -114,7 +113,7 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Opens `path` in its default app; an error when `open` fails within `OPEN_WAIT`.
+/// Opens `path` in its default app; an error when `open` fails within [`crate::launch::OPEN_WAIT`].
 pub(crate) fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
     crate::spawn_detached_and_check(open_command(path), crate::launch::OPEN_WAIT)
 }

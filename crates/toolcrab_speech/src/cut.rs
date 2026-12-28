@@ -17,17 +17,17 @@ pub const MAX_CHUNK: u32 = 30 * SAMPLE_RATE;
 /// A merge across a longer silence than this is refused: 2 s. Our choice, not measured.
 pub const MAX_MERGE_GAP: u32 = 2 * SAMPLE_RATE;
 
-/// Audio after a VAD span that makes it final in a growing window (1 s): Silero closes a span
-/// after 500 ms of silence and reports a span only once it is `whisper::VAD_MIN_SPEECH_MS` long.
+/// Audio after a VAD span that makes it final in a growing window (1 s): Silero closes a span after
+/// 500 ms of silence and reports a span only once it is [`crate::whisper::VAD_MIN_SPEECH_MS`] long.
 pub const SPAN_SETTLE: u32 = SAMPLE_RATE;
 /// A span running at the window end ends at most this long before it (500 ms): Silero's
 /// minimum silence.
 pub const RUNNING_TAIL: u32 = SAMPLE_RATE / 2;
 
-/// Cuts each span of `speech` at its inner pauses: runs of at least `PAUSE_FRAMES` frames whose
-/// power is `QUIET_RATIO` under the loud level of the span so far, the 90th percentile of its
-/// frame power up to the frame before. Each cut keeps `PAD` of the pause on both sides. A pause
-/// touching a span's start or end is not cut. `audio` is mono at `SAMPLE_RATE`; the spans index
+/// Cuts each span of `speech` at its inner pauses: runs of at least [`PAUSE_FRAMES`] frames whose
+/// power is [`QUIET_RATIO`] under the loud level of the span so far, the 90th percentile of its
+/// frame power up to the frame before. Each cut keeps [`PAD`] of the pause on both sides. A pause
+/// touching a span's start or end is not cut. `audio` is mono at [`SAMPLE_RATE`]; the spans index
 /// into it.
 pub fn split_at_pauses(audio: &[f32], speech: &[Span]) -> Vec<Span> {
     let power = frame_power(audio);
@@ -77,21 +77,21 @@ fn span_pieces(power: &[f32], s: &Span) -> (Vec<Span>, u32) {
     (out, loud_end)
 }
 
-/// Merges each piece shorter than `MIN_CHUNK` forward into the next one, the pause between
-/// them included, and a short last piece backward into the one before. A merge across more than
-/// `MAX_MERGE_GAP` of silence or to more than `MAX_CHUNK` is refused and the short piece stays as
-/// it is.
+/// Merges each piece shorter than [`MIN_CHUNK`] forward into the next one, the pause between them
+/// included, and a short last piece backward into the one before. A merge across more than
+/// [`MAX_MERGE_GAP`] of silence or to more than [`MAX_CHUNK`] is refused and the short piece stays
+/// as it is.
 pub fn merge_short(pieces: &[Span]) -> Vec<Span> {
     merge_short_until(pieces, pieces.last().map_or(0, |p| p.end))
 }
 
 /// A short last piece that ends more than this before the audio does stays a chunk of its own
-/// (`SPAN_SETTLE` + `MAX_MERGE_GAP`, 3 s): in a growing window its merge would hold the chunk
+/// ([`SPAN_SETTLE`] + [`MAX_MERGE_GAP`], 3 s): in a growing window its merge would hold the chunk
 /// before it as long as the silence after it lasts.
 pub const LAST_MERGE_WITHIN: u32 = SPAN_SETTLE + MAX_MERGE_GAP;
 
-/// `merge_short` of the `pieces` of audio `len` samples long: the short last piece merges
-/// backward only within `LAST_MERGE_WITHIN` of the end.
+/// [`merge_short`] of the `pieces` of audio `len` samples long: the short last piece merges
+/// backward only within [`LAST_MERGE_WITHIN`] of the end.
 fn merge_short_until(pieces: &[Span], len: u32) -> Vec<Span> {
     let mut out = merge_forward(pieces);
     let near_end = out
@@ -104,17 +104,14 @@ fn merge_short_until(pieces: &[Span], len: u32) -> Vec<Span> {
     out
 }
 
-/// The chunks of a window that are final, and the window sample before which no later chunk
-/// can start. With `last` the window does not grow: every chunk of `merge_short` is final, the
-/// window's end deciding a short last piece (`LAST_MERGE_WITHIN`).
+/// The chunks of a window that are final, and the window sample before which no later chunk can
+/// start. With `last` the window does not grow: every chunk of [`merge_short`] is final, the
+/// window's end deciding a short last piece ([`LAST_MERGE_WITHIN`]).
 ///
 /// Otherwise a chunk is final when no audio after the window can change it, so that cutting a
-/// growing window again and again gives the chunks of one cut of the whole: only the spans that
-/// end `SPAN_SETTLE` before the window end count, later pieces start at the horizon (the first
-/// later span, at most `SPAN_SETTLE` before the end), and a chunk is held while a later piece
-/// could still merge into it: forward within `MAX_MERGE_GAP` of the horizon, or backward as a
-/// short last piece. A later span already `MIN_CHUNK` long ends that last case: it never
-/// becomes a short last piece; so does a horizon `MAX_MERGE_GAP` past the short piece.
+/// growing window again and again gives the chunks of one cut of the whole.
+///
+/// Decision record: `docs/adr/0111-dictation-final-chunks.md`.
 pub fn final_chunks(audio: &[f32], speech: &[Span], last: bool) -> (Vec<Span>, u32) {
     let len = u32::try_from(audio.len()).unwrap_or(u32::MAX);
     if last {

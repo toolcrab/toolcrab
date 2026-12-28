@@ -3,7 +3,6 @@
 
 use super::*;
 
-/// The voice of `id`.
 fn voice(id: &str) -> &'static voices::Voice {
     voices::voice(id).unwrap()
 }

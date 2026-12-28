@@ -61,7 +61,7 @@ pub fn days_text(first: i64, last: i64) -> String {
     }
 }
 
-/// The seconds east of UTC at a time. Any two are equal: `Times` are compared by their days.
+/// The seconds east of UTC at a time. Any two are equal: [`Times`] are compared by their days.
 #[derive(Clone)]
 struct Offset(Rc<dyn Fn(i64) -> i32>);
 
@@ -85,7 +85,7 @@ pub struct Times {
     /// The local day number they are seen from.
     today: i64,
     spans: Spans,
-    /// Those of `spans`, without the last one, which is `NoDate`.
+    /// Those of `spans`, without the last one, which is [`Period::NoDate`].
     periods: Vec<Period>,
     /// The periods that words can name, the newest month first.
     named: Vec<Named>,
@@ -114,7 +114,6 @@ impl Times {
         self.today
     }
 
-    /// What to ask the file search with.
     pub fn spans(&self) -> &Spans {
         &self.spans
     }
@@ -194,8 +193,8 @@ pub fn today(now: u64, offset: impl Fn(i64) -> i32) -> i64 {
     day.clamp(0, days_from_civil(9999, 12, 31))
 }
 
-/// The last second of the first period, and each period but `NoDate` with its first second, the
-/// newest first. None is empty.
+/// The last second of the first period, and each period but [`Period::NoDate`] with its first
+/// second, the newest first. None is empty.
 fn cuts(now: u64, offset: &impl Fn(i64) -> i32) -> (i64, Vec<(i64, Period)>) {
     let today = today(now, offset);
     let (this_year, ..) = civil_from_days(today);

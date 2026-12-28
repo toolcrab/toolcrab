@@ -1,12 +1,7 @@
-//! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
-//! starts, stops and dispatches commands to features, the app `Settings` and the `setting`
-//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file, the config migrations (`migrate`),
-//! a feature's versioned JSON file (`VersionedFile`), the watcher `lease` of a sampler thread and
-//! the `notice` channel from features to the closed island and the `duck` hold that lowers
-//! other apps while one records, the shared watch and read of selections in other apps and the
-//! press of an app's own Copy (`selection`), a stored choice of items from a list (`choice`), days
-//! for lists grouped by day (`calendar`) and where a floating panel opens (`PanelPlace`).
-//! Knows nothing about UI, and reaches the OS only through `toolcrab_platform`.
+//! Core building blocks shared by all features: the [`Feature`] trait, the [`Registry`] that
+//! starts, stops and dispatches commands to features, the app [`Settings`] and the [`setting`]
+//! registry that describes them. Knows nothing about UI, and reaches the OS only through
+//! [`toolcrab_platform`].
 
 pub mod calendar;
 pub mod choice;
@@ -41,7 +36,7 @@ use anyhow::Result;
 use serde_json::Value;
 use toolcrab_platform::Capability;
 
-/// A `Feature::prepare` job.
+/// A [`Feature::prepare`] job.
 pub type Prepare = Box<dyn FnOnce() + Send>;
 
 /// Name of the built-in command that lists all available commands.
@@ -73,14 +68,14 @@ pub trait Feature {
         None
     }
 
-    /// Whether this session offers `capability` to the feature (its `needs`, a command's
-    /// `Rules::needs`).
+    /// Whether this session offers `capability` to the feature (its [`Feature::needs`], a command's
+    /// [`Rules::needs`]).
     fn offers(&self, capability: Option<Capability>) -> bool {
         toolcrab_platform::capabilities().offers(capability)
     }
 
-    /// Whether this session offers what the feature `needs`. An unavailable feature never
-    /// starts and offers no command.
+    /// Whether this session offers what the feature needs ([`Feature::needs`]). An unavailable
+    /// feature never starts and offers no command.
     fn available(&self) -> bool {
         self.offers(self.needs())
     }
@@ -100,7 +95,7 @@ pub trait Feature {
     /// Starts the feature. On error the feature counts as stopped.
     fn start(&mut self) -> Result<()>;
 
-    /// Stops the feature and releases what `start` acquired.
+    /// Stops the feature and releases what [`Feature::start`] acquired.
     fn stop(&mut self);
 
     /// Commands this feature offers while running. Names start with `<id>.`.
@@ -108,34 +103,33 @@ pub trait Feature {
         Vec::new()
     }
 
-    /// A slow reading `handle(command)` would otherwise do on the main thread, for the caller
-    /// to run on a worker right before dispatching it; `None`: nothing to prepare. Must only
-    /// read: the command may still be refused.
+    /// A slow reading [`Feature::handle`] would otherwise do on the main thread, for the caller to
+    /// run on a worker right before dispatching it; `None`: nothing to prepare. Must only read: the
+    /// command may still be refused.
     fn prepare(&self, _command: &Command) -> Option<Prepare> {
         None
     }
 
-    /// Runs one of `commands()`. The registry has already checked the name and validated the
-    /// arguments against the spec.
+    /// Runs one of [`Feature::commands`]. The registry has already checked the name and validated
+    /// the arguments against the spec.
     fn handle(&mut self, command: Command) -> Result<Value> {
         anyhow::bail!("unknown command `{}`", command.name)
     }
 }
 
-/// What the settings window shows about one feature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
     pub running: bool,
-    /// `Feature::private_switch`.
+    /// [`Feature::private_switch`].
     pub private_switch: bool,
-    /// `Feature::needs`.
+    /// [`Feature::needs`].
     pub needs: Option<Capability>,
-    /// `Feature::available`.
+    /// [`Feature::available`].
     pub available: bool,
-    /// `Feature::limit`.
+    /// [`Feature::limit`].
     pub limit: Option<&'static str>,
 }
 
@@ -154,7 +148,6 @@ impl FeatureInfo {
     }
 }
 
-/// Holds all registered features and whether each one is running.
 #[derive(Default)]
 pub struct Registry {
     entries: Vec<Entry>,
@@ -166,7 +159,7 @@ struct Entry {
 }
 
 impl Registry {
-    /// Adds a feature in the stopped state. Call `sync` to start it.
+    /// Adds a feature in the stopped state. Call [`Registry::sync`] to start it.
     pub fn register(&mut self, feature: Box<dyn Feature>) {
         self.entries.push(Entry {
             feature,
@@ -234,7 +227,7 @@ impl Registry {
         specs
     }
 
-    /// The warm-up the running feature that owns `command` asks for (`Feature::prepare`).
+    /// The warm-up the running feature that owns `command` asks for ([`Feature::prepare`]).
     pub fn prepare(&self, command: &Command) -> Option<Prepare> {
         let (feature_id, _) = command.name.split_once('.')?;
         self.entries
@@ -299,8 +292,8 @@ impl Registry {
     }
 }
 
-/// `Internal` for a feature error caused by an IO error (a file or system call failed), else
-/// `Failed`.
+/// [`ErrorCode::Internal`] for a feature error caused by an IO error (a file or system call
+/// failed), else [`ErrorCode::Failed`].
 fn error_code(error: &anyhow::Error) -> ErrorCode {
     if error.chain().any(|cause| cause.is::<std::io::Error>()) {
         ErrorCode::Internal
@@ -309,7 +302,6 @@ fn error_code(error: &anyhow::Error) -> ErrorCode {
     }
 }
 
-/// Says what is off and how it gets turned on.
 fn not_running_message(id: &str) -> String {
     format!(
         "feature `{id}` is not running: it is turned off or did not start. Turn it on with \
@@ -328,7 +320,6 @@ fn commands_spec() -> CommandSpec {
 #[cfg(test)]
 pub(crate) use testing::TempDir;
 
-/// A test directory guard; see `testing::TempDir`.
 #[cfg(test)]
 pub(crate) fn test_dir(name: &str) -> TempDir {
     TempDir::new(name)

@@ -1,6 +1,7 @@
-//! A settings page as data (`PageSpec`: groups of controls, each bound to a registry setting)
-//! and the one renderer that turns it into gpui-component's `SettingPage`. Every control writes
-//! through `host::store`, so a change is checked, stored and applied like `settings.set`.
+//! A settings page as data ([`PageSpec`]: groups of controls, each bound to a registry setting)
+//! and the one renderer that turns it into gpui-component's `SettingPage`. Every control but a
+//! [`Control::Custom`] writes through [`host::store`], so a change is checked, stored and applied
+//! like `settings.set`.
 
 use std::rc::Rc;
 
@@ -78,7 +79,7 @@ impl PermissionNeed {
 }
 
 /// The paste permission (Accessibility on macOS, the Remote Desktop portal on Linux): "allowed",
-/// or why `need` needs it with a button that asks the system. Shown beside a paste switch.
+/// or why `need` needs it with a button that asks the system.
 pub fn paste_permission(need: PermissionNeed) -> Control {
     Control::custom("accessibility", move |options, _, cx| {
         if toolcrab_platform::accessibility_granted() {
@@ -133,7 +134,7 @@ pub const AUDIO_MODULE: &str = "audio";
 /// A feature's rows that lower other apps: its `switch` setting (`duck_others`, read with
 /// `read`) and, while it holds a `level`, its `percent` setting (`duck_percent`). None while
 /// the Per-app audio module, which lowers them, is off; each row needs
-/// `Capability::PerAppVolume`.
+/// [`Capability::PerAppVolume`].
 pub fn duck_rows(
     settings: &Settings,
     switch: &'static str,
@@ -164,7 +165,6 @@ pub fn duck_rows(
     rows
 }
 
-/// The label of a `duck_percent` choice.
 fn duck_label(percent: i64) -> String {
     if percent == 0 {
         t!("settings.duck_silent")
@@ -176,11 +176,11 @@ fn duck_label(percent: i64) -> String {
 /// A text of the page, looked up when the page is built.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Text {
-    /// A key of the locale files (`key!(…)`).
+    /// A key of the locale files ([`key!`](crate::key)).
     Key(&'static str),
-    /// The label of a registry setting (`setting_label`).
+    /// The label of a registry setting ([`setting_label`]).
     SettingLabel(&'static str),
-    /// The description of a registry setting (`setting_description`).
+    /// The description of a registry setting ([`setting_description`]).
     SettingDescription(&'static str),
     /// Already in the user's language.
     Plain(String),
@@ -211,7 +211,7 @@ impl Text {
 pub type ReadBool = Rc<dyn Fn(&App) -> bool>;
 pub type ReadText = Rc<dyn Fn(&App) -> SharedString>;
 pub type ReadNumber = Rc<dyn Fn(&App) -> f64>;
-/// The value to store for a new bool, number or text; `WriteChoice` may store nothing.
+/// The value to store for a new bool, number or text; [`WriteChoice`] may store nothing.
 pub type WriteBool = Rc<dyn Fn(bool, &App) -> Value>;
 pub type WriteNumber = Rc<dyn Fn(f64, &App) -> Value>;
 pub type WriteText = Rc<dyn Fn(&str, &App) -> Value>;
@@ -527,7 +527,7 @@ impl PageSpec {
         t!(self.label_key)
     }
 
-    /// The groups shown with `settings` and `capabilities` (`offered`); none: the page is
+    /// The groups shown with `settings` and `capabilities` ([`offered`]); none: the page is
     /// not listed.
     pub fn offered(&self, settings: &Settings, capabilities: &Capabilities) -> Vec<Group> {
         offered((self.groups)(settings, capabilities), capabilities)

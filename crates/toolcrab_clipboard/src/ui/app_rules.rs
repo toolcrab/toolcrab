@@ -41,7 +41,6 @@ struct Table<R> {
     set: SetRule<R>,
 }
 
-/// The app-rules list as the page's `app-rules` control draws it.
 pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
     let handle = handle(cx);
     let set = handle.clone();
@@ -63,7 +62,6 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
     )
 }
 
-/// The copy-on-select apps as the page's `select-apps` control draws them.
 pub fn select_apps_list(cx: &App) -> impl IntoElement + use<> {
     let handle = handle(cx);
     let set = handle.clone();
@@ -225,12 +223,10 @@ fn set_rule(
     .detach();
 }
 
-/// The tooltip of the button that removes the rule of the app named `name`.
 fn remove_rule_tooltip(name: &str) -> String {
     t!("settings.clipboard.remove_rule", app = name)
 }
 
-/// The tooltip of the button that takes the app named `name` out of the copy-on-select list.
 fn remove_select_tooltip(name: &str) -> String {
     t!("settings.clipboard.select_remove", app = name)
 }

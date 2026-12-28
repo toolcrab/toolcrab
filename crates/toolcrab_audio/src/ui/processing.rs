@@ -20,7 +20,7 @@ pub enum AppCurve {
     OwnShaped,
     /// Untouched sound: it follows a master that leaves it out.
     LeftOut,
-    /// Untouched sound whatever is chosen: every other `AudioApp::equalizer_block`.
+    /// Untouched sound whatever is chosen: every other [`AudioApp::equalizer_block`].
     Untouched,
 }
 
@@ -63,13 +63,14 @@ pub enum Line {
 /// What decides the lines, and the bars under the equalizer buttons with their words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Processing {
-    /// This system offers an app equalizer (`Capability::AppEqualizer`).
+    /// This system offers an app equalizer
+    /// ([`toolcrab_platform::Capability::AppEqualizer`]).
     pub offered: bool,
     /// `[audio] master_equalizer_on`.
     pub master_on: bool,
     /// The saved master curve is flat.
     pub master_flat: bool,
-    /// The playing apps that follow the master (`following`).
+    /// The playing apps that follow the master ([`following`]).
     pub apps: usize,
 }
 
@@ -107,7 +108,6 @@ impl Processing {
 }
 
 impl Line {
-    /// The line's text.
     pub fn text(self) -> String {
         match self {
             Self::MasterOff => t!("audio.processing.master_off"),

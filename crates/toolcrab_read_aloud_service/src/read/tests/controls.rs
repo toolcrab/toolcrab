@@ -128,12 +128,10 @@ pub(super) fn play(rig: &Rig, ms: u64) {
     });
 }
 
-/// The output is held.
 fn held(rig: &Rig) -> bool {
     rig.sounds.hold.load(Ordering::SeqCst)
 }
 
-/// Holds the output by its budget from now on.
 fn hold_by_budget(rig: &Rig) {
     *lock(&rig.sounds.budget) = Some(0);
     rig.sounds.hold.store(false, Ordering::SeqCst);

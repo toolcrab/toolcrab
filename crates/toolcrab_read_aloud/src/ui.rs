@@ -1,7 +1,7 @@
-//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), its action on a selected text,
-//! the player bar while a reading other than a sample runs (`player`, where overlay windows can
-//! show), its Settings page (the voice model's state, how long it stays in memory, how it reads)
-//! and its `[read_aloud]` settings, given to the feature at start and after every change.
+//! The Read aloud [`FeatureUi`]: its quick-strip buttons ([`quick`]), its action on a selected
+//! text, the player bar while a reading other than a sample runs ([`player`], where overlay windows
+//! can show), its Settings page (the voice model's state, how long it stays in memory, how it
+//! reads) and its `[read_aloud]` settings, given to the feature at start and after every change.
 
 mod player;
 mod quick;
@@ -59,14 +59,13 @@ impl HasUi for ReadAloudFeature {
 
 /// Follows the service's changes for the observers of the settings page and the player.
 pub struct ReadAloudModel {
-    /// The service's status as the main thread last heard (`None`: it does not run); kept only
-    /// to notify when it changed, the page reads `Shared::status` itself.
+    /// The service's status as the main thread last heard (`None`: it does not run).
     status: Option<Status>,
     /// Where the reading is, in an entity of its own so a move notifies only the player.
     place: Entity<PlaceModel>,
 }
 
-/// Where the reading that runs is, for the player only (`Shared::place`).
+/// Where the reading that runs is, for the player only ([`Shared::place`]).
 pub(crate) struct PlaceModel {
     place: Option<ReadPlace>,
 }
@@ -74,7 +73,7 @@ pub(crate) struct PlaceModel {
 impl ReadAloudModel {
     /// Creates the model and follows the service's changes; it notifies only when the status
     /// changes, its `place` only when the place does, each at most once per
-    /// `follow::UPDATE_GAP` and always with the latest one. Create it once per app.
+    /// [`follow::UPDATE_GAP`] and always with the latest one. Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (on_status, statuses) = follow::changes();
         let (on_place, places) = follow::changes();
@@ -128,7 +127,7 @@ impl Global for SharedGlobal {}
 const REFUSED_TAG: &str = "read_aloud.refused";
 
 /// Shows each refusal or failure `shared` is told of as a system notification in the app's
-/// language, once `ask` answered (`permission::post_when_answered`).
+/// language, once `ask` answered ([`post_when_answered`]).
 fn connect_notices(shared: &Shared, ask: AskNotifications, cx: &mut App) {
     shared.set_on_refused(post_when_answered(
         ask,
@@ -138,7 +137,7 @@ fn connect_notices(shared: &Shared, ask: AskNotifications, cx: &mut App) {
 }
 
 /// The notification of `error` in `locale`: the module's name as the title, the reason as the
-/// body (`read_error_text`); never the text read.
+/// body ([`read_error_text`]); never the text read.
 fn refusal_notification(locale: &str, error: &ReadError) -> SystemNotification {
     SystemNotification {
         tag: REFUSED_TAG.into(),
@@ -153,7 +152,7 @@ fn read_aloud_settings(cx: &App) -> ReadAloudSettings {
     host::section::<ReadAloudSettings>(cx, ID)
 }
 
-/// Gives the feature the saved settings (at start and after every change).
+/// Gives the feature the saved settings.
 fn apply(cx: &mut App) {
     if let Some(shared) = cx.try_global::<SharedGlobal>() {
         shared.0.set_settings(read_aloud_settings(cx));
@@ -387,7 +386,7 @@ fn model_state_row(view: ModelView, runs: bool, cx: &App) -> Div {
 }
 
 /// How fast and, when unclear, in which language the voice reads, and whether other apps play
-/// quieter meanwhile (`duck_rows`).
+/// quieter meanwhile ([`duck_rows`]).
 fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
     let speed = Control::integers(
         "read_aloud.speed_percent",
@@ -495,7 +494,7 @@ fn dropdown_width(
     width
 }
 
-/// The reading that plays the sample of `code` in the voice `shown` (an id or `AUTO`), if
+/// The reading that plays the sample of `code` in the voice `shown` (an id or [`AUTO`]), if
 /// `sampled` is it.
 fn sample_of_row(sampled: Option<Sampled>, code: &str, shown: &str) -> Option<u64> {
     sampled
@@ -507,7 +506,7 @@ fn sample_of_row(sampled: Option<Sampled>, code: &str, shown: &str) -> Option<u6
 }
 
 /// The voice dropdown of `code` with `options`, `width` points wide, and its sample button
-/// (`sample_button`).
+/// ([`sample_button`]).
 fn voice_row(
     code: &'static str,
     options: &[(SharedString, SharedString)],
@@ -657,7 +656,7 @@ fn voice_label(voice: &TtsVoice) -> String {
     }
 }
 
-/// The voice the dropdown of `code` shows: the chosen one, `AUTO` also for an unknown word.
+/// The voice the dropdown of `code` shows: the chosen one, [`AUTO`] also for an unknown word.
 fn shown_voice(current: &ReadAloudSettings, code: &str) -> &'static str {
     current.chosen_voice(code).map_or(AUTO, |voice| voice.id)
 }
@@ -672,7 +671,7 @@ fn speed_label(percent: i64) -> String {
     format!("{}×", percent as f64 / 100.0)
 }
 
-/// The language the dropdown shows: the chosen one, `AUTO` also for an unknown code.
+/// The language the dropdown shows: the chosen one, [`AUTO`] also for an unknown code.
 fn shown_language(current: &ReadAloudSettings) -> &'static str {
     current.chosen_language().unwrap_or(AUTO)
 }

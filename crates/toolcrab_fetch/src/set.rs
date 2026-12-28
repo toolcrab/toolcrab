@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{DownloadError, File, Http, download, part_path};
 
-/// Puts one file into a folder: `download` over the network (`HttpFetch`), a fake in tests.
+/// Puts one file into a folder: [`download`] over the network ([`HttpFetch`]), a fake in tests.
 pub trait Fetch: Send + Sync {
     fn fetch(
         &self,
@@ -21,7 +21,7 @@ pub trait Fetch: Send + Sync {
     ) -> Result<PathBuf, DownloadError>;
 }
 
-/// `download` over an `Http`.
+/// [`download`] over an [`Http`].
 pub struct HttpFetch<H>(pub H);
 
 impl<H: Http + Send + Sync> Fetch for HttpFetch<H> {
@@ -47,7 +47,7 @@ pub fn present(dir: &Path, files: &[File]) -> bool {
 
 /// Fetches `files` into `dir` one after another; `progress(done, total)` counts the bytes of the
 /// whole set, the files before the current one included. Stops at the first error: the files
-/// already installed stay, and the current one's `.part` is kept or removed as `download` does,
+/// already installed stay, and the current one's `.part` is kept or removed as [`download`] does,
 /// so the next call resumes where this one stopped.
 pub fn download_set(
     fetch: &dyn Fetch,
@@ -157,8 +157,8 @@ impl std::fmt::Display for DownloadFailure {
     }
 }
 
-/// What a download's thread tells its owner, who hands it back to `Downloads::progress` and
-/// `Downloads::finished` on its own thread.
+/// What a download's thread tells its owner, who hands it back to [`Downloads::progress`] and
+/// [`Downloads::finished`] on its own thread.
 #[derive(Debug)]
 pub enum Report {
     Progress { done: u64, total: u64 },
@@ -189,16 +189,16 @@ impl Downloads {
         self.current.as_ref().map(|d| d.id)
     }
 
-    /// Whether model `id` is the `running` one or the one that follows it.
+    /// Whether model `id` is the [`Self::running`] one or the one that follows it.
     pub fn holds(&self, id: &str) -> bool {
         self.current
             .as_ref()
             .is_some_and(|d| d.id == id || d.again.is_some_and(|(next, _)| next == id))
     }
 
-    /// Downloads `files` of model `id` into `dir` (`download_set`), sending each `Report` to
-    /// `report`. While another model downloads, that one stops and `id` follows, `Downloading`
-    /// from now on; while `id` itself stops, it goes on.
+    /// Downloads `files` of model `id` into `dir` ([`download_set`]), sending each [`Report`] to
+    /// `report`. While another model downloads, that one stops and `id` follows,
+    /// [`ModelState::Downloading`] from now on; while `id` itself stops, it goes on.
     pub fn start(
         &mut self,
         id: &'static str,
@@ -265,7 +265,7 @@ impl Downloads {
         self.failure = None;
     }
 
-    /// A `Report::Progress` of the running download; ignored once it stops.
+    /// A [`Report::Progress`] of the running download; ignored once it stops.
     pub fn progress(&mut self, done: u64, total: u64) {
         if let Some(download) = &mut self.current
             && !download.cancel.load(Ordering::Relaxed)
@@ -275,7 +275,7 @@ impl Downloads {
         }
     }
 
-    /// The `Report::Finished` of the download's thread; the model to download next, if any.
+    /// The [`Report::Finished`] of the download's thread; the model to download next, if any.
     ///
     /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn finished(&mut self, result: Result<(), DownloadError>) -> Option<&'static str> {

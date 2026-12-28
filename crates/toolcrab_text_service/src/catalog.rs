@@ -10,9 +10,9 @@ pub use toolcrab_fetch::Model;
 pub const TEXT_DIR: &str = "text";
 
 const GIB: u64 = 1 << 30;
-/// Memory from which `ModelKind::Gemma4E4b` is advised; below it, `ModelKind::Gemma4E2b`.
+/// Memory from which [`ModelKind::Gemma4E4b`] is advised; below it, [`ModelKind::Gemma4E2b`].
 pub const E4B_MIN_MEMORY: u64 = 8 * GIB;
-/// Memory from which `ModelKind::Gemma4_12b` is offered, as the better quality.
+/// Memory from which [`ModelKind::Gemma4_12b`] is offered, as the better quality.
 pub const LARGE_MIN_MEMORY: u64 = 16 * GIB;
 
 /// A text model the app offers.
@@ -68,7 +68,6 @@ pub const TEXT_MODELS: [TextModel; 3] = [
     },
 ];
 
-/// The default text model.
 pub const DEFAULT_TEXT_MODEL: ModelKind = ModelKind::Gemma4E4b;
 
 /// The catalogue entry of `kind`.
@@ -79,8 +78,8 @@ pub fn text_model(kind: ModelKind) -> &'static TextModel {
         .expect("every kind is in the catalogue")
 }
 
-/// The model for a machine with `memory` bytes: E2B below `E4B_MIN_MEMORY`, else E4B. The 12B is
-/// never advised, only offered (`offered`).
+/// The model for a machine with `memory` bytes: E2B below [`E4B_MIN_MEMORY`], else E4B. The 12B
+/// is never advised, only offered ([`offered`]).
 pub fn advised(memory: u64) -> ModelKind {
     if memory >= E4B_MIN_MEMORY {
         ModelKind::Gemma4E4b
@@ -89,8 +88,8 @@ pub fn advised(memory: u64) -> ModelKind {
     }
 }
 
-/// Whether a machine with `memory` bytes is offered `kind`: the 12B from `LARGE_MIN_MEMORY`, the
-/// others always. Unknown memory gets the 12B not offered.
+/// Whether a machine with `memory` bytes is offered `kind`: the 12B from [`LARGE_MIN_MEMORY`],
+/// the others always. Unknown memory gets the 12B not offered.
 pub fn offered(kind: ModelKind, memory: Option<u64>) -> bool {
     kind != ModelKind::Gemma4_12b || memory.is_some_and(|memory| memory >= LARGE_MIN_MEMORY)
 }

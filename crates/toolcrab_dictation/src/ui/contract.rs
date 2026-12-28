@@ -1,4 +1,4 @@
-//! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
+//! The dictation's [`FeatureUi`]: its section (a tab in the popover and the island, a tool in the
 //! main window), its quick-strip button, the attention items while a recording is paused, while
 //! the speech model is missing, while a language heard waits to be added and while a dictation
 //! of this run was not decoded or not copied, its `[dictation]` settings and their page, the
@@ -66,13 +66,13 @@ pub const NOTICE_TEXTS: [&str; 16] = [
     key!("dictation.island.paused"),
 ];
 
-/// Whether a dictation records, as a GPUI entity.
+/// What the app shows of the dictation, as a GPUI global.
 pub struct DictationUi(pub Entity<DictationModel>);
 
 impl Global for DictationUi {}
 
-/// The `[dictation]` section, or its defaults when it is broken (see
-/// `DictationSettings::keep_unless_chosen`).
+/// The `[dictation]` section; a key that does not fit takes its default alone. After a config file
+/// that failed to load, see [`DictationSettings::keep_unless_chosen`].
 pub fn dictation_settings(cx: &App) -> DictationSettings {
     host::section::<DictationSettings>(cx, ID)
         .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
@@ -124,8 +124,8 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
     }]
 }
 
-/// The item while a language heard waits to be added (`logic::language_hint`); it leads to the
-/// section's suggestion, which a short dictation ends with the panel already gone.
+/// The item while a language heard waits to be added ([`super::logic::language_hint`]); it leads to
+/// the section's suggestion, which a short dictation ends with the panel already gone.
 pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
     hint.map(|hint| Item {
         source: ID,
@@ -172,10 +172,10 @@ pub fn paused_attention(paused: bool) -> Vec<Item> {
         .collect()
 }
 
-/// The items for `troubles` (`Snapshot::troubles`): one for the dictations not decoded, with
-/// Try again for them all, and one for those whose text was neither copied nor pasted, opening
-/// the section. Each counts its dictations, says why when they all failed alike, and comes back
-/// after a Dismiss with the next one (its time is the version).
+/// The items for `troubles` ([`crate::service::Snapshot::troubles`]): one for the dictations not
+/// decoded, with Try again for them all, and one for those whose text was neither copied nor
+/// pasted, opening the section. Each counts its dictations, says why when they all failed alike,
+/// and comes back after a Dismiss with the next one (its time is the version).
 pub fn trouble_attention(troubles: &[Trouble]) -> Vec<Item> {
     let failures: Vec<&Trouble> = troubles
         .iter()
@@ -476,7 +476,7 @@ pub(super) fn model_label(id: &str) -> String {
     format!("{} · {}", model_name(id), toolcrab_ui::i18n::bytes(bytes))
 }
 
-/// The model `models::suggest` offers a computer with `memory` bytes and this one's cores;
+/// The model [`models::suggest`] offers a computer with `memory` bytes and this one's cores;
 /// `None` while the memory is unknown.
 fn suggestion(memory: Option<u64>) -> Option<Suggestion> {
     Some(models::suggest(&crate::this_machine(memory?)))
@@ -568,9 +568,9 @@ fn other_models_field() -> Control {
     })
 }
 
-/// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and
-/// the button that fits (Download, Cancel, Try again); a failure's raw error is in the text's
-/// tooltip, under the whole text. Shared by the settings page and the section.
+/// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and the
+/// button that fits (Download, Cancel, Try again); a failure's raw error is in the text's tooltip,
+/// under the whole text.
 pub(super) fn model_state(row: Div, cx: &App) -> Div {
     let state = cx
         .try_global::<DictationUi>()
@@ -592,9 +592,9 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
 
 /// The text actions: the switches of those that run after Stop, "Show the text before sending"
 /// while it can matter (some action switched on: any stop can end in paste and send, at least
-/// through `dictation.stop` with that ending), and the list of the actions.
-/// With the text model `Absent` (no file, or the Text module off), a line on top sends the user to
-/// Settings → Text model.
+/// through [`crate::commands::STOP`] with that ending), and the list of the actions. With the text
+/// model [`RewriterState::Absent`] (no file, or the Text module off), a line on top sends the user
+/// to Settings → Text model.
 fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> Group {
     let translate_options = std::iter::once((
         SharedString::from(AUTO),
@@ -801,7 +801,7 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
     (!rows.is_empty()).then(|| rows.into_iter().fold(Group::new(), Group::row))
 }
 
-/// The label of a `pause_reminder_minutes` choice.
+/// The label of a [`DictationSettings::pause_reminder_minutes`] choice.
 fn reminder_label(minutes: i64) -> String {
     if minutes == 0 {
         t!("settings.dictation.pause_reminder_off")
@@ -813,7 +813,7 @@ fn reminder_label(minutes: i64) -> String {
     }
 }
 
-/// The label of a `saved_note_seconds` choice.
+/// The label of a [`DictationSettings::saved_note_seconds`] choice.
 fn note_label(seconds: i64) -> String {
     if seconds == 0 {
         t!("settings.dictation.saved_note_off")
@@ -831,12 +831,9 @@ fn days_label(days: AudioDays) -> String {
     }
 }
 
-/// The model and its file first, as nothing works without them; then the languages, the
-/// language of unclear speech, the replacements of heard words, the hotkey, the delivery, the panel's place and the audio kept.
-/// `others`: the downloaded models but the chosen one (`logic::removable`); `capabilities`: the
-/// session's, or all of them for the golden file; `memory`: the machine's in bytes as the
-/// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
-/// model can run, `Absent` for the golden file. The text actions follow the delivery.
+/// The model and its file first, as nothing works without them; the text actions follow the
+/// delivery. `others`: the downloaded models but the chosen one ([`removable`]); `memory`: the
+/// machine's in bytes, `None` while unknown; `rewriter`: whether the text model can run.
 ///
 /// Decision record: `docs/adr/0076-dictation-delivery.md`.
 fn page_groups(

@@ -1,5 +1,5 @@
 //! The [`AudioSource`] over the PulseAudio protocol, through a [`Server`] (the real one in
-//! `system`, a fake in tests).
+//! [`super::system`], a fake in tests).
 //!
 //! Threading: a subscriber thread reads the server's change events and sends an empty message
 //! for each event that can change the snapshot; when the subscription ends (the server went
@@ -40,7 +40,8 @@ pub fn checked_name(name: &str) -> Result<&str> {
 #[derive(Clone)]
 struct Reader {
     server: Arc<dyn Server>,
-    /// The output device names of the last read, which `set_default_output` accepts.
+    /// The output device names of the last read, which [`AudioSource::set_default_output`]
+    /// accepts.
     known: Arc<Mutex<Vec<String>>>,
     apps: DesktopLookup,
 }
@@ -86,8 +87,8 @@ pub struct PulseAudioSource {
 }
 
 impl PulseAudioSource {
-    /// `state` keeps the streams the taps changed (see `restore`); `apps` names the apps of
-    /// streams without a process.
+    /// `state` keeps the streams the taps changed (see [`super::restore`]); `apps` names the
+    /// apps of streams without a process.
     pub fn new(
         server: Arc<dyn Server>,
         backoff: Backoff,
@@ -115,7 +116,7 @@ impl PulseAudioSource {
         self.reader.default_sink().ok()??.mute
     }
 
-    /// `crate::headset_call_mode`; `false` when the server does not answer.
+    /// [`crate::headset_call_mode`]; `false` when the server does not answer.
     pub fn headset_call_mode(&self) -> bool {
         self.reader
             .server

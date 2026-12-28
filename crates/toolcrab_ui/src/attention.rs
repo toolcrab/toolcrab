@@ -1,7 +1,6 @@
 //! The attention model: things the user should act on, from several producers. Unlike the
-//! island's notices, they stay until their cause is gone and always lead somewhere (`Target`).
-//! One button lists them all (in the open island, the popover and the main window); its look
-//! and the look of each row come from the item's `Tone`.
+//! island's notices, they stay until their cause is gone and always lead somewhere ([`Target`]).
+//! One button lists them all; its look and the look of each row come from the item's [`Tone`].
 
 use std::rc::Rc;
 
@@ -14,7 +13,7 @@ pub use toolcrab_core::notice::{Target, Tone};
 
 use crate::{Lucide, key, t, tokens};
 
-/// The key of the label of an item without an action of its own: it opens its `target`.
+/// The key of the label of an item without an action of its own: it opens its [`Item::target`].
 pub const OPEN: &str = key!("attention.action.open");
 
 /// The main button of an item's row.
@@ -22,7 +21,7 @@ pub const OPEN: &str = key!("attention.action.open");
 pub struct Action {
     /// The key of its label.
     pub label: &'static str,
-    /// The command it runs as the user's click; `None`: it opens the item's `target`.
+    /// The command it runs as the user's click; `None`: it opens the [`Item::target`].
     pub command: Option<&'static str>,
 }
 
@@ -40,12 +39,12 @@ pub struct Item {
     /// The key of the agent the text names (`%{agent}`); its name is resolved per language.
     pub agent: Option<String>,
     pub tone: Tone,
-    /// In the current language; the items are made again for each draw (`current`).
+    /// In the current language; the items are made again for each draw.
     pub text: String,
     pub target: Target,
     /// The island activity that shows the same cause with an attention of its own; while it
     /// is on the island's board, the island's attention mark leaves this item out
-    /// (`Item::shown_by`).
+    /// ([`Item::shown_by`]).
     pub activity: Option<&'static str>,
     /// Its row's button; `None`: "Open", which runs `target`.
     pub action: Option<Action>,
@@ -154,8 +153,7 @@ pub fn colour(tone: Tone, cx: &App) -> gpui::Hsla {
     }
 }
 
-/// The `Error` items of `items` not in `seen`, in their order: the island shows them as rows
-/// when it opens.
+/// The [`Tone::Error`] items of `items` not in `seen`, in their order.
 pub fn unseen_errors(items: &[Item], seen: &[State]) -> Vec<Item> {
     items
         .iter()
@@ -167,7 +165,7 @@ pub fn unseen_errors(items: &[Item], seen: &[State]) -> Vec<Item> {
 /// What a click in a row asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    /// The item's action (`Item::action`).
+    /// The item's action ([`Item::action()`]).
     Act,
     Dismiss,
 }
@@ -175,7 +173,7 @@ pub enum Choice {
 /// Takes the clicks of a row.
 pub type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
-/// One item as a row, `tokens::ICON_BUTTON` tall: its tone's icon and its text in the tone's
+/// One item as a row, [`tokens::ICON_BUTTON`] tall: its tone's icon and its text in the tone's
 /// colour, then its action as a button and, when it is dismissible, Dismiss at the edge.
 pub fn row(prefix: &'static str, index: usize, item: &Item, on: OnChoice, cx: &App) -> gpui::Div {
     let tone = colour(item.tone, cx);

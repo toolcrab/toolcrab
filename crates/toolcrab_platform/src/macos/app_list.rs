@@ -23,7 +23,7 @@ const ROOTS: [&str; 5] = [
     "/System/Cryptexes/App/System/Applications",
 ];
 
-/// Not found through `ROOTS`: its folder also holds many helper apps, so it is no root.
+/// Not found through [`ROOTS`]: its folder also holds many helper apps, so it is no root.
 const FINDER: &str = "/System/Library/CoreServices/Finder.app";
 
 /// How long a start may take before it goes on unwatched.

@@ -1,16 +1,15 @@
-//! The rules of a language whose number words come from Unicode CLDR rules ([`rbnf`]), over a
-//! table of its words and rules ([`Romance`]); Spanish, French, Italian and Portuguese use them.
-//! Every number word comes from CLDR, except the ordinals 1–10 of the table
-//! ([`Romance::ordinals`]); `None` from the rules leaves the token as written. Examples below are
-//! Spanish. No word of one language is here; the data says where languages differ: a linking word
-//! between a day and its month or none ([`Romance::date_of`]), the words for day 1
-//! ([`Romance::first_day_ordinal`]), phone groups of two digits as numbers ([`Phone::pairs`]) and
-//! the longest group ([`Phone::longest`]), the hour mark between an hour and its minutes or glued
-//! after a bare hour ([`Time::mark_minutes`]), `H.MM` after a time cue ([`Time::dot`]), ordinal
-//! marks of either gender ([`Marks::neutral`]) or only glued ([`Marks::glued`]), the year's rule
-//! set ([`Romance::year_set`]), years left as written ([`Romance::written_years`]), the elided
-//! `of` word ([`Romance::elision`]), words that elide before a 1 ([`Romance::elided`]) and the
-//! ordinal centuries ([`Romance::ordinal_centuries`]). A Roman numeral after a century word
+//! The rules of a language whose number words come from Unicode CLDR rules ([`rbnf`]), over a table
+//! of its words and rules ([`Romance`]). Every number word comes from CLDR, except the ordinals
+//! 1–10 of the table ([`Romance::ordinals`]); `None` from the rules leaves the token as written.
+//! Examples below are Spanish. No word of one language is here; the data says where languages
+//! differ: a linking word between a day and its month or none ([`Romance::date_of`]), the words for
+//! day 1 ([`Romance::first_day_ordinal`]), phone groups of two digits as numbers ([`Phone::pairs`])
+//! and the longest group ([`Phone::longest`]), the hour mark between an hour and its minutes or
+//! glued after a bare hour ([`Time::mark_minutes`]), `H.MM` after a time cue ([`Time::dot`]),
+//! ordinal marks of either gender ([`Marks::neutral`]) or only glued ([`Marks::glued`]), the year's
+//! rule set ([`Romance::year_set`]), years left as written ([`Romance::written_years`]), the elided
+//! [`Romance::of`] word ([`Romance::elision`]), words that elide before a 1 ([`Romance::elided`])
+//! and the ordinal centuries ([`Romance::ordinal_centuries`]). A Roman numeral after a century word
 //! ([`Romance::centuries`]) is read as a cardinal, or for I–X as the masculine ordinal by
 //! [`Romance::ordinal_centuries`].
 //!
@@ -277,9 +276,9 @@ fn ends_with_scale(lang: &Lang, words: &str) -> bool {
     (lang.scales().iter()).any(|scale| scale.forms.contains(&last))
 }
 
-/// `words` with the noun `unit` after them (its form for one when `one`), and the `of` word
-/// between when the words end with a scale word and `unit` is a counted noun, one with a gender
-/// ("un millón de euros"; "un millón por ciento").
+/// `words` with the noun `unit` after them (its form for one when `one`), and the [`Romance::of`]
+/// word between when the words end with a scale word and `unit` is a counted noun, one with a
+/// gender ("un millón de euros"; "un millón por ciento").
 fn with_unit(r: &Romance, lang: &Lang, words: String, unit: &Noun, one: bool) -> String {
     let counted = unit.counted(one);
     if unit.gender == Gender::N || !ends_with_scale(lang, &words) {
@@ -358,7 +357,7 @@ fn amount(
     }
 }
 
-/// Amounts only (a currency sign before a number comes here): the rest is said by [`number`].
+/// Amounts only: the rest is said by [`number`].
 pub(super) fn say(r: &Romance, lang: &Lang, phrase: Phrase) -> Option<String> {
     let Phrase::Amount {
         value, scale, unit, ..
@@ -371,7 +370,7 @@ pub(super) fn say(r: &Romance, lang: &Lang, phrase: Phrase) -> Option<String> {
 }
 
 /// Whether a space and a word that may be a noun come at `j`: lower case (or any case when
-/// `capital`), not one of `not_nouns`.
+/// `capital`), not one of [`Romance::not_nouns`].
 fn noun_follows(r: &Romance, t: &[Token], j: usize, capital: bool) -> bool {
     is(t.get(j), Kind::Space)
         && t.get(j + 1).is_some_and(|token| {
@@ -395,8 +394,8 @@ fn month(lang: &Lang, word: &str) -> Option<usize> {
         .position(|name| *name == word || super::capitalised(name) == word)
 }
 
-/// Whether `date_of` and a month come at `j` ("de mayo"), or a space and a month when `date_of` is
-/// empty.
+/// Whether [`Romance::date_of`] and a month come at `j` ("de mayo"), or a space and a month when it
+/// is empty.
 fn month_after(r: &Romance, lang: &Lang, t: &[Token], j: usize) -> bool {
     let k = if r.date_of.is_empty() {
         is(t.get(j), Kind::Space).then_some(j + 1)
@@ -407,8 +406,8 @@ fn month_after(r: &Romance, lang: &Lang, t: &[Token], j: usize) -> bool {
         .is_some_and(|token| month(lang, token.text).is_some())
 }
 
-/// Whether the number before `j` is a day: a month follows it, or `day_until`, a day and a month
-/// ("5 al 10 de mayo").
+/// Whether the number before `j` is a day: a month follows it, or [`Romance::day_until`], a day and
+/// a month ("5 al 10 de mayo").
 fn day_follows(r: &Romance, lang: &Lang, t: &[Token], j: usize) -> bool {
     month_after(r, lang, t, j)
         || after_word(t, j, r.day_until)
@@ -795,7 +794,8 @@ fn hours_at(lang: &Lang, t: &[Token], k: usize) -> Option<&'static Noun> {
 }
 
 /// Whether 4 digits at `i` can be a year (1000–2099) by their value and the word before them: one
-/// of `year_after`, or a link of `year_links` after another such year ("de 2010 a 2021").
+/// of [`Romance::year_after`], or a link of [`Romance::year_links`] after another such year ("de
+/// 2010 a 2021").
 fn year_shape(r: &Romance, t: &[Token], i: usize, paired: bool) -> bool {
     let text = t[i].text;
     let before = word_before(t, i).to_lowercase();
@@ -982,8 +982,8 @@ fn country(r: &Romance, lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     Some((format!("{} {code}, {words}", r.plus), next))
 }
 
-/// A Roman numeral 1–30 after a word of `centuries` and a space, as the number's words, or as the
-/// masculine ordinal by [`Romance::ordinal_centuries`].
+/// A Roman numeral 1–30 after a word of [`Romance::centuries`] and a space, as the number's words,
+/// or as the masculine ordinal by [`Romance::ordinal_centuries`].
 fn century(r: &Romance, t: &[Token], i: usize) -> Option<Said> {
     let after = i >= 2
         && t[i - 1].kind == Kind::Space

@@ -1,5 +1,5 @@
-//! The Agents tab's view in the popover, the main window and (compact: a line per agent, no
-//! calls) the island. It draws `page::page` and redraws when the agents or the agent log change.
+//! The Agents tab's view in the popover, the main window and (compact: no calls) the island. It
+//! draws [`page::page`] and redraws when the agents or the agent log change.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -64,10 +64,10 @@ impl AgentHubView {
         }
     }
 
-    /// Reads Claude Code's settings again when the tab is shown: drawn first, or again after
-    /// a while undrawn (another tab, a closed island or popover, a hidden window), and installs
-    /// the usage bridge by itself when `usage::auto_install` says so. A tab not shown is not
-    /// drawn, so it does neither.
+    /// Reads Claude Code's settings again when the tab is shown: drawn first, or again after a
+    /// while undrawn (another tab, a closed island or popover, a hidden window), and installs the
+    /// usage bridge by itself when [`usage::auto_install`] says so. A tab not shown is not drawn,
+    /// so it does neither.
     fn on_draw(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let shown = self
@@ -185,8 +185,9 @@ impl AgentHubView {
         })
     }
 
-    /// A connected agent: its row, whether it may read the clipboard history, its newest calls
-    /// and Claude Code's usage block; in the island its row and the usage block.
+    /// A connected agent: its row, whether it may read the clipboard history, its newest calls,
+    /// Claude Code's usage block and "Try asking"; in the island without the clipboard line and the
+    /// calls.
     fn card(&self, card: &Card, cx: &App) -> AnyElement {
         if self.compact {
             return v_flex()

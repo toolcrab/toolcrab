@@ -13,7 +13,7 @@ use crate::{Model, Moved, Publish, ReadError, Reading, Source, lock};
 pub type Tell = Arc<dyn Fn(ReadError) + Send + Sync>;
 
 /// Called once the service was stopped, by any holder and on its thread, after the last
-/// `Publish`. The next start waits for its return, so it never starts or stops the service.
+/// [`Publish`]. The next start waits for its return, so it never starts or stops the service.
 pub type Stopped = Arc<dyn Fn() + Send + Sync>;
 
 /// What the running service tells the one who started it.
@@ -24,7 +24,6 @@ pub struct Hooks {
     pub stopped: Stopped,
 }
 
-/// Starts the model; called by `ReadAloudService::start` only.
 pub type StartModel = Box<dyn Fn(Keep, Hooks) -> io::Result<Arc<dyn Model>> + Send + Sync>;
 
 /// A reading of a source with the voices, the speed and the language the user has set now.
@@ -40,12 +39,11 @@ struct Shared {
     start_model: StartModel,
     /// `Some` while started.
     running: Mutex<Option<Running>>,
-    /// Taken by `start` and `stop`: one model at a time.
+    /// Taken by [`ReadAloudService::start`] and [`ReadAloudService::stop`]: one model at a time.
     life: Mutex<()>,
 }
 
-/// The app's Read aloud (see the module doc); clones share it. The Read aloud module starts and
-/// stops it, so nothing is read anywhere while that module is off.
+/// The app's Read aloud (see the module doc); clones share it.
 #[derive(Clone)]
 pub struct ReadAloudService(Arc<Shared>);
 
@@ -81,8 +79,8 @@ impl ReadAloudService {
         Ok(model)
     }
 
-    /// Stops the model (`Model::stop`) and tells its starter (`Hooks::stopped`); nothing while
-    /// stopped. `start` starts it anew.
+    /// Stops the model ([`Model::stop`]) and tells its starter ([`Hooks::stopped`]); nothing while
+    /// stopped. [`Self::start`] starts it anew.
     pub fn stop(&self) {
         let _life = lock(&self.0.life);
         let running = lock(&self.0.running).take();
@@ -92,17 +90,18 @@ impl ReadAloudService {
         }
     }
 
-    /// The running model; `None` while stopped. Ask for it at each use: a kept one is dead after
-    /// a `stop`.
+    /// The running model; `None` while stopped. Ask for it at each use: a kept one is dead after a
+    /// [`Self::stop`].
     pub fn model(&self) -> Option<Arc<dyn Model>> {
         lock(&self.0.running)
             .as_ref()
             .map(|running| running.model.clone())
     }
 
-    /// Reads `text` and its `blocks` (as `SelectionRead::blocks`), handed over in the app, as the
-    /// user's settings say: it replaces the reading that runs, and the user is told of a refusal
-    /// as of any reading's. The reading's number; `None` when refused or while stopped.
+    /// Reads `text` and its `blocks` (as [`toolcrab_platform::SelectionRead::blocks`]), handed over
+    /// in the app, as the user's settings say: it replaces the reading that runs, and the user is
+    /// told of a refusal as of any reading's. The reading's number; `None` when refused or while
+    /// stopped.
     pub fn read_text(&self, text: String, blocks: Vec<TextBlock>) -> Option<u64> {
         let (model, as_set) = {
             let running = lock(&self.0.running);

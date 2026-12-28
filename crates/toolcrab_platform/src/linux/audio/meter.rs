@@ -16,9 +16,9 @@ use crate::audio::TapMeter;
 pub const RATE: u32 = 32_000;
 /// How often the server hands over a chunk, about.
 pub const LATENCY_MSEC: u32 = 30;
-/// The bytes of one chunk of `LATENCY_MSEC` (mono s16le), the fragment size asked for.
+/// The bytes of one chunk of [`LATENCY_MSEC`] (mono s16le), the fragment size asked for.
 pub const FRAGMENT_BYTES: u32 = RATE / 1000 * LATENCY_MSEC * 2;
-/// Bytes read at once: 1024 samples, 32 ms at `RATE`.
+/// Bytes read at once: 1024 samples, 32 ms at [`RATE`].
 const CHUNK: usize = 2048;
 
 /// The properties of every meter's record stream: what system mixers show for it, and, for

@@ -34,8 +34,8 @@ fn capture_hidden(mode: CaptureMode, drawn: Option<&str>) -> bool {
     mode.hides(capture::shows_clipboard(drawn))
 }
 
-/// `toolcrab_island::closed_shape_is_strip` on the primary screen now; false outside the app
-/// (`crate::app_runs`), which reads no screen. Main thread only. In a test build always true,
+/// [`toolcrab_island::closed_shape_is_strip`] on the primary screen now; false outside the app
+/// ([`crate::app_runs`]), which reads no screen. Main thread only. In a test build always true,
 /// so a test never depends on the machine's screen.
 pub fn closed_shape_is_strip() -> bool {
     #[cfg(test)]
@@ -171,7 +171,7 @@ pub fn sync(cx: &mut App) {
     }
 }
 
-/// Closes the popover and the launcher window (the island or the tray menu is opening).
+/// Closes the popover and the launcher window.
 pub(crate) fn close_other_panels(cx: &mut App) {
     popover::close(cx);
     launcher_window::close(cx);
@@ -187,7 +187,7 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
     ids
 }
 
-/// Rebuilds the open island's quick strip as `quick::follow` says. An attention change also
+/// Rebuilds the open island's quick strip as [`quick::follow`] says. An attention change also
 /// redraws the island, whose tab marks and attention mark follow it.
 fn follow_quick(island: Island, built: quick::Built, cx: &mut App) -> Vec<Subscription> {
     let reload = island.clone();
@@ -243,7 +243,7 @@ pub fn reload(cx: &mut App) {
     }
 }
 
-/// Closes the island at once (the tray popover is opening).
+/// Closes the island at once.
 pub fn collapse(cx: &mut App) {
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();

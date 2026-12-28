@@ -1,6 +1,6 @@
-//! The equalizer's "Points" graph on screen: paints the numbers of `graph` and turns the mouse,
+//! The equalizer's "Points" graph on screen: paints the numbers of [`graph`] and turns the mouse,
 //! the keys and the buttons under it into its calls. It keeps the curve it shows and tells its
-//! owner what the user did (`GraphEvent`); it saves nothing.
+//! owner what the user did ([`GraphEvent`]); it saves nothing.
 
 use std::time::{Duration, Instant};
 
@@ -50,7 +50,7 @@ const DRAG_THRESHOLD: f32 = 2.0;
 /// 2 s on macOS and in GNOME, 5 s in KDE. Only a press after a release the graph never heard has
 /// to wait this long.
 pub(super) const REPEAT_GAP: Duration = Duration::from_secs(6);
-/// The width slider's values are a `graph::width_share` in percent.
+/// The width slider's values are a [`graph::width_share`] in percent.
 const PERCENT: f32 = 100.0;
 
 /// An arrow key on the focused point; `large` with Shift.
@@ -123,8 +123,8 @@ pub enum GraphEvent {
     /// The curve changed under a drag that goes on: play it, do not save it yet.
     Dragged(EqCurve),
     /// A finished change: play this curve and save it. Once at the end of a drag that sent
-    /// `Dragged`; once per key step that changed the curve, per point added or removed, per
-    /// new kind and for `clear`, with no `Dragged` before it.
+    /// `Dragged`; once per key step that changed the curve, per point added or removed, per new
+    /// kind and for [`GraphView::clear`], with no `Dragged` before it.
     DragEnded(EqCurve),
 }
 
@@ -132,7 +132,7 @@ pub enum GraphEvent {
 enum Grip {
     Point {
         grab: Grab,
-        /// Where the press went down, until the mouse leaves its `DRAG_THRESHOLD`.
+        /// Where the press went down, until the mouse leaves its [`DRAG_THRESHOLD`].
         pressed: Option<(f32, f32)>,
     },
     /// The width slider, for the point in this slot.
@@ -145,15 +145,15 @@ struct Held {
     /// The plot at the press. A held point counts from it, so a graph that moves meanwhile
     /// does not take the point along.
     plot: Plot,
-    /// `Dragged` was sent.
+    /// [`GraphEvent::Dragged`] was sent.
     moved: bool,
-    /// The last curve the owner set since the press or the last `Dragged`.
+    /// The last curve the owner set since the press or the last [`GraphEvent::Dragged`].
     outside: Option<EqCurve>,
 }
 
-/// The graph of one equalizer over its controls, `GRAPH_BODY_HEIGHT` high and as wide as its
-/// parent. Make a new view for another equalizer: a drag under way would end with
-/// the old one's curve.
+/// The graph of one equalizer over its controls, [`GRAPH_BODY_HEIGHT`] high and as wide as its
+/// parent. Make a new view for another equalizer: a drag under way would end with the old one's
+/// curve.
 pub struct GraphView {
     curve: EqCurve,
     selected: Option<usize>,
@@ -163,11 +163,9 @@ pub struct GraphView {
     plot: Option<Plot>,
     /// The focus of the point in each slot; it goes with the point when points cross.
     focus: [FocusHandle; BANDS],
-    /// The focus of "Add point".
     add_focus: FocusHandle,
-    /// The focus of "Remove point".
     remove_focus: FocusHandle,
-    /// The focus of each kind button, in the order of `KINDS`.
+    /// The focus of each kind button, in the order of [`KINDS`].
     kind_focus: [FocusHandle; KINDS.len()],
     width: Entity<SliderState>,
     width_focus: FocusHandle,
@@ -278,7 +276,7 @@ impl GraphView {
         }
     }
 
-    /// Moves the point in `slot` by one key step; nothing while the mouse holds a point.
+    /// Moves the point in `slot` by one key step; nothing while the mouse holds something.
     fn step(&mut self, slot: usize, way: Nudge, large: bool, cx: &mut Context<Self>) {
         if self.disabled || self.dragging() {
             return;
@@ -321,7 +319,7 @@ impl GraphView {
         }
     }
 
-    /// Makes the point in `slot` one of `kind`; nothing while the mouse holds a point. The focus
+    /// Makes the point in `slot` one of `kind`; nothing while the mouse holds something. The focus
     /// stays where it is.
     fn set_kind(&mut self, slot: usize, kind: BandKind, cx: &mut Context<Self>) {
         if !self.disabled && !self.dragging() {
@@ -516,7 +514,7 @@ impl GraphView {
     }
 
     /// The mouse moves to `at` while it holds something; the graph's plot is `plot` now. A point
-    /// stays where it is until the mouse has moved more than `DRAG_THRESHOLD` from its press.
+    /// stays where it is until the mouse has moved more than [`DRAG_THRESHOLD`] from its press.
     ///
     /// Decision record: `docs/adr/0038-audio-width-slider.md`.
     fn drag_to(&mut self, plot: &Plot, at: (f32, f32), cx: &mut Context<Self>) {
@@ -553,8 +551,9 @@ impl GraphView {
     }
 
     /// Ends a drag under way whose release went elsewhere, however long ago. A curve the owner set
-    /// after the last `Dragged` is newer than the drag: it shows and nothing is reported. Without
-    /// one, or when it only repeats the drag's own, the drag ends as in `release`.
+    /// after the last [`GraphEvent::Dragged`] is newer than the drag: it shows and nothing is
+    /// reported. Without one, or when it only repeats the drag's own, the drag ends as in
+    /// [`Self::release`].
     fn release_unheard(&mut self, cx: &mut Context<Self>) {
         if let Some(held) = &mut self.held {
             // Compared as stored: the service answers a drag with its curve rounded.
@@ -802,8 +801,8 @@ impl GraphView {
             .child(text)
     }
 
-    /// The lines under the graph, `CONTROL_LINES` of them; on each, the controls that are always
-    /// there come first.
+    /// The lines under the graph, [`graph::CONTROL_LINES`] of them; on each, the controls that are
+    /// always there come first.
     ///
     /// Decision record: `docs/adr/0032-audio-held-keys.md`.
     fn controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -848,7 +847,6 @@ fn removes(keystroke: &Keystroke) -> bool {
     matches!(keystroke.key.as_str(), "delete" | "backspace")
 }
 
-/// The element id of the button for `kind`.
 fn kind_id(kind: BandKind) -> &'static str {
     match kind {
         BandKind::Peak => "eq-kind-peak",
@@ -1037,8 +1035,8 @@ fn paint_grid(plot: &Plot, left: f32, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// One label in a line `EQ_LABEL_HEIGHT` high from `top`; `x` is its middle, or its right end
-/// for `TextAlign::Right`.
+/// One label in a line [`EQ_LABEL_HEIGHT`] high from `top`; `x` is its middle, or its right end for
+/// `TextAlign::Right`.
 fn paint_label(
     text: String,
     font: &Font,

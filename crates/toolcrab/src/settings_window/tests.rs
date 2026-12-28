@@ -1503,8 +1503,7 @@ fn saved(settings: &toolcrab_core::Settings) -> Vec<u8> {
 
 type OldWrite = Box<dyn Fn(&mut toolcrab_core::Settings)>;
 
-/// What an old setter did: `set_key(section, key, value)`. A macro, as the binary has no
-/// `toml` to name `set_key`'s value type with.
+/// What an old setter did: `set_key(section, key, value)`.
 macro_rules! old_key {
     ($section:expr, $key:expr, $value:expr) => {{
         let value = $value;

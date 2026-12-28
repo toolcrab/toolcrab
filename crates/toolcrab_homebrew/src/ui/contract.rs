@@ -1,4 +1,4 @@
-//! The Homebrew feature's place in the app (`FeatureUi`): its `[homebrew]` settings, its
+//! The Homebrew feature's place in the app ([`FeatureUi`]): its `[homebrew]` settings, its
 //! section, its attention items, its sidebar badge and its settings page.
 
 use std::rc::Rc;
@@ -14,8 +14,7 @@ use super::HomebrewModel;
 use crate::service::interval_from_hours;
 use crate::{CHECK_CHOICES, HomebrewFeature, HomebrewHandle, HomebrewSettings, ID};
 
-/// The Homebrew state as a GPUI entity, for the section, the sidebar badge and the attention
-/// indicator.
+/// The Homebrew state as a GPUI entity.
 pub struct HomebrewUi(pub gpui::Entity<HomebrewModel>);
 
 impl Global for HomebrewUi {}
@@ -25,7 +24,7 @@ pub fn homebrew_settings(cx: &App) -> HomebrewSettings {
     host::section(cx, ID)
 }
 
-/// Gives the worker the saved interval (at start and after every change).
+/// Gives the worker the saved interval.
 pub fn apply(cx: &mut App) {
     let interval = interval_from_hours(homebrew_settings(cx).check_every_hours);
     if let Some(ui) = cx.try_global::<HomebrewUi>() {
@@ -187,8 +186,6 @@ impl FeatureUi for HomebrewFeatureUi {
         true
     }
 
-    /// How often to check in the background, and whether updates show in the attention
-    /// indicator.
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
         crate::settings()
     }

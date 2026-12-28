@@ -27,8 +27,8 @@ fn candidates(own_exe: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The first of `candidates` that exists and is not the launcher `own` (a renamed launcher
-/// must never run itself). `same` tells whether two paths are one file.
+/// The first of `candidates` that exists and is not the launcher itself (a renamed launcher
+/// must never run itself). `same` tells whether a path is the launcher.
 fn pick(
     candidates: Vec<PathBuf>,
     exists: impl Fn(&Path) -> bool,

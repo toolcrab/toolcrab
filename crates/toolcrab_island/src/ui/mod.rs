@@ -1,14 +1,13 @@
 //! The island window (gpui + gpui-component).
 //!
-//! Window strategy: one transparent, non-activating panel at the top of the screen, sized for
-//! the largest open shape, that stays open for the whole run; the black shape is drawn and
-//! animated inside it, so no window resize happens per frame. Clicks on the transparent part
-//! must reach the apps below, so the window takes the pointer only on the shape's zone
-//! (`set_input_zone`). Pointer position comes from system-wide mouse monitors where the system
-//! has them (`GlobalPointer`: they work while the app is inactive and need no permission), else
-//! from the window's own mouse events, which arrive only on the zone; both feed one path. Each
-//! event costs a rectangle test, and the window's zone changes only when the shape's zone does
-//! or, with a global watch, when the pointer crosses its edge.
+//! Window strategy: one transparent, non-activating panel at the top of the screen, sized for the
+//! largest open shape, that stays open for the whole run; the black shape is drawn and animated
+//! inside it, so no window resize happens per frame. Clicks on the transparent part must reach the
+//! apps below, so the window takes the pointer only on the shape's zone
+//! ([`toolcrab_platform::set_input_zone`]). Pointer position comes from system-wide mouse monitors
+//! where the system has them ([`toolcrab_platform::Capability::GlobalPointer`]: they work while the
+//! app is inactive and need no permission), else from the window's own mouse events, which arrive
+//! only on the zone.
 
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -83,48 +82,49 @@ pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 /// Opens the section with this feature id in the app's main window.
 pub type OpenInWindow = Rc<dyn Fn(&'static str, &mut App)>;
 
-/// Does what a click in an error row asks for that the island cannot do itself: an action
-/// other than showing one of its tabs (`row_click`), or Dismiss.
+/// Does what a click in an error row asks for that the island cannot do itself: an action other
+/// than showing one of its tabs ([`row_click`]), or Dismiss.
 pub type RunChoice = Rc<dyn Fn(AttentionItem, Choice, &mut App)>;
 
-/// The app's attention items now; asked again only after `Island::redraw` (or a new source).
+/// The app's attention items now; asked again only at an opening and after [`Island::redraw`] (or a
+/// new source).
 pub type AttentionSource = Rc<dyn Fn(&App) -> toolcrab_ui::attention::Attention>;
 
 /// Asked before hover may open the island (false while the tray popover is open).
 pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
 
-/// Called when the island opens (the app closes its tray popover then).
+/// Called when the island opens.
 pub type OnOpen = Rc<dyn Fn(&mut App)>;
 
 /// Saves a new order of the shown tabs or quick items (ids in the new order).
 pub type SaveOrder = Rc<dyn Fn(Vec<gpui::SharedString>, &mut App)>;
 
-/// Builds the quick-strip items shown in the island, for one opening (or after `reload_quick`);
-/// the `ShowSection` opens one of the island's tabs.
+/// Builds the quick-strip items shown in the island, for one opening (or after [`Island::reload`]
+/// or [`Island::reload_quick`]); the [`ShowSection`] opens one of the island's tabs.
 pub type BuildQuick = Rc<dyn Fn(ShowSection, &mut App) -> Vec<QuickItem>>;
 
-/// The widget panel of one opening, drawn between the quick strip and the tabs: its view and
-/// its height with the divider and the gap below it (`toolcrab_ui::widget_panel_height`).
+/// The widget panel of one opening, drawn between the quick strip and the tabs: its view and its
+/// height with the divider and the gap below it ([`toolcrab_ui::widget_panel_height`]).
 pub struct Panel {
     pub view: gpui::AnyView,
     pub height: f32,
 }
 
-/// Builds the widget panel with the quick strip (`None`: no panel); the `ShowSection` opens
-/// one of the island's tabs.
+/// Builds the widget panel with the quick strip (`None`: no panel); the [`ShowSection`] opens one
+/// of the island's tabs.
 pub type BuildPanel = Rc<dyn Fn(ShowSection, &mut App) -> Option<Panel>>;
 
 /// Asked before each frame whether the window is hidden from screen capture, with the section
 /// the island draws now (`None` while it draws none: closed, peeking or the empty state).
 pub type CaptureHidden = Rc<dyn Fn(Option<&'static str>, &App) -> bool>;
 
-/// Asked for every notice before it may show (the app checks `[island] notify_*` there).
+/// Asked for every notice before it may show.
 pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
 
 /// Height of the empty state (text and button).
 const EMPTY_HEIGHT: f32 = 72.0;
 
-/// The open island window. Dropping it does not close the window; call `close`.
+/// The open island window. Dropping it does not close the window; call [`Island::close`].
 #[derive(Clone)]
 pub struct Island {
     window: WindowHandle<Root>,
@@ -132,10 +132,10 @@ pub struct Island {
 }
 
 impl Island {
-    /// Opens the island window at the top of the primary screen.
-    /// `open_settings` opens the settings page where the user picks what the island shows;
-    /// `strip_thickness` is the saved `[island] strip_thickness` (see `clamp_strip_thickness`);
-    /// `capture_hidden` is asked from the first frame on.
+    /// Opens the island window at the top of the primary screen. `open_settings` opens the settings
+    /// page where the user picks what the island shows; `strip_thickness` is the saved
+    /// `[island] strip_thickness` (see [`clamp_strip_thickness`]); `capture_hidden` is asked from
+    /// the first frame on.
     ///
     /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
@@ -269,7 +269,7 @@ impl Island {
     }
 
     /// Gives the island its quick strip (items above the tabs); built at every opening and by
-    /// `reload_quick`.
+    /// [`Island::reload`] and [`Island::reload_quick`].
     pub fn set_quick_builder(&self, build: BuildQuick, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -294,7 +294,7 @@ impl Island {
     }
 
     /// Gives the island the app's attention items: their mark on the closed island
-    /// (`attention::mark`) and, at an opening, the rows of the errors not seen yet.
+    /// ([`attention::mark`]) and, at an opening, the rows of the errors not seen yet.
     pub fn set_attention_source(&self, source: AttentionSource, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -372,7 +372,7 @@ impl Island {
         });
     }
 
-    /// Applies `[island] strip_thickness` (points, see `clamp_strip_thickness`) at once.
+    /// Applies `[island] strip_thickness` (points, see [`clamp_strip_thickness`]) at once.
     ///
     /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     pub fn set_strip_thickness(&self, points: f32, cx: &mut App) {
@@ -389,7 +389,7 @@ impl Island {
         });
     }
 
-    /// Closes the island at once (the tray popover is opening).
+    /// Closes the island at once.
     pub fn collapse(&self, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
@@ -596,7 +596,7 @@ struct EarGlyph {
     /// The part still to go (0–1) of an activity that runs out: it shows as a ring, not as its
     /// icon.
     left: Option<f32>,
-    /// What the glyph shows, and the attention it raises (drawn as `attention::mark_look` says).
+    /// What the glyph shows, and the attention it raises (drawn as [`attention::mark_look`] says).
     source: Source,
     attention: Option<Attention>,
 }
@@ -635,7 +635,7 @@ pub struct IslandView {
     attention: Option<toolcrab_ui::attention::Attention>,
     /// The items the mark showed last, so a new one shows and pulses it again.
     mark_items: Vec<State>,
-    /// When the last new item came, on the animation clock (`attention::mark_shown`).
+    /// When the last new item came, on the animation clock ([`attention::mark_shown`]).
     mark_new: Option<Time>,
     /// Draws again when the mark's time is over.
     _mark_end: Option<Task<()>>,
@@ -653,7 +653,7 @@ pub struct IslandView {
     built: bool,
     /// The phase of the last debug dump.
     dumped: Option<Phase>,
-    /// Content height of the current opening.
+    /// Content size of the current opening.
     content_width: Animated,
     content_height: Animated,
     /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
@@ -663,14 +663,17 @@ pub struct IslandView {
     pulse_for_attention: bool,
     /// When the closed island's pulses began.
     pulses: PulseClock,
-    /// The system reports the pointer everywhere (`GlobalPointer`); else the window's own
-    /// mouse events do, on its input zone.
+    /// The system reports the pointer everywhere
+    /// ([`toolcrab_platform::Capability::GlobalPointer`]); else the window's own mouse events do,
+    /// on its input zone.
     global_pointer: bool,
     /// The input zone last given to the window.
     input_zone: Option<Option<Rect>>,
-    /// The window can take keyboard focus (false once `focus_overlay` said it cannot).
+    /// The window can take keyboard focus (false once [`toolcrab_platform::focus_overlay`] said it
+    /// cannot).
     takes_keys: bool,
-    /// The window can be kept out of screen capture (`CaptureHiding`).
+    /// The window can be kept out of screen capture
+    /// ([`toolcrab_platform::Capability::CaptureHiding`]).
     capture_hiding: bool,
     capture_hidden: CaptureHidden,
     /// The capture flag last given to the window.
@@ -696,7 +699,7 @@ pub struct IslandView {
     allow_notice: Option<AllowNotice>,
     sender: mpsc::UnboundedSender<Signal>,
     _notice_deadline: Option<Task<()>>,
-    /// Draws again when a `Once` pulse that glows without motion ends.
+    /// Draws again when a [`Pulse::Once`] pulse that glows without motion ends.
     _pulse_end: Option<Task<()>>,
     _deadline: Option<Task<()>>,
     _signals: Task<()>,
@@ -904,7 +907,6 @@ impl IslandView {
         matches!(self.machine.phase(), Phase::Expanded { .. })
     }
 
-    /// A notice or activity from a feature.
     fn glance(&mut self, glance: Glance, window: &mut Window, cx: &mut Context<Self>) {
         match glance {
             Glance::Notice(notice) => {
@@ -1028,7 +1030,6 @@ impl IslandView {
         }
     }
 
-    /// The sides the ears head for.
     fn ears_sides_target(&self) -> Sides {
         Sides {
             left: self.ears_left.target(),
@@ -1098,10 +1099,10 @@ impl IslandView {
         self.hover_modifier.is_some() && !self.is_open() && self.hovered()
     }
 
-    /// The window takes clicks only on the island's zone (see `input_zone`).
-    /// While a drag begun on the island runs the window keeps the mouse, so the release
-    /// (anywhere) ends the drag. While a press made off the island is held (another app's window
-    /// being dragged), the pointer passes through.
+    /// The window takes clicks only on the island's zone (see [`input_zone`]). While a drag begun
+    /// on the island runs the window keeps the mouse, so the release (anywhere) ends the drag.
+    /// While a press made off the island is held (another app's window being dragged), the pointer
+    /// passes through.
     fn update_click_through(&mut self, window: &mut Window, cx: &App) {
         let zone = self.zone();
         let in_zone = self.pointer_at.is_some_and(|(x, y)| zone.contains(x, y));
@@ -1243,7 +1244,7 @@ impl IslandView {
         }
     }
 
-    /// Builds this opening's section views.
+    /// Builds this opening's sections, quick strip and widget panel.
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity().downgrade();
         let close: CloseSection = Rc::new(move |window, cx| {
@@ -1328,8 +1329,8 @@ impl IslandView {
         }
     }
 
-    /// The error rows, the tab strip (with more than one section) plus the shown section, or the
-    /// empty state.
+    /// The height of the error rows, the quick strip, the widget panel, and the tab strip (with
+    /// more than one section) plus the shown section, or the empty state.
     ///
     /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     fn wanted_content_height(&self, cx: &App) -> f32 {
@@ -1391,7 +1392,8 @@ impl IslandView {
         self.peek.retarget(peek, peek_motion, now);
     }
 
-    /// Wakes the machine when its next delay ends.
+    /// Wakes the machine when its next delay ends, or when the held keys are to be read again (see
+    /// [`IslandView::polls_modifier`]).
     fn schedule_deadline(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let poll = self.polls_modifier().then(|| now + MODIFIER_POLL);
@@ -1411,7 +1413,7 @@ impl IslandView {
         }));
     }
 
-    /// Draws again when the next `Once` pulse ends (`now` on the animation clock): without
+    /// Draws again when the next [`Pulse::Once`] pulse ends (`now` on the animation clock): without
     /// motion no frame follows that would end its glow.
     fn schedule_pulse_end(&mut self, now: Time, cx: &mut Context<Self>) {
         self._pulse_end = self.pulses.next_once_end(now).map(|end| {
@@ -1557,8 +1559,7 @@ impl IslandView {
             .into_any_element()
     }
 
-    /// The error rows of this opening (`toolcrab_ui::attention::row`, as everywhere); `None`
-    /// without any.
+    /// The error rows of this opening; `None` without any.
     fn render_error_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         if self.error_rows.is_empty() {
             return None;
@@ -1603,8 +1604,8 @@ impl IslandView {
             .collect();
     }
 
-    /// Puts the mark of the app's attention items on the board (`attention::mark`) for a while
-    /// after a new item (`attention::mark_shown`), and takes it away after.
+    /// Puts the mark of the app's attention items on the board ([`attention::mark`]) for a while
+    /// after a new item ([`attention::mark_shown`]), and takes it away after.
     fn sync_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_attention(cx);
         let Some(model) = &self.attention else {
@@ -1645,7 +1646,7 @@ impl IslandView {
     }
 
     /// Does what a click in an error row asks for: its action shows one of the island's tabs
-    /// (`row_click`) or closes the island and goes to the app; Dismiss takes the row away.
+    /// ([`row_click`]) or closes the island and goes to the app; Dismiss takes the row away.
     ///
     /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn choose(
@@ -1695,7 +1696,7 @@ impl IslandView {
         cx.notify();
     }
 
-    /// Focuses the island now and the shown section once the content is drawn (see `render`).
+    /// Focuses the island now and the shown section once the content is drawn.
     fn focus_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.section_focus_pending = true;
@@ -1720,7 +1721,7 @@ pub fn island_inner_width(width: f32) -> f32 {
 enum RowClick {
     /// Shows the island's tab at this index.
     ShowTab(usize),
-    /// Closes the island and hands the click to the app (`RunChoice`).
+    /// Closes the island and hands the click to the app ([`RunChoice`]).
     Run(Target),
 }
 
@@ -2086,7 +2087,7 @@ impl Render for IslandView {
 }
 
 /// The strip's own colour: light, so that with its dark edge it shows on a dark and on a light
-/// panel, whitest while the pointer is on it; the bar of a timer's time left; a holding activity.
+/// panel, whitest while the pointer is on it.
 const STRIP_TRACK: gpui::Hsla = gpui::Hsla {
     h: 0.0,
     s: 0.0,
@@ -2099,7 +2100,7 @@ const STRIP_HOVERED: gpui::Hsla = gpui::Hsla {
     l: 1.0,
     a: 1.0,
 };
-/// The soft dark edge around the strip (`STRIP_EDGE` wide), under it and its marks.
+/// The soft dark edge around the strip ([`STRIP_EDGE`] wide), under it and its marks.
 const STRIP_EDGE_COLOUR: gpui::Hsla = gpui::Hsla {
     h: 0.0,
     s: 0.0,
@@ -2138,9 +2139,9 @@ const STRIP_GLOW: f32 = 2.0;
 /// The blur of the glow around an ear glyph.
 const EAR_GLOW_BLUR: f32 = 6.0;
 
-/// The look of each of `marks` (what it shows, its attention, its own colour) at `now`: at
-/// most one pulses (`attention::pulsing_mark`), the others keep their tone still. True when one
-/// breathes, so the next frame differs.
+/// The look of each of `marks` (what it shows, its attention, its own colour) at `now`: at most one
+/// pulses ([`attention::pulsing_mark`]), the others keep their tone still. True when one breathes,
+/// so the next frame differs.
 fn mark_looks(
     marks: &[(Source, Option<Attention>, gpui::Hsla)],
     pulses: &PulseClock,
@@ -2192,8 +2193,8 @@ fn other_activities(board: &Board) -> Vec<&'static str> {
         .collect()
 }
 
-/// The attentions raised now that show on the closed island: those of the activities, shown
-/// or hidden, and of the notice that shows (a notice pulses `Once`).
+/// The attentions raised now that show on the closed island: those of the activities, shown or
+/// hidden, and of the notice that shows (a notice pulses [`Pulse::Once`]).
 fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
     let activities = board.activities().iter().filter_map(|activity| {
         activity
@@ -2279,7 +2280,8 @@ fn blur_mask(frame: &Paint, width: f32) -> BlurMask {
     }
 }
 
-/// `outline`'s steps for the blur's mask; it has no `Arc`, which would become a straight line.
+/// [`outline`]'s steps for the blur's mask; it has no [`PathStep::Arc`], which would become a
+/// straight line.
 fn blur_steps(steps: &[PathStep]) -> Vec<BlurStep> {
     let wide = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
     let mut from = (0.0, 0.0);
@@ -2316,7 +2318,6 @@ fn trace(steps: &[PathStep], origin: gpui::Point<gpui::Pixels>, path: &mut gpui:
     }
 }
 
-/// What the ears show for `item`.
 fn ear_item(item: &Item<'_>) -> EarItem {
     let clean = |label: &Label| -> Option<gpui::SharedString> {
         let text = label_text(label).replace(['\n', '\r'], " ");
@@ -2400,7 +2401,7 @@ fn glyph_element(glyph: Glyph, foreground: gpui::Hsla) -> gpui::AnyElement {
     }
 }
 
-/// A ring of `GLYPH_SIZE` for an activity with `left` (0–1) still to go: a dim full circle and
+/// A ring of [`GLYPH_SIZE`] for an activity with `left` (0–1) still to go: a dim full circle and
 /// over it a bright arc from 12 o'clock.
 fn ring_element(left: f32, foreground: gpui::Hsla) -> gpui::AnyElement {
     gpui::canvas(

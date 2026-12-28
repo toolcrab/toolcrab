@@ -1,19 +1,18 @@
 //! Dictation as a service, without UI. The app builds one `DictationService`, and each user of it
-//! holds a clone. The Dictation module (`toolcrab_dictation`) starts and stops it. While it is
-//! stopped, a holder gets no handle (`DictationService::handle` is `None`), and a handle kept from
-//! before the stop is dead.
+//! holds a clone. The Dictation module starts and stops it. While it is stopped, a holder gets no
+//! handle ([`DictationService::handle`] is `None`), and a handle kept from before the stop is dead.
 //!
-//! `service` is the shared service, `system` its real parts on this computer, `settings` the
-//! `[dictation]` settings. Among the others are the record and its changes (`dictation`), its
-//! files (`store`), the pure decisions taken at start (`recovery`, `retention`) and at the end of
-//! each dictation (`deliver`), and the worker that turns speech into text (`worker`). The crate
-//! root has the runtime behind `DictationHandle`.
+//! [`service`] is the shared service, [`system`] its real parts on this computer, [`settings`] the
+//! `[dictation]` settings. Among the others are the record and its changes ([`dictation`]), its
+//! files ([`store`]), the pure decisions taken at start ([`recovery`], [`retention`]) and at the
+//! end of each dictation ([`deliver`]), and the worker that turns speech into text ([`worker`]).
+//! The crate root has the runtime behind [`DictationHandle`].
 //!
 //! The controller thread `toolcrab-dictation` owns the dictations, every store write, the
-//! `Outlet` and the playback of a saved recording. It takes calls from the handles, events from
-//! the recorder and the player, reports from the worker (`worker`) and the progress of a model
-//! download, and publishes a `Snapshot` after each change. Everything from outside comes in
-//! through `Deps`.
+//! [`Outlet`] and the playback of a saved recording. It takes calls from the handles, events from
+//! the recorder and the player, reports from the worker ([`worker`]) and the progress of a model
+//! download, and publishes a [`Snapshot`] after each change. Everything from outside comes in
+//! through [`Deps`].
 
 pub mod builtin;
 mod call_mode;
@@ -129,19 +128,19 @@ pub const LIVE_STEP: u32 = SAMPLE_RATE;
 /// A longer recording waits for 1/32 of its length between jobs: each job runs the VAD over the
 /// whole window again (about 3 ms per second of audio on an M5 Max).
 pub const LIVE_STEP_SHARE: u32 = 32;
-/// How often a recording's length is looked at for `LIVE_FROM`, by the clock, besides each
-/// `RecEvent::Flushed`.
+/// How often a recording's length is looked at for [`LIVE_FROM`], by the clock, besides each
+/// [`RecEvent::Flushed`].
 pub const LIVE_CHECK_MS: u64 = 1_000;
-/// How often a recording looks again whether a headset plays in its call mode (`CallMode`),
-/// by the clock: the default output can change while it records.
+/// How often a recording looks again whether a headset plays in its call mode ([`CallMode`]), by
+/// the clock: the default output can change while it records.
 pub const CALL_MODE_CHECK_MS: u64 = 2_000;
 /// Retention runs at the start and this often after it, by the clock.
 pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
-/// From putting the text on the pasteboard to sending the paste keys: `PASTE_DELAY` in the
-/// clock's milliseconds.
+/// From putting the text on the pasteboard to sending the paste keys:
+/// [`toolcrab_platform::PASTE_DELAY`] in the clock's milliseconds.
 pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u64;
 /// From the paste keys to putting back what the pasteboard held before the copy:
-/// `keeper::RESTORE_DELAY` in the clock's milliseconds.
+/// [`toolcrab_platform::keeper::RESTORE_DELAY`] in the clock's milliseconds.
 pub const RESTORE_DELAY_MS: u64 = toolcrab_platform::keeper::RESTORE_DELAY.as_millis() as u64;
 /// From the Enter of a paste-and-send to the put-back: a busy app may read the pasteboard late,
 /// and its queued Enter would send what it reads. Ours.
@@ -165,11 +164,11 @@ pub const COPY_FAILED: &str = "dictation.notice.copy_failed";
 pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
 /// The notice when an edit in review cannot be saved; the review stays open with it.
 pub const SAVE_FAILED: &str = "dictation.notice.save_failed";
-/// The details of `COPIED` when a paste was wanted but did not happen.
+/// The details of [`COPIED`] when a paste was wanted but did not happen.
 pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
 pub const NOT_PASTED_ELEVATED: &str = "dictation.notice.not_pasted_elevated";
-/// The detail of `COPIED` when a paste from review found its app gone.
+/// The detail of [`COPIED`] when a paste from review found its app gone.
 pub const NOT_PASTED_GONE: &str = "dictation.notice.not_pasted_gone";
 /// The notice when a paste-and-send pasted but another app came to the front before its Enter.
 pub const NOT_SENT: &str = "dictation.notice.not_sent";
@@ -177,16 +176,16 @@ pub const NOT_SENT: &str = "dictation.notice.not_sent";
 pub const ENTER_FAILED: &str = "dictation.notice.enter_failed";
 /// The notice when automatic text actions were due but another action was running.
 pub const ACTIONS_BUSY: &str = "dictation.notice.actions_busy";
-/// The notice every `DictationSettings::pause_reminder_ms` while a recording is paused.
+/// The notice every [`DictationSettings::pause_reminder_ms`] while a recording is paused.
 pub const STILL_PAUSED: &str = "dictation.notice.still_paused";
-/// The system sound played when speech is heard while paused (`DictationSettings::pause_sound`).
+/// The system sound played when speech is heard while paused ([`DictationSettings::pause_sound`]).
 pub const HEARD_SOUND: &str = "Tink";
-/// The least time from one `HEARD_SOUND` to the next within a recording.
+/// The least time from one [`HEARD_SOUND`] to the next within a recording.
 pub const HEARD_SOUND_EVERY_MS: u64 = 30_000;
-/// For this long after `HEARD_SOUND` a rising `RecEvent::Heard` is ignored: the open microphone
+/// For this long after [`HEARD_SOUND`] a rising [`RecEvent::Heard`] is ignored: the open microphone
 /// hears the sound itself.
 pub const HEARD_SOUND_DEAF_MS: u64 = 1_000;
-/// The UI text key of `ACTIVITY` while the recording is paused.
+/// The UI text key of [`ACTIVITY`] while the recording is paused.
 pub const PAUSED: &str = "dictation.island.paused";
 
 /// The key of the notice detail that says why a dictation was not pasted.
@@ -205,8 +204,9 @@ pub trait Clock: Send + Sync {
     /// do not follow changes of the wall clock.
     fn steady_ms(&self) -> u64;
     /// Milliseconds that only move forward, on the clock the system's paste keys measure their
-    /// limit by (`KEYS_LIMIT`, an `Instant`): a deadline on it holds across a suspend or a step
-    /// of the wall clock. `steady_ms`, unless a test clock moves them apart.
+    /// limit by ([`toolcrab_platform::linux::remote_desktop::KEYS_LIMIT`], an `Instant`): a
+    /// deadline on it holds across a suspend or a step of the wall clock. [`Self::steady_ms`],
+    /// unless a test clock moves them apart.
     fn monotonic_ms(&self) -> u64 {
         self.steady_ms()
     }
@@ -325,9 +325,9 @@ pub trait KeepAwake: Send {
 /// Tells whether the Bluetooth headset that plays is in its call mode because its own
 /// microphone records; it is already quieter then, so other apps are not lowered as well.
 pub trait CallMode: Send {
-    /// `input`: the recording's device (`Capture::device_id`); `None` when unknown.
+    /// `input`: the recording's device ([`Capture::device_id`]); `None` when unknown.
     fn on(&self, input: Option<&str>) -> bool;
-    /// `wake` is called when what `on` gives changed by itself (an answer that came aside);
+    /// `wake` is called when what [`Self::on`] gives changed by itself (an answer that came aside);
     /// by default it never does.
     fn on_change(&mut self, _wake: Wake) {}
 }
@@ -335,7 +335,7 @@ pub trait CallMode: Send {
 /// Called on another thread when something changed by itself.
 pub type Wake = Box<dyn Fn() + Send>;
 
-/// `toolcrab_platform::headset_call_mode`.
+/// [`toolcrab_platform::headset_call_mode`].
 pub struct SystemCallMode;
 
 impl CallMode for SystemCallMode {
@@ -344,7 +344,7 @@ impl CallMode for SystemCallMode {
     }
 }
 
-/// The system's `CallMode`: asked aside on Linux, where the check talks to the sound server,
+/// The system's [`CallMode`]: asked aside on Linux, where the check talks to the sound server,
 /// which can stall; macOS reads cheap device properties at once.
 pub fn system_call_mode() -> Box<dyn CallMode> {
     if cfg!(target_os = "linux") {
@@ -362,9 +362,9 @@ pub fn random_part() -> u16 {
 
 /// What the service takes from outside.
 pub struct Deps {
-    /// The feature's data folder (`Store`).
+    /// The feature's data folder ([`Store`]).
     pub root: PathBuf,
-    /// Where the model files are (`toolcrab_speech::models`).
+    /// Where the model files are ([`toolcrab_speech::models`]).
     pub models: PathBuf,
     pub microphone: Box<dyn Microphone>,
     pub speaker: Box<dyn Speaker>,
@@ -372,25 +372,24 @@ pub struct Deps {
     pub fetch: Arc<dyn Fetch>,
     pub outlet: Box<dyn Outlet>,
     pub clock: Arc<dyn Clock>,
-    /// The random part of a new id (`store::new_id`).
+    /// The random part of a new id ([`store::new_id`]).
     pub random: Box<dyn FnMut() -> u16 + Send>,
     pub glances: Box<dyn Glances>,
     pub keep_awake: Box<dyn KeepAwake>,
-    /// Lowers other apps while a dictation records (`DictationSettings::duck_level`).
+    /// Lowers other apps while a dictation records ([`DictationSettings::duck_level`]).
     pub ducking: Ducking,
     /// Keeps `ducking` off while a headset plays in its call mode.
     pub call_mode: Box<dyn CallMode>,
-    /// Plays `HEARD_SOUND`.
+    /// Plays [`HEARD_SOUND`].
     pub sounder: Box<dyn Sounder>,
     /// The language model of the text actions, told whether the chosen text model is there
-    /// (`Rewriter::model_present`).
+    /// ([`Rewriter::model_present`]).
     pub rewriter: Arc<dyn Rewriter>,
-    /// The app's text model service (its files, downloads and memory), started, stopped and
-    /// configured by the Text module.
+    /// The app's text model service (its files, downloads and memory).
     pub text: TextService,
     /// The machine's memory in bytes, for the speech model advice; `None` when unknown.
     pub memory: Option<u64>,
-    /// The app's one voice at a time: a recording holds a `RecordingOn`, the probe hushes any
+    /// The app's one voice at a time: a recording holds a [`RecordingOn`], the probe hushes any
     /// voice, the replay takes the floor.
     pub arbiter: Arbiter,
 }
@@ -418,7 +417,7 @@ pub enum SpeakerProblem {
     Failed(String),
 }
 
-/// The playback in progress. Its position is `DictationHandle::play_position`, outside the
+/// The playback in progress. Its position is [`DictationHandle::play_position`], outside the
 /// snapshot so it never changes the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Playing {
@@ -429,7 +428,7 @@ pub struct Playing {
     pub duration_ms: u64,
 }
 
-/// A "say the phrase" capture (`DictationHandle::probe_start`): heard and decoded once, never a
+/// A "say the phrase" capture ([`DictationHandle::probe_start`]): heard and decoded once, never a
 /// dictation, never delivered, its audio deleted however it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
@@ -445,7 +444,7 @@ pub struct Probe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeAsked {
     pub owner: u64,
-    /// Refused because another probe ran, which stays in `Snapshot::probe`.
+    /// Refused because another probe ran, which stays in [`Snapshot::probe`].
     pub refused: bool,
 }
 
@@ -479,7 +478,7 @@ pub const PROBE_MAX_MS: u64 = 6_000;
 pub const PROBE_SILENCE: u32 = SAMPLE_RATE * 7 / 10;
 /// A probe's draft is made each time its recording grew this much: 250 ms. Ours.
 pub const PROBE_STEP: u32 = SAMPLE_RATE / 4;
-/// The id the worker's reports of a probe carry; never a dictation id (`store::parse_id`).
+/// The id the worker's reports of a probe carry; never a dictation id ([`store::parse_id`]).
 const PROBE: &str = "probe";
 
 /// What the views and the status commands show.
@@ -489,26 +488,26 @@ pub struct Snapshot {
     pub dictations: Vec<Dictation>,
     /// The id of the dictation that records.
     pub recording: Option<String>,
-    /// The recording is paused (`DictationHandle::pause`); `None` while it writes or nothing
+    /// The recording is paused ([`DictationHandle::pause`]); `None` while it writes or nothing
     /// records.
     pub paused: Option<PausedView>,
     /// It started with Toolcrab itself in front, so there is nothing to paste it into
-    /// (`review::ending`).
+    /// ([`review::ending`]).
     pub recording_in_toolcrab: bool,
     /// A draft of the recording's words after its text so far, replaced by their chunk; empty
     /// without one.
     pub preview: String,
     /// A language heard in a dictation that is not among the chosen ones
-    /// (`toolcrab_speech::language::hint`), to suggest adding. It stays until that language is
-    /// chosen, `language_hint` is turned off, `DictationHandle::dismiss_language_hint` or a new
+    /// ([`toolcrab_speech::language::hint`]), to suggest adding. It stays until that language is
+    /// chosen, `language_hint` is turned off, [`DictationHandle::dismiss_language_hint`] or a new
     /// dictation starts (a continuation does not); not kept across restarts of the service.
     pub language_hint: Option<LangCode>,
     /// The id of the chosen model.
     pub model_id: &'static str,
     pub model: ModelState,
-    /// The full size of every file not yet complete, of the chosen model and the speech detector;
-    /// 0 when both are there. A half-written file counts whole, though the next
-    /// `DictationHandle::model_download` goes on from its part.
+    /// The full size of every file not yet complete, of the chosen model and the speech detector; 0
+    /// when both are there. A half-written file counts whole, though the next
+    /// [`DictationHandle::model_download`] goes on from its part.
     pub to_fetch: u64,
     /// The catalog models whose file is on the disk, the chosen one too, in catalog order.
     pub downloaded: Vec<&'static str>,
@@ -522,7 +521,8 @@ pub struct Snapshot {
     pub tags: Vec<TagUse>,
     /// The replacements applied to each new chunk and draft, in the user's order.
     pub replacements: Vec<Replacement>,
-    /// The `heard` of each built-in pair switched off, lowercase (`builtin::states`).
+    /// The [`heard`](Replacement::heard) of each built-in pair switched off, lowercase
+    /// ([`builtin::states`]).
     pub builtin_off: Vec<String>,
     /// The setting `builtin_replacements`: the built-in pairs apply.
     pub builtin_on: bool,
@@ -534,22 +534,22 @@ pub struct Snapshot {
     /// The last probe, until the next one or its cancel.
     pub probe: Option<Probe>,
     pub probe_asked: Option<ProbeAsked>,
-    /// The dictation in review (`AfterStop::Review`); `None` after a restart.
+    /// The dictation in review ([`AfterStop::Review`]); `None` after a restart.
     pub review: Option<Review>,
     /// The line the panel shows after a quiet stop, until its time is up, the next start or
-    /// `DictationHandle::note_close`.
+    /// [`DictationHandle::note_close`].
     pub saved_note: Option<SavedNote>,
     /// The text actions the chosen text model is offered: the built-in ones, then the user's
-    /// (`actions::offered`).
+    /// ([`actions::offered`]).
     pub actions: Vec<Action>,
-    /// Whether text actions can run; `Absent`: they are not offered.
+    /// Whether text actions can run; [`RewriterState::Absent`]: they are not offered.
     pub rewriter: RewriterState,
     /// The text action at work; at most one in the app.
     pub action: Option<Running>,
     /// The last text action that gave no text, until the next run; not kept across restarts.
     pub action_failure: Option<ActionFailure>,
     pub text_model: TextModels,
-    /// `Deps::memory`.
+    /// [`Deps::memory`].
     pub memory: Option<u64>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
@@ -560,7 +560,7 @@ pub struct Snapshot {
     pub troubles: Vec<Trouble>,
 }
 
-/// A dictation that went wrong (`Snapshot::troubles`).
+/// A dictation that went wrong ([`Snapshot::troubles`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trouble {
     pub id: String,
@@ -583,7 +583,7 @@ pub enum Why {
 pub struct PausedView {
     /// When it paused, in unix ms.
     pub since_ms: u64,
-    /// The microphone hears speech now (`RecEvent::Heard`).
+    /// The microphone hears speech now ([`RecEvent::Heard`]).
     pub heard: bool,
 }
 
@@ -604,7 +604,7 @@ pub struct CommandChange {
     pub effect: Option<Effect>,
 }
 
-/// The last `Snapshot::revision` given out in this process.
+/// The last [`Snapshot::revision`] given out in this process.
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// Why a call changed nothing.
@@ -619,7 +619,7 @@ pub enum Error {
     UnknownTag(String),
     /// A tag name that cannot be used.
     TagName(NameError),
-    /// A rename or delete of the built-in tag (`tags::PROMPT`).
+    /// A rename or delete of the built-in tag ([`tags::PROMPT`]).
     SystemTag,
     /// A filter for untagged dictations that also names tags.
     UntaggedWithTags,
@@ -655,19 +655,19 @@ pub enum Error {
     NoReview(String),
     /// A review call other than a close while its paste is under way.
     Pasting,
-    /// A review call while its continuation records or is decoded (`ReviewState::Continuing`).
+    /// A review call while its continuation records or is decoded ([`ReviewState::Continuing`]).
     Continuing,
-    /// A continuation while the review's text counts down to its send (`ReviewState::Sending`).
+    /// A continuation while the review's text counts down to its send ([`ReviewState::Sending`]).
     Sending,
     /// A text action that cannot be added or changed, or is not there.
     Action(ActionError),
     /// A text action run without an action.
     NoActionGiven,
-    /// A translation with no language to translate into (`DictationSettings::translate_target`).
+    /// A translation with no language to translate into ([`DictationSettings::translate_target`]).
     NoTargetLanguage,
     /// A text action while another runs, or a change of the text it works on.
     ActionRunning,
-    /// A text action without the language model (`RewriterState::Absent`).
+    /// A text action without the language model ([`RewriterState::Absent`]).
     NoRewriter,
     /// The service has shut down.
     Stopped,
@@ -908,11 +908,11 @@ enum Msg {
     },
     /// The clock jumped.
     Tick,
-    /// The keys of `Phase::Answer` may have their answer.
+    /// The keys of [`Phase::Answer`] may have their answer.
     KeysAnswered,
-    /// What `CallMode::on` gives changed by itself.
+    /// What [`CallMode::on`] gives changed by itself.
     CallModeChanged,
-    /// Whether the review's window is on screen (`DictationHandle::review_on_screen`).
+    /// Whether the review's window is on screen ([`DictationHandle::review_on_screen`]).
     ReviewOnScreen(bool),
     Shutdown(Sender<()>),
 }
@@ -966,8 +966,8 @@ impl Shared {
         }
     }
 
-    /// `publish` for the last time: the callbacks hear it with `DictationHandle::runs` false
-    /// already, then they are dropped.
+    /// [`Self::publish`] for the last time: the callbacks hear it with [`DictationHandle::runs`]
+    /// false already, then they are dropped.
     fn publish_last(&self, snapshot: Snapshot) {
         let on_change = lock(&self.on_change).take();
         self.store(snapshot);
@@ -987,9 +987,9 @@ impl Shared {
     }
 }
 
-/// Cheap-to-clone access to the running service. The changing calls wait for the controller
-/// and return what it made of them; `snapshot`, `bands`, `elapsed` and `play_position` do not
-/// wait.
+/// Cheap-to-clone access to the running service. The changing calls wait for the controller and
+/// return what it made of them; [`Self::snapshot`], [`Self::bands`], [`Self::elapsed`] and
+/// [`Self::play_position`] do not wait.
 #[derive(Clone)]
 pub struct DictationHandle {
     calls: Sender<Msg>,
@@ -1001,7 +1001,8 @@ pub struct DictationHandle {
 
 impl DictationHandle {
     /// Starts the controller and the worker. The saved dictations are loaded on the controller
-    /// thread: the first snapshot with `loaded` follows soon. Runs until `shutdown`.
+    /// thread: the first snapshot with [`Snapshot::loaded`] follows soon. Runs until
+    /// [`Self::shutdown`].
     pub fn start(deps: Deps, settings: DictationSettings) -> Result<Self> {
         let (calls, inbox) = mpsc::channel();
         let shared = Arc::new(Shared {
@@ -1109,8 +1110,8 @@ impl DictationHandle {
         })
     }
 
-    /// Downloads the file of text model `kind`; nothing when it is there or coming. Another
-    /// text model's download stops (its part is kept) and this one follows. `TextOff` while the
+    /// Downloads the file of text model `kind`; nothing when it is there or coming. Another text
+    /// model's download stops (its part is kept) and this one follows. [`Error::TextOff`] while the
     /// Text module is off.
     pub fn text_model_download(&self, kind: ModelKind) -> Result<(), Error> {
         self.call(|reply| Call::TextDownload(kind, reply))
@@ -1122,8 +1123,8 @@ impl DictationHandle {
     }
 
     /// Deletes the file of text model `kind`, the chosen one too, after taking it out of memory
-    /// (waits for an answer that runs); `false` when it was not there. Refused while it
-    /// downloads, and as `TextOff` while the Text module is off.
+    /// (waits for an answer that runs); `false` when it was not there. Refused while it downloads,
+    /// and as [`Error::TextOff`] while the Text module is off.
     ///
     /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn text_model_delete(&self, kind: ModelKind) -> Result<bool, Error> {
@@ -1155,8 +1156,8 @@ impl DictationHandle {
         self.stop_to(Ending::AsSet, false)
     }
 
-    /// Stops the recording to end as `ending` says, as an own command's `Effect::Stop` with
-    /// that ending does; its id. For an `agent`'s call it ends as `StopWith::for_agent` says.
+    /// Stops the recording to end as `ending` says, as an own command's [`Effect::Stop`] with that
+    /// ending does; its id. For an `agent`'s call it ends as [`StopWith::for_agent`] says.
     pub fn stop_to(&self, ending: Ending, agent: bool) -> Result<String, Error> {
         self.call(|reply| Call::Stop(ending, agent, reply))
     }
@@ -1182,25 +1183,26 @@ impl DictationHandle {
         self.call(Call::Resume)
     }
 
-    /// Closes the panel's line about the last quiet stop (`Snapshot::saved_note`) before its
-    /// time is up.
+    /// Closes the panel's line about the last quiet stop ([`Snapshot::saved_note`]) before its time
+    /// is up.
     pub fn note_close(&self) -> Result<(), Error> {
         self.call(Call::NoteClose)
     }
 
-    /// Stops the recording and deletes it with its folder.
+    /// Stops the recording and deletes the dictation with its folder; of a continuation only the
+    /// new part goes.
     pub fn discard(&self) -> Result<(), Error> {
         self.call(Call::Discard)
     }
 
-    /// Queues a failed dictation again from where it stopped. For an `agent`'s call its
-    /// delivery is pinned as `StopWith::for_agent` says: never with Enter.
+    /// Queues a failed dictation again from where it stopped. For an `agent`'s call its delivery is
+    /// pinned as [`StopWith::for_agent`] says: never with Enter.
     pub fn retry(&self, id: &str, agent: bool) -> Result<(), Error> {
         self.call(|reply| Call::Retry(id.into(), agent, reply))
     }
 
-    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`), as
-    /// `retry` does; how many.
+    /// Queues again every dictation whose decode failed in this run ([`Snapshot::troubles`]), as
+    /// [`Self::retry`] does; how many.
     pub fn retry_failed(&self, agent: bool) -> Result<usize, Error> {
         self.call(|reply| Call::RetryFailed(agent, reply))
     }
@@ -1216,35 +1218,36 @@ impl DictationHandle {
         self.call(|reply| Call::Copy(id.into(), reply))
     }
 
-    /// Copies the text of a dictation and sends the paste keys `PASTE_DELAY_MS` later.
+    /// Copies the text of a dictation and sends the paste keys [`PASTE_DELAY_MS`] later.
     pub fn paste(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Paste(id.into(), reply))
     }
 
-    /// Replaces the text of a Done dictation with `text` trimmed at both ends; whether it
-    /// changed. Its chunks keep the recognized text and `Dictation::edited_at` is set.
+    /// Replaces the text of a Done dictation with `text` trimmed at both ends; whether it changed.
+    /// Its chunks keep the recognized text and [`Dictation::edited_at`] is set.
     pub fn edit(&self, id: &str, text: &str) -> Result<bool, Error> {
         self.call(|reply| Call::Edit(id.into(), text.into(), reply))
     }
 
     /// Pastes the dictation in review into the app it started in: `text`, when given, is saved
-    /// first as an edit (as `edit` does, refused the same way); the text is copied, the app is
-    /// brought to the front, then the paste keys and, with `send`, an Enter follow
-    /// (`ReviewState::Pasting`). The review ends once they are sent, or stays `Failed` with the
-    /// text on the clipboard. Where `Review::can_paste` is false it copies and closes instead.
-    /// Refused with `Error::ActionRunning` while a text action works on it.
+    /// first as an edit (as [`Self::edit`] does, refused the same way); the text is copied, the app
+    /// is brought to the front, then the paste keys and, with `send`, an Enter follow
+    /// ([`ReviewState::Pasting`]). The review ends once they are sent, or stays
+    /// [`ReviewState::Failed`] with the text on the clipboard. Where [`Review::can_paste`] is false
+    /// it copies and closes instead. Refused with [`Error::ActionRunning`] while a text action
+    /// works on it.
     pub fn review_paste(&self, id: &str, text: Option<&str>, send: bool) -> Result<(), Error> {
         self.call(|reply| Call::ReviewPaste(id.into(), text.map(Into::into), send, reply))
     }
 
-    /// Saves `text` as `review_paste` does, copies the text and ends the review.
+    /// Saves `text` as [`Self::review_paste`] does, copies the text and ends the review.
     pub fn review_copy(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewCopy(id.into(), text.map(Into::into), reply))
     }
 
-    /// Ends the review without pasting, also one whose paste is under way; `text`, when given
-    /// and not the same, is saved first; one that cannot be written (`Error::Failed`, with
-    /// `SAVE_FAILED` shown) keeps the review open. A close before the text is done that cannot be
+    /// Ends the review without pasting, also one whose paste is under way; `text`, when given and
+    /// not the same, is saved first; one that cannot be written ([`Error::Failed`], with
+    /// [`SAVE_FAILED`] shown) keeps the review open. A close before the text is done that cannot be
     /// written says the same but ends the review; a restart may forget it. The dictation stays;
     /// automatic actions at work on it are cancelled and it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
@@ -1252,27 +1255,29 @@ impl DictationHandle {
     }
 
     /// Says whether the review's window is on screen (on at start): hidden, a
-    /// `ReviewState::Sending` is held for good (`ReviewState::Open`), and a paste-and-send that
+    /// [`ReviewState::Sending`] is held for good ([`ReviewState::Open`]), and a paste-and-send that
     /// ends while hidden opens no countdown. Does not wait.
     pub fn review_on_screen(&self, on: bool) {
         let _ = self.calls.send(Msg::ReviewOnScreen(on));
     }
 
-    /// Stops the countdown of `ReviewState::Sending`: the review becomes `Open`. Whether one
-    /// ran; refused as `review_paste` is for a dictation not in review.
+    /// Stops the countdown of [`ReviewState::Sending`]: the review becomes [`ReviewState::Open`].
+    /// Whether one ran; refused as [`Self::review_paste`] is for a dictation not in review.
     pub fn review_hold(&self, id: &str) -> Result<bool, Error> {
         self.call(|reply| Call::ReviewHold(id.into(), reply))
     }
 
-    /// Records more words into the dictation in review, appended to its audio and chunks:
-    /// `text` (the field's text; `None`: the dictation's) is saved first as the edit, unless
-    /// empty, and the new words go into it at `at`, a byte offset in `text` (`None`, past the
-    /// end or off a char boundary: the end; `dictation::insert`) once decoded. Meanwhile it
-    /// records like a start (`Snapshot::recording`, Stop, Cancel) and the review is
-    /// `ReviewState::Continuing`; a Cancel keeps the text as it was. Then the review is `Open`
-    /// again: nothing is pasted, sent or rewritten by itself. Refused while anything records,
-    /// for a dictation not in review or not Done, during a paste or a send countdown, while a
-    /// text action works on it and once its audio is gone.
+    /// Records more words into Done dictation `id`, the one in review or, while no review is open,
+    /// any (its review then opens), appended to its audio and chunks: `text` (the field's text;
+    /// `None`: the dictation's) is saved first as the edit, unless empty, and the new words go into
+    /// it at `at`, a byte offset in `text` (`None`, past the end or off a char boundary: the end;
+    /// [`dictation::insert`]) once decoded. Meanwhile it records like a start
+    /// ([`Snapshot::recording`], Stop, Cancel) and the review is [`ReviewState::Continuing`]; a
+    /// Cancel keeps the text as it was. Then the review is [`ReviewState::Open`]: nothing is
+    /// pasted, sent or rewritten by itself. Where the review panel cannot show, no review opens and
+    /// a text that got new words is delivered once decoded. Refused while anything records, for
+    /// another dictation than the one in review, for one not Done, during a paste or a send
+    /// countdown, while a text action works on it and once its audio is gone.
     pub fn review_continue(
         &self,
         id: &str,
@@ -1293,7 +1298,7 @@ impl DictationHandle {
         self.call(Call::PlayStop)
     }
 
-    /// Where the playback is on the audio file's timeline (`Playing::duration_ms` is its end);
+    /// Where the playback is on the audio file's timeline ([`Playing::duration_ms`] is its end);
     /// `None` while nothing plays.
     pub fn play_position(&self) -> Option<Duration> {
         let position = lock(&self.shared.position).clone()?;
@@ -1301,7 +1306,7 @@ impl DictationHandle {
         Some(Duration::from_millis(ms))
     }
 
-    /// Every tag with its use count, as `Snapshot::tags`.
+    /// Every tag with its use count, as [`Snapshot::tags`].
     pub fn tags(&self) -> Vec<TagUse> {
         self.read_snapshot(|snapshot| snapshot.tags.clone())
     }
@@ -1318,24 +1323,24 @@ impl DictationHandle {
     }
 
     /// Gives the tag `name_or_id` the name `name`, refused when another tag has it and for the
-    /// built-in tag (`Error::SystemTag`); the tag.
+    /// built-in tag ([`Error::SystemTag`]); the tag.
     pub fn tag_rename(&self, name_or_id: &str, name: &str) -> Result<Tag, Error> {
         self.call(|reply| Call::TagRename(name_or_id.into(), name.into(), reply))
     }
 
-    /// Deletes the tag `name_or_id` and takes it off every dictation, refused for the built-in
-    /// tag (`Error::SystemTag`); the tag it was.
+    /// Deletes the tag `name_or_id` and takes it off every dictation, refused for the built-in tag
+    /// ([`Error::SystemTag`]); the tag it was.
     pub fn tag_delete(&self, name_or_id: &str) -> Result<Tag, Error> {
         self.call(|reply| Call::TagDelete(name_or_id.into(), reply))
     }
 
-    /// The replacements, as `Snapshot::replacements`.
+    /// The replacements, as [`Snapshot::replacements`].
     pub fn replacements(&self) -> Vec<Replacement> {
         self.read_snapshot(|snapshot| snapshot.replacements.clone())
     }
 
-    /// Adds `heard → written` (`replacements::add`): a `heard` that is there (ignoring case)
-    /// gets the new pair in its place; the entry. It applies from the next chunk on.
+    /// Adds `heard → written` ([`replacements::add`]): a `heard` that is there (ignoring case) gets
+    /// the new pair in its place; the entry. It applies from the next chunk on.
     pub fn replacement_add(&self, heard: &str, written: &str) -> Result<Replacement, Error> {
         self.call(|reply| Call::ReplacementAdd(heard.into(), written.into(), reply))
     }
@@ -1347,15 +1352,15 @@ impl DictationHandle {
     }
 
     /// Switches the built-in pair of `heard` (ignoring case) on or off; the pair.
-    /// `Error::UnknownBuiltin` for heard words no built-in pair has.
+    /// [`Error::UnknownBuiltin`] for heard words no built-in pair has.
     pub fn replacement_builtin(&self, heard: &str, on: bool) -> Result<Replacement, Error> {
         let e = builtin::find(heard).ok_or_else(|| Error::UnknownBuiltin(heard.into()))?;
         self.switch_builtin(&[e], on)?;
         Ok(e.clone())
     }
 
-    /// Switches every built-in pair that writes `written` (`builtin::named`) on or off at
-    /// once; those pairs. `Error::UnknownBuiltin` for a name no built-in pair writes.
+    /// Switches every built-in pair that writes `written` ([`builtin::named`]) on or off at once;
+    /// those pairs. [`Error::UnknownBuiltin`] for a name no built-in pair writes.
     pub fn replacement_builtin_name(
         &self,
         written: &str,
@@ -1369,17 +1374,17 @@ impl DictationHandle {
         Ok(pairs.into_iter().cloned().collect())
     }
 
-    /// The user's phrases of the voice commands, as `Snapshot::voice_phrases`.
+    /// The user's phrases of the voice commands, as [`Snapshot::voice_phrases`].
     pub fn voice_phrases(&self) -> Vec<UserPhrase> {
         self.read_snapshot(|snapshot| snapshot.voice_phrases.clone())
     }
 
-    /// Adds `phrase` for `command` (`voice::add`); the entry. It acts from the next chunk on.
+    /// Adds `phrase` for `command` ([`voice::add`]); the entry. It acts from the next chunk on.
     pub fn voice_phrase_add(&self, command: Command, phrase: &str) -> Result<UserPhrase, Error> {
         self.call(|reply| Call::VoicePhraseAdd(command, phrase.into(), reply))
     }
 
-    /// Removes the user's `phrase` of `command` (`voice::remove`); the one removed, `None` when
+    /// Removes the user's `phrase` of `command` ([`voice::remove`]); the one removed, `None` when
     /// the command has no such phrase of the user's.
     pub fn voice_phrase_remove(
         &self,
@@ -1389,12 +1394,12 @@ impl DictationHandle {
         self.call(|reply| Call::VoicePhraseRemove(command, phrase.into(), reply))
     }
 
-    /// The user's own voice commands, as `Snapshot::voice_commands`.
+    /// The user's own voice commands, as [`Snapshot::voice_commands`].
     pub fn voice_commands(&self) -> Vec<OwnCommandRow> {
         self.read_snapshot(|snapshot| snapshot.voice_commands.clone())
     }
 
-    /// Adds an own voice command (`voice::command_add`) with a new id; refused for a Stop whose
+    /// Adds an own voice command ([`voice::command_add`]) with a new id; refused for a Stop whose
     /// action is not there. It acts from the next chunk on.
     pub fn voice_command_add(
         &self,
@@ -1405,7 +1410,7 @@ impl DictationHandle {
         self.call(|reply| Call::VoiceCommandAdd(name.into(), phrases.to_vec(), effect, reply))
     }
 
-    /// Changes an own voice command as `voice_command_add` checks it; the command now.
+    /// Changes an own voice command as [`Self::voice_command_add`] checks it; the command now.
     pub fn voice_command_update(&self, change: CommandChange) -> Result<OwnCommand, Error> {
         self.call(|reply| Call::VoiceCommandUpdate(change, reply))
     }
@@ -1420,14 +1425,14 @@ impl DictationHandle {
         self.call(|reply| Call::ReplacementBuiltin(keys, on, reply))
     }
 
-    /// Deletes every Done dictation with the built-in tag (`tags::PROMPT`), with its folder;
-    /// how many. A playback of one stops first.
+    /// Deletes every Done dictation with the built-in tag ([`tags::PROMPT`]), with its folder; how
+    /// many. A playback of one stops first.
     pub fn delete_prompts(&self) -> Result<usize, Error> {
         self.call(Call::DeletePrompts)
     }
 
-    /// Clears `Snapshot::language_hint`; a later dictation may raise one again. To never get
-    /// one, turn the `language_hint` setting off.
+    /// Clears [`Snapshot::language_hint`]; a later dictation may raise one again. To never get one,
+    /// turn the `language_hint` setting off.
     pub fn dismiss_language_hint(&self) -> Result<(), Error> {
         self.call(Call::DismissHint)
     }
@@ -1442,7 +1447,7 @@ impl DictationHandle {
         self.call(Call::Cancel)
     }
 
-    /// Deletes the file of model `id` (`model_files::delete`); `false` when it was not there.
+    /// Deletes the file of model `id` ([`model_files::delete`]); `false` when it was not there.
     pub fn model_delete(&self, id: &str) -> Result<bool, Error> {
         let id = id.to_string();
         self.call(|reply| Call::ModelDelete(id, reply))
@@ -1454,11 +1459,11 @@ impl DictationHandle {
         self.call(|reply| Call::Settings(Box::new(settings), reply))
     }
 
-    /// Opens the microphone for a probe (`Probe`) of `owner`; its `seq`. It ends on a pause
-    /// after speech, `probe_stop` or `PROBE_MAX_MS`, then decodes once in the chosen languages.
+    /// Opens the microphone for a probe ([`Probe`]) of `owner`; its `seq`. It ends on a pause after
+    /// speech, [`Self::probe_stop`] or [`PROBE_MAX_MS`], then decodes once in the chosen languages.
     /// Refused while a dictation records or is being decoded and without the model, which also
-    /// stands in `Snapshot::probe` as its failure, and while another probe runs
-    /// (`Snapshot::probe_asked`).
+    /// stands in [`Snapshot::probe`] as its failure, and while another probe runs
+    /// ([`Snapshot::probe_asked`]).
     pub fn probe_start(&self, owner: Option<u64>) -> Result<u64, Error> {
         self.call(|reply| Call::ProbeStart(owner, reply))
     }
@@ -1469,26 +1474,25 @@ impl DictationHandle {
         self.call(|reply| Call::ProbeStop(owner, reply))
     }
 
-    /// Ends `owner`'s probe (`None`: any) and clears `Snapshot::probe`; nothing when there is
+    /// Ends `owner`'s probe (`None`: any) and clears [`Snapshot::probe`]; nothing when there is
     /// none.
     pub fn probe_cancel(&self, owner: Option<u64>) -> Result<(), Error> {
         self.call(|reply| Call::ProbeCancel(owner, reply))
     }
 
-    /// Every text action, as `Snapshot::actions`.
+    /// Every text action, as [`Snapshot::actions`].
     pub fn actions(&self) -> Vec<Action> {
         self.read_snapshot(|snapshot| snapshot.actions.clone())
     }
 
     /// Runs the text actions `chain` in order on the text of Done dictation `id`, each on the
-    /// result before (`Snapshot::action`); `text`, when given, is saved first as `edit` does
-    /// and is the text the first works on. Each result replaces the text and keeps the one
-    /// before for `undo`; a failure (`Snapshot::action_failure`) or a cancel stops the chain
-    /// and keeps the results so far. Refused while another runs, without the language model,
+    /// result before ([`Snapshot::action`]); `text`, when given, is saved first as [`Self::edit`]
+    /// does and is the text the first works on. Each result replaces the text and keeps the one
+    /// before for [`Self::undo`]; a failure ([`Snapshot::action_failure`]) or a cancel stops the
+    /// chain and keeps the results so far. Refused while another runs, without the language model,
     /// for an unknown action and for a dictation without text. `to` is the language code
-    /// `translate` writes in this run; without it `[dictation] translate_to` decides, and a
-    /// chain with `translate` and no language to write is refused with
-    /// `Error::NoTargetLanguage`.
+    /// `translate` writes in this run; without it `[dictation] translate_to` decides, and a chain
+    /// with `translate` and no language to write is refused with [`Error::NoTargetLanguage`].
     pub fn action_run(
         &self,
         id: &str,
@@ -1565,7 +1569,7 @@ impl DictationHandle {
         }
     }
 
-    /// False once a `shutdown` ended the service, whoever asked for it; never waits for the
+    /// False once a [`Self::shutdown`] ended the service, whoever asked for it; never waits for the
     /// controller.
     pub fn runs(&self) -> bool {
         lock(&self.shared.on_change).is_some()
@@ -1595,10 +1599,10 @@ impl DictationHandle {
         ))
     }
 
-    /// Ends the service: a recording stops and stays on disk as recording, a job is aborted
-    /// and stays transcribing, so the next start recovers both; a download stops. Waits for
-    /// the threads, for a text action at most `job::QUIT_WAIT`; later calls give
-    /// `Error::Stopped`.
+    /// Ends the service: a recording stops and stays on disk as recording, a job is aborted and
+    /// stays transcribing, so the next start recovers both; a download stops. Waits for the
+    /// threads, for a text action at most [`toolcrab_text_service::job::QUIT_WAIT`]; later calls
+    /// give [`Error::Stopped`].
     pub fn shutdown(&self) {
         let (reply, done) = mpsc::channel();
         if self.calls.send(Msg::Shutdown(reply)).is_ok() {
@@ -1628,21 +1632,21 @@ struct Recording {
     /// The recorded length the last job during the recording went to.
     checked: u32,
     drafts: Drafts,
-    /// `Snapshot::preview`.
+    /// [`Snapshot::preview`].
     preview: String,
     /// A draft ended with a voice command at this sample: the next job takes every chunk up to
     /// it as final.
     cut_at: Option<u32>,
-    /// `Snapshot::recording_in_toolcrab`.
+    /// [`Snapshot::recording_in_toolcrab`].
     in_toolcrab: bool,
     paused: Option<Paused>,
-    /// When `HEARD_SOUND` last played in this recording, Unix ms.
+    /// When [`HEARD_SOUND`] last played in this recording, Unix ms.
     sounded_at: Option<u64>,
-    /// The microphone's device (`Capture::device_id`).
+    /// The microphone's device ([`Capture::device_id`]).
     input: Option<String>,
-    /// `CallMode` said so when last asked; other apps are not lowered.
+    /// [`CallMode::on`] said so when last asked; other apps are not lowered.
     call_mode: bool,
-    /// When `CallMode` was last asked, Unix ms.
+    /// When [`CallMode`] was last asked, Unix ms.
     call_checked_at: u64,
     /// The arbiter's recording, ended right after the recorder.
     on_air: RecordingOn,
@@ -1653,13 +1657,13 @@ struct Paused {
     since_ms: u64,
     /// The file's samples at the pause.
     at: u32,
-    /// `PausedView::heard`.
+    /// [`PausedView::heard`].
     heard: bool,
-    /// When the next `STILL_PAUSED` notice is due; `None`: none comes.
+    /// When the next [`STILL_PAUSED`] notice is due; `None`: none comes.
     remind_at: Option<u64>,
 }
 
-/// Where the next job of dictation `id` goes on from, from its last job's `Report::Done`.
+/// Where the next job of dictation `id` goes on from, from its last job's [`Report::Done`].
 struct Resume {
     id: String,
     base: u32,
@@ -1671,7 +1675,7 @@ struct Current {
     id: String,
     abort: Arc<AtomicBool>,
     last: bool,
-    /// Ends the job's draft (`Job::draft`).
+    /// Ends the job's draft ([`Job::draft`]).
     draft: Option<Arc<AtomicBool>>,
 }
 
@@ -1706,14 +1710,14 @@ struct Probing {
 
 struct Playback {
     id: String,
-    /// Tells its `Msg::Played` from that of an earlier playback.
+    /// Tells its [`Msg::Played`] from that of an earlier playback.
     seq: u64,
     duration_ms: u64,
     floor: Floor<Replay>,
 }
 
-/// The replay's sound on the arbiter's floor; dropping it stops the player and tells the
-/// service (`Msg::Silenced`), which forgets a playback whose sound is gone.
+/// The replay's sound on the arbiter's floor; dropping it stops the player and tells the service
+/// ([`Msg::Silenced`]), which forgets a playback whose sound is gone.
 struct Replay {
     player: Player,
     tx: Sender<Msg>,
@@ -1745,28 +1749,27 @@ struct Controller {
     list: Vec<Dictation>,
     tags: Vec<Tag>,
     replacements: Vec<Replacement>,
-    /// `Snapshot::builtin_off`.
+    /// [`Snapshot::builtin_off`].
     builtin_off: Vec<String>,
-    /// `Snapshot::voice_phrases`.
+    /// [`Snapshot::voice_phrases`].
     voice_phrases: Vec<UserPhrase>,
-    /// The commands of `Snapshot::voice_commands`.
+    /// The commands of [`Snapshot::voice_commands`].
     voice_commands: Vec<OwnCommand>,
     /// The user's replacements and the built-in pairs that apply, rebuilt when they change.
     matcher: Matcher,
-    /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
+    /// Tag ids that dictation files may still name though no tag has them ([`tags::id_free`]).
     stale: Vec<String>,
     recording: Option<Recording>,
-    /// The dictation a draft stopped with a Stop phrase, and the phrase as the draft wrote it:
-    /// its final text loses a tail close to it (`voice::close_tail`) though the final decode
-    /// wrote it differently. Kept until such a tail or the exact phrase is cut, or its last
-    /// job ends.
+    /// The dictation a draft stopped with a Stop phrase, and the phrase as the draft wrote it: its
+    /// final text loses a tail close to it ([`voice::close_tail`]) though the final decode wrote it
+    /// differently. Kept until such a tail or the exact phrase is cut, or its last job ends.
     draft_stop: Option<(String, String)>,
     probe: Option<Probing>,
     probe_asked: Option<ProbeAsked>,
     probe_seq: u64,
-    /// The models whose drafts were too slow in this run of the service (`Drafts::took`).
+    /// The models whose drafts were too slow in this run of the service ([`Drafts::took`]).
     slow_drafts: Vec<&'static str>,
-    /// `Snapshot::language_hint`.
+    /// [`Snapshot::language_hint`].
     language_hint: Option<LangCode>,
     /// Ids waiting for their final job, in order. While the model is not there no Pending one is
     /// in it, only one whose transcription began while it recorded.
@@ -1774,18 +1777,18 @@ struct Controller {
     current: Option<Current>,
     resume: Option<Resume>,
     model: ModelState,
-    /// `Snapshot::to_fetch`.
+    /// [`Snapshot::to_fetch`].
     to_fetch: u64,
-    /// `Snapshot::downloaded`.
+    /// [`Snapshot::downloaded`].
     downloaded: Vec<&'static str>,
     /// Of the speech model.
     downloads: Downloads,
     text: TextService,
-    /// Sends `Msg::TextHeld`; `None` after `shutdown`.
+    /// Sends [`Msg::TextHeld`]; `None` after [`Self::shutdown`].
     text_subscription: Option<Subscription>,
-    /// `text.status()` as last taken on this thread: one snapshot never reads two.
+    /// [`TextService::status`] as last taken on this thread: one snapshot never reads two.
     text_models: TextModels,
-    /// `Deps::memory`.
+    /// [`Deps::memory`].
     memory: Option<u64>,
     mic: Option<MicProblem>,
     playback: Option<Playback>,
@@ -1794,22 +1797,22 @@ struct Controller {
     speaker_problem: Option<SpeakerProblem>,
     /// The paste under way, from a stop, the paste command or review.
     pending: Option<Pending>,
-    /// Hand-overs (dictation id, `send`) that came while a paste not from review was under
-    /// way; `due` starts them in order, each once no such paste is.
+    /// Hand-overs (dictation id, `send`) that came while a paste not from review was under way;
+    /// they start in order, each once no such paste is.
     handovers: VecDeque<(String, bool)>,
-    /// Where the answer to the keys of `Phase::Answer` comes, from the thread that sent them.
+    /// Where the answer to the keys of [`Phase::Answer`] comes, from the thread that sent them.
     answer: Option<Receiver<anyhow::Result<()>>>,
-    /// `Clock::monotonic_ms` when those keys were asked for.
+    /// [`Clock::monotonic_ms`] when those keys were asked for.
     answer_asked: u64,
     /// The copy of the paste under way or just done, with what the pasteboard held before.
     kept: Option<Kept>,
     /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.
     put_back_at: Option<u64>,
-    /// `Snapshot::review`.
+    /// [`Snapshot::review`].
     review: Option<Review>,
-    /// The review's window is on screen; `ReviewState::Sending` exists only then.
+    /// The review's window is on screen; [`ReviewState::Sending`] exists only then.
     review_on_screen: bool,
-    /// `Snapshot::saved_note`.
+    /// [`Snapshot::saved_note`].
     saved_note: Option<SavedNote>,
     /// The dictations whose note the user closed, each until it is decoded or removed: nothing
     /// more is said about them.
@@ -1820,7 +1823,7 @@ struct Controller {
     /// The seq of the last step of a text action.
     rewrite_seq: u64,
     action_failure: Option<ActionFailure>,
-    /// `Snapshot::troubles`, with those handled since.
+    /// [`Snapshot::troubles`], with those handled since.
     troubles: Vec<Trouble>,
     retention_at: u64,
     dirty: bool,
@@ -2115,7 +2118,7 @@ impl Controller {
     }
 
     /// Runs `call`, publishes the snapshot, then answers: a caller sees its change in
-    /// `snapshot` as soon as the call returns.
+    /// [`DictationHandle::snapshot`] as soon as the call returns.
     ///
     /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
     /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
@@ -2457,8 +2460,8 @@ impl Controller {
         Ok((self.open_mic()?, on_air))
     }
 
-    /// Records `capture` into `audio` for dictation `id`: a new file, or after its first
-    /// `keep` samples (a continuation). `in_toolcrab`: `Snapshot::recording_in_toolcrab`.
+    /// Records `capture` into `audio` for dictation `id`: a new file, or after its first `keep`
+    /// samples (a continuation). `in_toolcrab`: [`Snapshot::recording_in_toolcrab`].
     fn record(
         &mut self,
         id: &str,
@@ -2513,8 +2516,8 @@ impl Controller {
         Ok(())
     }
 
-    /// Holds the settings' ducking level while a recording runs, none while a headset plays in
-    /// its call mode (`CallMode`, asked only with the switch on).
+    /// Holds the settings' ducking level while a recording runs, none while a headset plays in its
+    /// call mode ([`CallMode`], asked only with the switch on).
     fn hold_ducking(&mut self) {
         let now = self.clock.now_ms();
         let Some(recording) = self.recording.as_mut() else {
@@ -2570,8 +2573,8 @@ impl Controller {
         Some((id, samples))
     }
 
-    /// `DictationHandle::pause`. What was written before the pause is cut there
-    /// (`Recording::cut_at`): its chunks are final and decoded during the pause.
+    /// [`DictationHandle::pause`]. What was written before the pause is cut there
+    /// ([`Recording::cut_at`]): its chunks are final and decoded during the pause.
     fn pause(&mut self) -> Result<(), Error> {
         let now = self.clock.now_ms();
         let every = self.settings.pause_reminder_ms();
@@ -2601,7 +2604,6 @@ impl Controller {
         Ok(())
     }
 
-    /// `DictationHandle::resume`.
     fn resume(&mut self) -> Result<(), Error> {
         let recording = self.recording.as_mut().ok_or(Error::NotRecording)?;
         let Some(paused) = recording.paused.take() else {
@@ -2625,7 +2627,7 @@ impl Controller {
         Ok(())
     }
 
-    /// Sets `ACTIVITY` as the recording's pause says.
+    /// Sets [`ACTIVITY`] as the recording's pause says.
     fn show_paused(&self) {
         let paused = self.recording.as_ref().and_then(|r| r.paused.as_ref());
         self.glances
@@ -2646,17 +2648,16 @@ impl Controller {
         self.glances.notice(notice);
     }
 
-    /// Stops the recording to end `with` (`StopWith::default`: as the button does).
+    /// Stops the recording to end `with` ([`StopWith::default`]: as the button does).
     fn stop(&mut self, with: StopWith) -> Result<String, Error> {
         self.end_with(with, false)
     }
 
-    /// `Handle::stop_quietly`.
     fn stop_quietly(&mut self) -> Result<String, Error> {
         self.end_with(StopWith::default(), true)
     }
 
-    /// Stops the recording to end `with`, or `quiet`ly (`Handle::stop_quietly`).
+    /// Stops the recording to end `with`, or `quiet`ly ([`DictationHandle::stop_quietly`]).
     ///
     /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
@@ -2702,7 +2703,7 @@ impl Controller {
     }
 
     /// Queues failed dictation `id` again; for an `agent` with its delivery pinned
-    /// (`StopWith::for_agent`). A quiet one stays quiet but is kept from now on, also without
+    /// ([`StopWith::for_agent`]). A quiet one stays quiet but is kept from now on, also without
     /// words: it was asked for.
     fn retry(&mut self, id: &str, agent: bool) -> Result<(), Error> {
         let set = self.settings.after_stop();
@@ -2731,7 +2732,7 @@ impl Controller {
         }
     }
 
-    /// The microphone's capture; a failure stands in `Snapshot::mic`.
+    /// The microphone's capture; a failure stands in [`Snapshot::mic`].
     fn open_mic(&mut self) -> Result<Box<dyn Capture>, Error> {
         self.microphone.open().map_err(|error| {
             let problem = match error {
@@ -2744,7 +2745,7 @@ impl Controller {
     }
 
     /// Records `capture` into `audio`, after its first `keep` samples when given; its events come
-    /// as `Msg::Rec` with `id`.
+    /// as [`Msg::Rec`] with `id`.
     fn start_recorder(
         &mut self,
         audio: &Path,
@@ -2857,9 +2858,9 @@ impl Controller {
         Ok(recorder)
     }
 
-    /// The probe's next job while the worker is free: a draft of its recording each
-    /// `PROBE_STEP` while it listens (`Report::Draft` tells the pause), then one decode of all
-    /// of it as a dictation's last chunks.
+    /// The probe's next job while the worker is free: a draft of its recording each [`PROBE_STEP`]
+    /// while it listens ([`Report::Draft`] tells the pause), then one decode of all of it as a
+    /// dictation's last chunks.
     fn probe_job(&mut self) {
         let now = self.clock.now_ms();
         if self
@@ -2926,8 +2927,8 @@ impl Controller {
         });
     }
 
-    /// Ends the probe's listening, at the latest `PROBE_MAX_MS` after its start; what it
-    /// recorded is decoded next.
+    /// Ends the probe's listening, at the latest [`PROBE_MAX_MS`] after its start; what it recorded
+    /// is decoded next.
     fn probe_listened(&mut self) {
         let Some(p) = self.probe.as_mut() else { return };
         let Some(recorder) = p.recorder.take() else {
@@ -3028,8 +3029,8 @@ impl Controller {
         }
     }
 
-    /// Removes every Done prompt (`tags::PROMPT`); how many. One that cannot be removed stays
-    /// and the first such error is given once the rest are gone.
+    /// Removes every Done prompt ([`tags::PROMPT`]); how many. One that cannot be removed stays and
+    /// the first such error is given once the rest are gone.
     fn delete_prompts(&mut self) -> Result<usize, Error> {
         let ids: Vec<String> = self
             .list
@@ -3084,7 +3085,7 @@ impl Controller {
         Ok(())
     }
 
-    /// Copies the text of `id`; the text. `for_paste` as in `put_text`.
+    /// Copies the text of `id`; the text. `for_paste` as in [`Self::put_text`].
     fn copy(&mut self, id: &str, for_paste: bool) -> Result<String, Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
         let text = self.list[i].text.clone();
@@ -3098,8 +3099,8 @@ impl Controller {
     }
 
     /// Puts `text` on the pasteboard. `for_paste`: the paste keys follow, so the text goes
-    /// concealed and what the pasteboard held is kept to go back once pasted (`pasted`); not
-    /// pasted after all, the text stays as a plain copy (`not_pasted`).
+    /// concealed and what the pasteboard held is kept to go back once pasted ([`Self::pasted`]);
+    /// not pasted after all, the text stays as a plain copy ([`Self::not_pasted`]).
     fn put_text(&mut self, text: &str, for_paste: bool) -> anyhow::Result<()> {
         if !for_paste {
             self.outlet.copy(text)?;
@@ -3115,20 +3116,20 @@ impl Controller {
         Ok(())
     }
 
-    /// The paste keys went out at `now`: `RESTORE_DELAY_MS` later the kept content goes back,
-    /// or the pasteboard is cleared, so the text never stays.
+    /// The paste keys went out at `now`: [`RESTORE_DELAY_MS`] later the kept content goes back, or
+    /// the pasteboard is cleared, so the text never stays.
     fn pasted(&mut self, now: u64) {
         self.put_back_at = self.kept.as_ref().map(|_| now + RESTORE_DELAY_MS);
     }
 
-    /// The Enter after the paste went out at `now`: the put-back waits `RESTORE_AFTER_SEND_MS`.
+    /// The Enter after the paste went out at `now`: the put-back waits [`RESTORE_AFTER_SEND_MS`].
     fn sent(&mut self, now: u64) {
         if self.put_back_at.is_some() {
             self.put_back_at = Some(now + RESTORE_AFTER_SEND_MS);
         }
     }
 
-    /// `put_back_at`, unless an Enter is still due after the paste: the put-back never goes
+    /// [`Self::put_back_at`], unless an Enter is still due after the paste: the put-back never goes
     /// before it.
     fn put_back_due(&self) -> Option<u64> {
         let enter_due = self
@@ -3297,7 +3298,7 @@ impl Controller {
         Ok(())
     }
 
-    /// Adds each pair (`replacements::add`) and writes the file once; the entries, or the first
+    /// Adds each pair ([`replacements::add`]) and writes the file once; the entries, or the first
     /// refusal with nothing written.
     pub(crate) fn replacements_add(
         &mut self,
@@ -3314,9 +3315,9 @@ impl Controller {
         Ok(added)
     }
 
-    /// The pairs `before → after` teaches (`replacements::learned_names`) whose heard words no
-    /// known pair has (the user's or a built-in one switched on), added to the user's; those
-    /// added. A failed write is logged and adds none.
+    /// The pairs `before → after` teaches ([`replacements::learned_names`]) whose heard words no
+    /// known pair has (the user's or a built-in one switched on), added to the user's; those added.
+    /// A failed write is logged and adds none.
     pub(crate) fn learn_names(&mut self, before: &str, after: &str) -> Vec<Replacement> {
         let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
         let known: HashSet<String> = replacements::merged(&self.replacements, builtin)
@@ -3336,7 +3337,7 @@ impl Controller {
         })
     }
 
-    /// Takes the folded heard words `keys` out of `builtin_off` or adds those missing.
+    /// Takes the folded heard words `keys` out of [`Self::builtin_off`] or adds those missing.
     fn replacement_builtin(&mut self, keys: &[String], on: bool) -> Result<(), Error> {
         let mut off = self.builtin_off.clone();
         if on {
@@ -3421,7 +3422,7 @@ impl Controller {
         self.save_voice_commands(next).map(|()| made)
     }
 
-    /// `Snapshot::voice_commands`.
+    /// [`Snapshot::voice_commands`].
     fn command_rows(&self) -> Vec<OwnCommandRow> {
         self.voice_commands
             .iter()
@@ -3436,7 +3437,7 @@ impl Controller {
             .collect()
     }
 
-    /// Prepares `matcher` for the user's replacements and the built-in pairs that apply.
+    /// Prepares [`Self::matcher`] for the user's replacements and the built-in pairs that apply.
     fn rematch(&mut self) {
         let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
         self.matcher = Matcher::new(&replacements::merged(&self.replacements, builtin));
@@ -3535,8 +3536,8 @@ impl Controller {
         Ok(renamed)
     }
 
-    /// The tags file goes first: once it is written the tag is gone, and the dictations that
-    /// still name it after a crash read as without it (`tags::prune`).
+    /// The tags file goes first: once it is written the tag is gone, and the dictations that still
+    /// name it after a crash read as without it ([`tags::prune`]).
     fn tag_delete(&mut self, name_or_id: &str) -> Result<Tag, Error> {
         let tag = self.user_tag(name_or_id)?;
         let next = self
@@ -3585,8 +3586,8 @@ impl Controller {
         }
     }
 
-    /// `RecEvent::Heard` while paused: the island stirs, and with `pause_sound` a rising edge
-    /// plays `HEARD_SOUND` at most every `HEARD_SOUND_EVERY_MS`.
+    /// [`RecEvent::Heard`] while paused: the island stirs, and with `pause_sound` a rising edge
+    /// plays [`HEARD_SOUND`] at most every [`HEARD_SOUND_EVERY_MS`].
     fn heard(&mut self, on: bool) {
         let now = self.clock.now_ms();
         let Some(recording) = self.recording.as_mut() else {
@@ -3627,8 +3628,8 @@ impl Controller {
         }
     }
 
-    /// Reads which model files are there and what the model's state is by them, the only place
-    /// that sets it, and looks at the waiting dictations again (`rewait`).
+    /// Reads which model files are there and what the model's state is by them, the only place that
+    /// sets it, and looks at the waiting dictations again.
     fn refresh_model(&mut self) {
         let installed = models::installed(&self.models);
         self.downloaded = model_files::downloaded(&installed);
@@ -3685,7 +3686,7 @@ impl Controller {
         }
     }
 
-    /// `finals` and `draft` as in `Job`.
+    /// `finals` and `draft` as in [`Job`].
     ///
     /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn send_job(
@@ -3741,7 +3742,7 @@ impl Controller {
     }
 
     /// Gives the worker, when it is free, the next queued dictation; without the model, has the
-    /// queued ones wait for it instead (`rewait` queues them again).
+    /// queued ones wait for it instead ([`Self::rewait`] queues them again).
     ///
     /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn dispatch(&mut self) {
@@ -3787,8 +3788,8 @@ impl Controller {
         }
     }
 
-    /// A job for the final chunks of the recording once it grew enough, and for a draft of the
-    /// rest when one is due (`Drafts::due`), when the worker is free; a cut (`Recording::cut_at`)
+    /// A job for the final chunks of the recording once it grew enough, and for a draft of the rest
+    /// when one is due ([`Drafts::due`]), when the worker is free; a cut ([`Recording::cut_at`])
     /// goes first, alone. Final chunks due while the worker makes a draft of this recording end
     /// that draft.
     fn live_job(&mut self) {
@@ -3845,8 +3846,8 @@ impl Controller {
         }
     }
 
-    /// The draft of recording `id` up to `to`, made in `took_ms`; `None`: ended for final
-    /// chunks, which neither paces nor counts (`Drafts::took`).
+    /// The draft of recording `id` up to `to`, made in `took_ms`; `None`: ended for final chunks,
+    /// which neither paces nor counts ([`Drafts::took`]).
     ///
     /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn drafted(&mut self, id: &str, to: u32, draft: Option<Draft>, took_ms: u64) {
@@ -3991,11 +3992,11 @@ impl Controller {
         self.dispatch();
     }
 
-    /// Adds final chunk `chunk` to `id`; returns how the recording stops when the chunk ends
-    /// with a Stop (`voice::command`, while they are on). The words before the phrase go in
-    /// first, as a chunk of their own (`words`) over their share of the samples by characters,
-    /// so that the command comes after them and `Command::DeleteLast` takes them out. An own
-    /// command's insert is a chunk of words in place of the phrase, without replacements.
+    /// Adds final chunk `chunk` to `id`; returns how the recording stops when the chunk ends with a
+    /// Stop ([`voice::command`], while they are on). The words before the phrase go in first, as a
+    /// chunk of their own over their share of the samples by characters, so that the command comes
+    /// after them and [`Command::DeleteLast`] takes them out. An own command's insert is a chunk of
+    /// words in place of the phrase, without replacements.
     fn final_chunk(&mut self, id: &str, mut chunk: ChunkText) -> Result<Option<StopWith>, Error> {
         let on = self.settings.voice_commands;
         let own = (&self.voice_phrases, &self.voice_commands);
@@ -4046,7 +4047,7 @@ impl Controller {
         Ok(stops)
     }
 
-    /// Adds a final chunk of words to `id`, replaced (`replacements::apply`).
+    /// Adds a final chunk of words to `id`, replaced ([`replacements::apply`]).
     fn words(&mut self, id: &str, mut chunk: ChunkText) -> Result<(), Error> {
         chunk.text = self.matcher.apply(&chunk.text);
         if chunk.text.trim().is_empty() {
@@ -4078,7 +4079,8 @@ impl Controller {
         }
     }
 
-    /// Notes `why` for `id` at now, in place of what was noted for it before (`Snapshot::troubles`).
+    /// Notes `why` for `id` at now, in place of what was noted for it before
+    /// ([`Snapshot::troubles`]).
     fn trouble(&mut self, id: &str, why: Why) {
         self.handled(id, matches!(why, Why::Decode(_)));
         let at_ms = self.clock.now_ms();
@@ -4092,7 +4094,7 @@ impl Controller {
             .retain(|t| t.id != id || matches!(t.why, Why::Decode(_)) != decode);
     }
 
-    /// Takes `lang` as `Snapshot::language_hint` while hints are on and it is not chosen.
+    /// Takes `lang` as [`Snapshot::language_hint`] while hints are on and it is not chosen.
     fn hinted(&mut self, lang: LangCode) {
         if self.settings.language_hint && !self.settings.languages().contains(&lang) {
             self.language_hint = Some(lang);
@@ -4111,11 +4113,11 @@ impl Controller {
         }
     }
 
-    /// Hands the text of a dictation that just became Done to the outlet, or says why not, as
-    /// its stop decided (`Dictation::stopped_by`), not as the setting says now;
-    /// after its automatic actions unless `continued` (it had them already). A quiet one
-    /// (`Dictation::quiet`) goes nowhere. One to be reviewed whose review is not open any more
-    /// (a restart, a newer review, a failed decode) gets its actions and only `SAVED`.
+    /// Hands the text of a dictation that just became Done to the outlet, or says why not, as its
+    /// stop decided ([`Dictation::stopped_by`]), not as the setting says now; after its automatic
+    /// actions unless `continued` (it had them already). A quiet one ([`Dictation::quiet`]) goes
+    /// nowhere. One to be reviewed whose review is not open any more (a restart, a newer review, a
+    /// failed decode) gets its actions and only [`SAVED`].
     fn deliver(&mut self, id: &str, continued: bool) {
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
@@ -4172,9 +4174,10 @@ impl Controller {
         self.pending.as_ref().is_some_and(|p| !p.review)
     }
 
-    /// Copies the text of `id` and pastes it, with an Enter after when `send`, as `deliver`
-    /// decides, or says why not. While another paste not from review is under way, its copy
-    /// would take that paste's place on the pasteboard: it waits in `handovers` instead.
+    /// Copies the text of `id` and pastes it, with an Enter after when `send`, as
+    /// [`deliver::decide`] says, or says why not. While another paste not from review is under way,
+    /// its copy would take that paste's place on the pasteboard: it waits in [`Self::handovers`]
+    /// instead.
     pub(crate) fn hand_over(&mut self, id: &str, send: bool) {
         if self.pasting() {
             self.handovers.push_back((id.into(), send));
@@ -4255,8 +4258,8 @@ impl Controller {
         }
     }
 
-    /// Stamps the paste of dictation `id`, when it is still there (`Dictation::pasted_at`), and
-    /// puts `tags::PROMPT` on it when `tag`; without `tag` only a Prompt is stamped.
+    /// Stamps the paste of dictation `id`, when it is still there ([`Dictation::pasted_at`]), and
+    /// puts [`tags::PROMPT`] on it when `tag`; without `tag` only a Prompt is stamped.
     fn tag_prompt(&mut self, id: &str, tag: bool) {
         let Some(i) = self.index(id) else {
             return;
@@ -4420,8 +4423,8 @@ impl Controller {
     }
 }
 
-/// `ACTIVITY`: recording, or paused with `Some(heard)`: a steady warning, pulsing while speech
-/// is heard (the user should resume or stop).
+/// [`ACTIVITY`]: recording, or paused with `Some(heard)`: a steady warning, pulsing while speech is
+/// heard (the user should resume or stop).
 fn recording_activity(paused: Option<bool>) -> Activity {
     Activity {
         id: ACTIVITY,
@@ -4440,7 +4443,7 @@ fn recording_activity(paused: Option<bool>) -> Activity {
     }
 }
 
-/// `NOTICE` for the failure `key` with its `detail`, as an error.
+/// [`NOTICE`] for the failure `key` with its `detail`, as an error.
 fn failure_notice(key: &'static str, detail: String) -> Notice {
     Notice::new(NOTICE, Glyph::Dictation, Label::key(key))
         .detail(detail)
@@ -4451,7 +4454,7 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
     Box::new(move || drop(reply.send(result)))
 }
 
-/// The voice command `text` ends with (`voice::command`, with the user's phrases `own` and
+/// The voice command `text` ends with ([`voice::command`], with the user's phrases `own` and
 /// commands `commands`) while they are `on`.
 fn command<'a>(
     text: &'a str,
@@ -4462,8 +4465,8 @@ fn command<'a>(
     on.then(|| voice::command(text, own, commands)).flatten()
 }
 
-/// What a draft that ends with `said` does at once: after a pause of `silence` samples of at
-/// least `COMMAND_SILENCE`.
+/// What a draft that ends with `said` does at once: after a pause of `silence` samples of at least
+/// [`COMMAND_SILENCE`].
 fn said_now(said: Option<voice::Said<'_>>, silence: u32) -> Option<Does<'_>> {
     said.filter(|_| silence >= COMMAND_SILENCE)
         .map(|said| said.does)

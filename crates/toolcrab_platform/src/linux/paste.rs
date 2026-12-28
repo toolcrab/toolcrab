@@ -1,7 +1,8 @@
-//! Pasting through the RemoteDesktop portal (rules in `remote_desktop`). Jobs run one at a time
-//! on the thread `toolcrab-paste`, on its own connection registered under the app id: a grant
-//! (the portal's dialog, once) and pastes (a session restored with the stored token, Ctrl+V, the
-//! session closed). Sessions stay short, since GNOME shows a sharing indicator while one is open.
+//! Pasting through the RemoteDesktop portal (rules in [`super::remote_desktop`]). Jobs run one at
+//! a time on the thread `toolcrab-paste`, on its own connection registered under the app id: a
+//! grant (the portal's dialog, once) and pastes (a session restored with the stored token, Ctrl+V,
+//! the session closed). Sessions stay short, since GNOME shows a sharing indicator while one is
+//! open.
 //! `TOOLCRAB_DEBUG_PASTE=1` logs each job's steps and the focus checks, never the token.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,7 @@ enum Job {
 
 /// The queue of the paste thread, once started.
 static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-/// Whether a token is stored; read on every redraw.
+/// Whether a token is stored.
 static GRANTED: OnceLock<AtomicBool> = OnceLock::new();
 /// Whether a grant is queued or running, so a second click shows no second dialog.
 static GRANTING: AtomicBool = AtomicBool::new(false);
@@ -115,12 +116,13 @@ pub(crate) fn enter() -> anyhow::Result<()> {
     keys(true, None)
 }
 
-/// `paste`, with `done` told by the paste thread whether the keys went out.
+/// [`paste()`], with `done` told whether the keys went out: by the paste thread, or at once by
+/// this one when the job cannot be queued.
 pub(crate) fn paste_then(done: KeysDone) {
     let _ = keys(false, Some(done));
 }
 
-/// `enter`, with `done` told as `paste_then` tells it.
+/// [`enter()`], with `done` told as [`paste_then`] tells it.
 pub(crate) fn enter_then(done: KeysDone) {
     let _ = keys(true, Some(done));
 }
@@ -158,7 +160,7 @@ fn send(job: Job) -> bool {
 
 /// The process's own windows hold the focus: `_NET_ACTIVE_WINDOW` is a window of this pid; on
 /// native Wayland, where no other client's window can be asked about, one of its windows says
-/// it has the keyboard (`note_window_focus`).
+/// it has the keyboard ([`crate::note_window_focus`]).
 pub(crate) fn this_app_is_active() -> bool {
     if super::window_protocol() != super::session::Protocol::X11 {
         let ours = crate::own_windows::any_focused();
@@ -393,9 +395,9 @@ async fn in_session(
     (outcome, keys)
 }
 
-/// Ctrl+V in the mode the current keyboard mapping allows (`paste_keys_for`), or Enter by its
-/// code. Every key is sent even after a failure, so no key stays held; the first failure is
-/// returned.
+/// Ctrl+V in the mode the current keyboard mapping allows ([`rules::paste_keys_for`]), or Enter
+/// by its code. Every key is sent even after a failure, so no key stays held; the first failure
+/// is returned.
 async fn send_keys(
     proxy: &RemoteDesktop,
     session: &Session<RemoteDesktop>,

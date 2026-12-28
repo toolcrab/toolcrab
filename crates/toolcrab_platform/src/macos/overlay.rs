@@ -188,7 +188,7 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
 /// closed in between (no delegate any more) is left alone. A window opened hidden
 /// (`show: false`) appears once it is placed. Until GPUI draws the new size, the layer shows its
 /// last frame unscaled, held to `held_to` (AppKit's `Bottom` is the bottom edge's middle).
-/// `raised` as `configure_overlay`.
+/// `raised` as [`configure_overlay`].
 ///
 /// Decision record: `docs/adr/0014-overlay-windows.md`.
 fn place_overlay(
@@ -222,7 +222,7 @@ fn place_overlay(
 
 /// Places the window like the overlay and, when it is a panel, keeps a click on it from making
 /// it the key window (a view that needs the keyboard, such as a text field, still does).
-/// `raised` as `configure_overlay`.
+/// `raised` as [`configure_overlay`].
 pub(crate) fn set_panel_frame(
     window: &dyn HasWindowHandle,
     frame: ScreenRect,
@@ -244,8 +244,8 @@ pub(crate) fn set_panel_frame(
     Ok(())
 }
 
-/// The window's drawing flags and frame, for the island's debug dump. A frame requested in
-/// the same run-loop turn is not applied yet.
+/// The window's drawing flags and frame. A frame requested in the same run-loop turn is not
+/// applied yet.
 pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
     let ns_window = overlay_window(window)?;
     let background = ns_window.backgroundColor().alphaComponent();
@@ -331,11 +331,12 @@ enum MouseKind {
 
 /// The events to report for a `kind` event at `(x, y)`, with the buttons the watch saw go down
 /// and not up (`held`) and the buttons down now (`pressed`, `pressedMouseButtons`' mask), and the
-/// buttons held after. One `Down` starts the hold and one `Up` ends it: a second button neither
-/// starts nor ends it. `pressed` only tells whether another held button is still down, since it
-/// can lag the events (a quick click, a trackpad drag, injected events). A release a nested
-/// tracking loop kept from the monitors (the tray icon, a menu, a window dragged by its title
-/// bar) comes with the next plain move, or press begun, with no other button down.
+/// buttons held after. One [`PointerEvent::Down`] starts the hold and one [`PointerEvent::Up`]
+/// ends it: a second button neither starts nor ends it. `pressed` only tells whether another held
+/// button is still down, since it can lag the events (a quick click, a trackpad drag, injected
+/// events). A release a nested tracking loop kept from the monitors (the tray icon, a menu, a
+/// window dragged by its title bar) comes with the next plain move, or press begun, with no other
+/// button down.
 fn mouse_reports(
     kind: MouseKind,
     held: usize,

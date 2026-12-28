@@ -1,7 +1,7 @@
-//! Launch at login on macOS: a LaunchAgent, `~/Library/LaunchAgents/<ENTRY_ID>.plist`, that runs
-//! the executable inside the bundle at the next login. It is never loaded with `launchctl` now,
-//! which would start a second instance. The plist is written as XML and read back tolerantly
-//! (only `ProgramArguments`); System Settings → Login Items names it after
+//! Launch at login on macOS: a LaunchAgent, `~/Library/LaunchAgents/<id>.plist` with the id
+//! [`ENTRY_ID`], that runs the executable inside the bundle at the next login. It is never loaded
+//! with `launchctl` now, which would start a second instance. The plist is written as XML and read
+//! back tolerantly (only `ProgramArguments`); System Settings → Login Items names it after
 //! `AssociatedBundleIdentifiers`. Its switch there is read with
 //! `SMAppService.statusForLegacyURL` (macOS 13+), Apple's API for a legacy LaunchAgent.
 

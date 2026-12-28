@@ -1,7 +1,7 @@
 //! The current user's processes, their listening TCP ports and working directories, read from
 //! procfs through [`ProcFs`]. Plain Rust, so it builds and is tested on every OS. A process that
-//! ends while it is read is left out; another user's process gives what the macOS backend gives
-//! of one: name, parent and owner.
+//! ends while it is read is left out; another user's process gives only its name, parent, owner
+//! and start time.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -244,7 +244,6 @@ fn read(fs: &impl ProcFs, clock: Clock, me: u32, pid: Pid) -> Option<(ProcessSam
     Some((sample, stat.flags))
 }
 
-/// The working directory of `pid`.
 /// The arguments of `pid` from its `cmdline`; `None` when the file cannot be read. A kernel
 /// thread's is empty.
 pub fn process_args(fs: &impl ProcFs, pid: Pid) -> Option<Vec<String>> {

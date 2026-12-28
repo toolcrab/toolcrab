@@ -46,9 +46,9 @@ pub fn create_file(path: &Path) -> io::Result<File> {
     });
 }
 
-/// Writes `bytes` to `path`, creating the parent directory. The data goes to `<path>.tmp` first,
-/// is flushed to the disk and is then renamed over `path`, so neither a crash nor a power loss
-/// leaves a half-written or empty file. The file and the folders made are the owner's only.
+/// Writes `bytes` to `path`, creating the parent directory. The data goes through `<path>.tmp`,
+/// so neither a crash nor a power loss leaves a half-written or empty file at `path`. The file
+/// and the folders made are the owner's only.
 ///
 /// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -70,7 +70,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 /// Replaces the file at `path` (its target, when a link; the link stays) by `bytes` like
-/// `write_atomically`, giving the new file the old one's permissions. Just before the rename the
+/// [`write_atomically`], giving the new file the old one's permissions. Just before the rename the
 /// file must still hold `expected` (`None`: no file); `Ok(false)` when it does not, and nothing
 /// changed. A read-only file is refused.
 ///
@@ -211,7 +211,6 @@ pub fn make_owner_only(dir: &Path) -> io::Result<usize> {
     create_dirs(dir).map(|()| 0)
 }
 
-/// Helpers for the tests of the crate's files.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::fs;

@@ -1,9 +1,9 @@
-//! A text action at work on a dictation (`actions`, `rewrite`): one at a time in the app, on a
-//! thread of its own beside the speech worker, so neither waits for the other. A chain runs its
-//! actions in order, each on the result before; each result is a version of its own
-//! (`Dictation::versions`), so Undo steps back one action at a time. A result that corrects a
-//! name adds it to the user's replacements (`Dictation::learned`); a translation corrects none
-//! and sets the language of the text (`Dictation::text_lang`).
+//! A text action at work on a dictation ([`crate::actions`], [`crate::rewrite`]): one at a time in
+//! the app, on a thread of its own beside the speech worker, so neither waits for the other. A
+//! chain runs its actions in order, each on the result before; each result is a version of its own
+//! ([`crate::Dictation::versions`]), so Undo steps back one action at a time. A result that
+//! corrects a name adds it to the user's replacements ([`crate::Dictation::learned`]); a
+//! translation corrects none and sets the language of the text ([`crate::Dictation::text_lang`]).
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Sender};
@@ -17,7 +17,7 @@ use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
 use super::{ACTIONS_BUSY, Controller, Error, ID_TRIES, Msg, NOTICE, Refusal, SAVED};
 
-/// The partial answer in `Snapshot::action` changes at most this often. Ours.
+/// The partial answer in [`crate::Snapshot::action`] changes at most this often. Ours.
 pub const PARTIAL_EVERY_MS: u64 = 100;
 
 /// The action at work, as the views see it.
@@ -27,7 +27,7 @@ pub struct Running {
     pub id: String,
     /// The action's id.
     pub action: String,
-    /// The answer so far, at most `PARTIAL_EVERY_MS` behind.
+    /// The answer so far, at most [`PARTIAL_EVERY_MS`] behind.
     pub partial: String,
     /// The actions of the chain after this one.
     pub chain_left: usize,
@@ -49,14 +49,13 @@ pub struct ActionFailure {
 pub(super) enum Then {
     /// The dictation is in review: it stays there.
     Stay,
-    /// In review (`ReviewState::Open`) while it runs, then pasted as a stop pastes and the
-    /// review ends; after a failure or a cancel the review stays. A review closed meanwhile
-    /// delivers nothing. Where the panel cannot show, no review opens and the text is pasted
-    /// when the chain ends, also after a failure (a cut answer counts as one there); after a
-    /// cancel nothing is.
+    /// In review ([`ReviewState::Open`]) while it runs, then pasted as a stop pastes and the review
+    /// ends; after a failure or a cancel the review stays. A review closed meanwhile delivers
+    /// nothing. Where the panel cannot show, no review opens and the text is pasted when the chain
+    /// ends, also after a failure (a cut answer counts as one there); after a cancel nothing is.
     Paste,
-    /// As `Paste`, with an Enter after; with `send_preview`, the review turns
-    /// `ReviewState::Sending` first.
+    /// As `Paste`, with an Enter after; with [`crate::DictationSettings::send_preview`], the review
+    /// turns [`ReviewState::Sending`] first.
     Send,
 }
 
@@ -69,17 +68,17 @@ pub(super) struct Rewriting {
     action: String,
     /// The actions after this one.
     chain: VecDeque<String>,
-    /// The language `TRANSLATE` writes in this chain, when the run named one.
+    /// The language [`actions::TRANSLATE`] writes in this chain, when the run named one.
     to: Option<String>,
-    /// The language this step writes, for `TRANSLATE`.
+    /// The language this step writes, for [`actions::TRANSLATE`].
     target: Option<String>,
     /// Set for a chain run by itself after Stop.
     then: Option<Then>,
     job: Job,
-    /// The step waits for this to drop before it calls the rewriter (`let_go`).
+    /// The step waits for this to drop before it calls the rewriter ([`Rewriting::let_go`]).
     held: Option<Sender<()>>,
     partial: String,
-    /// `Running::partial`.
+    /// [`Running::partial`].
     shown: String,
     shown_at: Option<u64>,
     /// When `partial` is shown next.
@@ -119,8 +118,8 @@ impl Rewriting {
         self.chain.clear();
     }
 
-    /// Cancels and waits up to `job::QUIT_WAIT` for the thread, so a shutdown does not wait on
-    /// a long model step; a thread still running ends on its own.
+    /// Cancels and waits up to [`job::QUIT_WAIT`] for the thread, so a shutdown does not wait on a
+    /// long model step; a thread still running ends on its own.
     pub(super) fn end(self) {
         if !self.job.end_within(job::QUIT_WAIT) {
             log::warn!("dictation: a text action still running at shutdown");
@@ -137,8 +136,9 @@ impl Controller {
         }
     }
 
-    /// Runs `chain` on dictation `id`; `text`, when given, is saved first as an edit. `to` is
-    /// the language `TRANSLATE` writes; a chain with `TRANSLATE` that has none is refused.
+    /// Runs `chain` on dictation `id`; `text`, when given, is saved first as an edit. `to` is the
+    /// language [`actions::TRANSLATE`] writes; a chain with [`actions::TRANSLATE`] that has none is
+    /// refused.
     pub(super) fn action_run(
         &mut self,
         id: &str,
@@ -192,16 +192,16 @@ impl Controller {
         Ok(())
     }
 
-    /// Starts the automatic actions on `id`, which was just transcribed, and then `extra` unless
-    /// it is among them, opening its review unless `then` is `Stay` or the panel cannot show;
+    /// Starts the automatic actions on `id`, which was just transcribed, and then `extra` unless it
+    /// is among them, opening its review unless `then` is [`Then::Stay`] or the panel cannot show;
     /// false, and nothing runs, when none applies: the setting lists none the chosen model is
-    /// offered and `extra` is none such either, or the language model is not ready. While
-    /// another action runs, nothing runs either: `ACTIONS_BUSY` is shown and the text is
-    /// handled as after a failed chain, so it opens in review and is not pasted (false only
-    /// where no review can show, as a failure then delivers it). The open review of another
-    /// dictation is never replaced: the actions still run, the text only stays in the list. A
-    /// text that stays there with no review of its own is said to be `SAVED`, in one notice with
-    /// `ACTIONS_BUSY`, as a later notice takes the place of an earlier one.
+    /// offered and `extra` is none such either, or the language model is not ready. While another
+    /// action runs, nothing runs either: [`ACTIONS_BUSY`] is shown and the text is handled as after
+    /// a failed chain, so it opens in review and is not pasted (false only where no review can
+    /// show, as a failure then delivers it). The open review of another dictation is never
+    /// replaced: the actions still run, the text only stays in the list. A text that stays there
+    /// with no review of its own is said to be [`SAVED`], in one notice with [`ACTIONS_BUSY`], as a
+    /// later notice takes the place of an earlier one.
     pub(super) fn auto_actions(&mut self, id: &str, mut then: Then, extra: Option<&str>) -> bool {
         let model = self.text_models.chosen;
         let listed = &self.settings.auto_actions;
@@ -306,9 +306,9 @@ impl Controller {
         }
     }
 
-    /// Starts `action` on the text of `id` as it is now. `TRANSLATE` writes `to`, else the
-    /// setting's language for the text; where there is none, or the text is in it, the step
-    /// is skipped and the chain goes on.
+    /// Starts `action` on the text of `id` as it is now. [`actions::TRANSLATE`] writes `to`, else
+    /// the setting's language for the text; where there is none, or the text is in it, the step is
+    /// skipped and the chain goes on.
     fn rewrite_step(
         &mut self,
         id: String,
@@ -407,7 +407,7 @@ impl Controller {
         }
     }
 
-    /// Shows the partial answer that waited for `PARTIAL_EVERY_MS`.
+    /// Shows the partial answer that waited for [`PARTIAL_EVERY_MS`].
     pub(super) fn rewrite_due(&mut self, now: u64) {
         if let Some(r) = &mut self.rewriting
             && r.due.is_some_and(|due| due <= now)
@@ -421,7 +421,7 @@ impl Controller {
 
     /// Makes `text`, the answer of `action` (into `target`), the text of dictation `i` and saves
     /// it, learning the names it corrected unless it is `cut`, which then stops the chain as
-    /// `RewriteError::Cut`.
+    /// [`RewriteError::Cut`].
     fn take_answer(
         &mut self,
         i: usize,
@@ -454,8 +454,8 @@ impl Controller {
     }
 
     /// The step ended: its text becomes the dictation's and the chain goes on, or it stops. An
-    /// answer cut at its bound (`RewriteError::Cut`) becomes the text too, and the chain stops
-    /// on it as on a failure; where the chain hands its text over unseen (`hands_over_unseen`)
+    /// answer cut at its bound ([`RewriteError::Cut`]) becomes the text too, and the chain stops on
+    /// it as on a failure; where the chain hands its text over unseen ([`Self::hands_over_unseen`])
     /// it is a plain failure instead, and the text stays as it was before the step.
     ///
     /// Decision record: `docs/adr/0076-dictation-delivery.md`.

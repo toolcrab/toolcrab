@@ -155,7 +155,7 @@ fn launch_at_login_row() -> Row {
     .needs(Some(Capability::LaunchAtLogin))
 }
 
-/// Every permission the features that are on need (`permissions::entries`), each with its
+/// Every permission the features that are on need ([`crate::permissions::entries`]), each with its
 /// state or the button that asks for it; one that this OS does not ask for, or that nothing on
 /// needs, is left out. After them the folders that the system refuses the launcher, while there are
 /// any: whether one is allowed is not known without reading it.
@@ -261,7 +261,7 @@ fn permission_button(need: crate::permissions::Need, can_request: bool) -> Strin
 }
 
 /// The General page; `tray_icon_settings` is the OS's page for keeping the tray icon visible
-/// (`OsWords::tray_icon_settings`), which adds a row that opens it.
+/// ([`toolcrab_platform::OsWords::tray_icon_settings`]), which adds a row that opens it.
 pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
     PageSpec {
         id: "general",
@@ -356,12 +356,10 @@ pub fn island_page() -> PageSpec {
 }
 
 /// The Selection page, right after Clipboard: what happens by itself when text is selected
-/// (`toolcrab_clipboard::ui::contract::selection_groups`, while Read aloud's selection action is
-/// `read_aloud_ready` or not, or Read aloud is not offered here, with its one permission row
-/// while a quick action is chosen or the buttons are on), then the buttons by the selection
-/// (`pill_group`) and, while they are on, the text actions shown as buttons (`pinned_group`).
-/// Every row needs the selection-copy capability, so the page is not listed where the system
-/// cannot read selections.
+/// ([`toolcrab_clipboard::ui::contract::selection_groups`]), then the buttons by the selection
+/// ([`pill_group`]) and, while they are on, the text actions shown as buttons ([`pinned_group`]).
+/// `read_aloud_ready`: whether Read aloud's selection action is ready. Every row needs the
+/// selection-copy capability, so the page is not listed where the system cannot read selections.
 pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
     PageSpec {
         id: toolcrab_clipboard::SELECTION,
@@ -678,7 +676,8 @@ pub(super) fn points_label(points: i64) -> SharedString {
     t!("settings.island.points", points = points).into()
 }
 
-/// The label of `[island] hover_modifier` word `word` (one of `HOVER_MODIFIER_CHOICES`).
+/// The label of `[island] hover_modifier` word `word` (one of
+/// [`toolcrab_island::HOVER_MODIFIER_CHOICES`]).
 pub(super) fn hover_modifier_label(word: &str) -> String {
     match word {
         "option" => t!("settings.island.hover_modifier.option"),
@@ -690,7 +689,8 @@ pub(super) fn hover_modifier_label(word: &str) -> String {
     }
 }
 
-/// The label of `[island] activities_in` word `word` (one of `ACTIVITIES_IN_CHOICES`).
+/// The label of `[island] activities_in` word `word` (one of
+/// [`toolcrab_island::ACTIVITIES_IN_CHOICES`]).
 fn activities_in_label(word: &str) -> String {
     match word {
         "island" => t!("settings.island.activities_in.island"),

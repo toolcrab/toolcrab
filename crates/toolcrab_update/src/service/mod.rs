@@ -1,7 +1,7 @@
-//! The update service: one worker thread, `toolcrab-update`, driven by `machine::step`. It
-//! checks the release list on a timer and when asked, downloads and checks the release file,
-//! prepares the install for this system and starts it. It reaches the world only through
-//! `toolcrab_fetch::Http` and `System`; an `Install::Unmanaged` copy makes no request at all.
+//! The update service: one worker thread, `toolcrab-update`, driven by [`machine::step`]. It checks
+//! the release list on a timer and when asked, downloads and checks the release file, prepares the
+//! install for this system and starts it. It reaches the world only through
+//! [`toolcrab_fetch::Http`] and [`System`]; an [`Install::Unmanaged`] copy makes no request at all.
 
 mod stoppable;
 mod system;
@@ -44,9 +44,9 @@ pub const MAX_WAIT: u64 = 24 * 3600;
 /// The worker looks at the wall clock at least this often (seconds): its waits do not run
 /// while the computer sleeps.
 const RECHECK: u64 = 60;
-/// The argument the replaced AppImage is started with after an update.
+/// The argument the replaced AppImage or macOS app is started with after an update.
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
-/// The Windows installer's log, in `System::updates_dir`.
+/// The Windows installer's log, in [`System::updates_dir`].
 pub const INSTALL_LOG: &str = "install.log";
 /// A new AppImage waits for the restart beside the running one as `<this><release file>`, its
 /// download as that plus `.part`; a new macOS app waits unpacked in the folder
@@ -102,12 +102,12 @@ pub enum Request {
     Install,
     /// Stop the download.
     Cancel,
-    /// Hide the offer for `SNOOZE`.
+    /// Hide the offer for [`SNOOZE`].
     Later,
     /// Never offer this version.
     Skip,
-    /// Start the prepared version; the caller quits once the state is `Installing`, which is
-    /// published only after the new version or its installer has started.
+    /// Start the prepared version; the caller quits once the state is [`State::Installing`], which
+    /// is published only after the new version or its installer has started.
     Restart,
 }
 
@@ -167,7 +167,7 @@ pub enum Failure {
     /// The downloaded file has another size or SHA-256 than announced, or is gone; it was
     /// removed.
     Damaged,
-    /// Writing the download failed.
+    /// Writing, unpacking or putting in place the download failed.
     Disk,
     /// The AppImage changed since Toolcrab started; it was left as it is.
     FileChanged,
@@ -176,7 +176,8 @@ pub enum Failure {
     /// The new macOS app is not our signed, notarised app of the offered version; it was
     /// removed.
     Unverified,
-    /// The installed macOS app could not be swapped for the new one; it was left as it is.
+    /// The installed macOS app could not be swapped for the new one. It is still in its place, or,
+    /// when the way back failed too, beside it under the name [`PREPARED_PREFIX`] + `old`.
     NotReplaced,
 }
 
@@ -191,12 +192,12 @@ pub struct Offer {
 /// What the UI and the commands see; cheap to clone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
-    /// `Downloading` carries the progress.
+    /// [`State::Downloading`] carries the progress.
     pub state: State,
     /// Set in the states that carry the offered version (available, downloading, ready,
     /// download failed, installing).
     pub offer: Option<Arc<Offer>>,
-    /// The update can only open the release page, and why; `Request::Install` does nothing.
+    /// The update can only open the release page, and why; [`Request::Install`] does nothing.
     pub page_only: Option<PageReason>,
     /// The user asked to be reminded later and that time has not come.
     pub snoozed: bool,
@@ -286,7 +287,8 @@ struct Core {
     /// What a cancel of the running download removes: its `.part`, the finished file and, on
     /// macOS, the folder it is unpacked into. Any of them may be missing.
     leftovers: Vec<PathBuf>,
-    /// The checked download: the installer, or the new AppImage waiting beside the old one.
+    /// The checked download: the installer, the new AppImage waiting beside the old one, or the new
+    /// macOS app in the folder it was unpacked into.
     ready: Option<Prepared>,
     error: Option<Failure>,
     notices: u64,
@@ -346,7 +348,6 @@ impl Core {
         self.install == Install::Unmanaged
     }
 
-    /// The pending install from the last run, the cache, the first status.
     fn start(&mut self) {
         if self.unmanaged() {
             self.publish();
@@ -485,7 +486,7 @@ impl Core {
         }
     }
 
-    /// How long the worker may wait for a message before `tick` (`None`: until one comes).
+    /// How long the worker may wait for a message before [`Core::tick`] (`None`: until one comes).
     fn wait_secs(&self) -> Option<u64> {
         if self.unmanaged() || !self.settings.check {
             return None;
@@ -570,8 +571,8 @@ impl Core {
         self.system.save(&self.saved);
     }
 
-    /// `version` is snoozed now. A clock set back keeps it snoozed for at most `SNOOZE` from
-    /// the moment that is noticed.
+    /// `version` is snoozed now. A clock set back keeps it snoozed for at most [`SNOOZE`] from the
+    /// moment that is noticed.
     fn snoozed(&mut self, version: &Version) -> bool {
         let now = self.system.now();
         let Some(snooze) = self.saved.snoozed.as_mut() else {
@@ -648,8 +649,8 @@ impl Core {
         self.settle(prepared, &http)
     }
 
-    /// Ends the download that `prepare` ran with `http`. The last look for a cancel, for every
-    /// kind of install: one that comes later finds the update `Ready`.
+    /// Ends the download that [`Core::prepare`] ran with `http`. The last look for a cancel, for
+    /// every kind of install: one that comes later finds the update [`State::Ready`].
     fn settle(
         &mut self,
         prepared: Result<Option<Prepared>, Option<Failure>>,
@@ -756,9 +757,9 @@ impl Core {
         }))
     }
 
-    /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
-    /// the new bundle (`bundle::check`); the path of the new bundle, `None` when `http` was
-    /// stopped before the check. A failure removes the folder; after a stop the cancel does.
+    /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks the
+    /// new bundle ([`bundle::check`]); the path of the new bundle, `None` when `http` was stopped
+    /// before the check. A failure removes the folder; after a stop the cancel does.
     fn stage(
         &self,
         zip: &Path,
@@ -904,8 +905,7 @@ impl Core {
     }
 }
 
-/// The checksum list as it may be trusted. Takes the text as it is for now; the place where a
-/// signature over it is to be checked.
+/// The checksum list. `signature` is not checked: `sums` is returned as it is.
 fn trusted_sums<'a>(sums: &'a str, signature: Option<&[u8]>) -> Result<&'a str, Failure> {
     let _unchecked = signature;
     Ok(sums)
@@ -1012,7 +1012,7 @@ pub fn launch(plan: &Plan, downloaded: &Path, updates: &Path) -> Option<(PathBuf
     }
 }
 
-/// The worker loop: a message or a timeout, then the timer; ends when the `Worker` is gone.
+/// The worker loop; ends when the [`Worker`] is gone.
 fn run(mut core: Core, messages: &Receiver<Message>) {
     core.start();
     loop {
@@ -1035,7 +1035,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts the thread. `on_change` is called on it after each change of `status`.
+    /// Starts the thread. `on_change` is called on it after each change of [`Worker::status`].
     pub fn start(
         config: Config,
         http: Box<dyn Http + Send + Sync>,
@@ -1075,8 +1075,8 @@ impl Worker {
         lock(&self.shared.status).clone()
     }
 
-    /// Hands `request` to the worker; `Cancel` also stops a running download at once. Of several
-    /// `Install` and `Cancel` not handled yet the last one wins.
+    /// Hands `request` to the worker; [`Request::Cancel`] also stops a running download at once. Of
+    /// several [`Request::Install`] and [`Request::Cancel`] not handled yet the last one wins.
     pub fn request(&self, request: Request) {
         let mut cancels = lock(&self.shared.cancels);
         match request {

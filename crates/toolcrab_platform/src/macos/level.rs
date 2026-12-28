@@ -1,5 +1,5 @@
 //! The microphone level: an IO proc on the default input device that keeps only the peak of
-//! each buffer (`TapMeter::record`), never the samples. It needs the microphone permission,
+//! each buffer ([`TapMeter::record`]), never the samples. It needs the microphone permission,
 //! asked through AVFoundation (`AVCaptureDevice`) before the device starts.
 //!
 //! The IO proc runs on the audio server's realtime thread and only reads the input buffers

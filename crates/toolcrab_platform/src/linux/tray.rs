@@ -1,7 +1,7 @@
 //! The tray icon as a StatusNotifierItem (`ksni`), shown by the desktop's StatusNotifierWatcher
 //! (KDE, or GNOME's AppIndicator extension). ksni serves it from its own thread, which calls
-//! `on_event`. No host tells the icon's frame, only the click's point; GNOME opens the menu on
-//! a single click and activates the item on a double or middle click.
+//! the event callback. No host tells the icon's frame, only the click's point; GNOME opens the
+//! menu on a single click and activates the item on a double or middle click.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -27,7 +27,7 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
 /// session bus, or the screen is locked (GNOME stops every extension, the AppIndicator one
 /// with them, until the unlock; the icon registers once the watcher is back). Says in one line
-/// why there is none; a watcher that comes later offers the tray then (`await_watcher`).
+/// why there is none; a watcher that comes later offers the tray then ([`await_watcher`]).
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     let watcher = watcher_present(connection);
     let locked = matches!(watcher, Ok(false)) && screen_locked();
@@ -229,7 +229,7 @@ fn end_launch() {
     }
 }
 
-/// The ksni menu for `items`; an action item reports its id through the tray's `on_event`.
+/// The ksni menu for `items`; an action item reports its id through [`Item::on_event`].
 fn sni_menu(items: &[TrayMenuItem]) -> Vec<ksni::MenuItem<Item>> {
     items
         .iter()

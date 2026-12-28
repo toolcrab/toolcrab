@@ -13,8 +13,8 @@ use super::monitors::{Pixels, monitors};
 use super::screens::{PixelRect, primary_scale, to_global};
 use crate::Caret;
 
-/// The caret's rect and its focused window's frame in global points at the primary monitor's
-/// scale, as `displays` gives them. Any thread: it reads in device pixels for the call and puts
+/// The caret's rect and its focused window's frame in global points at the primary monitor's scale,
+/// as [`crate::displays`] gives them. Any thread: it reads in device pixels for the call and puts
 /// the thread's DPI mode back.
 pub(crate) fn caret() -> Option<Caret> {
     let _pixels = Pixels::start();

@@ -8,9 +8,9 @@
 //!
 //! Invariants:
 //! - Words go only into French-evident text: French has a join table, so the evidence rule of
-//!   `prepare` holds for it (French must beat each of its rivals alone: English, German, Spanish,
-//!   Italian and Portuguese). A sentence without a number needs no evidence, so its short forms
-//!   are said; a sentence with a number that is not evident goes as written whole.
+//!   [`mod@crate::prepare`] holds for it (French must beat each of its rivals alone: English,
+//!   German, Spanish, Italian and Portuguese). A sentence without a number needs no evidence, so
+//!   its short forms are said; a sentence with a number that is not evident goes as written whole.
 //! - A number whose words depend on the gender of the noun after it (one that ends in 1 but not in
 //!   11, 71 or 91: "un / une", "vingt-et-un / vingt-et-une", "deux cent un / une") stays as written
 //!   before an ordinary word and alone; hundreds and thousands carry no gender ("vingt-et-un mille
@@ -21,10 +21,10 @@
 //!   currency's gender ("1,50 £" is "une livre cinquante").
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Ten digits that start with 0 in groups of 2–3 ("06 12 34 56 78") are a phone; with a word that
-//!   may be a noun after them, only with a cue word (`PHONE_CUES`) among the three words before.
+//!   may be a noun after them, only with a cue word ([`PHONE_CUES`]) among the three words before.
 //!   Two-digit groups are said as numbers ("zéro six, douze, trente-quatre").
-//! - `H:MM` is a time only with a cue (`TIME_BEFORE`, "de … à …", "h" after it) or a two-digit
-//!   hour, never with a ratio or score word (`RATIOS`) among the three words before it. "18h30",
+//! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], "de … à …", "h" after it) or a two-digit
+//!   hour, never with a ratio or score word ([`RATIOS`]) among the three words before it. "18h30",
 //!   "18 h 30" and "21h" are times; "21 h" is hours ("vingt-et-une heures"), never "ans".
 //!
 //! Words chosen: decimals "trois virgule cinq" (1–2 decimals with no leading zero as a number,
@@ -37,7 +37,7 @@
 //! "d'"), "9h-18h", "18h30min", "18 h 30-19 h", the hour mark before the hour noun ("à 21h
 //! heures"), a sign-first amount said with "un" / "une" first after "de" or "que" ("de €1"), a
 //! Roman numeral with a mark not right before "siècle".
-//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
+//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
@@ -521,8 +521,8 @@ fn century(t: &[Token], i: usize) -> Option<Said> {
     Some((words, i + 1))
 }
 
-/// "M." before a capitalised word that does not open a sentence (`JOINS.starts`), not after an
-/// initial or a capitalised word other than one of `JOINS.starts` ("J. M. Dupont", "J.-M.
+/// "M." before a capitalised word that does not open a sentence ([`Joins::starts`]), not after an
+/// initial or a capitalised word other than one of [`Joins::starts`] ("J. M. Dupont", "J.-M.
 /// Dupont", "Pierre M. Dupont"; "Selon M. Martin" is "monsieur"): "monsieur".
 fn monsieur(t: &[Token], i: usize) -> Option<Said> {
     let capitalised =
@@ -1099,7 +1099,6 @@ mod tests {
         }
     }
 
-    /// The known ceilings, as they are said.
     #[test]
     fn known_ceilings() {
         check(

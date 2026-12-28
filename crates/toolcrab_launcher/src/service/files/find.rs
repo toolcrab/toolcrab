@@ -164,10 +164,10 @@ fn time_of_row(row: &Row) -> Option<i64> {
 /// out hits, but changes neither the counts nor whether typos are forgiven.
 ///
 /// Every word must stand in the name, or start a word there that is written in the other script,
-/// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 letters or more
-/// that is no number is forgiven, but then only in the script it is typed in. When `text`
-/// holds a `/` (on Windows also a `\`), what follows the last one is searched in the name and what
-/// comes before it in the names of the folders on the way to the file, from the top of the disk.
+/// Latin or Cyrillic. Only when no file has them all, one typo in each word of 4 to 32 letters that
+/// is no number is forgiven, but then only in the script it is typed in. When `text` holds a `/`
+/// (on Windows also a `\`), what follows the last one is searched in the name and what comes before
+/// it in the names of the folders on the way to the file, from the top of the disk.
 ///
 /// `keep` tells which files may be found at all. `wanted` is asked again and again, from several
 /// threads: once it says no, the search stops and the answer is `None`.

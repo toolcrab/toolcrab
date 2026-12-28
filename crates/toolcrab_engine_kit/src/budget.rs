@@ -8,25 +8,27 @@
 //! idle model of the others were gone; if not, it fails at once with [`NoRoom`] and unloads
 //! nothing. Otherwise it goes through the idle models, least recently used first, unloads the
 //! first it can and looks again, until it fits. A model in use (a use runs or waits, its load
-//! included, or a `Hold` is on) is never unloaded for another. An idle holder whose turn is taken for a moment (its
-//! own idle unload, `configure`, `without`, another load unloading it, its drop) is passed over
-//! for the next idle one; only when none is left to unload now does the load wait for such a
-//! hold to end. The waits of one load add up to at most 10 s (`WAIT`); time spent unloading does
-//! not count. After that the load fails.
+//! included, or a [`Hold`](crate::Hold) is on) is never unloaded for another. An idle holder whose
+//! turn is taken for a moment (its own idle unload, [`configure`](crate::Holder::configure),
+//! [`without`](crate::Holder::without), another load unloading it, its drop) is passed over for the
+//! next idle one; only when none is left to unload now does the load wait for such a hold to end.
+//! The waits of one load add up to at most 10 s ([`WAIT`]); time spent unloading does not count.
+//! After that the load fails.
 //!
 //! [`NoRoom::busy`] reports the models in use; for a load that failed at the end of its wait, it
 //! also reports the idle ones whose turn stayed taken all along.
 //!
-//! A holder stays in use until its work in `Holder::run` returns, so a result is handed on after
-//! the work, not from inside it: a load of another holder started from the work is refused.
+//! A holder stays in use until its work in [`Holder::run`](crate::Holder::run) returns, so a result
+//! is handed on after the work, not from inside it: a load of another holder started from the work
+//! is refused.
 //!
 //! Lock order: a holder's turn first, then its own state or the budget's ledger, each taken last
 //! and alone. The ledger is never held while another lock is taken or another holder is called,
 //! and another holder's turn is only tried. The one wait is a load waiting on the ledger for a
 //! short hold to end; it cannot deadlock, as a short hold has no use, so it never waits for a
 //! load, and gives its turn back without the waiting holder. With a shared budget,
-//! `Holder::on_change` may run on another holder's loading thread while both turns are held: it
-//! must not start a use of any holder in the budget.
+//! [`Holder::on_change`](crate::Holder::on_change) may run on another holder's loading thread while
+//! both turns are held: it must not start a use of any holder in the budget.
 
 use std::fmt;
 use std::sync::{Condvar, Mutex, Weak};
@@ -43,7 +45,7 @@ pub struct Budget {
     limit: u64,
     wait: Duration,
     ledger: Mutex<Ledger>,
-    /// Notified with each `Ledger::version`.
+    /// Notified with each [`Ledger::version`].
     changed: Condvar,
     /// The waits of loads on `changed`.
     #[cfg(test)]
@@ -54,7 +56,7 @@ pub struct Budget {
 struct Ledger {
     members: Vec<Member>,
     next_id: u64,
-    /// Counts the loads and uses of all members, so `Member::used` orders them.
+    /// Goes up with each load and use of a member, so [`Member::used`] orders them.
     tick: u64,
     /// Counts the releases, leaves and turns given back, which a waiting load looks for.
     version: u64,
@@ -64,15 +66,15 @@ struct Member {
     id: u64,
     /// What its loaded model takes, or is about to take while it loads; 0 when none.
     bytes: u64,
-    /// `Ledger::tick` at its last load or use.
+    /// [`Ledger::tick`] at its last load or use.
     used: u64,
     holder: Weak<dyn Evict>,
 }
 
-/// What `Evict::evict` did.
+/// What [`Evict::evict`] did.
 pub(crate) enum Evicted {
     Unloaded,
-    /// A use runs or waits, or a `Hold` is on.
+    /// A use runs or waits, or a [`Hold`](crate::Hold) is on.
     InUse,
     /// The turn is taken for a moment with no use.
     Held,
@@ -80,9 +82,9 @@ pub(crate) enum Evicted {
 
 /// A holder the budget can ask to unload its model.
 pub(crate) trait Evict: Send + Sync {
-    /// A use runs or waits, or a `Hold` is on.
+    /// A use runs or waits, or a [`Hold`](crate::Hold) is on.
     fn in_use(&self) -> bool;
-    /// Unloads the model when no use runs or waits and the holder's turn is free now.
+    /// Unloads the model when it is not [`in_use`](Self::in_use) and the holder's turn is free now.
     fn evict(&self) -> Evicted;
 }
 

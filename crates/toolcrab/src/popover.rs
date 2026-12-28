@@ -1,9 +1,9 @@
-//! The popover window shown under the tray icon: a tab strip (when more than one feature
-//! with a section runs), the chosen section, and a footer with Settings, Quit and "Open in
-//! window". Its height is decided when it opens (the tallest section, at most half the visible
-//! area of the display under the tray icon) and stays while it is open: a search shows fewer
-//! rows in the same window, and longer lists scroll.
-//! Resizing an open window showed one stretched frame (see `open`).
+//! The popover window shown under the tray icon: a tab strip (when more than one feature with a
+//! section runs), the chosen section, and a footer with Settings, Quit and "Open in window". Its
+//! height is decided when it opens (the tallest section, each at most its
+//! [`toolcrab_ui::feature::FeatureUi::popover_screen_fraction`] of the visible area of the display
+//! under the tray icon) and stays while it is open: a search shows fewer rows in the same window,
+//! and longer lists scroll. Resizing an open window showed one stretched frame (see [`open()`]).
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -80,7 +80,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// `[popover]` in `config.toml` (the quick strip's `quick` is read by `quick`).
+/// `[popover]` in `config.toml` (the quick strip's `quick` is read by [`mod@quick`]).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PopoverSettings {
@@ -115,9 +115,9 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
         .unwrap_or(SettingsPage::GENERAL)
 }
 
-/// Opens the popover under the tray icon's frame `icon` (else where `layout::place` puts it)
-/// on the `wanted` section (else the last one shown), closes it, or switches it to `wanted`
-/// (see `request`). `popover` may hold an already closed one.
+/// Opens the popover under the tray icon's frame `icon` (else where [`place`] puts it) on the
+/// `wanted` section (else the last one shown), closes it, or switches it to `wanted` (see
+/// [`request`]). `popover` may hold an already closed one.
 pub fn toggle(
     popover: &mut Option<OpenPanel<Popover>>,
     icon: Option<ScreenRect>,
@@ -161,7 +161,7 @@ struct PopoverUi(Option<OpenPanel<Popover>>);
 
 impl Global for PopoverUi {}
 
-/// `toggle` on the app's one popover.
+/// [`toggle`] on the app's one popover.
 pub fn toggle_app(icon: Option<ScreenRect>, wanted: Option<&str>, cx: &mut App) {
     let mut popover = take_popover(cx);
     toggle(&mut popover, icon, wanted, cx);
@@ -175,7 +175,6 @@ fn take_popover(cx: &mut App) -> Option<OpenPanel<Popover>> {
     cx.global_mut::<PopoverUi>().0.take()
 }
 
-/// True while the popover window is open.
 pub fn is_open(cx: &App) -> bool {
     cx.try_global::<PopoverUi>()
         .and_then(|ui| ui.0.as_ref())
@@ -200,7 +199,7 @@ pub fn asked_again(cx: &mut App) {
     }
 }
 
-/// Closes the popover if it is open (another panel or the tray menu is opening).
+/// Closes the popover if it is open.
 pub fn close(cx: &mut App) {
     if let Some(open) = take_popover(cx) {
         open.close(cx);
@@ -286,7 +285,7 @@ pub struct Popover {
 
 impl Popover {
     /// `frames` is the popover's own frame and the tray icon's (if one was given), for
-    /// `ClosingWatch`.
+    /// [`ClosingWatch`].
     ///
     /// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
     fn new(
@@ -409,8 +408,7 @@ impl Popover {
         }
     }
 
-    /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
-    /// window keeps its size.
+    /// Shows section `index` and gives it focus. The window keeps its size.
     ///
     /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -506,7 +504,6 @@ fn clipboard_visible(shown: Option<&str>) -> bool {
     crate::capture::shows_clipboard(shown)
 }
 
-/// The popover's quick-strip ids now.
 fn popover_quick_ids(cx: &App) -> Vec<&'static str> {
     quick::shown(quick::Place::Popover, cx)
 }

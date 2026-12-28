@@ -1,5 +1,5 @@
-//! The colour section (popover and island) and the quick-strip button (gpui + gpui-component).
-//! Every change goes through a command (`Dispatch`); the view reads the shared state.
+//! The colour section and the quick-strip button (gpui + gpui-component).
+//! Every change goes through a command ([`Dispatch`]); the view reads the shared state.
 
 pub mod contract;
 pub mod logic;

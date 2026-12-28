@@ -1,6 +1,6 @@
-//! The master rows above the apps: the speakers, the input picker and the microphone, each a
-//! mute toggle, an optional meter slot, a slider and the percent (`logic::master_rows` picks
-//! what shows). Their columns line up with the app rows'.
+//! The master rows above the apps: the speakers, the input picker and the microphone, each a mute
+//! toggle, an optional meter slot, a slider and the percent ([`logic::master_rows`] picks what
+//! shows). Their columns line up with the app rows'.
 
 use toolcrab_platform::AudioSide;
 
@@ -10,7 +10,7 @@ use logic::{
     MASTER_ROW_HEIGHT, MasterRows, ROW_PART_GAP, input_name, input_tooltip, listen_tooltip,
 };
 
-/// Three 2 pt bars with 1 pt between them (`level_indicator`).
+/// Three 2 pt bars with 1 pt between them ([`level_indicator`]).
 const INDICATOR_WIDTH: f32 = 8.0;
 
 /// The sliders of the speakers and the microphone (0–100 %).
@@ -85,7 +85,7 @@ impl AudioModel {
         cx.notify();
     }
 
-    /// Whether the microphone notice shows under the mic row (`logic::mic_access_notice`).
+    /// Whether the microphone notice shows under the mic row ([`logic::mic_access_notice`]).
     pub(super) fn mic_notice(&self, rows: MasterRows) -> bool {
         logic::mic_access_notice(rows, self.handle.level_error(AudioSide::Input).as_ref())
     }
@@ -442,10 +442,11 @@ fn buttons_width() -> f32 {
 }
 
 /// The default device picker of `side`: the current device's icon (and name), a menu of the
-/// devices; for the output only the icon and name where it cannot be chosen (`OutputChoice`).
-/// The input picker is shown only where the input can be chosen (`InputChoice`, see
-/// `logic::master_rows`). With the name it fills the width of its parent, which must be a
-/// block (`div()`) of definite width, and cuts a long name with an ellipsis.
+/// devices; for the output only the icon and name where it cannot be chosen
+/// ([`toolcrab_platform::Capability::OutputChoice`]). The input picker is shown only where the
+/// input can be chosen ([`toolcrab_platform::Capability::InputChoice`], see
+/// [`logic::master_rows`]). With the name it fills the width of its parent, which must be a block
+/// (`div()`) of definite width, and cuts a long name with an ellipsis.
 ///
 /// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
 pub(super) fn device_picker(

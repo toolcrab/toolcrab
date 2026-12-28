@@ -16,8 +16,8 @@ use std::path::Path;
 pub enum SourceId {
     /// The installed apps.
     Apps,
-    /// Toolcrab's own actions. They come from the UI and are run there: `Launcher` neither lists
-    /// nor opens them, it only counts them.
+    /// Toolcrab's own actions. They come from the UI and are run there: [`launcher::Launcher`]
+    /// neither lists nor opens them, it only counts them.
     Actions,
 }
 
@@ -25,8 +25,8 @@ pub enum SourceId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub source: SourceId,
-    /// The stable identity: for an app the text form of its `AppId`, for an action
-    /// [`action_key`]. Opaque here; the usage is stored under it.
+    /// The stable identity: for an app the text form of its [`toolcrab_platform::AppId`], for an
+    /// action [`action_key`]. Opaque here; the usage is stored under it.
     pub key: String,
     /// The name shown to the user.
     pub title: String,
@@ -34,12 +34,12 @@ pub struct Item {
     pub keywords: Vec<String>,
 }
 
-/// The `Item::key` of the action `id`.
+/// The [`Item::key`] of the action `id`.
 pub fn action_key(id: &str) -> String {
     format!("action:{id}")
 }
 
-/// What the key of a file begins with; no `AppId` and no action has it.
+/// What the key of a file begins with; no [`toolcrab_platform::AppId`] and no action has it.
 pub(crate) const FILE_KEY: &str = "file:";
 
 /// The key the uses of the file at `path` are counted under; `None` for a path that is not

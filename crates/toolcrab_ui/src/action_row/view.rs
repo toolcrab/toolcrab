@@ -1,6 +1,6 @@
-//! The row's painting: its labels measured in a window (`Measured`), the buttons of its left
-//! group (`action_group`), whose clicks go to the window (`GroupClick`), and the content of the
-//! line over it (`line_content`).
+//! The row's painting: its labels measured in a window ([`Measured`]), the buttons of its left
+//! group ([`action_group`]), whose clicks go to the window ([`GroupClick`]), and the content of the
+//! line over it ([`line_content`]).
 
 use std::rc::Rc;
 
@@ -34,7 +34,7 @@ pub fn label_width(text: &str, window: &Window) -> f64 {
     ))
 }
 
-/// A click in the group of text actions (`action_group`).
+/// A click in the group of text actions ([`action_group`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupClick {
     /// The action with this id.
@@ -42,14 +42,14 @@ pub enum GroupClick {
     /// Translate into this language.
     Translate(String),
     /// Translate into this language of the menu; the caller makes it the one Translate targets
-    /// unless it is the button's target (`stores_target`).
+    /// unless it is the button's target ([`stores_target`](super::stores_target)).
     TranslateTo(String),
     Undo,
     /// Cancel the action at work.
     Cancel,
 }
 
-/// Takes the clicks of `action_group`.
+/// Takes the clicks of [`action_group`].
 pub type OnGroupClick = Rc<dyn Fn(GroupClick, &mut Window, &mut App)>;
 
 /// The width of the "More" button labelled `label`, in points.
@@ -61,11 +61,11 @@ pub fn more_width(label: &str, window: &Window) -> f64 {
 pub struct Measured {
     labels: Vec<String>,
     widths: Vec<f64>,
-    /// Per label, whether its button cuts it (`is_cut`).
+    /// Per label, whether its button cuts it ([`is_cut`]).
     cut: Vec<bool>,
     more_label: String,
     more_width: f64,
-    /// The Translate button's width; 0 without one (`translate_width`).
+    /// The Translate button's width; 0 without one ([`translate_width`]).
     translate_width: f64,
 }
 
@@ -103,7 +103,7 @@ impl Measured {
         self.translate_width
     }
 
-    /// How many action buttons show in `room` (`fitting`).
+    /// How many action buttons show in `room` ([`fitting`]).
     pub fn fit(&self, room: f64) -> usize {
         fitting(&self.widths, self.more_width, room)
     }
@@ -271,8 +271,8 @@ fn language_items(
 }
 
 /// The Translate menu's groups of languages, a separator between two, and the languages of its
-/// "Other language" submenu (none when empty): `own` then `other` in the submenu, or both in
-/// the menu when `flat`; `other` alone without `own`.
+/// "Other language" submenu (none when empty): [`Translate::own`] then [`Translate::other`] in the
+/// submenu, or both in the menu when it is flat; the others alone without own ones.
 fn menu_groups(translate: &Translate) -> (Vec<&[String]>, &[String]) {
     let Translate {
         own, other, flat, ..
@@ -294,9 +294,9 @@ fn menu_groups(translate: &Translate) -> (Vec<&[String]>, &[String]) {
 }
 
 /// What `line` shows inside the host's box (its height, padding, text size and colour): for
-/// `GetModel` its text cut to the room and the small Settings button `button`, whose click goes
-/// to `on_get_model`; for `Failed` the sentence in the current locale (`failure_text`), cut to
-/// the room when `cut`, else wrapping.
+/// [`Line::GetModel`] its text cut to the room and the small Settings button `button`, whose click
+/// goes to `on_get_model`; for [`Line::Failed`] the sentence in the current locale
+/// ([`failure_text`]), cut to the room when `cut`, else wrapping.
 pub fn line_content(
     line: &Line,
     button: impl Into<ElementId>,
@@ -414,7 +414,8 @@ fn translate_button(
 }
 
 /// Shows the tooltip of a button: the element in a holder `id` with the tooltip's text as
-/// written (`None`: no tooltip), such as `PopupTips::tipped` or GPUI's own tooltip.
+/// written (`None`: no tooltip), such as [`PopupTips::tipped`](crate::popup_tip::PopupTips::tipped)
+/// or GPUI's own tooltip.
 pub type Tip<'a> =
     &'a dyn Fn(SharedString, Option<SharedString>, gpui::AnyElement) -> gpui::AnyElement;
 

@@ -1,8 +1,8 @@
 //! The text action rows of the settings page: "Run after stopping", one switch per action the
 //! chosen text model is offered, which writes `[dictation] auto_actions`; and the list of the
-//! actions, each with "Edit", which opens its form under its line (a name for the user's own,
-//! the instruction for every one), then "Add action" with the same form empty. The panel's
-//! button of the automatic actions (`auto_menu`, `auto_label`) writes the same setting. The pure
+//! actions, each with "Edit", which opens its form under its line (a name for the user's own, the
+//! instruction for every one), then "Add action" with the same form empty. The panel's button of
+//! the automatic actions ([`auto_menu`], [`auto_label`]) writes the same setting. The pure
 //! decisions come first, the drawing after.
 
 use gpui::prelude::FluentBuilder;
@@ -74,7 +74,7 @@ pub enum AutoMenu<'a> {
     Hidden,
     /// Without the text model: one item that leads to its download.
     GetModel,
-    /// A check item per action (`auto_switches`).
+    /// A check item per action ([`auto_switches`]).
     Switches(Vec<(&'a Action, bool)>),
 }
 
@@ -279,7 +279,7 @@ pub fn to_save(
     })
 }
 
-/// The command `save` dispatches; none for `Save::Unchanged`.
+/// The command `save` dispatches; none for [`Save::Unchanged`].
 fn save_command(save: Save) -> Option<Command> {
     match save {
         Save::Add { name, instruction } => Some(Command::new(
@@ -338,7 +338,7 @@ pub fn render_auto(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElemen
         .into_any_element()
 }
 
-/// Turns the automatic run of action `id` on or off, as Settings and the panel do.
+/// Turns the automatic run of action `id` on or off.
 pub(super) fn switch_auto(id: &str, on: bool, cx: &mut App) {
     let chosen = dictation_settings(cx).auto_actions;
     let list = auto_actions_after(&offered(cx), &chosen, id, on);
@@ -355,8 +355,8 @@ fn line(name: String) -> gpui::Div {
         .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
 }
 
-/// The lines as they are, or in one box that scrolls past `LIST_MAX_HEIGHT` when there are more
-/// than `UNBOXED`.
+/// The lines as they are, or in one box that scrolls past [`LIST_MAX_HEIGHT`] when there are more
+/// than [`UNBOXED`].
 fn boxed(lines: Vec<AnyElement>, id: &'static str, cx: &App) -> Vec<AnyElement> {
     if lines.len() <= UNBOXED {
         return lines;
@@ -622,7 +622,7 @@ pub fn render_list(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyE
         .into_any_element()
 }
 
-/// The open form for `action` (`None`: a new one): its fields as `form_shape` says, the line on
+/// The open form for `action` (`None`: a new one): its fields as [`form_shape`] says, the line on
 /// `{LANG}`, the buttons (Save and Cancel at the edge, Delete or Reset before them) and the
 /// reason of a refused Save.
 fn form_view(form: &Entity<Form>, action: Option<&Action>, cx: &App) -> AnyElement {

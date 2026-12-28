@@ -1,7 +1,8 @@
-//! Launch at login on Linux: an XDG autostart entry,
-//! `$XDG_CONFIG_HOME/autostart/<ENTRY_ID>.desktop` (`~/.config` without it). A desktop's startup-apps tool switches it off with `Hidden=true`
-//! or `X-GNOME-Autostart-enabled=false`, which reads as switched off by the system. The writer
-//! and the reader are plain Rust; only `read`, `write` and `remove` touch the file.
+//! Launch at login on Linux: an XDG autostart entry, `$XDG_CONFIG_HOME/autostart/<id>.desktop`
+//! (`~/.config` without it) with [`crate::login_item::ENTRY_ID`] as the id. A desktop's
+//! startup-apps tool switches it off with `Hidden=true` or `X-GNOME-Autostart-enabled=false`,
+//! which reads as switched off by the system. The writer and the reader of the text are plain
+//! Rust, without file access.
 
 use std::path::{Path, PathBuf};
 

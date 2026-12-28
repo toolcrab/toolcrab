@@ -1,11 +1,10 @@
-//! The "Launcher" section (gpui + gpui-component): a search field over a grid of tiles, the same
-//! in the popover, the island and the main window; in the launcher window each tile has a row of
-//! its own (`Layout`). A click on an app's tile opens it through
-//! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
-//! are optional extras. The microphone button in the field fills it with one spoken phrase
-//! (`Phrase`), which opens nothing by itself; without the speech model the line under the field
-//! offers its download (`phrase_line`). Only the rows in view are built, and only their icons are
-//! loaded.
+//! The "Launcher" section (gpui + gpui-component): a search field over a grid of tiles, the same in
+//! the popover, the island and the main window; in the launcher window each tile has a row of its
+//! own ([`Layout`]). A click on an app's tile opens it through [`Launcher`], one on a tile of
+//! Toolcrab's own actions runs it through the [`UiRegistry`]; the keys are optional extras. The
+//! microphone button in the field fills it with one spoken phrase ([`Phrase`]), which opens nothing
+//! by itself; without the speech model the line under the field offers its download
+//! ([`mod@phrase_line`]). Only the rows in view are built, and only their icons are loaded.
 
 mod card;
 pub mod contract;
@@ -62,12 +61,12 @@ use times::{Period, Times};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 32.0;
-/// The size of an icon beside its title (`Layout::List`).
+/// The size of an icon beside its title ([`Layout::List`]).
 const LINE_ICON_SIZE: f32 = 28.0;
 /// The largest icon drawn, sharp at 2×.
 const ICON_PIXELS: u32 = 64;
 const NAME_SIZE: f32 = 12.0;
-/// The size of a title beside its icon (`Layout::List`).
+/// The size of a title beside its icon ([`Layout::List`]).
 const LINE_NAME_SIZE: f32 = 17.0;
 const MIC_SIZE: f32 = 28.0;
 /// Beside a chip's name, inside the outline.
@@ -83,16 +82,12 @@ const LOOK_GAP: Duration = Duration::from_secs(5 * 60);
 actions!(
     launcher,
     [
-        /// Select the tile to the left.
         SelectLeft,
-        /// Select the tile to the right.
         SelectRight,
-        /// Select the tile above.
         SelectUp,
-        /// Select the tile below.
         SelectDown,
-        /// End the drag of a file, else the listening, else list the files of all times again, else
-        /// clear the search, or close when it is empty.
+        /// End the drag of a file, else the listening, else go back from the files of one mass or
+        /// one time, else clear the search, or close when it is empty.
         Dismiss,
     ]
 );
@@ -121,7 +116,7 @@ const LEFT_OUT: [&str; 4] = [
     "audio.mic_mute",
 ];
 
-/// The actions the section offers now, without those of `LEFT_OUT`; none without a registry.
+/// The actions the section offers now, without those of [`LEFT_OUT`]; none without a registry.
 pub fn offered(cx: &App) -> Vec<Action> {
     let Some(uis) = cx.try_global::<UiRegistry>() else {
         return Vec::new();
@@ -148,21 +143,22 @@ struct Failure {
     number: u64,
 }
 
-/// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last
-/// failure, the state of a folder of the file search or its index changed, or an answer of that
-/// search or the picture of a file came.
-/// It is the one owner of `Files::on_change`, `FileSearch::on_change` and `Pictures::on_change`.
+/// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last failure,
+/// the state of a folder of the file search or its index changed, or an answer of that search or
+/// the picture of a file came. It is the one owner of
+/// [`crate::service::files::service::Files::on_change()`], [`FileSearch::on_change()`] and
+/// [`Pictures::on_change()`].
 pub struct LauncherModel {
     launcher: Arc<Launcher>,
     files: Arc<crate::service::files::service::Files>,
     file_search: Arc<FileSearch>,
-    /// `FileSearch::results` as the observers were last told of them. Every section sees an answer
-    /// here before one that lacks its own can ask again, which would replace that answer.
+    /// [`FileSearch::results`] as the observers were last told of them. Every section sees an
+    /// answer here before one that lacks its own can ask again, which would replace that answer.
     file_results: Arc<FileResults>,
     pictures: Pictures,
-    /// As `Files::folders` gave them last.
+    /// As [`crate::service::files::service::Files::folders`] gave them last.
     folders: Vec<crate::service::files::service::FolderStatus>,
-    /// Those of `folders` that were read before (`folders::was_read`).
+    /// Those of `folders` that were read before ([`folders::was_read`]).
     read_before: std::collections::HashSet<std::path::PathBuf>,
     /// [`searched::settled`] of `folders`.
     settled: Vec<crate::service::files::service::FolderStatus>,
@@ -173,17 +169,18 @@ pub struct LauncherModel {
     /// Whether a reading the user waits for has not ended, as last seen.
     is_reading: bool,
     /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
-    /// still read: a section then asks for its files again.
+    /// still read.
     readings: u64,
     /// Whether what [`Self::look_again`] asked for has not ended, as last looked at.
     is_looking_again: bool,
-    /// `Files::index` as last looked at, also after a reading that no state shows.
+    /// [`crate::service::files::service::Files::index`] as last looked at, also after a reading
+    /// that no state shows.
     index: Weak<FileIndex>,
-    /// The user's own folders, which `card.rs` offers to search; none until `offer_folders`.
+    /// The user's own folders, which [`card`] offers to search; none until [`Self::offer_folders`].
     offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
     picker_failed: bool,
-    /// By `Item::key`; `None` while an icon loads and for an app without one.
+    /// By [`crate::service::Item::key`]; `None` while an icon loads and for an app without one.
     icons: HashMap<String, Option<Arc<Image>>>,
     failed: Option<Failure>,
     failures: u64,
@@ -194,7 +191,7 @@ pub struct LauncherModel {
 }
 
 impl LauncherModel {
-    /// Creates the model and starts listening for changes. Create it once per app.
+    /// Create it once per app.
     pub fn with_files(
         launcher: Arc<Launcher>,
         files: Arc<crate::service::files::service::Files>,
@@ -296,13 +293,13 @@ impl LauncherModel {
     }
 
     /// Asks for a picture of the file at `path` that fits in `width` × `height` points at `scale`
-    /// pixels per point; gives the `Picture::generation` of the answer ([`Pictures::ask`]).
+    /// pixels per point; gives the [`Picture::generation`] of the answer ([`Pictures::ask`]).
     pub fn ask_picture(&self, path: &std::path::Path, width: f64, height: f64, scale: f64) -> u64 {
         self.pictures.ask(path, width, height, scale)
     }
 
-    /// The last answer to `ask_picture`, also while a newer one is awaited; none after
-    /// `forget_picture`.
+    /// The last answer to [`Self::ask_picture`], also while a newer one is awaited; none after
+    /// [`Self::forget_picture`].
     pub fn picture(&self) -> Option<Arc<Picture>> {
         self.pictures.latest()
     }
@@ -373,7 +370,8 @@ impl LauncherModel {
         self.files.refresh_now();
     }
 
-    /// Reads again the folders that are old or quick to read; returns at once and shows nothing.
+    /// [`Files::refresh`](crate::service::files::service::Files::refresh); returns at once and
+    /// shows nothing.
     fn refresh_old_folders(&self) {
         self.files.refresh();
     }
@@ -401,7 +399,6 @@ impl LauncherModel {
         }
     }
 
-    /// Stops the reading of the folder `chosen`.
     pub fn stop_reading(&self, chosen: &std::path::Path) {
         self.files.stop_reading(chosen);
     }
@@ -485,8 +482,7 @@ impl LauncherModel {
     }
 }
 
-/// The section for `presentation`. `model` is the app's one `LauncherModel`; `close` closes the
-/// window it is shown in.
+/// `model` is the app's one [`LauncherModel`]; `close` closes the window it is shown in.
 pub fn section(
     model: Entity<LauncherModel>,
     close: CloseSection,
@@ -537,7 +533,7 @@ pub struct LauncherSection {
     /// The number of its newest request for the files to go on with, or of a newer one of another
     /// section whose answer it took.
     newest_recent: u64,
-    /// `LauncherModel::index` when the files were last asked for.
+    /// [`LauncherModel::index`] when the files were last asked for.
     asked_index: Weak<FileIndex>,
     /// When it last had the folders looked at again because a text found no file; `None` after an
     /// opening, and once the user asks for something [`LOOK_GAP`] later.
@@ -549,9 +545,10 @@ pub struct LauncherSection {
     offers_recent: bool,
     /// As last looked at.
     file_state: FileState,
-    /// `LauncherModel::has_first_reading` as last looked at.
+    /// [`LauncherModel::has_first_reading`] as last looked at.
     has_first_reading: bool,
-    /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
+    /// [`LauncherModel::readings`] when the files were last asked for or that number last looked
+    /// at.
     readings: u64,
     card: card::Card,
     /// The lines of the text that says where files were searched, as last measured, also before it
@@ -598,7 +595,7 @@ pub struct LauncherSection {
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
-    /// Whether this opening has not chosen the offered folders yet (`choose_for_user`).
+    /// Whether this opening has not chosen the offered folders yet ([`Self::choose_for_user`]).
     awaits_user: bool,
     /// The tiles held after the last open or action, after the user asked for the files of a time
     /// or a mass or pressed a chip of what was understood, or after the list or the notice above it
@@ -848,8 +845,8 @@ impl LauncherSection {
         changed
     }
 
-    /// Makes the tiles again from the launcher's list and the actions, each where it was, and
-    /// fits the selection. The first list of apps is ordered anew.
+    /// Makes the tiles again from the launcher's list and the actions, each where it was, and fits
+    /// the selection. The first list of apps is ordered anew while the field is blank.
     fn follow_list(&mut self, cx: &App) {
         let snapshot = self.model.read(cx).launcher.snapshot();
         let ended = logic::first_scan_ended(&self.snapshot, &snapshot);
@@ -1282,7 +1279,7 @@ impl LauncherSection {
 
     /// The chips, each as wide as `widths` tells and never wider than the section; those that do
     /// not fit go on in another row. The chosen one is filled and bold. A width after those of
-    /// `Filter::ALL` is that of the refresh button.
+    /// [`Filter::ALL`] is that of the refresh button.
     fn render_chips(&self, widths: &[f32], cx: &Context<Self>) -> impl IntoElement + use<> {
         let locale = shown_locale(cx);
         let chips = Filter::ALL.iter().zip(widths).map(|(&filter, &width)| {
@@ -1452,7 +1449,7 @@ fn shown_locale(cx: &App) -> String {
     own.map_or_else(i18n::locale, |locale| locale.0.into())
 }
 
-/// The width of each chip of `Filter::ALL`: its name in bold, also while it is not chosen, so a
+/// The width of each chip of [`Filter::ALL`]: its name in bold, also while it is not chosen, so a
 /// choice moves no chip. In the theme's font and size, as `Root` draws, so it needs no window.
 fn chip_widths(text_system: &WindowTextSystem, cx: &App) -> [f32; Filter::ALL.len()] {
     let theme = cx.theme();
@@ -1503,7 +1500,7 @@ fn file_heading_name(heading: FileHeading, locale: &str) -> String {
     }
 }
 
-/// The name of month `month` (1 to 12) as it stands alone.
+/// The key of the name of month `month` (1 to 12) as it stands alone.
 fn month_key(month: i64) -> &'static str {
     match month {
         1 => key!("launcher.section.files_month.january"),
@@ -2046,7 +2043,6 @@ mod tests {
             usage.get(key).map_or(0, |used| used.count)
         }
 
-        /// The state word of the tile at `index`.
         fn word(&mut self, index: usize) -> Option<String> {
             self.window.read(|cx| {
                 let tile = &self.view.read(cx).tiles[index];

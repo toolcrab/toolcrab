@@ -77,7 +77,6 @@ impl<V: Render> OpenPanel<V> {
     }
 }
 
-/// The GPUI window kind for the backend's `PanelWindow`.
 fn window_kind(panel: PanelWindow) -> WindowKind {
     match panel {
         PanelWindow::PopUp => WindowKind::PopUp,

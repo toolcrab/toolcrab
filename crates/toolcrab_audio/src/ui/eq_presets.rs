@@ -35,7 +35,7 @@ const POPOVER_PADDING: f32 = 12.0;
 const POPOVER_MARGIN: f32 = 4.0;
 /// Room for the focus ring of a control in the list, which its scroll area would cut.
 const RING_SPACE: f32 = 4.0;
-/// The list of "Edit presets" while one of its lines is in a `LineState`.
+/// The list of "Edit presets" while one of its lines is in a [`LineState`].
 const OPEN_LINE_CONTEXT: &str = "EqPresetLine";
 
 /// Escape while a line of the list is open: closes the line and leaves the list.
@@ -63,13 +63,14 @@ pub(super) struct EqPresets {
     edit_button: FocusHandle,
     /// The list in the popover of "Edit presets".
     list: FocusHandle,
-    /// The button `Editing::last`.
+    /// The button [`Editing::last`].
     line_button: FocusHandle,
     /// "Cancel" of the question whether to delete a preset.
     keep_button: FocusHandle,
     /// The name form's button "Save" or "Replace".
     confirm: FocusHandle,
-    /// The last press was on a popover's button that may have closed it (`takes_press`).
+    /// The last press was on a popover's button that may have closed it
+    /// ([`EqPresets::takes_press`]).
     answered: bool,
     _name_events: Subscription,
 }
@@ -235,8 +236,8 @@ fn source_preset(shown: &EqShown, origin: Option<u32>) -> Option<u32> {
     }
 }
 
-/// Why a preset was not saved, renamed, replaced or deleted, for the line under its name.
-/// The service words a `Refused` in English only, so its detail goes to the log.
+/// Why a preset was not saved, renamed, replaced or deleted. The service words a
+/// [`PresetChangeError::Refused`] in English only, so its detail goes to the log.
 pub(super) fn error_text(error: &PresetChangeError) -> String {
     match error {
         PresetChangeError::Flat => t!("audio.equalizer.presets.save_flat_tooltip"),
@@ -431,7 +432,7 @@ impl MixerSection {
         cx.notify();
     }
 
-    /// Closes the open line; the focus goes to the button `Editing::last`.
+    /// Closes the open line; the focus goes to the button [`Editing::last`].
     fn close_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = &mut self.eq_presets.editing {
             editing.line = None;
@@ -618,8 +619,8 @@ impl MixerSection {
         cx.notify();
     }
 
-    /// The cells for the user's presets between the chips of `target`'s row and "Reset"
-    /// (counted in `logic::master_eq_cells`).
+    /// The cells for the user's presets between the chips of `target`'s row and "Reset" (counted in
+    /// [`super::logic::master_eq_cells`]).
     pub(super) fn render_preset_cells(
         &self,
         target: &EqTarget,
@@ -941,7 +942,6 @@ impl MixerSection {
     }
 }
 
-/// The button that fills a cell for the user's presets.
 fn cell_button(id: &'static str, label: String, tip: String, focus: &FocusHandle) -> Button {
     Button::new(id)
         .debug_selector(|| id.into())

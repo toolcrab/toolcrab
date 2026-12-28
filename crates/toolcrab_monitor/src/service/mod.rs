@@ -26,7 +26,7 @@ pub const SYSTEM_EVERY: Duration = Duration::from_secs(2);
 pub const MODELS_EVERY: Duration = Duration::from_secs(5);
 /// A watcher's renewal keeps the sampler going this long.
 pub const LEASE: Duration = Duration::from_secs(6);
-/// Between the two CPU readings of a one-off sample (no lease running).
+/// Between the two CPU readings of a one-off sample, and the sampler's first two under a lease.
 const ONE_OFF_CPU_GAP: Duration = Duration::from_millis(100);
 
 /// Where the numbers come from (the system, or a fake in tests).
@@ -47,7 +47,6 @@ impl Source for SystemSource {
     }
 }
 
-/// The snapshot for two system readings and the models.
 pub fn snapshot_of(before: CpuTicks, sample: &SystemSample, models: Vec<Model>) -> Snapshot {
     let (swap_used, swap_total) = sample.swap.unwrap_or((0, 0));
     Snapshot {
@@ -129,7 +128,7 @@ impl Shared {
         self.models.load(Ordering::SeqCst)
     }
 
-    /// Asks for samples for `LEASE` from now and wakes the sampler.
+    /// Asks for samples for [`LEASE`] from now and wakes the sampler.
     pub fn keep_sampling(&self) {
         self.lease.renew();
     }
@@ -143,14 +142,14 @@ impl Shared {
     }
 
     /// Whether a command can answer with the stored snapshot instead of sampling: the sampler
-    /// runs, or the snapshot is fresh (`lease::FRESH`).
+    /// runs, or the snapshot is fresh ([`toolcrab_core::lease::FRESH`]).
     pub fn is_ready(&self) -> bool {
         let sampling = self.is_sampling();
         let state = lock(&self.state);
         state.snapshot.is_some() && (sampling || !stale(state.taken, Instant::now()))
     }
 
-    /// The snapshot a command answers with without sampling (`is_ready`).
+    /// The snapshot a command answers with without sampling ([`Shared::is_ready`]).
     pub fn ready(&self) -> Option<Snapshot> {
         self.is_ready().then(|| self.snapshot()).flatten()
     }
@@ -182,7 +181,7 @@ impl Shared {
         self.notify();
     }
 
-    /// A fresh snapshot now, on the caller's thread (two CPU readings `ONE_OFF_CPU_GAP` apart).
+    /// A fresh snapshot now, on the caller's thread (two CPU readings [`ONE_OFF_CPU_GAP`] apart).
     pub fn sample_now(&self) -> Result<Snapshot> {
         let before = self.source.system()?.cpu;
         thread::sleep(ONE_OFF_CPU_GAP);
@@ -216,7 +215,7 @@ impl Shared {
     }
 
     /// The sampler loop: sleeps without a lease; with one, reads the system every
-    /// `SYSTEM_EVERY` and the models every `MODELS_EVERY`.
+    /// [`SYSTEM_EVERY`] and the models every [`MODELS_EVERY`].
     fn run(&self) {
         let mut before: Option<CpuTicks> = None;
         let mut models: Vec<Model> = Vec::new();

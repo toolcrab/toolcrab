@@ -1,5 +1,6 @@
 //! Which of this app's windows hold the focus, as the UI toolkit reports it: what
-//! `this_app_is_active` answers where no other app's window can be asked about (native Wayland).
+//! [`crate::this_app_is_active`] answers where no other app's window can be asked about (native
+//! Wayland).
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -22,7 +23,6 @@ impl Focused {
         }
     }
 
-    /// One of the windows holds the focus.
     pub fn any(&self) -> bool {
         !self.0.is_empty()
     }

@@ -53,7 +53,7 @@ pub(crate) struct Peer {
     pub(crate) uid: Option<u32>,
     /// Its program file, canonicalized.
     pub(crate) program: Option<PathBuf>,
-    /// Whether its program file holds our program's bytes (`wants_content`).
+    /// Whether its program file holds our program's bytes.
     pub(crate) same_content: SameContent,
 }
 
@@ -69,8 +69,8 @@ pub(crate) enum SameContent {
 }
 
 /// Another user is closed out; our own program (`own_program`, canonicalized) is trusted, by
-/// its path or by its bytes (`same_content`), and with `debug` so is a program of the same file
-/// name; anything else or unknown is not.
+/// its path or by its bytes ([`Peer::same_content`]), and with `debug` so is a program of the same
+/// file name; anything else or unknown is not.
 #[cfg(any(unix, windows, test))]
 pub(crate) fn judge(peer: &Peer, own_uid: u32, own_program: Option<&Path>, debug: bool) -> Trust {
     match peer.uid {
@@ -170,7 +170,7 @@ pub(crate) fn file_key(file: &std::fs::File) -> io::Result<FileKey> {
     })
 }
 
-/// The last few `same_bytes` verdicts against our program, by the peer file's `FileKey`.
+/// The last few verdicts of comparing bytes against our program, by the peer file's [`FileKey`].
 #[cfg(any(unix, test))]
 #[derive(Default)]
 pub(crate) struct ContentCache(std::sync::Mutex<std::collections::VecDeque<(FileKey, bool)>>);
@@ -263,7 +263,7 @@ mod unix {
         }
     }
 
-    /// Wakes a blocked `accept` with one connection of our own.
+    /// Wakes a blocked [`Listener::accept`] with one connection of our own.
     pub(crate) struct Waker(Endpoint);
 
     impl Waker {
@@ -280,7 +280,7 @@ mod unix {
     }
 
     /// Listens on a socket file (mode 0600), creating its directory. A file left by a crashed
-    /// run is replaced; if a live instance answers on it, the error is an `AlreadyRunning`.
+    /// run is replaced; if a live instance answers on it, the error is an [`AlreadyRunning`].
     pub(crate) fn listen(endpoint: &Endpoint) -> Result<Listener> {
         let path = match endpoint {
             Endpoint::UnixPath(path) => path,
@@ -303,7 +303,7 @@ mod unix {
         Ok(Listener(listener, endpoint.clone()))
     }
 
-    /// Removes what `listen` left behind, once the listener is gone.
+    /// Removes what [`listen`] left behind, once the listener is gone.
     pub(crate) fn remove(endpoint: &Endpoint) {
         if let Endpoint::UnixPath(path) = endpoint {
             let _ = fs::remove_file(path);
@@ -331,7 +331,7 @@ mod unix {
         }
     }
 
-    /// Our program, read as a peer's is (`program_of`), else from `current_exe`.
+    /// Our program, read as a peer's is ([`program_of`]), else from `current_exe`.
     fn own_program() -> Option<PathBuf> {
         libc::pid_t::try_from(std::process::id())
             .ok()
@@ -341,7 +341,7 @@ mod unix {
     }
 
     /// The user and the program of the process at the other end of `stream`, and its program's
-    /// bytes against ours where `wants_content` asks.
+    /// bytes against ours where [`wants_content`] asks.
     fn peer(
         stream: &Stream,
         own_uid: u32,

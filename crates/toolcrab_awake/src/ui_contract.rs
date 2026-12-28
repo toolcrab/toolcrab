@@ -1,4 +1,4 @@
-//! Keep-awake's `FeatureUi`: its quick-strip button.
+//! Keep-awake's [`FeatureUi`]: its quick-strip button.
 
 use std::rc::Rc;
 
@@ -45,7 +45,7 @@ impl FeatureUi for AwakeFeatureUi {
     }
 
     /// Waits for the handle's change signal; while keep awake is on it also looks again every
-    /// `RECHECK`, since the process may end by itself. Off, nothing wakes it.
+    /// [`RECHECK`], since the process may end by itself. Off, nothing wakes it.
     fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         let handle = self.handle.clone();
         let mut changes = handle.changes();

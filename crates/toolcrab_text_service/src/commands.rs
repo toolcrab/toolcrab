@@ -8,7 +8,6 @@ use toolcrab_llm::ModelKind;
 use crate::catalog::text_model;
 use crate::service::TextModels;
 
-/// The ids of the text models, for the CLI and agents.
 pub fn text_model_ids() -> String {
     ModelKind::ALL.map(ModelKind::id).join(", ")
 }

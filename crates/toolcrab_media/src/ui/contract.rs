@@ -17,11 +17,10 @@ use crate::{ID, NEXT, PLAY_PAUSE, QUICK_ID};
 /// (a paused browser closes its stream, and must still be resumable).
 pub const MEDIA_HOLD: Duration = Duration::from_secs(10 * 60);
 
-/// The widget's id.
 pub const WIDGET: &str = "media";
 
 /// Whether the media controls show by themselves at `now`: the playback source `running`, and
-/// one of `apps` holds a stream open or one did `MEDIA_HOLD` or less before (an instant after
+/// one of `apps` holds a stream open or one did [`MEDIA_HOLD`] or less before (an instant after
 /// `now` counts as now).
 pub fn shows_by_itself(
     running: bool,
@@ -34,7 +33,7 @@ pub fn shows_by_itself(
             || played_at.is_some_and(|at| now.saturating_duration_since(at) <= MEDIA_HOLD))
 }
 
-/// The media controls as a quick item that shows by itself: when `shows` (`shows_by_itself`
+/// The media controls as a quick item that shows by itself: when `shows` ([`shows_by_itself`]
 /// over the playback source), or always when `None` (no feature hears the apps on this system,
 /// so nothing tells when something plays).
 pub fn automatic(shows: Option<bool>) -> Vec<Automatic> {

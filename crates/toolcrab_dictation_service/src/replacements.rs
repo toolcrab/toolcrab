@@ -8,16 +8,16 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-/// The longest `heard`, in characters after `clean`.
+/// The longest `heard`, in characters after [`clean`].
 pub const MAX_HEARD_CHARS: usize = 60;
 /// The longest `written`, in characters after trimming.
 pub const MAX_WRITTEN_CHARS: usize = 200;
-/// The most words on either side of a learned pair (`learn`).
+/// The most words on either side of a learned pair ([`learn`]).
 pub const MAX_LEARNED_WORDS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Replacement {
-    /// As `clean` gives it, unique ignoring case.
+    /// As [`clean`] gives it, unique ignoring case.
     pub heard: String,
     /// Trimmed; empty removes the heard words.
     pub written: String,
@@ -28,9 +28,9 @@ pub struct Replacement {
 pub enum EntryError {
     /// `heard` is nothing but whitespace.
     Empty,
-    /// `heard` is longer than `MAX_HEARD_CHARS` characters.
+    /// `heard` is longer than [`MAX_HEARD_CHARS`] characters.
     HeardTooLong,
-    /// `written` is longer than `MAX_WRITTEN_CHARS` characters.
+    /// `written` is longer than [`MAX_WRITTEN_CHARS`] characters.
     WrittenTooLong,
     /// `written` is exactly `heard`.
     Same,
@@ -179,8 +179,7 @@ pub fn merged<'a>(
     all
 }
 
-/// A set of entries prepared for `apply`: each `heard` split into lowercase words once, and
-/// indexed by its first lowercase char.
+/// A set of entries prepared for [`apply`].
 #[derive(Debug, Clone, Default)]
 pub struct Matcher {
     /// The heard words of each entry, with its written text.
@@ -211,7 +210,7 @@ impl Matcher {
         matcher
     }
 
-    /// `replacements::apply` of the entries it was made from.
+    /// [`apply`] of the entries it was made from.
     pub fn apply(&self, text: &str) -> String {
         if self.patterns.is_empty() {
             return text.to_string();
@@ -373,8 +372,8 @@ fn is_edge_mark(c: char) -> bool {
 }
 
 /// The pair `(heard, written)` an edit of `before` into `after` teaches: the one run of
-/// whitespace-separated words that changed (case counts), 1 to `MAX_LEARNED_WORDS` words before
-/// and 0 to `MAX_LEARNED_WORDS` after, without the punctuation at its edges. `None` for no
+/// whitespace-separated words that changed (case counts), 1 to [`MAX_LEARNED_WORDS`] words before
+/// and 0 to [`MAX_LEARNED_WORDS`] after, without the punctuation at its edges. `None` for no
 /// change, an insertion, longer runs or changes in more than one place.
 ///
 /// Decision record: `docs/adr/0082-dictation-user-lists.md`.
@@ -401,19 +400,19 @@ pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     (!heard.is_empty() && heard != written).then_some((heard, written))
 }
 
-/// The least share of the words of the shorter of the texts before and after an action that
-/// the two have aligned (ignoring case) for `learned_names` to learn from it, as a fraction
+/// The least share of the words of the shorter of the texts before and after an action that the two
+/// have aligned (ignoring case) for [`learned_names`] to learn from it, as a fraction
 /// `numerator / denominator`.
 pub const MIN_KEPT_SHARE: (usize, usize) = (3, 5);
-/// The most pairs one result teaches (`learned_names`).
+/// The most pairs one result teaches ([`learned_names`]).
 pub const MAX_LEARNED_NAMES: usize = 3;
 /// The largest edit distance between the folded heard and written words of a learned name,
 /// over the longer of them.
 pub const MAX_NAME_DISTANCE: f64 = 0.5;
 /// The fewest letters of the heard words of a learned name.
 pub const MIN_NAME_LETTERS: usize = 3;
-/// The largest word alignment `learned_names` makes, in old × new words between the common
-/// ends; a larger change teaches nothing.
+/// The largest word alignment [`learned_names`] makes, in old × new words between the common ends;
+/// a larger change teaches nothing.
 pub const MAX_ALIGN_CELLS: usize = 4_000_000;
 
 /// A whitespace-separated word: as written, without its edge marks, that in lowercase, and
@@ -454,8 +453,8 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
 /// A changed run: the old tokens and the new ones that took their place.
 type Run = (Range<usize>, Range<usize>);
 
-/// The pairs of tokens of `old` and `new` that a longest common subsequence of their keys,
-/// ignoring case, aligns, in text order. `None` past `MAX_ALIGN_CELLS`.
+/// The pairs of tokens of `old` and `new` that a longest common subsequence of their keys, ignoring
+/// case, aligns, in text order. `None` past [`MAX_ALIGN_CELLS`].
 fn aligned(old: &[Token], new: &[Token]) -> Option<Vec<(usize, usize)>> {
     let prefix = old
         .iter()
@@ -511,10 +510,10 @@ fn mark_before(tokens: &[Token], at: usize) -> bool {
         && (tokens[at - 1].raw.ends_with(is_edge_mark) || tokens[at].raw.starts_with(is_edge_mark))
 }
 
-/// The changed runs of `old` into `new`, in text order, given their `aligned` pairs: the words
-/// between the kept ones. An aligned word is kept unless its case changed other than by the
-/// capital of a sentence start; such a changed word joins the words next to it only with no
-/// punctuation mark between them on either side, and never words that were only removed.
+/// The changed runs of `old` into `new`, in text order, given their [`aligned`] pairs: the words
+/// between the kept ones. An aligned word is kept unless its case changed other than by the capital
+/// of a sentence start; such a changed word joins the words next to it only with no punctuation
+/// mark between them on either side, and never words that were only removed.
 fn changed_runs(old: &[Token], new: &[Token], pairs: &[(usize, usize)]) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut start = (0, 0);
@@ -680,14 +679,14 @@ fn inner_capital(text: &str) -> bool {
 }
 
 /// The names a text action corrected when it turned `before` into `after`: each changed run of
-/// words (`changed_runs`; a case change counts, edge marks do not) of 1 to `MAX_LEARNED_WORDS`
-/// words on both sides whose written side has a capital the sentence start does not explain,
-/// whose heard side has at least `MIN_NAME_LETTERS` letters, and whose two sides, both in Latin
-/// or Cyrillic letters, are at most `MAX_NAME_DISTANCE` apart in rough Latin (`latin_fold`). A
-/// run that only changed case teaches only with at least two words or a capital inside a word
-/// (`inner_capital`): one capitalised word may be an ordinary one. Nothing unless the two texts
-/// align `MIN_KEPT_SHARE` of the words of the shorter. Each pair passes `entry`, once per folded
-/// heard (the first), at most `MAX_LEARNED_NAMES`, in text order.
+/// words (a case change counts, edge marks do not) of 1 to [`MAX_LEARNED_WORDS`] words on both
+/// sides whose written side has a capital the sentence start does not explain, whose heard side has
+/// at least [`MIN_NAME_LETTERS`] letters, and whose two sides, when both are in Latin or Cyrillic
+/// letters, are at most [`MAX_NAME_DISTANCE`] apart in rough Latin. A run that only changed case
+/// teaches only with at least two words or a capital inside a word: one capitalised word may be an
+/// ordinary one. Nothing unless the two texts align [`MIN_KEPT_SHARE`] of the words of the shorter.
+/// Each pair passes [`entry`], once per folded heard (the first), at most [`MAX_LEARNED_NAMES`], in
+/// text order.
 pub fn learned_names(before: &str, after: &str) -> Vec<(String, String)> {
     let (old, new) = (tokens(before), tokens(after));
     let Some(pairs) = aligned(&old, &new) else {

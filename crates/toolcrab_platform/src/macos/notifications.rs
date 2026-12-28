@@ -50,10 +50,10 @@ pub(crate) fn request_notifications(answer: NotificationAnswer) {
 const UNKNOWN: isize = -1;
 
 /// How long a read may go unanswered before another may start, and how long an answer stays
-/// fresh for `notifications_within`.
+/// fresh for [`notifications_within`].
 const STALE: Duration = Duration::from_secs(5);
 
-/// The reads of `UNAuthorizationStatus`: at most one in flight unless it went `STALE`, and the
+/// The reads of `UNAuthorizationStatus`: the one in flight that [`Reads::start`] let go, and the
 /// answer of the latest-started read that answered.
 struct Reads {
     /// When the read in flight started.
@@ -66,7 +66,8 @@ struct Reads {
 }
 
 impl Reads {
-    /// Whether a read starting `now` may go, marking it in flight.
+    /// Whether a read starting `now` may go, marking it in flight: not while another one is,
+    /// unless that one went [`STALE`].
     fn start(&mut self, now: Instant) -> bool {
         if self
             .reading
@@ -91,7 +92,7 @@ impl Reads {
         }
     }
 
-    /// `status` if it was received less than `STALE` before `now`.
+    /// `status` if it was received less than [`STALE`] before `now`.
     fn fresh(&self, now: Instant) -> Option<isize> {
         self.received
             .is_some_and(|received| now.saturating_duration_since(received) < STALE)
@@ -128,7 +129,7 @@ fn permission(status: isize) -> Permission {
 }
 
 /// The permission as last read, starting a fresh read for a later call: the center answers
-/// asynchronously. `NotNeeded` until the first answer.
+/// asynchronously. [`Permission::NotNeeded`] until the first answer.
 pub(crate) fn notifications() -> Permission {
     let now = Instant::now();
     // Started with the lock released: outside an app bundle the answer comes at once.
@@ -144,8 +145,9 @@ pub(crate) fn notifications() -> Permission {
     permission(status)
 }
 
-/// The permission now: an answer received within `STALE` returns at once, else a fresh read is
-/// waited for up to `timeout`, falling back to the last answer, `NotNeeded` when none came yet.
+/// The permission now: an answer received within [`STALE`] returns at once, else a fresh read is
+/// waited for up to `timeout`, falling back to the last answer, [`Permission::NotNeeded`] when
+/// none came yet.
 pub(crate) fn notifications_within(timeout: Duration) -> Permission {
     permission(status_within(&READS, timeout, read_status))
 }
@@ -171,7 +173,7 @@ fn status_within(
         .unwrap_or_else(|_| lock(reads).status)
 }
 
-/// Reads the `UNAuthorizationStatus` and gives it to `done` on any thread; `UNKNOWN` at once
+/// Reads the `UNAuthorizationStatus` and gives it to `done` on any thread; [`UNKNOWN`] at once
 /// outside an app bundle.
 fn read_status(done: Box<dyn FnOnce(isize) + Send>) {
     let Some(center_class) = AnyClass::get(c"UNUserNotificationCenter") else {

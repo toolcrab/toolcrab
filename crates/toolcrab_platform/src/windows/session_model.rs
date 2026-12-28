@@ -1,16 +1,17 @@
-//! The plain parts of per-app volume on Windows: the session volume a gain asks for, the factor
-//! a boosted app's captured sound is played back with, the processes a process loopback must
-//! capture, when a capture runs only for the spectrum, when an app that plays nothing has no
-//! streams (`LastPlayed`), where a boost plays and when it is tried again, when an app sent to another device gets its own device back, and the list of
-//! changed sessions and routed apps kept for a crash. Plain Rust, so it builds and is
-//! tested on every OS; `audio` and `audio_boost` talk to Core Audio.
+//! The plain parts of per-app volume on Windows: the session volume a gain asks for, the factor a
+//! boosted app's captured sound is played back with, the processes a process loopback must capture,
+//! when a capture runs only for the spectrum, when an app that plays nothing has no streams
+//! ([`LastPlayed`]), where a boost plays and when it is tried again, when an app sent to another
+//! device gets its own device back, and the list of changed sessions and routed apps kept for a
+//! crash. Plain Rust, so it builds and is tested on every OS; the Windows-only modules next to it
+//! talk to Core Audio.
 //!
-//! Up to 100 % an app's volume is its session volume (`ISimpleAudioVolume`), with no delay.
-//! Above 100 %, and from `REPLAY_FLOOR` up with an equalizer, it plays through a "boost": its
-//! session is made almost silent (`QUIET`), its sound is captured with a process loopback (which
-//! follows the session volume), brought back to its own level, filtered (`ReplayFilter`) and
-//! played again × gain, and × the volume the user gave it in the Windows mixer when it has none
-//! in Toolcrab (`heard_gain`).
+//! Up to 100 % an app's volume is its session volume (`ISimpleAudioVolume`), with no delay. Above
+//! 100 %, and from [`REPLAY_FLOOR`] up with an equalizer, it plays through a "boost": its session
+//! is made almost silent ([`QUIET`]), its sound is captured with a process loopback (which follows
+//! the session volume), brought back to its own level, filtered ([`ReplayFilter`]) and played again
+//! × gain, and × the volume the user gave it in the Windows mixer when it has none in Toolcrab
+//! ([`heard_gain`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,7 +30,7 @@ use crate::{BoostProblem, ChannelGains, Mixdown, TapError};
 pub const QUIET: f32 = 0.001;
 
 /// The lowest gain an equalizer plays through a boost at (-40 dB, 10 % on the slider): the app's
-/// own unfiltered sound at `QUIET` is then at least 20 dB below the copy. Below it the app plays
+/// own unfiltered sound at [`QUIET`] is then at least 20 dB below the copy. Below it the app plays
 /// directly at its gain, without the equalizer.
 pub const REPLAY_FLOOR: f32 = 0.01;
 
@@ -57,12 +58,12 @@ pub fn boost_support(audio: Support, build: Option<u32>) -> Support {
 }
 
 /// Whether `gain` and the equalizer `curve` play through a boost, where the boost works: a gain
-/// above 1, or a curve that is not flat at a gain from `REPLAY_FLOOR` up.
+/// above 1, or a curve that is not flat at a gain from [`REPLAY_FLOOR`] up.
 pub fn boosted(gain: f32, curve: &EqCurve, can_boost: bool) -> bool {
     can_boost && (gain > 1.0 || (gain >= REPLAY_FLOOR && !curve.is_flat()))
 }
 
-/// The session's master volume for `gain`: `QUIET` while boosted, else `gain` within 0..=1.
+/// The session's master volume for `gain`: [`QUIET`] while boosted, else `gain` within 0..=1.
 pub fn session_volume(gain: f32, boosted: bool) -> f32 {
     if boosted {
         QUIET
@@ -83,8 +84,8 @@ pub fn held_volume(gain: f32, boosted: bool, active: bool) -> Option<f32> {
     }
 }
 
-/// The gain an app is heard at through a tap of `gain`: a `relative` tap scales `own`, the
-/// volume the app had in the system mixer (`loudest_own`); any other replaces it.
+/// The gain an app is heard at through a tap of `gain`: a `relative` tap scales `own`, the volume
+/// the app had in the system mixer ([`loudest_own`]); any other replaces it.
 pub fn heard_gain(gain: f32, relative: bool, own: f32) -> f32 {
     if relative {
         crate::relative_level(own, gain)
@@ -93,9 +94,8 @@ pub fn heard_gain(gain: f32, relative: bool, own: f32) -> f32 {
     }
 }
 
-/// The volume of an app whose sessions had `volumes` before the tap: the loudest. One copy
-/// carries all its sessions, so a quieter one is captured quieter by its share
-/// (`session_write`).
+/// The volume of an app whose sessions had `volumes` before the tap: the loudest. One copy carries
+/// all its sessions, so a quieter one is captured quieter by its share ([`session_write`]).
 pub fn loudest_own(volumes: impl IntoIterator<Item = f32>) -> f32 {
     volumes.into_iter().fold(0.0, f32::max)
 }
@@ -105,13 +105,13 @@ pub fn loudest_own(volumes: impl IntoIterator<Item = f32>) -> f32 {
 pub struct Playing {
     pub gain: f32,
     pub balance: f32,
-    /// See `TapGain::relative`.
+    /// See [`TapGain::relative`].
     pub relative: bool,
     /// Whether a boost plays the app.
     pub boosted: bool,
-    /// Whether it has no boost only because the app plays nothing (`LastPlayed`).
+    /// Whether it has no boost only because the app plays nothing ([`LastPlayed`]).
     pub resting: bool,
-    /// The app's own volume (`loudest_own`).
+    /// The app's own volume ([`loudest_own`]).
     pub own: f32,
 }
 
@@ -127,8 +127,8 @@ impl Playing {
     }
 }
 
-/// `Playing::boosted` and `Playing::resting` of an app that asks for a boost (`wanted`) and whose
-/// streams may run or not (`LastPlayed`); `can_run`: its boost runs, or may be tried now.
+/// [`Playing::boosted`] and [`Playing::resting`] of an app that asks for a boost (`wanted`) and
+/// whose streams may run or not ([`LastPlayed`]); `can_run`: its boost runs, or may be tried now.
 pub fn boost_state(wanted: bool, streams_run: bool, can_run: bool) -> (bool, bool) {
     (wanted && streams_run && can_run, wanted && !streams_run)
 }
@@ -139,8 +139,9 @@ pub fn outdated(applied: Option<&Playing>, now: &Playing) -> bool {
     applied != Some(now)
 }
 
-/// What a session that had `original` gets now; `active`: it plays. `None` gives `original`
-/// back (`held_volume`), also while the app is `resting`. While boosted the copy carries the balance, so the channels keep theirs.
+/// What a session that had `original` gets now; `active`: it plays. `None` gives `original` back
+/// ([`held_volume`]), also while the app is resting ([`Playing::resting`]). While boosted the copy
+/// carries the balance, so the channels keep theirs.
 pub fn session_write(original: &Original, playing: &Playing, active: bool) -> Option<Written> {
     let &Playing {
         gain,
@@ -186,9 +187,9 @@ pub fn session_write(original: &Original, playing: &Playing, active: bool) -> Op
     })
 }
 
-/// Whether a boost still has to lower its sessions (`lowered`; `None`: no boost) while one of
-/// them plays (`playing`), so it is looked at on every tick. An idle app is left alone: it
-/// hushes when it starts playing, which applies its volumes again.
+/// Whether a boost still has to lower its sessions (`lowered`; `None`: no boost) while one of them
+/// plays (`playing`). An idle app is left alone: it hushes when it starts playing, which applies
+/// its volumes again.
 pub fn leading(lowered: Option<bool>, playing: impl IntoIterator<Item = bool>) -> bool {
     lowered == Some(false) && playing.into_iter().any(|playing| playing)
 }
@@ -200,8 +201,8 @@ pub fn keeps_volume(boosted: bool, ready: bool, active: bool) -> bool {
     boosted && !ready && active
 }
 
-/// The master volume a session holds and since when, on the `clock` of the captured blocks
-/// (100 ns units). Every write and every read of that volume is noted here (`hold`).
+/// The master volume a session holds and since when, on the `clock` of the captured blocks (100 ns
+/// units). Every write and every read of that volume is noted here ([`HeldLevel::hold`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeldLevel {
     volume: f32,
@@ -240,9 +241,9 @@ impl HeldLevel {
     }
 }
 
-/// What a boost divides its blocks by until its sessions are lowered (`Replay::before`): the
-/// loudest any of its sessions (`levels`) may be captured at. Too high plays a moment too
-/// quiet; too low would blast.
+/// What a boost divides its blocks by until its sessions are lowered ([`Replay::before`]): the
+/// loudest any of its sessions (`levels`) may be captured at. Too high plays a moment too quiet;
+/// too low would blast.
 pub fn volume_before(levels: impl IntoIterator<Item = HeldLevel>, now: u64, settle: u64) -> f32 {
     levels
         .into_iter()
@@ -251,14 +252,14 @@ pub fn volume_before(levels: impl IntoIterator<Item = HeldLevel>, now: u64, sett
 }
 
 /// Whether a session lowered to `written` for a boost and read at `observed` is still there: within
-/// half of what was written, so a quieter session (`Playing::share`) set to 0 is not.
+/// half of what was written, so a quieter session ([`Playing::share`]) set to 0 is not.
 pub fn still_lowered(written: f32, observed: f32) -> bool {
     (observed - written).abs() <= written / 2.0
 }
 
-/// Whether a boost may take its sessions as lowered, from each held session's (playing, written
-/// at `QUIET`): one plays and every playing one was written. Else the copy would play its full
-/// gain over an app still heard at its own volume.
+/// Whether a boost may take its sessions as lowered, from each held session's (playing, written at
+/// [`QUIET`]): one plays and every playing one was written. Else the copy would play its full gain
+/// over an app still heard at its own volume.
 pub fn all_lowered(sessions: impl IntoIterator<Item = (bool, bool)>) -> bool {
     let mut any = false;
     for (playing, written) in sessions {
@@ -276,12 +277,12 @@ pub fn state_hushes(boosted: bool, state: i32) -> bool {
     boosted && state == SESSION_ACTIVE
 }
 
-/// How many changed processes `Changed` tells apart.
+/// How many changed processes [`Changed`] tells apart.
 const MOST_CHANGED: usize = 64;
 
-/// The processes whose sessions were changed from outside since the worker last looked: the
-/// copies of their apps (`Hush`) play silence, every other copy plays on. The session callbacks
-/// and the audio threads use it, so it is atomics only.
+/// The processes whose sessions were changed from outside since the worker last looked: the copies
+/// of their apps ([`Hush`]) play silence, every other copy plays on. The session callbacks and the
+/// audio threads use it, so it is atomics only.
 pub struct Changed {
     /// The pids, plus 1 (0: a free slot).
     slots: [AtomicU64; MOST_CHANGED],
@@ -332,7 +333,7 @@ impl Changed {
     }
 
     /// Takes the changes for the worker, which reads the sessions and applies the volumes next.
-    /// `hold` has to hold the copies they touch (`ChangedApps::hold`): it runs before they are
+    /// `hold` has to hold the copies they touch ([`ChangedApps::hold`]): it runs before they are
     /// cleared here, so no block slips through in between.
     pub fn take(&self, hold: impl FnOnce(&ChangedApps)) -> ChangedApps {
         let mut taken = ChangedApps {
@@ -364,7 +365,7 @@ impl Default for Changed {
     }
 }
 
-/// Changes taken from `Changed` whose apps did not have their volumes applied again yet.
+/// Changes taken from [`Changed`] whose apps did not have their volumes applied again yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangedApps {
     pids: Vec<u32>,
@@ -381,13 +382,12 @@ impl ChangedApps {
         self.all || self.pids.iter().any(|pid| pids.contains(pid))
     }
 
-    /// Adds the changes `newer`.
     pub fn add(&mut self, newer: ChangedApps) {
         self.pids.extend(newer.pids);
         self.all |= newer.all;
     }
 
-    /// Silences the copies of these apps among `copies` until `release`.
+    /// Silences the copies of these apps among `copies` until [`ChangedApps::release`].
     pub fn hold<'a>(&self, copies: impl IntoIterator<Item = &'a Hush>) {
         self.set(copies, u64::MAX);
     }
@@ -463,9 +463,9 @@ pub fn channel_volumes(count: usize, balance: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The master and channel volumes a relative tap (`TapGain::relative`) gives a session that
-/// had `original`: each × its factor for `gain` and `balance` (`relative_level`), so a gain of 1
-/// at the centre keeps what it had.
+/// The master and channel volumes a relative tap ([`TapGain::relative`]) gives a session that had
+/// `original`: each × its factor for `gain` and `balance` ([`crate::relative_level`]), so a gain of
+/// 1 at the centre keeps what it had.
 pub fn relative_volumes(original: &Original, gain: f32, balance: f32) -> (f32, Vec<f32>) {
     let factors = channel_volumes(original.channels.len(), balance);
     let channels = original
@@ -483,7 +483,7 @@ pub fn relative_volumes(original: &Original, gain: f32, balance: f32) -> (f32, V
 pub struct Written {
     pub gain: f32,
     pub balance: f32,
-    /// The master is almost silent for a boost (`QUIET`), not a volume of `gain`.
+    /// The master is almost silent for a boost ([`QUIET`]), not a volume of `gain`.
     pub lowered: bool,
     pub volumes: Original,
 }
@@ -491,9 +491,9 @@ pub struct Written {
 /// The writes of one pass that lowers a boost's sessions, for the volume its copy then divides by.
 #[derive(Debug, Default)]
 pub struct Lowering {
-    /// Each session's (playing, written), for `all_lowered`.
+    /// Each session's (playing, written), for [`all_lowered`].
     sessions: Vec<(bool, bool)>,
-    /// The share of the loudest playing session (`Playing::share`) and what a share of 1 is
+    /// The share of the loudest playing session ([`Playing::share`]) and what a share of 1 is
     /// captured at; `None` there: that session is no longer where it was written.
     loudest: Option<(f32, Option<f32>)>,
 }
@@ -531,11 +531,11 @@ impl Lowering {
 }
 
 /// What to keep of a tap's write on a session that had `original`, to tell a later change from
-/// outside (`rebased_original`): a `relative` tap's, and any tap's that gave the session its own
-/// volume back (`write` is `None`, as from `session_write`) while no session of the app plays
+/// outside ([`rebased_original`]): a `relative` tap's, and any tap's that gave the session its own
+/// volume back (`write` is `None`, as from [`session_write`]) while no session of the app plays
 /// (`idle`). A change over a volume the tap set in place of the app's own is put back, and so is
-/// one on the idle session of an app that plays on another: the mixer moves both, and the
-/// playing one is put back too.
+/// one on the idle session of an app that plays on another: the mixer moves both, and the playing
+/// one is put back too.
 pub fn kept_write(
     original: &Original,
     write: Option<Written>,
@@ -554,11 +554,11 @@ pub fn kept_write(
 }
 
 /// What a session has as its own once it reads `observed` after a tap wrote `written`
-/// (`kept_write`) from `original`: each volume `rebased_before` (a change from outside is
-/// the user's), the master's factor being the gain and each channel's the balance's, as in
-/// `relative_volumes`. Channels whose count changed keep what they had. A lowered session shows
-/// about 0 % in the Windows mixer, so a master changed there is the volume the user wants as it
-/// is, 0 included, never divided by the lowering.
+/// ([`kept_write`]) from `original`: each volume [`crate::rebased_before`] (a change from outside
+/// is the user's), the master's factor being the gain and each channel's the balance's, as in
+/// [`relative_volumes`]. Channels whose count changed keep what they had. A lowered session shows
+/// about 0 % in the Windows mixer, so a master changed there is the volume the user wants as it is,
+/// 0 included, never divided by the lowering.
 pub fn rebased_original(original: &Original, written: &Written, observed: &Original) -> Original {
     let rebased = |before: f32, written: f32, observed: f32, factor: f32| {
         crate::rebased_before(
@@ -645,7 +645,7 @@ impl LeftWith {
 /// What came of giving a session its own volumes back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Restored {
-    /// Windows has them for it (`LeftWith::is`).
+    /// Windows has them for it ([`LeftWith::is`]).
     pub own: bool,
     /// They were written even where the session already had them, and Windows took them.
     pub wrote: bool,
@@ -661,8 +661,8 @@ impl Restored {
     }
 }
 
-/// The factor a captured block is played back with: `gain` over the session volume it was
-/// captured at; 0 (silence) when the block's `peak` does not fit that volume (`fits_session`).
+/// The factor a captured block is played back with: `gain` over the session volume it was captured
+/// at; 0 (silence) when the block's `peak` does not fit that volume ([`fits_session`]).
 pub fn replay_factor(gain: f32, session: f32, peak: f32) -> f32 {
     if !gain.is_finite() || !fits_session(session, peak, false) {
         return 0.0;
@@ -712,7 +712,7 @@ impl Replay {
 
 /// Whether a block with `peak` can be brought back to the app's own level from the session volume
 /// `session`: not while `hushed` (that volume is not known) and not when it is too loud for it
-/// (`GUARD`).
+/// ([`GUARD`]).
 pub fn fits_session(session: f32, peak: f32, hushed: bool) -> bool {
     !hushed && session.is_finite() && session > 0.0 && peak <= session * GUARD
 }
@@ -720,8 +720,8 @@ pub fn fits_session(session: f32, peak: f32, hushed: bool) -> bool {
 /// A filtered block quieter than this (-200 dB) after a silent one has rung out.
 const RUNG_OUT: f32 = 1e-10;
 
-/// The equalizer of a boost's copy, one per playback stream, owned by its thread; `filter` never
-/// allocates.
+/// The equalizer of a boost's copy, one per playback stream, owned by its thread;
+/// [`ReplayFilter::filter`] never allocates.
 pub struct ReplayFilter {
     equalizer: Equalizer,
     /// The last sound has rung out: silence passes unfiltered until the next one, as filters fed
@@ -740,11 +740,11 @@ impl ReplayFilter {
         }
     }
 
-    /// `block` (`channels` interleaved, at `rate` Hz), captured at the session volume `session`,
-    /// as the app's own sound through `curve`. It is brought to its own level first, so a
-    /// session volume that changes between blocks is no step in the filter. A block that does
-    /// not fit (`fits_session`) is silence, and the filter forgets what it heard. Every captured
-    /// block goes through here, played or not.
+    /// `block` (`channels` interleaved, at `rate` Hz), captured at the session volume `session`, as
+    /// the app's own sound through `curve`. It is brought to its own level first, so a session
+    /// volume that changes between blocks is no step in the filter. A block that does not fit
+    /// ([`fits_session`]) is silence, and the filter forgets what it heard. Every captured block
+    /// goes through here, played or not.
     pub fn filter<'a>(
         &'a mut self,
         block: &'a mut [f32],
@@ -780,11 +780,11 @@ impl ReplayFilter {
     }
 }
 
-/// Where a boost's copy left off at the last frame it played, carried to its next block: the
-/// gains on the app's own sound (so a block captured at another session volume continues
-/// without a step) and the limiter's factor (`Mixdown::limiter`). One per playback stream,
-/// owned by its thread. A hushed block, or one too loud for its session volume, is cut to
-/// silence at once and the next block fades in from it.
+/// Where a boost's copy left off at the last frame it played, carried to its next block: the gains
+/// on the app's own sound (so a block captured at another session volume continues without a step)
+/// and the limiter's factor ([`Mixdown::limiter`]). One per playback stream, owned by its thread. A
+/// hushed block, or one too loud for its session volume, is cut to silence at once and the next
+/// block fades in from it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReplayGlide {
     own: ChannelGains,
@@ -804,9 +804,9 @@ impl ReplayGlide {
     /// The mix of the first `frames` frames of `block` (the app's own sound, `channels`
     /// interleaved, at `rate` Hz) towards `gains`: the gains glide over the frames played from
     /// where the copy left off, the limiter continues from its last factor and keeps the copy
-    /// within full scale, and the copy is left at the last frame played. No frame played leaves
-    /// the copy where it was. A block that does not fit its session volume (`fits_session`) is
-    /// silent from its first frame, whatever `gains` say.
+    /// within full scale, and the copy is left at the last frame played. No frame played leaves the
+    /// copy where it was. A block that does not fit its session volume ([`fits_session`]) is silent
+    /// from its first frame, whatever `gains` say.
     pub fn mix(
         &mut self,
         block: &[f32],
@@ -843,9 +843,9 @@ pub fn meter_peaks(peak: f32, volume: f32, after_volume: bool) -> (f32, f32) {
     }
 }
 
-/// `meter_peaks` of a session without a copy under a volume tap at `level`: both levels count the
-/// volume it had before, as those of a copy do (`heard_gain`). That is its `claimed` one, or its
-/// `app`'s (`loudest_own`) while the tap has not taken it.
+/// [`meter_peaks`] of a session without a copy under a volume tap at `level`: both levels count the
+/// volume it had before, as those of a copy do ([`heard_gain`]). That is its `claimed` one, or its
+/// `app`'s ([`loudest_own`]) while the tap has not taken it.
 pub fn direct_peaks(
     peak: f32,
     level: TapGain,
@@ -911,11 +911,11 @@ pub fn loopback_roots(
     Ok(roots)
 }
 
-/// The order in which the taps `holds` (each id, and its processes while a copy of them plays)
-/// are applied when the sessions `playing` were just read; `parent` and `own` as in
-/// `loopback_roots`. A copy whose process tree now holds another app must stop, so its tap goes
-/// first: starting any other copy can take seconds, and it would play that app multiplied
-/// meanwhile. The rest keeps its order.
+/// The order in which the taps `holds` (each id, and its processes while a copy of them plays) are
+/// applied when the sessions `playing` were just read; `parent` and `own` as in [`loopback_roots`].
+/// A copy whose process tree now holds another app must stop, so its tap goes first: starting any
+/// other copy can take seconds, and it would play that app multiplied meanwhile. The rest keeps its
+/// order.
 pub fn apply_order<'a>(
     holds: impl IntoIterator<Item = (u64, Option<&'a [u32]>)>,
     playing: &[u32],
@@ -929,9 +929,9 @@ pub fn apply_order<'a>(
     first.into_iter().map(|(id, _)| id).collect()
 }
 
-/// The step `loopback_roots` cannot do when Toolcrab is in an app's process tree.
+/// The step [`loopback_roots`] cannot do when Toolcrab is in an app's process tree.
 pub const STARTED_TOOLCRAB: &str = "boost an app that started Toolcrab";
-/// The step `loopback_roots` cannot do when another process in the tree plays on its own.
+/// The step [`loopback_roots`] cannot do when another process in the tree plays on its own.
 pub const HELPER_PLAYS: &str = "boost an app whose child process plays on its own";
 /// The step a boost cannot do when its sessions are on more than one endpoint.
 pub const SEVERAL_ENDPOINTS: &str = "boost an app that plays on more than one device";
@@ -942,9 +942,9 @@ pub const SETTLING: &str = "boost an app whose sound is moving to another device
 pub const BOOST_RETRY: Duration = Duration::from_secs(5);
 /// How long a boost that waits for its app's sound to settle on one device waits between tries.
 pub const SETTLE_RETRY: Duration = Duration::from_millis(50);
-/// How long an app's sound may be on more than one device, or not yet on the device it was sent
-/// to, before the boost takes it as it is and a route counts as kept out (`kept_device`).
-/// Measured: a playing stream moves in 30–40 ms.
+/// How long an app's sound may be on more than one device, or not yet on the device it was sent to,
+/// before the boost takes it as it is and a route counts as kept out ([`kept_device`]). Measured: a
+/// playing stream moves in 30–40 ms.
 pub const MOVE_SETTLE: Duration = Duration::from_millis(400);
 
 /// Why a boost could not start or stopped (`error`): the app plays at most at 100 % and without
@@ -979,9 +979,9 @@ pub fn boost_retry(error: &TapError) -> Duration {
     }
 }
 
-/// What a hold's meter shows about its boost: nothing unless a boost is `wanted` (`boosted`) and
-/// not `running`; then the last failure (`failed`). Nothing either while the app's streams may
-/// not run (`LastPlayed::may_run`), as the boost is not tried again before the app plays.
+/// What a hold's meter shows about its boost: nothing unless a boost is `wanted` ([`boosted`]) and
+/// not `running`; then the last failure (`failed`). Nothing either while the app's streams may not
+/// run ([`LastPlayed::may_run`]), as the boost is not tried again before the app plays.
 pub fn shown_boost_problem(
     wanted: bool,
     streams_run: bool,
@@ -998,14 +998,14 @@ fn one_endpoint<'a>(endpoints: impl IntoIterator<Item = &'a str>) -> Option<&'a 
     endpoints.all(|endpoint| endpoint == first).then_some(first)
 }
 
-/// Where a boost plays its copy, or the step it cannot do (`SETTLING`, `SEVERAL_ENDPOINTS`).
-/// It plays on the one endpoint of the `sessions` it holds (endpoint, playing) that play, or of
-/// all of them while none plays, as an app sent to another device keeps an idle session on the
-/// one it left. While the app's sound may still be moving (`unsettled_for` since the move or
-/// since several endpoints were first seen, below `MOVE_SETTLE`; `None`: not timed yet) it
-/// waits for that one endpoint, and for `routed` (the device the hold sends the app to) when
-/// there is one, so the copy never plays where the app no longer does. After that, several
-/// endpoints refuse the boost and one endpoint is played on, wherever it is.
+/// Where a boost plays its copy, or the step it cannot do ([`SETTLING`], [`SEVERAL_ENDPOINTS`]). It
+/// plays on the one endpoint of the `sessions` it holds (endpoint, playing) that play, or of all of
+/// them while none plays, as an app sent to another device keeps an idle session on the one it
+/// left. While the app's sound may still be moving (`unsettled_for` since the move or since several
+/// endpoints were first seen, below [`MOVE_SETTLE`]; `None`: not timed yet) it waits for that one
+/// endpoint, and for `routed` (the device the hold sends the app to) when there is one, so the copy
+/// never plays where the app no longer does. After that, several endpoints refuse the boost and one
+/// endpoint is played on, wherever it is.
 pub fn boost_endpoint<'a>(
     sessions: impl IntoIterator<Item = (&'a str, bool)>,
     routed: Option<&str>,
@@ -1031,11 +1031,11 @@ pub fn boost_endpoint<'a>(
     }
 }
 
-/// The device an app's row shows instead of `routed`, the one it was sent to `waited` ago, from
-/// the sessions of the apps of the row (endpoint, playing) and the device shown now (`kept`).
-/// `None` while one of them plays on `routed`. After `MOVE_SETTLE`, while none plays there, the
-/// device one plays on (`kept` while it still does). Else `kept` while a session is still on it.
-/// The route stays either way: a paused app moves at its next stream.
+/// The device an app's row shows instead of `routed`, the one it was sent to `waited` ago, from the
+/// sessions of the apps of the row (endpoint, playing) and the device shown now (`kept`). `None`
+/// while one of them plays on `routed`. After [`MOVE_SETTLE`], while none plays there, the device
+/// one plays on (`kept` while it still does). Else `kept` while a session is still on it. The route
+/// stays either way: a paused app moves at its next stream.
 pub fn kept_device<'a>(
     sessions: impl IntoIterator<Item = (&'a str, bool)>,
     routed: &str,
@@ -1081,7 +1081,7 @@ pub fn lowers(
     !hushed && (first.is_some_and(|first| now >= first.saturating_add(lead)) || waited >= most)
 }
 
-/// How long the taps' volumes stay the same before the ledger notes them (`Ledger::note`), so a
+/// How long the taps' volumes stay the same before the ledger notes them ([`Ledger::note`]), so a
 /// fade or a dragged slider does not write its file at every step.
 pub const NOTE_SETTLE: Duration = Duration::from_secs(1);
 
@@ -1090,8 +1090,8 @@ pub const NOTE_SETTLE: Duration = Duration::from_secs(1);
 pub const IDLE_HOLD: Duration = Duration::from_secs(10);
 
 /// When an app was last seen playing. Its capture and playback run only from then until
-/// `IDLE_HOLD` later, as Windows does not go to sleep by itself while one of them runs, silent
-/// or not.
+/// [`IDLE_HOLD`] later, as Windows does not go to sleep by itself while one of them runs, silent or
+/// not.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LastPlayed(Option<Instant>);
 
@@ -1119,9 +1119,9 @@ pub const SAMPLES_GRACE: Duration = Duration::from_secs(1);
 pub const SAMPLES_RETRY: Duration = Duration::from_secs(5);
 
 /// Whether a hold that is not boosted runs a capture that only feeds the spectrum, at `now`:
-/// samples are asked for until `until` (one `running` keeps going `SAMPLES_GRACE` longer),
-/// `can_capture` (process loopback, an app whose streams may run, `LastPlayed`), and the last failed start (`failed`)
-/// is `SAMPLES_RETRY` ago.
+/// samples are asked for until `until` (one `running` keeps going [`SAMPLES_GRACE`] longer),
+/// `can_capture` (process loopback, an app whose streams may run, [`LastPlayed`]), and the last
+/// failed start (`failed`) is [`SAMPLES_RETRY`] ago.
 pub fn sample_capture(
     running: bool,
     until: Option<Instant>,
@@ -1162,10 +1162,10 @@ pub fn route_key(exe: &str) -> String {
 /// is rebuilt) before the app gets its own device back.
 pub const ROUTE_GRACE: Duration = Duration::from_secs(1);
 
-/// When an app's route whose last tap ended at `released` is given back: at once when another
-/// tap plays the app where it is (`unrouted_tap`: its device was set back to the default) or no
-/// volume tap is left that could take it again (`taps_left` false: Toolcrab quits, or every
-/// app is back at its own volume), else `ROUTE_GRACE` later.
+/// When an app's route whose last tap ended at `released` is given back: at once when another tap
+/// plays the app where it is (`unrouted_tap`: its device was set back to the default) or no volume
+/// tap is left that could take it again (`taps_left` false: Toolcrab quits, or every app is back at
+/// its own volume), else [`ROUTE_GRACE`] later.
 pub fn route_give_back_at(released: Instant, unrouted_tap: bool, taps_left: bool) -> Instant {
     if unrouted_tap || !taps_left {
         released
@@ -1183,8 +1183,8 @@ pub fn quietest<'a>(originals: impl IntoIterator<Item = &'a Original>) -> Option
 }
 
 /// The `open` sessions (instance, identifier, pid) no tap holds (`held`, by instance) of the apps
-/// whose sessions `ended` (`Ledger::forget_ended`), in two parts:
-/// - The (instance, identifier) of those to give their volume (`Ledger::give_back`) before the
+/// whose sessions `ended` ([`Ledger::forget_ended`]), in two parts:
+/// - The (instance, identifier) of those to give their volume ([`Ledger::give_back`]) before the
 ///   entry goes, as Windows may have opened one lowered before a tap could take it.
 /// - The identifiers of those a live volume tap takes next (`tapped`, by pid). At their own volume
 ///   they would be heard until it does, so nothing is written, and their entry has to stay.
@@ -1209,25 +1209,25 @@ pub fn never_held<'a>(
     (give_back, awaited)
 }
 
-/// The `ended` items of the apps that have no `held` session (by identifier) left: their entry
-/// may go now, so the open sessions no tap took yet need their volume first (`never_held`). The
+/// The `ended` items of the apps that have no `held` session (by identifier) left: their entry may
+/// go now, so the open sessions no tap took yet need their volume first ([`never_held`]). The
 /// others wait, as a tap may still take them with the listed volume.
 pub fn last_closed(ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> Vec<(String, bool)> {
     let last = ended.iter().filter(|(id, _)| !held(id));
     last.cloned().collect()
 }
 
-/// The sessions Toolcrab changed, by session identifier (`GetSessionIdentifier`: the app and
-/// the device, the same across runs and for two instances of an app), with what each had first
-/// (`quietest`), and the apps it sent to
-/// another device, by exe path (`route_key`: Windows keeps that choice per exe, across runs),
-/// with the device each had first. Kept in a file while not empty, so a crash leaves the list for the
-/// next start; with the volumes Toolcrab last set, so a change made meanwhile is told from them.
+/// The sessions Toolcrab changed, by session identifier (`GetSessionIdentifier`: the app and the
+/// device, the same across runs and for two instances of an app), with what each had first
+/// ([`quietest`]), and the apps it sent to another device, by exe path ([`route_key`]: Windows
+/// keeps that choice per exe, across runs), with the device each had first. Kept in a file while
+/// not empty, so a crash leaves the list for the next start; with the volumes Toolcrab last set, so
+/// a change made meanwhile is told from them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ledger {
     sessions: BTreeMap<String, Original>,
     routes: BTreeMap<String, AppDevice>,
-    /// The different volumes the listed sessions were left at (`LeftWith`); an identifier that is
+    /// The different volumes the listed sessions were left at ([`LeftWith`]); an identifier that is
     /// not here has sessions whose volumes are not known or just change.
     wrote: BTreeMap<String, Vec<Original>>,
     /// The listed sessions of which one ended without its own volume, so the next one of the
@@ -1324,9 +1324,9 @@ impl Ledger {
 
     /// What each of the sessions a tap takes together had before Toolcrab: (the identifier, the
     /// volumes it was `found` at). One listed before has the listed volumes, as Windows may have
-    /// started it lowered; the others have their own, also two of one identifier (two instances
-    /// of an app), which is then listed with the `quietest`. `None`: not known, and not listed.
-    /// Taking a session writes nothing, so what is owed (`must_write`) stays owed.
+    /// started it lowered; the others have their own, also two of one identifier (two instances of
+    /// an app), which is then listed with the [`quietest`]. `None`: not known, and not listed.
+    /// Taking a session writes nothing, so what is owed ([`Ledger::must_write`]) stays owed.
     pub fn claim(&mut self, found: Vec<(String, Option<Original>)>) -> Vec<Option<Original>> {
         let mut taken: BTreeMap<String, Vec<Original>> = BTreeMap::new();
         let mut originals = Vec::new();
@@ -1372,16 +1372,17 @@ impl Ledger {
         true
     }
 
-    /// The volumes of `id`'s sessions are about to change: until `note` the listed ones are given
-    /// back whatever is found, so a crash meanwhile leaves no app lowered. True when the list
-    /// changed.
+    /// The volumes of `id`'s sessions are about to change: until [`Ledger::note`] the listed ones
+    /// are given back whatever is found, so a crash meanwhile leaves no app lowered. True when the
+    /// list changed.
     pub fn unnote(&mut self, id: &str) -> bool {
         self.wrote.remove(id).is_some()
     }
 
     /// What to give a session of `id` that no tap holds and that is `found` at some volumes: what
-    /// it had, but a master volume or channels Toolcrab did not leave there (`same_volume`) were
-    /// changed since, so they stay. `None`: `id` is not listed.
+    /// it had, but a master volume or channels Toolcrab did not leave there
+    /// ([`crate::audio::same_volume`]) were changed since, so they stay. `None`: `id` is not
+    /// listed.
     pub fn give_back(&self, id: &str, found: Option<&Original>) -> Option<Original> {
         let mut original = self.get(id)?.clone();
         let (Some(found), Some(wrote)) = (found, self.wrote.get(id)) else {
@@ -1401,8 +1402,8 @@ impl Ledger {
         Some(original)
     }
 
-    /// Lists `id` with the `quietest` of `originals`, what its sessions have now, in place of
-    /// what it had; true when the list changed (`unnote` then).
+    /// Lists `id` with the [`quietest`] of `originals`, what its sessions have now, in place of
+    /// what it had; true when the list changed ([`Ledger::unnote`] then).
     pub fn replace<'a>(
         &mut self,
         id: &str,
@@ -1429,9 +1430,9 @@ impl Ledger {
         self.owed.contains(id)
     }
 
-    /// A tap wrote the volumes of a session of `id` as `must_write` says: Windows took them
-    /// (`wrote`) and the session was still `open`. Whatever they are, that session accounts for
-    /// what Windows has from now on, so nothing is owed for an earlier one.
+    /// A tap wrote the volumes of a session of `id` as [`Ledger::must_write`] says: Windows took
+    /// them (`wrote`) and the session was still `open`. Whatever they are, that session accounts
+    /// for what Windows has from now on, so nothing is owed for an earlier one.
     pub fn rewritten(&mut self, id: &str, wrote: bool, open: bool) {
         if wrote && open {
             self.owed.remove(id);
@@ -1439,11 +1440,12 @@ impl Ledger {
     }
 
     /// Takes what came of giving a session of `id` its volumes back as its tap ends, written as
-    /// `must_write` says (`None`: the session is gone), and returns its item for `forget_ended`.
-    /// One that `settles` pays what an earlier session is owed; the listed volume may be that
-    /// sibling's, so it is not given to the open one. One that is gone without its own volume is
-    /// owed it from here on, so a session written after it pays that. The item is false only for
-    /// an open one that Windows left at another volume: no other session makes up for that.
+    /// [`Ledger::must_write`] says (`None`: the session is gone), and returns its item for
+    /// [`Ledger::forget_ended`]. One that [`Restored::settles`] pays what an earlier session is
+    /// owed; the listed volume may be that sibling's, so it is not given to the open one. One that
+    /// is gone without its own volume is owed it from here on, so a session written after it pays
+    /// that. The item is false only for an open one that Windows left at another volume: no other
+    /// session makes up for that.
     pub fn given_back(&mut self, id: &str, restored: Option<Restored>) -> (String, bool) {
         let own = restored.is_some_and(|restored| restored.own);
         let gone = restored.is_none_or(|restored| !restored.open);
@@ -1455,8 +1457,8 @@ impl Ledger {
         (id.to_owned(), own || gone)
     }
 
-    /// A tap's session of `id` closed by itself, with its `own` volume (`LeftWith::is`) or not;
-    /// returns its item for `forget_ended`, as `given_back` does.
+    /// A tap's session of `id` closed by itself, with its `own` volume ([`LeftWith::is`]) or not;
+    /// returns its item for [`Ledger::forget_ended`], as [`Ledger::given_back`] does.
     pub fn closed(&mut self, id: &str, own: bool) -> (String, bool) {
         let gone = Restored {
             own,
@@ -1466,10 +1468,11 @@ impl Ledger {
         self.given_back(id, Some(gone))
     }
 
-    /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier,
-    /// false when it needs its entry still, `given_back`). One stays while a tap holds
-    /// another session of it or is about to (`held`), or when any of its sessions ended without its own
-    /// volume and no open one got its own written since (`given_back`). True when the list changed.
+    /// Forgets the entries that `ended` sessions of taps no longer need: (the identifier, false
+    /// when it needs its entry still, [`Ledger::given_back`]). One stays while a tap holds another
+    /// session of it or is about to (`held`), or when any of its sessions ended without its own
+    /// volume and no open one got its own written since ([`Ledger::given_back`]). True when the
+    /// list changed.
     pub fn forget_ended(&mut self, ended: &[(String, bool)], held: impl Fn(&str) -> bool) -> bool {
         for (id, _) in ended.iter().filter(|(_, own)| !own) {
             self.owed.insert(id.clone());
@@ -1512,7 +1515,7 @@ impl Ledger {
         self.routes.remove(&route_key(exe)).is_some()
     }
 
-    /// The listed apps, by `route_key`.
+    /// The listed apps, by [`route_key`].
     pub fn route_exes(&self) -> Vec<String> {
         self.routes.keys().cloned().collect()
     }
@@ -2443,7 +2446,6 @@ mod tests {
         played_as(glide, sample, factor, session, false, frames)
     }
 
-    /// `played`, `hushed` or not.
     fn played_as(
         glide: &mut ReplayGlide,
         sample: f32,

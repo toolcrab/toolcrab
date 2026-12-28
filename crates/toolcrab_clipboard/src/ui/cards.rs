@@ -1,6 +1,6 @@
-//! The clipboard in the island: the search field over one horizontal row of cards (text,
-//! image or files on top, meta and actions at the bottom), and a large preview of an image
-//! card the pointer rests on. The popover keeps its list (`ClipboardSection`).
+//! The clipboard in the island: the search field over one horizontal row of cards (text, image or
+//! files on top, meta and actions at the bottom), and a large preview of an image or file card the
+//! pointer rests on. The popover keeps its list ([`super::ClipboardSection`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -122,7 +122,7 @@ pub struct ClipboardCards {
     /// The search field's placeholder as last set, set again when the language changes.
     placeholder: String,
     query: String,
-    /// The model's indexes of the cards, left to right (`shown_cards`); made again when the
+    /// The model's indexes of the cards, left to right ([`shown_cards`]); made again when the
     /// entries or the query change.
     shown: Vec<usize>,
     selection: Selection,
@@ -136,7 +136,7 @@ pub struct ClipboardCards {
     card_under: Option<String>,
     /// Image files drawn by this view, dropped from GPUI's image cache when it goes.
     images: BTreeSet<PathBuf>,
-    /// File previews of this opening (in memory, at most `THUMBNAIL_CAP`), by file and time.
+    /// File previews of this opening (in memory, at most [`THUMBNAIL_CAP`]), by file and time.
     thumbnails: HashMap<ThumbnailKey, Thumbnail>,
     /// The preview key of each file entry seen (`None`: its first file is gone).
     keys: HashMap<String, Option<ThumbnailKey>>,
@@ -225,7 +225,7 @@ impl ClipboardCards {
         self.shown = shown_cards(&self.model.read(cx).entries, &self.query);
     }
 
-    /// The entries of the cards, left to right, borrowed from the model.
+    /// The entries of the cards, left to right.
     fn visible<'a>(&self, cx: &'a App) -> Vec<&'a Entry> {
         let entries = &self.model.read(cx).entries;
         self.shown
@@ -234,7 +234,6 @@ impl ClipboardCards {
             .collect()
     }
 
-    /// The entry of card `ix`.
     fn card<'a>(&self, ix: usize, cx: &'a App) -> Option<&'a Entry> {
         let index = *self.shown.get(ix)?;
         self.model.read(cx).entries.get(index)
@@ -265,7 +264,7 @@ impl ClipboardCards {
         self.thumbnails.get(key)
     }
 
-    /// Asks Quick Look (off the main thread) for the previews of the `built` cards' files not
+    /// Asks the OS (off the main thread) for the previews of the `built` cards' files not
     /// yet asked, and forgets those of entries no longer visible.
     fn request_thumbnails(&mut self, built: Range<usize>, cx: &mut Context<Self>) {
         let entries = &self.model.read(cx).entries;
@@ -555,9 +554,8 @@ impl ClipboardCards {
         self.hover_card(card, cx);
     }
 
-    /// A wheel in whole lines steps by whole cards and is kept from the row's own scrolling
-    /// (a few pixels per line); one in pixels is left to GPUI, which turns a vertical wheel
-    /// sideways, and only redraws so the edge fades follow.
+    /// A wheel in whole lines steps by whole cards and is kept from the row's own scrolling (a few
+    /// pixels per line); one in pixels is left to GPUI, which turns a vertical wheel sideways.
     fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(debug) = &self.debug {
             debug(&scroll_line(&event.delta));
@@ -635,7 +633,7 @@ impl ClipboardCards {
     }
 
     /// After a scroll or a change of the cards, the card under a still pointer may be another:
-    /// the preview follows with its full delay (see `PreviewTimer::moved_under`).
+    /// the preview follows with its full delay (see [`PreviewTimer::moved_under`]).
     fn follow_still_pointer(&mut self, cx: &mut Context<Self>) {
         if self.pointer.is_none() {
             return;
@@ -651,7 +649,6 @@ impl ClipboardCards {
     }
 }
 
-/// The ids of `entries`, in order.
 fn ids<'a>(entries: &[&'a Entry]) -> Vec<&'a str> {
     entries.iter().map(|entry| entry.id.as_str()).collect()
 }
@@ -918,7 +915,7 @@ fn picture(source: ImageSource, size: Option<(f32, f32)>, background: gpui::Hsla
         .child(image)
 }
 
-/// A flat tile in place of a picture, laid out like `picture`: `size` when known, else the
+/// A flat tile in place of a picture, laid out like [`picture`]: `size` when known, else the
 /// whole area.
 fn tile(size: Option<(f32, f32)>, background: gpui::Hsla, color: gpui::Hsla) -> gpui::Div {
     let block = div().rounded(px(4.0)).bg(color);
@@ -969,7 +966,8 @@ impl ClipboardCards {
         self.file_state(entry) == FilePreview::Missing
     }
 
-    /// A file card's preview: the Quick Look image with a "+N" badge, or the missing placeholder.
+    /// A file card's preview: the picture from the OS with a "+N" badge, or the missing
+    /// placeholder.
     fn render_file_preview(
         &self,
         entry: &Entry,

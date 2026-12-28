@@ -50,7 +50,7 @@ x11rb::atom_manager! {
     }
 }
 
-/// How long `finish_panel` waits for the server's time and for the window manager to take the
+/// How long [`finish_panel`] waits for the server's time and for the window manager to take the
 /// new window on, each.
 const MANAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -148,8 +148,8 @@ pub(crate) fn displays() -> Vec<Display> {
     }
 }
 
-/// The pointer in the points of `displays`. Right only in an X11 session (`x11_knows_pointer`):
-/// XWayland gives the last place it had over an X window.
+/// The pointer in the points of [`displays`]. Right only in an X11 session
+/// ([`super::x11_knows_pointer`]): XWayland gives the last place it had over an X window.
 pub(crate) fn pointer_position() -> Option<(f64, f64)> {
     let screen = connect().ok()?;
     let pointer = screen.conn.query_pointer(screen.root).ok()?.reply().ok()?;
@@ -326,7 +326,7 @@ thread_local! {
     static OVERLAY: std::cell::RefCell<Option<Overlay>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Set by the screen watch: the kept overlay connection's scale may be out of date.
+/// The kept overlay connection's scale may be out of date.
 static OVERLAY_STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Runs `call` on the kept overlay connection, opened when there is none or the screens
@@ -416,8 +416,7 @@ impl Drop for X11ScreenWatch {
 }
 
 /// Calls `on_change` on a watcher thread when RandR reports a change of the screen, its
-/// outputs or CRTCs, or the window manager changes `_NET_WORKAREA`; window switches from the
-/// same root property changes. Dropping the result stops it.
+/// outputs or CRTCs, or the window manager changes `_NET_WORKAREA`. Dropping the result stops it.
 pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWatch>> {
     let (conn, number) = x11rb::connect(None).context("no X11 display")?;
     let root = conn.setup().roots[number].root;
@@ -530,7 +529,7 @@ pub(crate) fn end_startup(id: &str) -> Result<()> {
 }
 
 /// The X server's time now, read from the property change it reports for `atom` on `id`; an
-/// error on an X error or when no report comes within `MANAGE_WAIT`.
+/// error on an X error or when no report comes within [`MANAGE_WAIT`].
 fn server_time(conn: &RustConnection, id: Window, atom: u32) -> Result<u32> {
     let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
     conn.change_window_attributes(id, &watch)?;
@@ -550,7 +549,7 @@ fn server_time(conn: &RustConnection, id: Window, atom: u32) -> Result<u32> {
     bail!("no property change within {MANAGE_WAIT:?}")
 }
 
-/// Waits up to `MANAGE_WAIT` until the window manager has set `WM_STATE` on `id`.
+/// Waits up to [`MANAGE_WAIT`] until the window manager has set `WM_STATE` on `id`.
 fn wait_until_managed(conn: &RustConnection, id: Window, wm_state: u32) -> Result<()> {
     let start = std::time::Instant::now();
     while start.elapsed() < MANAGE_WAIT {

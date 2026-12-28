@@ -4,7 +4,7 @@
 
 use crate::{Hotkey, HotkeyBinding, HotkeyRequest, HotkeysState, Key, Support};
 
-/// Why a double-tap hotkey (`Key::Twice`) has no key here.
+/// Why a double-tap hotkey ([`Key::Twice`]) has no key here.
 pub const NO_DOUBLE_TAP: &str = "the desktop has no double-tap hotkeys";
 
 /// `hotkey` as a `preferred_trigger`: upper-case modifiers, then an xkb keysym name, joined by
@@ -34,7 +34,7 @@ pub fn preferred_trigger(hotkey: &Hotkey) -> Option<String> {
 }
 
 /// `bindings` with each request that asks for a double tap and got no key from the desktop
-/// failed with `NO_DOUBLE_TAP`; a key the user picked in the desktop's dialog stays.
+/// failed with [`NO_DOUBLE_TAP`]; a key the user picked in the desktop's dialog stays.
 pub fn refuse_double_taps(
     requests: &[HotkeyRequest],
     bindings: Vec<(&'static str, HotkeyBinding)>,
@@ -167,7 +167,6 @@ pub enum Failure<'a> {
     Error(&'a str),
 }
 
-/// The state after `failure`.
 pub fn state_after(failure: Failure) -> HotkeysState {
     match failure {
         Failure::NoInterface => HotkeysState::Unsupported,
@@ -194,7 +193,7 @@ pub enum PortalSeen {
 }
 
 /// Whether hotkeys are offered. A portal not running yet counts: the registration starts it
-/// and finds out (`HotkeysState::Unsupported` then), so a portal that starts late at login is
+/// and finds out ([`HotkeysState::Unsupported`] then), so a portal that starts late at login is
 /// not missed for the whole run.
 pub fn hotkeys_support(seen: PortalSeen) -> Support {
     match seen {
@@ -238,10 +237,11 @@ pub enum AfterSign {
 /// What `sign` does to the hotkeys of the current connection. `current`: the sign came from
 /// the current connection, not one already replaced; `owner`: the portal that connection talks
 /// to; `last_bind`: the state its last bind ended in. A restarted portal forgets every session,
-/// so any other owner counts. A new connection binds by itself after bound hotkeys (`Ready`)
-/// stopped, and after a `Failed` bind once the portal restarted or the connection broke (a
-/// portal still starting at login fails a bind). A user's Cancel never binds again by itself,
-/// nor does a session closed after a failed bind: either would reopen the dialog without end.
+/// so any other owner counts. A new connection binds by itself after bound hotkeys
+/// ([`HotkeysState::Ready`]) stopped, and after a [`HotkeysState::Failed`] bind once the portal
+/// restarted or the connection broke (a portal still starting at login fails a bind). A user's
+/// Cancel never binds again by itself, nor does a session closed after a failed bind: either
+/// would reopen the dialog without end.
 pub fn after_sign(
     sign: &PortalSign,
     current: bool,

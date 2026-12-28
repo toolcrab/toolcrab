@@ -628,7 +628,7 @@ fn street(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     Some((format!("{stem}straße{}", if dot { "." } else { "" }), next))
 }
 
-/// Amounts only: dates, times, ordinals and years stay as written (`rules`). A 1 counted by a
+/// Amounts only: dates, times, ordinals and years stay as written ([`rules`]). A 1 counted by a
 /// unit or a scale stays a digit ("1 Euro"): its article would need the case.
 fn say(_: &Lang, phrase: Phrase) -> Option<String> {
     let Phrase::Amount {

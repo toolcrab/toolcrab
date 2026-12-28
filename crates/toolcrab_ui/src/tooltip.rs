@@ -62,9 +62,7 @@ pub fn margin(cx: &App) -> f64 {
 }
 
 /// The size in points of a window holding the tooltip `text` (as [`text`] broke it) as
-/// gpui-component draws it: its box, each line measured in the theme's font at the tooltip's
-/// `text_sm` and one GPUI line height (`phi`) tall, the lines' height rounded up, inside its
-/// [`margin`].
+/// gpui-component draws it: its box inside its [`margin`].
 pub fn window_size(text: &str, cx: &App) -> (f64, f64) {
     let rem = rem(cx);
     let font_size = px((0.875 * rem) as f32);
@@ -85,9 +83,9 @@ fn rem(cx: &App) -> f64 {
     f64::from(f32::from(cx.theme().font_size))
 }
 
-/// `tooltip` broken into lines that fit [`MAX_WIDTH`]: at spaces, and between Chinese or
-/// Japanese characters. A short trailing key hint such as `(⌘P)` is never split from the
-/// word before it; existing line breaks stay.
+/// `tooltip` broken into lines that fit [`MAX_WIDTH`]: at spaces, and between Chinese, Japanese
+/// or Korean characters. A short trailing key hint such as `(⌘P)` is never split from the word
+/// before it; existing line breaks stay.
 pub fn text(tooltip: impl AsRef<str>) -> SharedString {
     let limit = (MAX_WIDTH - CHROME) / FONT_SIZE;
     tooltip
@@ -162,8 +160,8 @@ fn split_wide(atom: &str, limit: f32) -> Vec<String> {
 }
 
 /// The pieces a line may break between, each with whether a space comes before it. Words are
-/// split at spaces; a short `(…)` word joins the word before it; Chinese and Japanese text
-/// breaks between characters, except before closing and after opening punctuation.
+/// split at spaces; a short `(…)` word joins the word before it; Chinese, Japanese and Korean
+/// text breaks between characters, except before closing and after opening punctuation.
 fn atoms(paragraph: &str) -> Vec<(String, bool)> {
     let mut words: Vec<String> = Vec::new();
     for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
@@ -210,7 +208,8 @@ const NO_LINE_START: &str =
     "、。，．・：；！？）」』〕】ーぁぃぅぇぉっゃゅょァィゥェォッャュョ…%,.:;!?)（(";
 const NO_LINE_END: &str = "（「『〔【(";
 
-/// Whether `c` is a Chinese or Japanese character (or full-width punctuation), one em wide.
+/// Whether `c` is a Chinese, Japanese or Korean character (or full-width punctuation), one em
+/// wide.
 fn wide(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
@@ -218,9 +217,8 @@ fn wide(c: char) -> bool {
         | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6)
 }
 
-/// The estimated advance of `c` in em: wide characters 1, capitals, digits and key symbols
-/// 0.68, narrow letters and punctuation 0.3, everything else (Latin, Cyrillic, Greek lower
-/// case) 0.56. Slightly wide on purpose, so a line never runs past the limit.
+/// The estimated advance of `c` in em. Slightly wide on purpose, so a line never runs past the
+/// limit.
 fn em(c: char) -> f32 {
     if wide(c) {
         1.0

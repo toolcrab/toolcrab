@@ -38,8 +38,10 @@ use toolcrab_platform::{
 use history::{History, Taken};
 use store::{Loaded, Store};
 
-/// Called after the history changed, on the thread that changed it (the service thread for
-/// new copies and the initial load, the caller's thread for pin / delete / clear).
+/// Called after the history or a state readers see with it (a held password, an agent's hold, the
+/// load damage, the selection permission) changed, but not when an undo ends, on the thread that
+/// changed it (the service thread for new copies and the initial load, the caller's thread for its
+/// own change).
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 /// Called after one app's rule changed (`None`: the rule was removed), on the caller's thread.
@@ -48,14 +50,15 @@ pub type OnRuleChange = Arc<dyn Fn(&AppId, Option<AppRule>) + Send + Sync>;
 /// Called after one app's copy-on-select rule changed (`None`: removed), on the caller's thread.
 pub type OnSelectRuleChange = Arc<dyn Fn(&AppId, Option<SelectAppRule>) + Send + Sync>;
 
-/// How long a likely password from a `Passwords` app can be brought back before its files go.
+/// How long a likely password held back can be brought back before it is gone.
 pub const PASSWORD_UNDO_WINDOW: Duration = Duration::from_secs(10);
 
-/// An entry removed by "never save from its app", or a likely password held back (by
-/// `PasswordMode::Skip` or a `Passwords` rule), kept with its files until the undo ends.
+/// An entry removed with a new rule for its app, or a likely password held back (by
+/// [`PasswordMode::Skip`] or an [`AppRule::Passwords`] rule), kept with its files until the undo
+/// ends.
 struct Pending {
     taken: Taken,
-    /// The entry's app; always there for `Why::Rule`.
+    /// The entry's app; always there for [`Why::Rule`].
     app: Option<AppId>,
     why: Why,
     /// A held password's formatting: in memory only, written when it is kept or brought back.
@@ -98,20 +101,20 @@ enum Why {
     /// removes the rule.
     Rule,
     /// The service ends the undo at this instant; the rule stays. `skipped`: held by
-    /// `PasswordMode::Skip` (the UI offers Keep), else by a `Passwords` rule (Undo).
+    /// [`PasswordMode::Skip`] (the UI offers Keep), else by an [`AppRule::Passwords`] rule (Undo).
     Password { until: Instant, skipped: bool },
 }
 
 /// `[clipboard] passwords`: what happens to a text or link copy that looks like a password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PasswordMode {
-    /// Not saved: held for `PASSWORD_UNDO_WINDOW` so it can be kept, then gone.
+    /// Not saved: held for [`PASSWORD_UNDO_WINDOW`] so it can be kept, then gone.
     #[default]
     Skip,
-    /// Saved and marked `Likely`; deleted `LIKELY_SECRET_LIFETIME_SECS` after its copy unless
-    /// kept or pinned.
+    /// Saved and marked [`SecretMark::Likely`]; deleted [`LIKELY_SECRET_LIFETIME_SECS`] after its
+    /// copy unless kept or pinned.
     Expire,
-    /// Saved and marked `Likely`, never deleted on its own.
+    /// Saved and marked [`SecretMark::Likely`], never deleted on its own.
     Mark,
     /// No detection: saved like any text.
     Off,
@@ -159,8 +162,8 @@ impl Default for SecretSettings {
 }
 
 impl SecretSettings {
-    /// Whether marked likely passwords show in the attention indicator: in `Skip` nothing is
-    /// left to handle, in `Off` nothing is marked.
+    /// Whether marked likely passwords show in the attention indicator: in [`PasswordMode::Skip`]
+    /// nothing is left to handle, in [`PasswordMode::Off`] nothing is marked.
     pub fn signals_attention(&self) -> bool {
         self.signal && self.mode.saves_marked()
     }
@@ -183,7 +186,7 @@ pub struct HeldCopy {
     pub id: String,
     /// The app it was copied in, when known.
     pub app: Option<AppId>,
-    /// Held by `PasswordMode::Skip` (else by its app's `Passwords` rule).
+    /// Held by [`PasswordMode::Skip`] (else by its app's [`AppRule::Passwords`] rule).
     pub skipped: bool,
 }
 
@@ -201,10 +204,12 @@ pub struct Shared {
     /// and records only then. Cleared under `own_write`.
     live: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
-    /// Toolcrab's own last write and an app's pressed Copy still awaited (see `own_write`,
-    /// `PressEngine`): the app's press engine's marks once copy on select is wired.
+    /// Toolcrab's own last write and an app's pressed Copy still awaited (see
+    /// [`Shared::own_write()`], [`toolcrab_core::selection::PressEngine`]): the app's press
+    /// engine's marks once copy on select is wired.
     own_write: Marks,
-    /// The last selection read failed for want of a permission (see `selection_denied`).
+    /// The last selection read failed for want of a permission (see
+    /// [`Shared::selection_denied()`]).
     selection_denied: AtomicBool,
     notifier: Mutex<Notifier>,
     /// Per-app rules; they outlive a stopped service, as the config does.
@@ -219,9 +224,9 @@ pub struct Shared {
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
     load_damage: Mutex<Option<LoadDamage>>,
-    /// Payload files no live entry owns that wait for a successful save (see `save`).
+    /// Payload files no live entry owns that wait for a successful save (see [`save`]).
     superseded: Mutex<Superseded>,
-    /// The watcher records no copy (see `set_paused`).
+    /// The watcher records no copy (see [`Shared::set_paused`]).
     paused: AtomicBool,
     /// The time `now` answers while a test holds it.
     #[cfg(test)]
@@ -273,9 +278,9 @@ pub fn copied_notice(kind: &EntryKind) -> Notice {
     .island_switch(NOTIFY_SWITCH)
 }
 
-/// "Copied, not pasted" for a chosen entry whose paste the app in front refused because it runs
-/// as administrator; the entry is on the clipboard, so the user can paste it by hand. `None`
-/// for any other failure, which only goes to the log.
+/// "Copied, not pasted" for a chosen entry whose paste the app in front refused because it runs as
+/// administrator; the entry is on the clipboard, so the user can paste it by hand. `None` for any
+/// other failure.
 pub fn paste_failed_notice(error: &anyhow::Error) -> Option<Notice> {
     toolcrab_platform::is_paste_into_elevated(error).then(|| {
         Notice::new(
@@ -293,7 +298,6 @@ pub const NOTIFY_SWITCH: &str = "notify_copy";
 /// The kind of every password notice, so "deleted" replaces "Password?" in place.
 pub const PASSWORD_NOTICE: &str = "clipboard.password";
 
-/// How long a password notice shows.
 pub const PASSWORD_NOTICE_DURATION: Duration = Duration::from_secs(4);
 
 /// What the closed island shows instead of "Copied" for a new likely password; never its text.
@@ -308,7 +312,7 @@ pub fn password_notice() -> Notice {
     }
 }
 
-/// A likely password held back by a `Passwords` rule.
+/// A likely password held back by an [`AppRule::Passwords`] rule.
 pub fn password_deleted_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
@@ -321,7 +325,7 @@ pub fn password_deleted_notice() -> Notice {
     }
 }
 
-/// A likely password held back by `PasswordMode::Skip`.
+/// A likely password held back by [`PasswordMode::Skip`].
 pub fn password_skipped_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
@@ -346,19 +350,19 @@ impl Shared {
     }
 
     /// Where the PNG of an image entry is stored, while the service runs (see
-    /// `Store::image_path`).
+    /// [`Store::image_path`]).
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
         let dir = lock(&self.dir).clone()?;
         Store::new(dir).image_path(file)
     }
 
-    /// Where a formatting file (`RichFiles` name) is stored, while the service runs.
+    /// Where a formatting file ([`RichFiles`] name) is stored, while the service runs.
     pub fn rich_path(&self, name: &str) -> Option<PathBuf> {
         let dir = lock(&self.dir).clone()?;
         Store::new(dir).rich_path(name)
     }
 
-    /// Where the "Copied" notice goes.
+    /// Where the "Copied" and password notices go.
     pub fn set_notifier(&self, notifier: Notifier) {
         *lock(&self.notifier) = notifier;
     }
@@ -368,13 +372,13 @@ impl Shared {
         lock(&self.notifier).notice(notice);
     }
 
-    /// Runs `write` (Toolcrab writing the pasteboard) and, when the change count moved across
-    /// it, remembers the count after it, so the watcher records that copy without a "Copied"
-    /// notice: also when `write` failed after it had changed the pasteboard. A `write` that
-    /// failed before it changed anything (`is_pasteboard_untouched`) marks nothing, as a failure
-    /// before `own_write` does: the count moved for another app's copy, which keeps its rules.
-    /// Then, when `write` succeeded, runs `then` (the steps after the write), whose result does
-    /// not decide whose the change is. The watcher waits for the lock until `then` is done, so
+    /// Runs `write` (Toolcrab writing the pasteboard) and, when the change count moved across it,
+    /// remembers the count after it, so the watcher records that copy without a "Copied" notice:
+    /// also when `write` failed after it had changed the pasteboard. A `write` that failed before
+    /// it changed anything ([`toolcrab_platform::is_pasteboard_untouched`]) marks nothing, as a
+    /// failure before `own_write` does: the count moved for another app's copy, which keeps its
+    /// rules. Then, when `write` succeeded, runs `then` (the steps after the write), whose result
+    /// does not decide whose the change is. The watcher waits for the lock until `then` is done, so
     /// it cannot see the new count before it is remembered.
     pub fn own_write<R>(
         &self,
@@ -405,14 +409,13 @@ impl Shared {
         lock(&self.own_write).at(count).map(|own| own.recorded)
     }
 
-    /// Makes the watcher read `marks`, the press engine's (`PressEngine::marks`).
+    /// Makes the watcher read `marks`, the press engine's
+    /// ([`toolcrab_core::selection::PressEngine::marks`]).
     pub(crate) fn set_marks(&mut self, marks: Marks) {
         self.own_write = marks;
     }
 
-    /// The time the watcher tells an awaited press by (in tests also the hub's retries of an
-    /// empty read and the press engine's waits): `Instant::now()`, or what a test set
-    /// (`hold_time`).
+    /// The time an awaited press is told by: `Instant::now()`, or what a test set.
     fn now(&self) -> Instant {
         #[cfg(test)]
         if let Some(held) = *lock(&self.held_time) {
@@ -458,7 +461,6 @@ impl Shared {
         }
     }
 
-    /// A copy of the per-app rules.
     pub fn app_rules(&self) -> AppRules {
         lock(&self.rules).clone()
     }
@@ -503,12 +505,10 @@ impl Shared {
         self.paused.store(paused, Ordering::SeqCst);
     }
 
-    /// The copy-on-select switches applied now.
     pub fn select_switches(&self) -> SelectSwitches {
         *lock(&self.select_switches)
     }
 
-    /// A copy of the per-app copy-on-select rules.
     pub fn select_rules(&self) -> SelectAppRules {
         lock(&self.select_rules).clone()
     }
@@ -561,14 +561,16 @@ impl Shared {
     }
 
     /// "Never save from this app": takes entry `id` out of the history (its files stay until
-    /// `finish_never_save`, so `undo_never_save` can bring it back exactly) and sets the app's
-    /// rule to `Never`. An earlier pending undo is finished first. The entry's app, or `None`
-    /// (nothing changed) when there is no such entry or it has no source app.
+    /// [`Shared::finish_never_save`], so [`Shared::undo_never_save`] can bring it back exactly) and
+    /// sets the app's rule to [`AppRule::Never`]. An earlier pending undo is finished first. The
+    /// entry's app, or `None` (nothing changed) when there is no such entry or it has no source
+    /// app.
     pub fn never_save(&self, id: &str) -> Result<Option<AppId>> {
         self.take_with_rule(id, AppRule::Never)
     }
 
-    /// "Always delete passwords from this app": like `never_save`, with the rule `Passwords`.
+    /// "Always delete passwords from this app": like [`Shared::never_save`], with the rule
+    /// [`AppRule::Passwords`].
     pub fn delete_passwords_from(&self, id: &str) -> Result<Option<AppId>> {
         self.take_with_rule(id, AppRule::Passwords)
     }
@@ -603,9 +605,10 @@ impl Shared {
         Ok(Some(app))
     }
 
-    /// Undoes the last `never_save`, `delete_passwords_from` or held password: the entry
-    /// returns to its place (unless the same content was copied again meanwhile; then only its
-    /// files go), and the rule set with it is removed. False when there is nothing to undo.
+    /// Undoes the last [`Shared::never_save`], [`Shared::delete_passwords_from`] or held password:
+    /// the entry returns to its place (unless the same content was copied again meanwhile; then
+    /// only its files go), and the rule set with it is removed. False when no entry came back:
+    /// nothing to undo, or the content was copied again.
     pub fn undo_never_save(&self) -> Result<bool> {
         let Some(pending) = lock(&self.pending).take() else {
             return Ok(false);
@@ -650,9 +653,11 @@ impl Shared {
             .map(|held| held.app.map(|app| app.to_string()).unwrap_or_default())
     }
 
-    /// "Keep" on a held password: it is stored on top, marked `Kept` (never flagged again),
-    /// with its app and formatting; when the same content came back meanwhile, that entry is
-    /// marked `Kept` instead. False when nothing is held.
+    /// "Keep" on a held password: it is stored right above the entry that was the newest when it
+    /// was held (on top when that one is gone, last when the history was empty), marked
+    /// [`SecretMark::Kept`] (never flagged again), with its app and formatting; when the same
+    /// content came back meanwhile, that entry is marked [`SecretMark::Kept`] instead. False when
+    /// nothing is held.
     pub fn keep_held(&self) -> Result<bool> {
         let Some(pending) =
             lock(&self.pending).take_if(|pending| matches!(pending.why, Why::Password { .. }))
@@ -697,8 +702,8 @@ impl Shared {
         *lock(&self.secret_settings)
     }
 
-    /// "Keep" on a likely password: entry `id` is marked `Kept` and never flagged again.
-    /// False when there is no such entry.
+    /// "Keep" on a likely password: entry `id` is marked [`SecretMark::Kept`] and never flagged
+    /// again. False when there is no such entry.
     pub fn keep_secret(&self, id: &str) -> Result<bool> {
         let store = self.store()?;
         {
@@ -712,9 +717,9 @@ impl Shared {
         Ok(true)
     }
 
-    /// Deletes the entries whose `Likely` mark outlived `LIKELY_SECRET_LIFETIME_SECS` at
-    /// `now` (Unix seconds), in `PasswordMode::Expire`, also from an agent's hold. Reports a
-    /// change only when one went.
+    /// Deletes the entries whose [`SecretMark::Likely`] mark outlived
+    /// [`LIKELY_SECRET_LIFETIME_SECS`] at `now` (Unix seconds), in [`PasswordMode::Expire`], also
+    /// from an agent's hold. Reports a change only when one went.
     fn sweep_secrets(&self, now: u64) -> Result<()> {
         if self.secret_settings().mode != PasswordMode::Expire {
             return Ok(());
@@ -750,7 +755,8 @@ impl Shared {
         saved.unwrap_or(Ok(()))
     }
 
-    /// Ends the undo of the last `never_save` or held password: its entry's files are deleted.
+    /// Ends the undo of the last [`Shared::never_save`] or held password: its entry's files are
+    /// deleted.
     pub fn finish_never_save(&self) {
         let pending = lock(&self.pending).take();
         self.finish(pending);
@@ -807,8 +813,8 @@ impl Shared {
         self.end_agent_hold(hold);
     }
 
-    /// Holds `taken` for `agent` until `AGENT_UNDO_WINDOW` after `now`. One hold at a time:
-    /// the same agent's hold grows and its window restarts; another agent's is ended first.
+    /// Holds `taken` for `agent` until [`AGENT_UNDO_WINDOW`] after `now`. One hold at a time: the
+    /// same agent's hold grows and its window restarts; another agent's is ended first.
     fn hold_for_agent(&self, agent: String, taken: Vec<Taken>, now: Instant) {
         let until = now + AGENT_UNDO_WINDOW;
         let ended = {
@@ -844,7 +850,7 @@ impl Shared {
     }
 }
 
-/// Runs while it exists; dropping it stops the thread, waits for it and empties `Shared`.
+/// Runs while it exists; dropping it stops the thread, waits for it and empties [`Shared`].
 ///
 /// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 pub struct ClipboardService {
@@ -855,12 +861,13 @@ pub struct ClipboardService {
 }
 
 impl ClipboardService {
-    /// Starts watching `pasteboard`, keeping the history in `dir` and publishing it in
-    /// `shared`. Checks for a new copy every `poll_interval`. What is on the pasteboard right
-    /// now is not recorded. The saved history is loaded on the service thread, so `entries`
-    /// can be empty briefly; nothing is saved until it has loaded. Before loading, `dir` is made
-    /// if missing and handed to `exclude_from_backup` (`toolcrab_platform::exclude_from_backup`
-    /// in the app); a failure is logged and the service runs anyway.
+    /// Starts watching `pasteboard`, keeping the history in `dir` and publishing it in `shared`.
+    /// Checks for a new copy every `poll_interval`. What is on the pasteboard right now is not
+    /// recorded. The saved history is loaded on the service thread, so
+    /// [`ClipboardService::entries`] can be empty briefly; nothing is saved until it has loaded.
+    /// Before loading, `dir` is made if missing and handed to `exclude_from_backup`
+    /// ([`toolcrab_platform::exclude_from_backup`] in the app); a failure is logged and the service
+    /// runs anyway.
     pub fn start(
         pasteboard: Box<dyn Pasteboard>,
         dir: PathBuf,
@@ -897,8 +904,8 @@ impl ClipboardService {
         self.shared.entries()
     }
 
-    /// Where the PNG of an image entry (`EntryKind::Image::file`) is stored; `None` for a name
-    /// that is not a stored image (see `Store::image_path`).
+    /// Where the PNG of an image entry ([`EntryKind::Image::file`]) is stored; `None` for a name
+    /// that is not a stored image (see [`Store::image_path`]).
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
         self.store.image_path(file)
     }
@@ -920,17 +927,16 @@ impl ClipboardService {
         }
     }
 
-    /// The per-app rules (see `Shared::app_rules`).
     pub fn app_rules(&self) -> AppRules {
         self.shared.app_rules()
     }
 
-    /// Sets or removes one app's rule (see `Shared::set_app_rule`).
+    /// Sets or removes one app's rule (see [`Shared::set_app_rule`]).
     pub fn set_app_rule(&self, app: &AppId, rule: Option<AppRule>) {
         self.shared.set_app_rule(app, rule);
     }
 
-    /// Sets or removes one app's copy-on-select rule (see `Shared::set_select_rule`).
+    /// Sets or removes one app's copy-on-select rule (see [`Shared::set_select_rule`]).
     pub fn set_select_rule(&self, app: &AppId, rule: Option<SelectAppRule>) {
         self.shared.set_select_rule(app, rule);
     }
@@ -942,8 +948,8 @@ impl ClipboardService {
         Ok(changed.is_some())
     }
 
-    /// Deletes an entry (and its image) and saves. False when there is no entry with `id`.
-    /// Inside `as_agent`, held instead.
+    /// Deletes an entry (and its files) and saves. False when there is no entry with `id`. Inside
+    /// [`toolcrab_core::as_agent`], held instead.
     pub fn delete(&self, id: &str) -> Result<bool> {
         if let Some(agent) = acting_agent() {
             return Ok(
@@ -954,10 +960,11 @@ impl ClipboardService {
         Ok(changed.is_some())
     }
 
-    /// Removes unpinned entries, or all when `all`, and saves; the entries a damaged load could
-    /// not read and kept aside (`history.json.unread*`) go too, with their notice. A whole
-    /// history moved aside is never deleted, and the kept files stay unless the history saved.
-    /// Returns how many entries went. Inside `as_agent`, held instead, and the kept files stay.
+    /// Removes unpinned entries, or all when `all`, and saves; the entries a damaged load could not
+    /// read and kept aside (`history.json.unread*`) go too, with their notice. A whole history
+    /// moved aside is never deleted, and the kept files stay unless the history saved. Returns how
+    /// many entries went. Inside [`toolcrab_core::as_agent`], held instead, and the kept files
+    /// stay.
     ///
     /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
     pub fn clear(&self, all: bool) -> Result<usize> {
@@ -1003,7 +1010,7 @@ impl ClipboardService {
         Ok(count)
     }
 
-    /// `Shared::own_write` on this service's history.
+    /// [`Shared::own_write()`] on this service's history.
     pub fn own_write<R>(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -1014,7 +1021,7 @@ impl ClipboardService {
     }
 
     /// Records Toolcrab's own write of `entry` marked concealed, which the watcher cannot read
-    /// back: it moves up like any own write (`History::add_own`).
+    /// back: it moves up like any own write ([`History::add_own`]).
     pub fn wrote_concealed(&self, entry: &Entry) -> Result<()> {
         let own = Entry {
             created_at: unix_now(),
@@ -1026,8 +1033,8 @@ impl ClipboardService {
         Ok(())
     }
 
-    /// Applies `apply`; when it changed something (`Some((result, orphans))`), saves, then
-    /// deletes the orphan files (see `save`), and notifies.
+    /// Applies `apply`; when it changed something (`Some((result, orphans))`), saves, then deletes
+    /// the orphan files (see [`save`]), and notifies.
     fn change<R>(
         &self,
         apply: impl FnOnce(&mut History) -> Option<(R, Vec<String>)>,
@@ -1072,11 +1079,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Saves while the caller holds the history lock, so two writers never interleave their
-/// writes (both use the same temp file). Only after the save succeeded are `superseded` (the
-/// files of entries the change dropped or replaced) and those kept from earlier failed saves
-/// deleted, unless the saved history names them again; on failure they all stay, so the index
-/// on disk never names a deleted file. Files a crash leaves behind go at the next `load`.
+/// Saves while the caller holds the history lock, so two writers never interleave their writes
+/// (both use the same temp file). Only after the save succeeded are `superseded` (the files of
+/// entries the change dropped or replaced) and those kept from earlier failed saves deleted, unless
+/// the saved history names them again; on failure they all stay, so the index on disk never names a
+/// deleted file. Files a crash leaves behind go at the next [`Store::load`].
 fn save(shared: &Shared, store: &Store, history: &History, superseded: Vec<String>) -> Result<()> {
     let mut kept = lock(&shared.superseded);
     kept.files.extend(superseded);
@@ -1221,17 +1228,17 @@ impl Worker {
         self.shared.end_expired_agent_hold(now);
     }
 
-    /// Reads the pasteboard and stores the copy if it passes the limits; a text or link that
-    /// looks like a password is marked, or held back by a `Passwords` rule. The kind of the
-    /// stored copy when the history changed, and whether it is a new likely password (not a
-    /// copy again of one already marked, nor Toolcrab's own write), and whether it is the
-    /// newest entry's content again (see `History::is_latest`). `own`: Toolcrab wrote it
-    /// (choosing an entry), so an existing entry keeps its formatting. `count` is the change
-    /// count `own` was decided for: when the pasteboard changed again meanwhile, the content
-    /// read belongs to that newer copy, which the next poll records, so nothing is recorded.
-    /// `fronts`: the app in front at this poll and at the one before. A copy that names its
-    /// app is that app's alone; otherwise the strictest rule of both apps applies and the
-    /// entry is named after the first.
+    /// Reads the pasteboard and stores the copy if it passes the limits; a text or link that looks
+    /// like a password is marked, or held back (by [`PasswordMode::Skip`] or an
+    /// [`AppRule::Passwords`] rule). The kind of the stored copy when the history changed, and
+    /// whether it is a new likely password (not a copy again of one already marked, nor Toolcrab's
+    /// own write), and whether it is the newest entry's content again (see [`History::is_latest`]).
+    /// `own`: Toolcrab wrote it (choosing an entry), so an existing entry keeps its formatting.
+    /// `count` is the change count `own` was decided for: when the pasteboard changed again
+    /// meanwhile, the content read belongs to that newer copy, which the next poll records, so
+    /// nothing is recorded. `fronts`: the app in front at this poll and at the one before. A copy
+    /// that names its app is that app's alone; otherwise the strictest rule of both apps applies
+    /// and the entry is named after the first.
     ///
     /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
     /// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
@@ -1378,7 +1385,6 @@ fn is_likely_secret(kind: &EntryKind) -> bool {
     }
 }
 
-/// Whether `text` looks like a password, token or key.
 fn looks_secret(text: &str) -> bool {
     toolcrab_secret::classify(text) != toolcrab_secret::Verdict::No
 }

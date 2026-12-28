@@ -1,5 +1,5 @@
-//! Reads the general `NSPasteboard`. Called from a background thread: objc2 does not mark
-//! `NSPasteboard`, `NSPasteboardItem` or `NSBitmapImageRep` as main-thread-only.
+//! Reads and writes the general `NSPasteboard`. Called from a background thread: objc2 does not
+//! mark `NSPasteboard`, `NSPasteboardItem` or `NSBitmapImageRep` as main-thread-only.
 
 use std::path::PathBuf;
 

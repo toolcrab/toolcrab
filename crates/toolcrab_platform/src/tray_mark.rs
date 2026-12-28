@@ -1,7 +1,7 @@
-//! The tray glyph with a `TrayMark` drawn in: a filled dot in the bottom-right corner, cut out
-//! of the glyph with a clear ring so it reads apart from it (the Windows and Linux trays show
-//! the first mark only). Plain Rust, used by the Windows and
-//! Linux trays (macOS draws SF Symbols beside the glyph instead) and tested on every OS.
+//! The tray glyph with a [`TrayMark`] drawn in: a filled dot in the bottom-right corner, cut out
+//! of the glyph with a clear ring so it reads apart from it. Plain Rust, used by the Windows and
+//! Linux trays, which show the first mark only (macOS draws SF Symbols beside the glyph instead),
+//! and tested on every OS.
 
 use crate::TrayMark;
 

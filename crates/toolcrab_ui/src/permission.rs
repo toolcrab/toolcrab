@@ -1,7 +1,7 @@
-//! Asking the system for a permission from a button, and redrawing every window until its
-//! answer shows: the user answers in the system's prompt or settings, which tell the app
-//! nothing. A request that leaves Accessibility missing on macOS adds a hint to its rows
-//! (`accessibility_hint`).
+//! Asking the system for a permission from a button, and redrawing every window until its answer
+//! shows: the user answers in the system's prompt or settings, which tell the app nothing. A
+//! request that leaves Accessibility missing on macOS adds a hint to its rows
+//! ([`accessibility_hint`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use gpui::{App, Global, SystemNotification, Task};
 use toolcrab_platform::Permission;
 
 /// Asks for the permission to post notifications and answers whether they are allowed
-/// (`toolcrab_platform::request_notifications`).
+/// ([`toolcrab_platform::request_notifications`]).
 pub type AskNotifications = fn(toolcrab_platform::NotificationAnswer);
 
 /// A poster of system notifications, callable on any thread: each item it gets asks for the
@@ -91,8 +91,9 @@ struct LeftMissing(Vec<Asked>);
 
 impl Global for LeftMissing {}
 
-/// `request`s `asked` and notes whether the request left it missing. On macOS a request for
-/// Accessibility that is not granted always opens its pane (`request_accessibility`).
+/// [`request`]s `asked` and notes whether the request left it missing. On macOS a request for
+/// Accessibility that is not granted always opens its pane
+/// ([`toolcrab_platform::request_accessibility`]).
 pub fn ask(asked: Asked, cx: &mut App) {
     let granted = asked.ask()();
     note(&mut cx.default_global::<LeftMissing>().0, asked, granted);
@@ -127,14 +128,14 @@ fn shows_hint(os: &str, left: &[Asked], now: Permission) -> bool {
 }
 
 /// Runs `ask` (the platform's request: a prompt, else the permission's settings pane), then
-/// `watch`es `read`.
+/// [`watch`]es `read`.
 pub fn request(ask: fn() -> bool, read: fn() -> Permission, cx: &mut App) {
     ask();
     watch(read, cx);
 }
 
-/// Redraws every window each `POLL` until `read` differs from what it reads now (granted,
-/// refused, switched on), or for `POLL_FOR`. For a button that leads to the system's settings
+/// Redraws every window each [`POLL`] until `read` differs from what it reads now (granted,
+/// refused, switched on), or for [`POLL_FOR`]. For a button that leads to the system's settings
 /// without a request of its own. Other permissions' watches go on.
 pub fn watch(read: fn() -> Permission, cx: &mut App) {
     let watches = cx.default_global::<Watches>();

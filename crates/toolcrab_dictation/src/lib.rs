@@ -1,12 +1,13 @@
-//! Dictation: speech recorded from the microphone, turned into text on this machine and copied
-//! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
-//! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
-//! `<app data>/models/`, which is kept out of backups; the text models in its `text/` belong to
-//! the text model service (`toolcrab_text_service`, run by the Text module). The logic
-//! is in `toolcrab_dictation_service` (`service` here), without gpui: the app builds it once, the
-//! module starts and stops it. `ui` holds what the app shows: the section (popover, island, main
-//! window), the quick-strip button, the recording panel, the hotkey, the tray mark and the
-//! settings page.
+//! Dictation: speech recorded from the microphone, turned into text on this machine and copied or
+//! pasted into the app in front. Every dictation keeps its text, except one with the built-in
+//! prompt tag, removed whole after `prompt_days`; its audio is kept for `audio_days`. Stored under
+//! `<app data>/dictation/`, the speech models under `<app data>/models/`, which is kept out of
+//! backups; the text models in its `text/` belong to the text model service
+//! ([`toolcrab_text_service`], run by the Text module). The logic is in
+//! [`toolcrab_dictation_service`] (`service` here), without gpui: the app builds it once, the
+//! module starts and stops it. [`ui`] holds what the app shows: the section (popover, island, main
+//! window), the quick-strip button, the recording panel, the hotkey, the tray mark and the settings
+//! page.
 
 mod calls;
 pub mod commands;
@@ -303,7 +304,7 @@ impl Shared {
     }
 
     /// Tells a running service whether the review's window is on screen
-    /// (`DictationHandle::review_on_screen`).
+    /// ([`DictationHandle::review_on_screen`]).
     pub fn review_on_screen(&self, on: bool) {
         self.with_running(|running| running.handle.review_on_screen(on));
     }
@@ -342,8 +343,8 @@ impl Shared {
         self.read_snapshot(|snapshot| snapshot.model.clone())
     }
 
-    /// Whether a dictation records or one of this session awaits its text; `Idle` while the
-    /// service does not run. Never waits for it.
+    /// What the panel shows; [`ui::panel::Phase::Idle`] while the service does not run. Never waits
+    /// for it.
     pub fn phase(&self) -> ui::panel::Phase {
         self.read_snapshot(ui::panel::phase)
             .unwrap_or(ui::panel::Phase::Idle)
@@ -373,7 +374,7 @@ impl Shared {
         self.with_running(|running| running.handle.paused_for())?
     }
 
-    /// Where the playback is (`service::Snapshot::playing` says what plays); `None` while
+    /// Where the playback is ([`service::Snapshot::playing`] says what plays); `None` while
     /// nothing plays or the service does not run. Never waits for it.
     pub fn play_position(&self) -> Option<Duration> {
         self.with_running(|running| running.handle.play_position())?
@@ -387,7 +388,7 @@ impl Shared {
     }
 }
 
-/// `models::Facts` of this computer with `memory` bytes.
+/// [`models::Facts`] of this computer with `memory` bytes.
 pub(crate) fn this_machine(memory: u64) -> Facts {
     Facts {
         memory,
@@ -396,7 +397,7 @@ pub(crate) fn this_machine(memory: u64) -> Facts {
     }
 }
 
-/// The speech model for a machine with `facts`: the one `models::suggest` offers, the lightest
+/// The speech model for a machine with `facts`: the one [`models::suggest`] offers, the lightest
 /// where dictation is not recommended.
 fn model_for(facts: &Facts) -> &'static str {
     match models::suggest(facts) {
@@ -456,7 +457,7 @@ impl DictationFeature {
         }
     }
 
-    /// The service given to `new`.
+    /// The service given to [`Self::new`].
     pub fn service(&self) -> &DictationService {
         &self.service
     }

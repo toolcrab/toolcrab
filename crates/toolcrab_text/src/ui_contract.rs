@@ -1,4 +1,4 @@
-//! The Text module's `FeatureUi`: its `[text]` settings, given to the text model service, and
+//! The Text module's [`FeatureUi`]: its `[text]` settings, given to the text model service, and
 //! their settings page with the model files' rows, which follow the service; and Translate and
 //! Summarize on a selected text, which open the text window by the selection and run there.
 
@@ -23,37 +23,33 @@ use toolcrab_ui::{Lucide, follow, host, key, t};
 
 use crate::{ID, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, TextFeature, TextSettings, window};
 
-/// Translate on a selected text (`SelectionAction`).
+/// Translate on a selected text ([`SelectionAction`]).
 pub mod translate {
     use toolcrab_ui::Lucide;
 
-    /// Its id (`SelectionAction::id`).
     pub const ID: &str = "text.translate";
     /// The text model's action it runs.
     pub const ACTION: &str = toolcrab_text_service::actions::TRANSLATE;
-    /// The key of its title.
     pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.translate");
     /// The key of its tooltip.
     pub const HINT_KEY: &str = toolcrab_ui::key!("text.selection.translate");
     pub const ICON: Lucide = Lucide::Globe;
-    /// Its rank (`SelectionAction::rank`): after Read aloud's.
+    /// Its rank ([`toolcrab_ui::feature::SelectionAction::rank`]): after Read aloud's.
     pub const RANK: u32 = 20;
 }
 
-/// Summarize on a selected text (`SelectionAction`).
+/// Summarize on a selected text ([`SelectionAction`]).
 pub mod summarize {
     use toolcrab_ui::Lucide;
 
-    /// Its id (`SelectionAction::id`).
     pub const ID: &str = "text.summarize";
     /// The text model's action it runs.
     pub const ACTION: &str = toolcrab_text_service::actions::SUMMARIZE;
-    /// The key of its title.
     pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.summarize");
     /// The key of its tooltip.
     pub const HINT_KEY: &str = toolcrab_ui::key!("text.selection.summarize");
     pub const ICON: Lucide = Lucide::FileText;
-    /// Its rank (`SelectionAction::rank`): after Translate's.
+    /// Its rank ([`toolcrab_ui::feature::SelectionAction::rank`]): after Translate's.
     pub const RANK: u32 = 30;
 }
 
@@ -62,8 +58,7 @@ pub mod summarize {
 /// module runs).
 pub struct TextStatus(TextModels);
 
-/// The Text module's UI state: the service its settings go to, the status its rows show and the
-/// subscription that keeps that status following the service.
+/// The Text module's UI state.
 pub struct TextUi {
     service: TextService,
     status: Entity<TextStatus>,
@@ -76,7 +71,7 @@ pub(crate) fn text_settings(cx: &App) -> TextSettings {
     host::section::<TextSettings>(cx, ID)
 }
 
-/// Gives the service the saved `[text]` settings (at start and after every change).
+/// Gives the service the saved `[text]` settings.
 pub fn apply(cx: &mut App) {
     let settings = text_settings(cx);
     if let Some(ui) = cx.try_global::<TextUi>() {
@@ -244,7 +239,7 @@ fn page_groups(text: &TextModels) -> Vec<Group> {
     vec![settings, model_group(text.chosen, text.memory)]
 }
 
-/// The plain name of text model `kind`, as the choice and the advice name it.
+/// The plain name of text model `kind`.
 fn text_model_name(kind: ModelKind) -> String {
     match kind {
         ModelKind::Gemma4E2b => t!("settings.dictation.text_model_small"),
@@ -288,7 +283,6 @@ fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
     )
 }
 
-/// Chooses `kind` as the text model, as the advice's button does.
 fn choose(kind: ModelKind, cx: &mut App) {
     host::store("text.model", json!(kind.id()), cx);
 }
@@ -380,7 +374,7 @@ fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView
     (view, runs)
 }
 
-/// `text_model_view` of `kind` for the status the page last took and whether the module runs.
+/// [`text_model_view`] of `kind` for the status the page last took and whether the module runs.
 fn model_row_view(kind: ModelKind, cx: &App) -> (ModelView, bool) {
     let text = cx
         .try_global::<TextUi>()
@@ -400,7 +394,6 @@ fn button_command(command: &'static str, kind: ModelKind) -> Command {
     Command::new(command, args)
 }
 
-/// The command the trash button of text model `kind`'s row dispatches.
 fn delete_command(kind: ModelKind) -> Command {
     Command::new(MODEL_DELETE, json!({ "id": kind.id() }))
 }

@@ -90,8 +90,9 @@ fn state_text(status: &FolderStatus, guarded: &[PathBuf]) -> String {
 }
 
 /// Whether the folder has been read, so that a reading of it is not its first; `before` is the
-/// answer for its last state. While `Reading`, `entries` does not tell. An empty folder stays read
-/// while it is read again, but one whose files are gone from the index is read anew.
+/// answer for its last state. While [`FolderState::Reading`], [`FolderStatus::entries`] does not
+/// tell. An empty folder stays read while it is read again, but one whose files are gone from the
+/// index is read anew.
 pub(super) fn was_read(before: bool, status: &FolderStatus) -> bool {
     match status.state {
         FolderState::Ready => true,

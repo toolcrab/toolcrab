@@ -1,5 +1,5 @@
-//! The Accessibility API's elements and attributes, shared by the caret and the selection
-//! readers. Callable from any thread; each message waits at most `TIMEOUT` for the app.
+//! The Accessibility API's elements and attributes. Callable from any thread; each message waits
+//! at most [`TIMEOUT`] for the app.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -113,7 +113,7 @@ impl Owned {
         unsafe { CFGetTypeID(self.0) }
     }
 
-    /// `self` when it is an AXUIElement, with the `TIMEOUT` set on it.
+    /// `self` when it is an AXUIElement, with the [`TIMEOUT`] set on it.
     pub(super) fn element(self) -> Option<Self> {
         // SAFETY: reads a constant.
         if self.type_id() != unsafe { AXUIElementGetTypeID() } {
@@ -373,7 +373,6 @@ pub(super) fn children(element: &Owned) -> Vec<Owned> {
         .collect()
 }
 
-/// The process `element` belongs to.
 pub(super) fn pid(element: &Owned) -> Option<i32> {
     let mut pid = 0;
     // SAFETY: `element` is a live AXUIElement and `pid` a live slot.
@@ -387,7 +386,6 @@ pub(super) fn same(a: &Owned, b: &Owned) -> bool {
     unsafe { CFEqual(a.0, b.0) != 0 }
 }
 
-/// `element`'s parent.
 pub(super) fn parent(element: &Owned) -> Option<Owned> {
     element_attribute(element, ns_string!("AXParent"))
 }

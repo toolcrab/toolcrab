@@ -13,10 +13,9 @@ pub const CAPSULE_INSET: f32 = 6.0;
 /// Over a desktop panel that takes no room at the screen's top (a taskbar at the bottom): the
 /// height of the band the capsule and the open island's top strip take, in place of the panel's.
 pub const STRIP_BAND: f32 = 30.0;
-/// Over other programs' content (a desktop panel, a Mac's menu bar): the thin strip at the top
-/// edge (its pointer zone reaches `HOVER_MARGIN` further down), and the marks of the activities
-/// on it. Its width follows the screen's: `STRIP_WIDTH_SHARE` of it, between `MIN_STRIP_WIDTH`
-/// and `MAX_STRIP_WIDTH`.
+/// Over other programs' content (a desktop panel, a Mac's menu bar): the thin strip at the top edge
+/// (its pointer zone reaches [`HOVER_MARGIN`] further down). Its width follows the screen's:
+/// [`STRIP_WIDTH_SHARE`] of it, between [`MIN_STRIP_WIDTH`] and [`MAX_STRIP_WIDTH`].
 pub const MIN_STRIP_WIDTH: f32 = CAPSULE_WIDTH;
 pub const MAX_STRIP_WIDTH: f32 = 320.0;
 pub const STRIP_WIDTH_SHARE: f32 = 0.12;

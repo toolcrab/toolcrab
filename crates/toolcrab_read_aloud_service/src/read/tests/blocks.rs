@@ -266,8 +266,9 @@ fn a_marker_off_a_char_boundary_strips_nothing_and_one_past_its_block_takes_all_
     assert_eq!(shapes, [(ListItem, String::new())]);
 }
 
-/// Reads of the live check's fixture (`toolcrab_platform`'s `selection/fixtures/article.html`)
-/// as the real entry gives them: text, block ends and reported markers.
+/// Reads of the live check's fixture (`toolcrab_platform`'s
+/// `macos/selection/fixtures/article.html`) as the real entry gives them: text, block ends and
+/// reported markers.
 #[test]
 fn reads_of_the_live_fixture_keep_every_word() {
     let read = |text: &str, blocks: &[(usize, BlockKind, usize)]| {

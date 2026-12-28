@@ -59,8 +59,8 @@ pub struct Detection {
     pub chatgpt_app: bool,
 }
 
-/// Every agent of `AGENTS`, in its order. Blocking: it checks files and may wait up to
-/// `SHELL_TIMEOUT` for the login shell, so it must never run on the UI thread.
+/// Every agent of [`AGENTS`], in its order. Blocking: it checks files and may wait up to
+/// [`SHELL_TIMEOUT`] for the login shell, so it must never run on the UI thread.
 pub fn detect(os: Os, system: &dyn System) -> Vec<Detection> {
     let mut programs: Vec<Option<Found>> = AGENTS
         .iter()
@@ -244,7 +244,6 @@ fn claude_desktop_installed(os: Os, system: &dyn System) -> bool {
 }
 
 /// Asks the login shell (`$SHELL`) once where each of `names` is; the names are table constants.
-/// Returns the names it found with their paths.
 fn ask_login_shell<'a>(os: Os, system: &dyn System, names: &[&'a str]) -> Vec<(&'a str, PathBuf)> {
     let Some(shell) = login_shell_program(os, system).filter(|_| !names.is_empty()) else {
         return Vec::new();
@@ -294,7 +293,7 @@ pub(super) fn login_shell_env(
     parse_shell_env(os, &output, names)
 }
 
-/// Starts each line `login_shell_env` asks for, to tell it from what start-up files print.
+/// Starts each line [`login_shell_env`] asks for, to tell it from what start-up files print.
 const ENV_MARK: &str = "toolcrab-env:";
 
 /// The value of the first `<ENV_MARK><name>=<value>` line for each of `names`, when absolute.

@@ -1,18 +1,19 @@
-//! `toolcrab mcp`: a minimal MCP server over stdin / stdout (JSON-RPC 2.0, one message per
-//! line) for desktop agents without a shell. By default ([`Mode::Compact`]) it offers three
-//! tools that list and run the commands; with `--full` ([`Mode::Full`]) one tool per feature
-//! command and per settings command. Either way each call runs through the same socket as the
-//! CLI, marked as coming from an agent (`Caller::Mcp`), so schemas, validation and errors match.
-//! `--agent <id>` names the agent the session serves; every request carries that label.
+//! `toolcrab mcp`: a minimal MCP server over stdin / stdout (JSON-RPC 2.0, one message per line)
+//! for desktop agents without a shell. By default ([`Mode::Compact`]) it offers four tools that
+//! list and run the commands; with `--full` ([`Mode::Full`]) one tool per command offered to
+//! agents, a feature's or the app's own ([`CommandSpec::offered_to_agents`]). Either way each call
+//! runs through the same socket as the CLI, marked as coming from an agent
+//! ([`toolcrab_core::Caller::Mcp`]), so schemas, validation and errors match. `--agent <id>` names
+//! the agent the session serves; every request carries that label.
 //!
 //! Choices:
 //! - Two protocol eras, chosen per request: one whose `params._meta` names
 //!   `io.modelcontextprotocol/protocolVersion` is served statelessly as MCP 2026-07-28
 //!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other
-//!   one as the `initialize` handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
+//!   one as the `initialize` handshake era ([`SUPPORTED_VERSIONS`]).
 //! - Legacy requests are served before `initialize` too (lenient: some clients probe
 //!   `tools/list`), as for the newest legacy protocol version.
-//! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
+//! - Every `--full` tool carries `annotations` derived from its command's [`Effect`], and a
 //!   `title`; the compact tools carry fixed ones. Both only for the protocol versions that
 //!   know them (annotations since 2025-03-26, the tool's own `title` since 2025-06-18).
 //! - A successful tool result carries one JSON object twice, as text and as `structuredContent`:
@@ -87,10 +88,11 @@ pub enum Mode {
     Full,
 }
 
-/// The flag of `toolcrab mcp` whose value labels the session's agent (`agents::AgentId`'s ids).
+/// The flag of `toolcrab mcp` whose value labels the session's agent ([`crate::agents::AgentId`]'s
+/// ids).
 pub const AGENT_FLAG: &str = "--agent";
 
-/// The end `agent_error` gives an `invalid_args` answer; compact mode tells argument errors
+/// The end [`agent_error`] gives an `invalid_args` answer; compact mode tells argument errors
 /// apart by it.
 const CHECK_ARGS: &str = "Check the arguments against this tool's input schema and call it again.";
 
@@ -108,7 +110,7 @@ pub trait Backend {
     /// Where the clipboard stores its PNGs; `None` when the app data dir is unknown.
     fn images_dir(&self) -> Option<PathBuf>;
 
-    /// Waits between two asks of a pending command (see `poll`).
+    /// Waits between two asks of a pending command (see [`crate::poll`]).
     fn wait(&self, every: std::time::Duration) {
         std::thread::sleep(every);
     }
@@ -221,7 +223,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// The mode and agent label `toolcrab mcp`'s arguments ask for: `--full` and `--agent <id>`,
-/// each at most once, in any order. Any `<id>` is taken, cut to `AgentLabel`'s form (an id this
+/// each at most once, in any order. Any `<id>` is taken, cut to [`AgentLabel`]'s form (an id this
 /// build does not know may come from a newer app); `None` for any other argument, a repeated
 /// flag or a missing value.
 fn options(args: &[String]) -> Option<(Mode, Option<AgentLabel>)> {
@@ -240,16 +242,16 @@ fn options(args: &[String]) -> Option<(Mode, Option<AgentLabel>)> {
     Some((mode.unwrap_or(Mode::Compact), agent.flatten()))
 }
 
-/// Command specs of every feature and of the app (`settings_commands::app_specs`),
+/// Command specs of every feature and of the app ([`crate::settings_commands::app_specs`]),
 /// whether or not the app runs: tools are known up front, those of features this OS cannot run
 /// left out. A command that always needs a switch
 /// (`processes.stop`: `[processes] agent_stop`) is among them only while the switch is on in
-/// `settings` (`CommandSpec::offered_to_agents`); the app checks it again on each call.
+/// `settings` ([`CommandSpec::offered_to_agents`]); the app checks it again on each call.
 fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
     tool_specs_on(settings, &toolcrab_platform::capabilities())
 }
 
-/// `tool_specs` where the session offers `capabilities`: no command of a feature, and no
+/// [`tool_specs`] where the session offers `capabilities`: no command of a feature, and no
 /// command or argument word, that needs what it lacks.
 fn tool_specs_on(settings: &Settings, capabilities: &Capabilities) -> Vec<CommandSpec> {
     crate::all_features()
@@ -281,7 +283,7 @@ fn modules(settings: &Settings) -> Vec<(&'static str, &'static str, bool)> {
     modules_offered(settings, &toolcrab_platform::capabilities())
 }
 
-/// `modules` where the session offers `capabilities`.
+/// [`modules`] where the session offers `capabilities`.
 fn modules_offered(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -709,7 +711,7 @@ fn title(command: &str) -> String {
     format!("{feature}: {}", action.replace('_', " "))
 }
 
-/// The MCP tool annotations of `spec`, from its `Effect`; open-world only when the spec says
+/// The MCP tool annotations of `spec`, from its [`Effect`]; open-world only when the spec says
 /// it may reach outside this Mac (`x-open-world`).
 pub fn annotations(spec: &CommandSpec) -> Value {
     effect_annotations(&title(&spec.name), spec.effect, spec.open_world())
@@ -841,8 +843,8 @@ fn compact_tools(version: &str) -> Vec<Value> {
 /// The most characters of a client's name or version in the log.
 const CLIENT_TEXT_MAX: usize = 40;
 
-/// `mcp: client claude-code 1.2.0 connected (protocol 2025-06-18)` from `initialize`'s
-/// `clientInfo`; a missing part reads `?`.
+/// `mcp: client claude-code 1.2.0 connected (protocol 2025-06-18)` from the client's `clientInfo`;
+/// a missing part reads `?`.
 fn client_line(info: &Value, version: &str) -> String {
     let part = |key: &str| {
         info[key]
@@ -862,7 +864,7 @@ fn client_line(info: &Value, version: &str) -> String {
     )
 }
 
-/// `call`, logged by `call_line`.
+/// [`call`], logged by [`call_line`].
 fn logged_call(
     params: &Value,
     specs: &[CommandSpec],
@@ -2541,7 +2543,7 @@ mod tests {
         assert_eq!(text["text"], "ответ 🦀");
     }
 
-    /// Every tool in the newest protocol version.
+    /// Every tool as a session that agreed protocol `version` lists it.
     fn listed(version: &str) -> Vec<Value> {
         let specs = tool_specs(&stop_switch(true));
         let mut session = session(&specs);

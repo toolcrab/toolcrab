@@ -1,4 +1,4 @@
-//! The monitor's place in the app (`FeatureUi`): its `[monitor]` settings, its section, its
+//! The monitor's place in the app ([`FeatureUi`]): its `[monitor]` settings, its section, its
 //! quick-strip indicators, its widgets and its settings page.
 
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use super::{GPU_QUICK_ID, ISLAND_WIDTH, MEMORY_QUICK_ID, MonitorModel};
 use crate::service::layout::{CardId, card_order, toggled_wide, wide_cards};
 use crate::{ID, MonitorFeature, MonitorHandle, MonitorSettings};
 
-/// The monitor state as a GPUI entity, for the section and the quick strip.
+/// The monitor state as a GPUI entity.
 pub struct MonitorUi(pub gpui::Entity<MonitorModel>);
 
 impl Global for MonitorUi {}
@@ -22,7 +22,7 @@ pub fn monitor_settings(cx: &App) -> MonitorSettings {
     host::section(cx, ID)
 }
 
-/// Gives the feature the saved settings (at start and after every change).
+/// Gives the feature the saved settings.
 pub fn apply(cx: &mut App) {
     let settings = monitor_settings(cx);
     if let Some(ui) = cx.try_global::<MonitorUi>() {
@@ -38,7 +38,7 @@ pub fn set_wide(card: CardId, full: bool, cx: &mut App) {
     apply(cx);
 }
 
-/// Saves the card order `[monitor] cards` after a drag (nothing when it did not change).
+/// Saves the card order `[monitor] cards` (nothing when it did not change).
 pub fn set_order(order: Vec<CardId>, cx: &mut App) {
     let current = card_order(monitor_settings(cx).cards.as_deref());
     if order == current {

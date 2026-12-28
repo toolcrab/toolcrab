@@ -1,4 +1,4 @@
-//! The Vad and Recognizer implementations over whisper.cpp.
+//! The [`Vad`] and [`Recognizer`] implementations over whisper.cpp.
 
 use std::borrow::Cow;
 use std::ffi::c_void;
@@ -18,14 +18,14 @@ use crate::{LangCode, SAMPLE_RATE, Span};
 /// The build decodes on the GPU (Metal); elsewhere whisper.cpp runs on the CPU alone.
 const GPU: bool = cfg!(target_os = "macos");
 
-/// `threads_of` this machine's logical cores.
+/// [`threads_of`] this machine's logical cores.
 fn threads() -> usize {
     let cores = std::thread::available_parallelism().ok().map(usize::from);
     threads_of(cores, GPU)
 }
 
-/// Every one of `cores` (1 when unknown) with a `gpu` doing the heavy part; `cpu_threads` of
-/// them (taken as 4 when unknown) without one.
+/// Every one of `cores` (1 when unknown) with a `gpu` doing the heavy part;
+/// [`toolcrab_engine_kit::cpu_threads`] of them (taken as 4 when unknown) without one.
 fn threads_of(cores: Option<usize>, gpu: bool) -> usize {
     if gpu {
         cores.unwrap_or(1)
@@ -156,9 +156,8 @@ impl Recognizer for Whisper {
         self.full(&padded(audio), &lang, abort, 0)
     }
 
-    /// Encodes only the audio context `audio` needs (`preview_ctx`) instead of the whole 30 s
-    /// window: several times faster, so that it also ends soon after `abort`. Its detection
-    /// runs on that context too, and the decode reuses its encoder pass.
+    /// Encodes only the audio context `audio` needs instead of the whole 30 s window: several times
+    /// faster, so that it also ends soon after `abort`. Its detection runs on that context too.
     fn preview(
         &mut self,
         audio: &[f32],
@@ -321,7 +320,7 @@ pub(crate) fn lang_id(lang: &LangCode) -> Result<usize> {
     Ok(usize::try_from(id)?)
 }
 
-/// `audio`, padded with silence to `MIN_DECODE` when shorter.
+/// `audio`, padded with silence to [`MIN_DECODE`] when shorter.
 fn padded(audio: &[f32]) -> Cow<'_, [f32]> {
     if audio.len() >= MIN_DECODE {
         return Cow::Borrowed(audio);

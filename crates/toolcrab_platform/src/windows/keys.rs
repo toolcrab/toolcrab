@@ -1,6 +1,6 @@
-//! The keys as Win32 numbers: a `Hotkey` as `RegisterHotKey`'s modifier flags and virtual key,
-//! what its failure code means, and the key presses of a paste (Ctrl+V) and of an Enter as
-//! plain data.
+//! The keys as Win32 numbers: a [`Hotkey`] as `RegisterHotKey`'s modifier flags and virtual key,
+//! what its failure code means, and the key presses of a paste (Ctrl+V) and of an Enter as plain
+//! data.
 
 use anyhow::anyhow;
 
@@ -38,7 +38,7 @@ const VK_V: u16 = b'V' as u16;
 pub const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
 
 /// `RegisterHotKey`'s modifier flags for `modifiers` (`command` is the Win key), always with
-/// `MOD_NOREPEAT`.
+/// [`MOD_NOREPEAT`].
 pub fn hotkey_modifiers(modifiers: Modifiers) -> u32 {
     [
         (modifiers.option, MOD_ALT),
@@ -90,8 +90,8 @@ pub fn tap_input(key: u16, up: bool) -> Option<TapInput> {
     })
 }
 
-/// The virtual keys any of which is down while `key` (as `tap_input` names it) is down; none
-/// for Fn.
+/// The virtual keys any of which is down while `key` (as [`tap_input`] names it) is down; none for
+/// Fn.
 ///
 /// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub fn tap_key_codes((key, side): TapKey) -> &'static [u16] {
@@ -130,8 +130,8 @@ pub fn win32_code(hresult: i32) -> u32 {
     }
 }
 
-/// The error of a `RegisterHotKey` that failed with the Win32 error `code`; only a held
-/// combination is `HotkeyTaken`.
+/// The error of a `RegisterHotKey` that failed with the Win32 error `code`; only a held combination
+/// is [`crate::HotkeyTaken`].
 pub fn register_error(code: u32) -> anyhow::Error {
     if code == ERROR_HOTKEY_ALREADY_REGISTERED {
         crate::HotkeyTaken {
@@ -177,10 +177,10 @@ fn stroke(key: u16, up: bool) -> KeyStroke {
     }
 }
 
-/// The key presses of a paste: the modifiers of `HELD_MODIFIERS` that `held` says are down are
-/// released first (an unassigned key is tapped before them while Alt or Win is down), so that
-/// they cannot turn Ctrl+V into another shortcut; then Ctrl+V. The released modifiers are not
-/// pressed again: a key the user lets go meanwhile would stay down.
+/// The key presses of a paste: the modifiers of [`HELD_MODIFIERS`] that `held` says are down are
+/// released first (an unassigned key is tapped before them while Alt or Win is down), so that they
+/// cannot turn Ctrl+V into another shortcut; then Ctrl+V. The released modifiers are not pressed
+/// again: a key the user lets go meanwhile would stay down.
 pub fn paste_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
     released_then(
         held,

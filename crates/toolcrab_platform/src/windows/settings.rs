@@ -1,5 +1,5 @@
-//! The Settings app's page (`ms-settings:` URI) for each `SystemSetting`, and the rule that
-//! reads the microphone switches of Privacy & security.
+//! The Settings app's page (`ms-settings:` URI) for each [`SystemSetting`], and the rule that reads
+//! the microphone switches of Privacy & security.
 
 use crate::{Permission, SystemSetting};
 
@@ -7,8 +7,9 @@ use crate::{Permission, SystemSetting};
 pub const MICROPHONE_PAGE: &str = "ms-settings:privacy-microphone";
 
 /// The page of `setting`. Windows has no switch for capturing other apps' audio, so
-/// `AudioCapture` opens the per-app volume and device page, the nearest one. Nor has it one for
-/// single folders: `FilesAndFolders` opens the page of the access to the whole file system.
+/// [`SystemSetting::AudioCapture`] opens the per-app volume and device page, the nearest one. Nor
+/// has it one for single folders: [`SystemSetting::FilesAndFolders`] opens the page of the access
+/// to the whole file system.
 pub fn page(setting: SystemSetting) -> &'static str {
     match setting {
         SystemSetting::AudioCapture => "ms-settings:apps-volume",

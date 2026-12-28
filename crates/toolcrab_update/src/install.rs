@@ -32,7 +32,7 @@ pub struct ProgramFacts {
     pub cargo_run: bool,
     /// The running executable.
     pub exe: PathBuf,
-    /// The AppImage file this program runs from, if any (`toolcrab_platform::own_appimage`).
+    /// The AppImage file this program runs from, if any ([`toolcrab_platform::own_appimage`]).
     pub appimage: Option<PathBuf>,
     /// The Windows installer's uninstaller (`unins000.exe`) is in the executable's folder.
     pub uninstaller_beside_exe: bool,
@@ -49,7 +49,7 @@ pub struct BundleFacts {
     pub read_only_volume: bool,
     /// The user can create files in its folder without an administrator.
     pub folder_writable: bool,
-    /// It carries our Developer ID signature (`bundle::REQUIREMENT`).
+    /// It carries our Developer ID signature ([`crate::bundle::REQUIREMENT`]).
     pub signed_by_us: bool,
 }
 
@@ -65,7 +65,7 @@ impl BundleFacts {
 pub struct MacApp {
     /// The `….app` folder.
     pub bundle: PathBuf,
-    /// Toolcrab swaps the bundle itself (`BundleFacts::updates_in_place`).
+    /// Toolcrab swaps the bundle itself ([`BundleFacts::updates_in_place`]).
     pub in_place: bool,
 }
 
@@ -84,7 +84,6 @@ pub enum Install {
     Unmanaged,
 }
 
-/// Tells how the program described by `facts` was installed.
 pub fn kind(facts: &ProgramFacts) -> Install {
     if facts.debug_build || facts.cargo_run || parts(&facts.exe).any(|part| part == "target") {
         return Install::Unmanaged;
@@ -160,8 +159,7 @@ pub enum Plan {
 /// Why an update only opens the release page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageReason {
-    /// This kind of install is updated by the user (a package, the macOS app, an unmanaged
-    /// copy).
+    /// This kind of install is updated by the user (a package, an unmanaged copy).
     Manual,
     /// The release has no file for this install and architecture.
     NoAsset,

@@ -17,14 +17,15 @@ goes to one of these places:
 | What it says | Where it goes |
 | --- | --- |
 | What the code does or expects | The code: names, types, assert messages, `#[expect(…, reason = "…")]` |
-| The contract of an item | Its `///` doc |
+| The contract of an item | Its `///` doc ([0109](0109-doc-comments-state-the-contract.md)) |
 | A decision and its reasons | An ADR in this folder |
 | Unfinished work or a bug outside the change | A GitHub issue or the task's fix plan |
 | A real limit that keeps the code weaker than it should be | A "known limit" ADR ([0108](0108-no-silent-shortcuts.md)) |
 
 Two kinds of comment stay:
 
-- `///` and `//!` docs: rustdoc and the public crates need them.
+- `///` and `//!` docs: the contract of an item needs a place next to it, and editors and rustdoc
+  show it there ([0109](0109-doc-comments-state-the-contract.md)).
 - `// SAFETY:`, next to the `unsafe` code it justifies.
 
 A decision keeps its reason in an ADR and its place in the code through a line in the doc comment of
@@ -49,8 +50,9 @@ the `/delete-comment` skill.
   and we maintain it.
 - The check counts lines, so swapping one old comment for a new one in the same file passes.
 - The check does not verify that a `// SAFETY:` comment stands at `unsafe` code.
-- The ban does not cover doc comments. They can still restate the code or go stale; only review
-  catches that.
+- The ban does not cover doc comments. They can still restate the code or go stale. The docs
+  build in CI fails on a broken link ([0109](0109-doc-comments-state-the-contract.md)); only review
+  catches the rest.
 
 ## Code
 

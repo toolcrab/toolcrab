@@ -1,5 +1,4 @@
-//! macOS backend: the tray icon is an `NSStatusItem` whose button reports clicks to a small
-//! Objective-C target object; a right click shows the tray menu.
+//! macOS backend: the tray icon (an `NSStatusItem`); a right click shows the tray menu.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -235,12 +234,12 @@ const MARKS_GAP: f64 = 4.0;
 const RING_SIDE: f64 = 14.0;
 const RING_STROKE: f64 = 2.0;
 
-/// The app's own glyph, always kept in the status item.
+/// The app's own glyph.
 fn wrench() -> Option<Retained<NSImage>> {
     symbol(ns_string!("wrench.and.screwdriver"))
 }
 
-/// One mark as drawn into the marks image.
+/// One part of the marks image: the wrench or a mark.
 enum Cell {
     Symbol(Retained<NSImage>),
     Ring(f64),
@@ -371,8 +370,8 @@ impl Drop for MacTray {
     }
 }
 
-/// An `NSMenu` for `items`; each action item's tag is its position in `items`. Items get their
-/// target later, once the target object exists.
+/// An `NSMenu` for `items`, `None` when there are none; each action item's tag is its position in
+/// `items`. The caller sets the items' target.
 fn build_menu(items: &[TrayMenuItem], mtm: MainThreadMarker) -> Option<Retained<NSMenu>> {
     if items.is_empty() {
         return None;
@@ -530,7 +529,7 @@ pub(crate) fn primary_height(mtm: MainThreadMarker) -> f64 {
 }
 
 /// Converts an AppKit rectangle (origin bottom-left of the primary screen, y up) to a
-/// `ScreenRect` (origin top-left of the primary screen, y down). `primary_height` is the
+/// [`ScreenRect`] (origin top-left of the primary screen, y down). `primary_height` is the
 /// primary screen's height in points.
 pub(crate) fn to_top_left(rect: NSRect, primary_height: f64) -> ScreenRect {
     ScreenRect {

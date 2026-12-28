@@ -142,7 +142,6 @@ pub fn question(action: &Action, count: usize) -> String {
     }
 }
 
-/// The confirm button's label.
 pub fn confirm_label(action: &Action) -> String {
     match action {
         Action::Upgrade { .. } | Action::UpgradeAll => t!("homebrew.action.upgrade"),
@@ -228,7 +227,6 @@ pub fn check_error_text(error: &CheckError) -> String {
     }
 }
 
-/// The tag of a package's kind.
 pub fn kind_label(kind: Kind) -> String {
     match kind {
         Kind::Formula => t!("homebrew.row.formula"),
@@ -246,7 +244,7 @@ pub fn dropped_text(dropped: usize) -> String {
 pub enum LogRow {
     /// "… N earlier lines not kept".
     Dropped,
-    /// The output line numbered `n` (`Log::first_number`).
+    /// The output line numbered `n` ([`crate::service::Log::first_number`]).
     Line(usize),
     Failure,
 }
@@ -264,7 +262,7 @@ pub fn log_keys(operation: &Operation) -> Vec<(Instant, LogRow)> {
 }
 
 /// The narrow section's height: the header, the status card when there is one, then
-/// `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
+/// `rows` rows (at least one, at most [`VISIBLE_ROWS`]; more scroll).
 pub fn section_height(rows: usize, card: bool) -> f32 {
     use toolcrab_ui::tokens;
     let gap = tokens::GAP;

@@ -14,9 +14,9 @@ pub(super) enum Request {
     Switch(usize),
 }
 
-/// `open` is the open popover's section ids and the shown one; `wanted` is the section asked
-/// for (the hotkey asks for the clipboard, a tray click for none). An open popover closes,
-/// unless it shows another section than the one asked for and has that one.
+/// `open` is the open popover's section ids and the shown one; `wanted` is the section asked for,
+/// if one is. An open popover closes, unless it shows another section than the one asked for and
+/// has that one.
 pub(super) fn request(open: Option<(&[&str], usize)>, wanted: Option<&str>) -> Request {
     let Some((ids, active)) = open else {
         return Request::Open;
@@ -77,13 +77,13 @@ pub(super) fn origin(anchor: ScreenRect, screen_left: f32, screen_width: f32) ->
     (x, y)
 }
 
-/// The popover's top-left corner, in global coordinates, for a popover `height` tall. Next to
-/// the tray icon's frame `anchor`: placed in the coordinates of `display` (the one under the
-/// icon) on the side of the taskbar or menu bar that holds the icon (`beside`), and handed back
-/// to the backend's. Without an anchor (the system gives no frame): at the top-right corner of
-/// the visible area of `display`, right under its menu bar or top panel, pinned to the area's
-/// left edge where it is narrower than the popover. Without a display: an anchor is only kept
-/// right of 0, and no anchor goes to the global origin.
+/// The popover's top-left corner, in global coordinates, for a popover `height` tall. Next to the
+/// tray icon's frame `anchor`: placed in the coordinates of `display` (the one under the icon) on
+/// the side of the taskbar or menu bar that holds the icon ([`beside`]), and handed back to the
+/// backend's. Without an anchor (the system gives no frame): at the top-right corner of the visible
+/// area of `display`, right under its menu bar or top panel, pinned to the area's left edge where
+/// it is narrower than the popover. Without a display: an anchor is only kept right of 0, and no
+/// anchor goes to the global origin.
 pub(super) fn place(
     anchor: Option<ScreenRect>,
     display: Option<&Display>,
@@ -104,15 +104,14 @@ pub(super) fn place(
     (global.x as f32, global.y as f32)
 }
 
-/// `place` next to `anchor`, in the coordinates of `display`. An icon above the visible area
-/// (a menu bar, a top panel or taskbar) gets the popover under it (`origin`), no higher than
-/// the visible area's top nor lower than its bottom; one below the visible area (a bottom
-/// taskbar) gets it right above, centred the same way; one left or right of it (a side
-/// taskbar) gets it beside, level with the icon's middle and kept within the visible height.
-/// One inside the visible area (an overflow flyout) gets it against the visible area's edge
-/// at the widest strip the display keeps off it (the taskbar's side), centred or levelled on
-/// the icon the same way, so it does not cover the icon; with that strip at the top (also a
-/// menu bar) or none, under it.
+/// [`place`] next to `anchor`, in the coordinates of `display`. An icon above the visible area (a
+/// menu bar, a top panel or taskbar) gets the popover under it ([`origin`]), no higher than the
+/// visible area's top nor lower than its bottom; one below the visible area (a bottom taskbar) gets
+/// it right above, centred the same way; one left or right of it (a side taskbar) gets it beside,
+/// level with the icon's middle and kept within the visible height. One inside the visible area (an
+/// overflow flyout) gets it against the visible area's edge at the widest strip the display keeps
+/// off it (the taskbar's side), centred or levelled on the icon the same way, so it does not cover
+/// the icon; with that strip at the top (also a menu bar) or none, under it.
 fn beside(anchor: ScreenRect, display: &Display, height: f32) -> (f32, f32) {
     let local = display.to_local(anchor);
     let visible = display.visible_local();
@@ -176,24 +175,24 @@ fn taskbar_side(display: &Display) -> Option<Side> {
     .map(|(side, _)| side)
 }
 
-/// `place` without an anchor, in the coordinates of `display`.
+/// [`place`] without an anchor, in the coordinates of `display`.
 fn corner(display: &Display) -> (f32, f32) {
     let visible = display.visible_local();
     let x = (visible.x + visible.width - f64::from(WIDTH)).max(visible.x);
     (x as f32, visible.y as f32)
 }
 
-/// Window height for a body `body` points tall when the visible screen (without menu bar and
-/// Dock) is `screen_height` tall: the content plus padding and footer, at least
-/// `MIN_PANEL_HEIGHT`, at most `POPOVER_MAX_SCREEN_FRACTION` of the visible screen (more
-/// content scrolls). On a screen so small that half of it is below the minimum, the minimum
-/// is used, and never more than the screen minus `SCREEN_MARGIN`.
+/// Window height for a body `body` points tall when the visible screen (without menu bar and Dock)
+/// is `screen_height` tall: the content plus padding and footer, at least
+/// [`tokens::MIN_PANEL_HEIGHT`], at most [`tokens::POPOVER_MAX_SCREEN_FRACTION`] of the visible
+/// screen (more content scrolls). On a screen so small that half of it is below the minimum, the
+/// minimum is used, and never more than the screen minus [`tokens::SCREEN_MARGIN`].
 pub(super) fn popover_height(body: f32, screen_height: f32) -> f32 {
     capped_popover_height(body, screen_height, tokens::POPOVER_MAX_SCREEN_FRACTION)
 }
 
-/// `popover_height` with the share of the visible screen `fraction` in place of
-/// `POPOVER_MAX_SCREEN_FRACTION`.
+/// [`popover_height`] with the share of the visible screen `fraction` in place of
+/// [`tokens::POPOVER_MAX_SCREEN_FRACTION`].
 fn capped_popover_height(body: f32, screen_height: f32, fraction: f32) -> f32 {
     let wanted = 2.0 * tokens::PANEL_PADDING + body + tokens::GAP + FOOTER_HEIGHT;
     let room = (screen_height - tokens::SCREEN_MARGIN).max(0.0);
@@ -203,10 +202,11 @@ fn capped_popover_height(body: f32, screen_height: f32, fraction: f32) -> f32 {
     wanted.max(tokens::MIN_PANEL_HEIGHT.min(most)).min(most)
 }
 
-/// Window height for sections given as `(wanted height, share of the visible screen it may
-/// take)`, with `extra` (the quick strip, the attention header) above them: the tallest
-/// window any one section asks for within its own share, so a section with a larger share is
-/// not held to the common one. With equal shares this is `popover_height(body_height(..))`.
+/// Window height for sections given as `(wanted height, share of the visible screen it may take)`,
+/// with `extra` (the quick strip, the attention header) above them: the tallest window any one
+/// section asks for within its own share, so a section with a larger share is not held to the
+/// common one. With the common share for every section and no `extra` this is [`popover_height`] of
+/// [`body_height`].
 pub(super) fn sections_popover_height(
     sections: &[(f32, f32)],
     extra: f32,

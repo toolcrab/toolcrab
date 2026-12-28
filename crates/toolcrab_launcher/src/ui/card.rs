@@ -1,7 +1,7 @@
 //! The user's own folders for the file search. The first opening by the user chooses them all
-//! (`take_offered`). While none is chosen, as after the user removed them, a card offers them with
-//! check marks, and one button chooses them; until that click nothing is stored and no folder is
-//! listed. Only folders that exist are offered: each start asks the disk (`offer_existing`).
+//! ([`take_offered`]). While none is chosen, as after the user removed them, a card offers them
+//! with check marks, and one button chooses them; until that click nothing is stored and no folder
+//! is listed. Only folders that exist are offered: each start asks the disk ([`offer_existing`]).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -254,8 +254,8 @@ pub(super) fn is_undecided(cx: &App) -> bool {
     !is_off && !settings.has_key(ID, "folders")
 }
 
-/// Chooses the folders `model` offers and turns the file search on, while `is_undecided`. For
-/// an opening of the launcher by the user and for the switch; the system may ask the user about each folder then.
+/// Chooses the folders `model` offers and turns the file search on, while [`is_undecided`]. The
+/// system may ask the user about each folder then.
 pub(super) fn take_offered(model: &Entity<LauncherModel>, cx: &mut App) {
     if !is_undecided(cx) {
         return;

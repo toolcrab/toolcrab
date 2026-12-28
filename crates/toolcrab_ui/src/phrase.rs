@@ -1,6 +1,6 @@
 //! Hears one short spoken phrase for a field of any feature: the feature that can hear installs
-//! `Phrases`, a view keeps a `Phrase` beside its field and gets only what its own click heard.
-//! While the speech model is not there, `Phrase` also says what the view's `Line` tells of its
+//! [`Phrases`], a view keeps a [`Phrase`] beside its field and gets only what its own click heard.
+//! While the speech model is not there, [`Phrase`] also says what the view's [`Line`] tells of its
 //! download, in the words every such view shares.
 
 use std::cell::Cell;
@@ -22,7 +22,7 @@ pub const READY_FOR: Duration = Duration::from_secs(6);
 pub enum Offer {
     /// The feature that hears is off.
     Absent,
-    /// The speech model is missing first; `PhraseSource::set_up` downloads it.
+    /// The speech model is missing first; [`PhraseSource::set_up`] downloads it.
     NeedsSetup(Setup),
     Ready,
 }
@@ -100,7 +100,7 @@ pub struct Line {
     /// not change with each step.
     pub widest: Option<String>,
     /// What a `text` which counts is for a screen reader; it changes in coarser steps. Read it
-    /// with `label`.
+    /// with [`Line::label`].
     pub spoken: Option<String>,
     /// A failure's error as written (English, technical), for the text's tooltip.
     pub detail: Option<String>,
@@ -116,7 +116,7 @@ impl Line {
     }
 }
 
-/// The button of a `Line`.
+/// The button of a [`Line`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupButton {
     Download,
@@ -160,7 +160,7 @@ pub enum Hearing {
     Dropped,
 }
 
-/// Hears phrases, one at a time in the whole app. Views use it through `Phrase`.
+/// Hears phrases, one at a time in the whole app. Views use it through [`Phrase`].
 pub trait PhraseSource {
     fn offer(&self, cx: &App) -> Offer;
     /// Starts the download of what is missing, the same one the feature's settings start.
@@ -168,7 +168,7 @@ pub trait PhraseSource {
     /// Stops that download, wherever it was started.
     fn cancel_set_up(&self, cx: &mut App);
     /// Starts to listen for a new owner; the error says why not, localised. A start refused
-    /// later (another phrase or a dictation runs) comes as the owner's `Hearing::Done`.
+    /// later (another phrase or a dictation runs) comes as the owner's [`Hearing::Done`].
     fn start(&self, cx: &mut App) -> Result<u64, String>;
     fn hearing(&self, owner: u64, cx: &App) -> Hearing;
     /// Ends `owner`'s listening early; what was heard is decoded.
@@ -217,10 +217,11 @@ impl Mic {
     }
 }
 
-/// One view's way to hear a phrase. Call `take` and `follow` on each `PhraseSource::observe`
-/// change, and `cancel` when the view closes (`Context::on_release`): dropping it does not end
-/// the listening. A view that shows `line` calls `put_away` when it closes and `go_on` when the
-/// user types.
+/// One view's way to hear a phrase. Call [`Phrase::take`] and [`Phrase::follow`] on each
+/// [`PhraseSource::observe`] change, and [`Phrase::cancel`] when the view closes
+/// (`Context::on_release`): dropping it does not end the listening. A view that shows
+/// [`Phrase::line`] calls [`Phrase::put_away`] when it closes and [`Phrase::go_on`] when the user
+/// types.
 #[derive(Default)]
 pub struct Phrase {
     /// The start whose result is still awaited.
@@ -235,7 +236,7 @@ enum Shown {
     Nothing,
     /// What the offer says, since a click asked for it.
     Setup,
-    /// That the model is ready, until the task sets that it ended.
+    /// That the model is ready, until it `ended`.
     Ready {
         ended: Rc<Cell<bool>>,
         _end: Task<()>,
@@ -274,7 +275,7 @@ impl Phrase {
         }
     }
 
-    /// The button's click, as `Mic` says; the error is why it cannot listen, localised.
+    /// The button's click, as [`Mic`] says; the error is why it cannot listen, localised.
     pub fn click(&mut self, cx: &mut App) -> Result<(), String> {
         let Some(source) = source(cx) else {
             return Ok(());
@@ -326,7 +327,7 @@ impl Phrase {
     }
 
     /// Turns the line to "ready" when the model came while it showed, and ends that one after
-    /// `READY_FOR`, when it calls `redraw`. It never starts to listen.
+    /// [`READY_FOR`], when it calls `redraw`. It never starts to listen.
     pub fn follow(&mut self, redraw: impl FnOnce(&mut App) + 'static, cx: &mut App) {
         let offer = source(cx).map_or(Offer::Absent, |source| source.offer(cx));
         self.shown = match (std::mem::take(&mut self.shown), offer) {

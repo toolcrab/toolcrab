@@ -2499,7 +2499,7 @@ fn a_damaged_mac_download_never_reaches_the_tools() {
     assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
 }
 
-/// The restart failed with `failure`: nothing started, the old app in place, nothing beside it.
+/// The restart failed with `failure`: nothing started, `pending` cleared.
 fn assert_mac_restart_failed(rig: &Rig, failure: Failure) {
     assert_eq!(
         rig.state(),

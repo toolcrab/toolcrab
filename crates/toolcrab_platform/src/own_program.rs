@@ -16,7 +16,7 @@ pub fn lasting_program() -> io::Result<PathBuf> {
 }
 
 /// The AppImage file this program runs from, read from `$APPIMAGE` / `$APPDIR` and the running
-/// binary (`appimage_program`); `None` outside one and on other systems.
+/// binary ([`appimage_program`]); `None` outside one and on other systems.
 ///
 /// Decision record: `docs/adr/0015-running-program-path.md`.
 pub fn own_appimage() -> Option<PathBuf> {

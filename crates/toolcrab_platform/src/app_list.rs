@@ -1,5 +1,5 @@
-//! The list of installed apps: one entry (`AppListing`) and the rules every OS's list goes
-//! through (`tidy`).
+//! The list of installed apps: one entry ([`AppListing`]) and the rules every OS's list goes
+//! through ([`tidy`]).
 
 use std::collections::HashSet;
 

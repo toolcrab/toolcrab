@@ -1,6 +1,6 @@
 //! Colour picker: the system loupe, several text formats, a contrast check and a history, saved
-//! under `<app data>/color/`. `service` holds the logic and must not import gpui; `ui` holds the
-//! section and the quick-strip button.
+//! under `<app data>/color/`. [`service`] holds the logic and must not import gpui; [`ui`] holds
+//! the section and the quick-strip button.
 
 pub mod service;
 pub mod ui;
@@ -81,7 +81,7 @@ impl ColorHandle {
         &self.shared
     }
 
-    /// Applies `[color]` (the app calls it at start and after a change in Settings).
+    /// Applies `[color]`.
     pub fn set_settings(&self, settings: ColorSettings) {
         self.shared.set_settings(settings);
     }

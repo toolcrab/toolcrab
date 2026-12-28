@@ -38,7 +38,7 @@ impl Placed {
     }
 
     /// The row at `row` with a menu of `size` opened from the button at `span` (its left edge
-    /// from the row's left edge, and its width): `GAP` from the row on `prefer` where it fits,
+    /// from the row's left edge, and its width): [`GAP`] from the row on `prefer` where it fits,
     /// else on the other side where it fits, else on the side with more room; its left edge at
     /// the button's, moved left to end at the row's right edge, never left of the row's left
     /// edge; then pushed into `visible` alone. The row is kept as it is.

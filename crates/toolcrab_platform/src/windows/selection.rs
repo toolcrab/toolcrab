@@ -1,14 +1,15 @@
 //! Copy on select on Windows. A low-level mouse hook (`WH_MOUSE_LL`) on a thread of its own
-//! only sends what the left button did to `pump_gestures_except`, on a second thread, which
+//! only sends what the left button did to [`pump_gestures_except`], on a second thread, which
 //! asks the top-level windows front to back and drops presses on Toolcrab's own windows
-//! (`selection_model::own_press`). `read`, `read_click`, `pressed_in_field` and
-//! `selection_bounds` ask UI Automation on the calling thread, which gets COM for the call: the
-//! focused element of the app in front, else its element under the release point, each with
-//! its nearest parents (`selection_model::walk`), for a text pattern's selection, which Firefox
-//! gives paragraph by paragraph as its text has no line ends between them. A password
-//! field is never read, an app with higher rights than ours is not asked, the app's Copy is
-//! never pressed. A browser builds its tree when first asked: until then `warming` tells it.
-//! The rules live in `selection_model`.
+//! ([`selection_model::own_press`]). [`SelectionSource::read`], [`SelectionSource::read_click`],
+//! [`SelectionSource::pressed_in_field`] and [`selection_bounds`] ask UI Automation on the calling
+//! thread, which gets COM for the call. The read and the bounds ask the focused element of the app
+//! in front, else its element under the release point, each with its nearest parents
+//! ([`selection_model::walk`]), for a text pattern's selection, which Firefox gives paragraph by
+//! paragraph as its text has no line ends between them; the other two ask the focused element only.
+//! A password field is never read, an app with higher rights than ours is not asked, the app's Copy
+//! is never pressed. A browser builds its tree when first asked: until then
+//! [`SelectionSource::warming`] tells it. The rules live in [`selection_model`].
 
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, Sender};
@@ -66,8 +67,8 @@ fn warming() -> std::sync::MutexGuard<'static, Warming> {
     WARMING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether UI Automation can be created here, for `selection_copy`: never in a test build, so
-/// no test reads another app or hooks the mouse.
+/// Whether UI Automation can be created here, for [`crate::Capabilities::selection_copy`]: never in
+/// a test build, so no test reads another app or hooks the mouse.
 pub(crate) fn support() -> crate::Support {
     if cfg!(any(test, feature = "test-support")) {
         return crate::Support::Absent;
@@ -339,7 +340,7 @@ impl SelectionSource for WindowsSelection {
 }
 
 /// The rect of the selection on screen in global points: the union of the selected ranges'
-/// rectangles, found as `read` finds the text; `None` when no app gives one.
+/// rectangles, found as [`SelectionSource::read`] finds the text; `None` when no app gives one.
 pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     if !crate::capabilities().selection_copy.usable() {
         return None;
@@ -390,7 +391,6 @@ pub(crate) fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     Some(to_global(rect, uia.scale))
 }
 
-/// `text` read from an element of process `pid`, with its app and `editability`.
 fn selection_read(text: String, editability: Editability, pid: Option<u32>) -> SelectionRead {
     SelectionRead {
         text,
@@ -416,8 +416,8 @@ struct Front {
 }
 
 impl Front {
-    /// The app in front, `None` (logged under `what`) when there is none, it is Toolcrab or it
-    /// runs with higher rights than ours, which Windows keeps us from asking.
+    /// The app in front, `None` when it is Toolcrab, or (logged under `what`) when there is none
+    /// or it runs with higher rights than ours, which Windows keeps us from asking.
     fn now(what: &str) -> Option<Self> {
         let Some((window, pid)) = front_window() else {
             log::debug!("{what}: no window in front");
@@ -498,7 +498,7 @@ impl Uia {
         point_counts(element_pid(&element), &front.pids, std::process::id()).then_some(element)
     }
 
-    /// `selection_model::walk` from `focus`, else from the element `under` gives (the one at
+    /// [`selection_model::walk`] from `focus`, else from the element `under` gives (the one at
     /// the release point), until `deadline`.
     fn search<T>(
         &self,
@@ -520,8 +520,9 @@ impl Uia {
 
     /// The editability of a selection read from `element` whose first range with text is
     /// `range`, and what told it: the range's read-only attribute, else its enclosing element
-    /// and its nearest parents (`selection_model::selection_editability`), else `element`. Once
-    /// `deadline` passes no more is asked, and the enclosing element's kind tells it.
+    /// and its nearest parents ([`selection_model::selection_editability`]), else `element`. Once
+    /// `deadline` passes no more parents are asked, and the enclosing element's kind tells it, or
+    /// `element` when the enclosing one was not asked for yet.
     fn editability(
         &self,
         range: Option<&IUIAutomationTextRange>,
@@ -563,7 +564,6 @@ impl Uia {
     }
 }
 
-/// The process of `element`.
 fn element_pid(element: &IUIAutomationElement) -> Option<u32> {
     // SAFETY: a live object.
     let pid = unsafe { element.CurrentProcessId() }.ok()?;
@@ -578,7 +578,7 @@ fn password(element: &IUIAutomationElement) -> Option<bool> {
         .map(|password| password.as_bool())
 }
 
-/// `element`'s own editability (`selection_model::editability`).
+/// `element`'s own editability ([`selection_model::editability`]).
 fn editability(element: &IUIAutomationElement) -> Editability {
     selection_model::editability(read_only(element), control(element), browser(element))
 }
@@ -658,7 +658,7 @@ fn selected_ranges(pattern: &IUIAutomationTextPattern) -> Vec<IUIAutomationTextR
     }
 }
 
-/// What `selected_text` took.
+/// What [`selected_text`] took.
 #[derive(Default)]
 struct Taken {
     text: String,
@@ -668,9 +668,9 @@ struct Taken {
     first: Option<IUIAutomationTextRange>,
 }
 
-/// The text `pattern` of `element` has selected, up to `MAX_TEXT_UNITS`
-/// (`selection_model::joined`); in Firefox paragraph by paragraph. No text when `deadline`
-/// passes before the whole selection is read.
+/// The text `pattern` of `element` has selected, up to
+/// [`selection_model::MAX_TEXT_UNITS`] ([`selection_model::joined`]); in Firefox paragraph by
+/// paragraph. No text when `deadline` passes before the whole selection is read.
 fn selected_text(
     element: &IUIAutomationElement,
     pattern: &IUIAutomationTextPattern,
@@ -962,7 +962,7 @@ fn install_hook(events: Sender<(GestureInput, Instant)>) -> Result<(HHOOK, Mouse
     Ok((hook, kept))
 }
 
-/// The hook thread's coordinates in device pixels and its `HOOK`, cleared on drop, which ends
+/// The hook thread's coordinates in device pixels and its [`HOOK`], cleared on drop, which ends
 /// the gesture thread.
 struct MouseHook {
     _pixels: Pixels,

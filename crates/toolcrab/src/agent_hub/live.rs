@@ -1,6 +1,6 @@
 //! The app's side of the Claude Code bridge: whether it is in Claude Code's settings (read,
-//! installed and removed in the background: `ClaudeLink`) and the status it reports
-//! (`ClaudeLive`, in memory only, expired on a timer). Two entities, so a report redraws only
+//! installed and removed in the background: [`ClaudeLink`]) and the status it reports
+//! ([`ClaudeLive`], in memory only, expired on a timer). Two entities, so a report redraws only
 //! what shows it.
 
 use std::path::PathBuf;
@@ -135,8 +135,8 @@ impl ClaudeLink {
         .detach();
     }
 
-    /// Installs (`install`) or removes the bridge in the background, then reads it again;
-    /// ignored while one runs. Done, it remembers the choice (`store_usage_choice`).
+    /// Installs (`install`) or removes the bridge in the background, then reads it again; ignored
+    /// while one runs. When that worked, it remembers the choice ([`super::store_usage_choice`]).
     pub(crate) fn run(&mut self, install: bool, cx: &mut Context<Self>) {
         if self.working {
             return;

@@ -46,11 +46,11 @@ impl Spring {
 /// uptime, where f32 is down to 31 ms after three days; only differences become f32.
 pub type Time = f64;
 
-/// How an `Animated` value moves.
+/// How an [`Animated`] value moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Motion {
     Spring(Spring),
-    /// Linear at one full unit per `REDUCED_FADE` seconds (Reduce Motion).
+    /// Linear at one full unit per [`REDUCED_FADE`] seconds (Reduce Motion).
     Fade,
 }
 

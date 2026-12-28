@@ -1,7 +1,8 @@
 //! Prints a live peak level for up to four playing streams for ten seconds.
 //!
-//! Each stream is recorded from its sink's monitor with `direct_on_input`, one connection per
-//! meter. Read-only: nothing on the server is changed.
+//! Each stream is recorded from its sink's monitor with
+//! [`pulse_native::RecordParams::direct_on_input`], one connection per meter. Read-only: nothing
+//! on the server is changed.
 
 #[cfg(unix)]
 fn main() {

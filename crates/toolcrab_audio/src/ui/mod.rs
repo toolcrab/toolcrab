@@ -1,6 +1,6 @@
 //! The mixer section of the menu-bar popover (gpui + gpui-component): one row per app with a
 //! volume slider, a mute toggle and a reset button, on two lines when the section is narrow
-//! (`logic::row_layout` on the measured width). Every change goes through `AudioHandle`
+//! ([`logic::row_layout`] on the measured width). Every change goes through [`AudioHandle`]
 //! (the same service calls the commands use), which returns at once; the new state comes back
 //! through the handle's change notification.
 
@@ -68,7 +68,7 @@ const IN_STRIPS: &str = "MixerSection && strips";
 /// Icons are fetched at twice their size for Retina screens.
 const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
 /// The size of the warning on a row or strip with a problem. In a strip it starts in the gap under
-/// the name (`strips::corner_mark`) and ends in the thumb's room, 2 pt clear of the highest tick.
+/// the name and ends in the thumb's room, 2 pt clear of the highest tick.
 const PROBLEM_MARK: f32 = 12.0;
 const _: () = assert!(PROBLEM_MARK - logic::STRIP_GAP + 2.0 <= logic::FADER_THUMB_ROOM - 1.0);
 /// The bar under a mixer button while what the button sets changes the sound, and its gap to the
@@ -200,7 +200,7 @@ pub struct AudioModel {
     on_controls_change: Option<OnControlsChange>,
     /// `[audio] layout`, kept here by the app; the popover shows rows whatever it says.
     layout: MixerLayout,
-    /// `[audio] strip_selected`: the selected strip's key (see `logic::shown_strip`), in every
+    /// `[audio] strip_selected`: the selected strip's key (see [`logic::shown_strip`]), in every
     /// view of the mixer.
     strip_selected: Option<String>,
     /// `[audio] strip_scroll_to_panel`: selecting a strip scrolls its panel into view.
@@ -337,7 +337,7 @@ impl AudioModel {
         cx.notify();
     }
 
-    /// The stored strip selection, shown or not (see `logic::shown_strip`).
+    /// The stored strip selection, shown or not (see [`logic::shown_strip`]).
     pub fn strip_selected(&self) -> Option<&str> {
         self.strip_selected.as_deref()
     }
@@ -377,7 +377,7 @@ impl AudioModel {
     }
 
     /// The selected strip as shown among the strips in `order` (the app rows' keys) and the
-    /// speakers' (see `logic::shown_strip`).
+    /// speakers' (see [`logic::shown_strip`]).
     fn shown_strip(&self, order: &[String]) -> Option<String> {
         let keys = logic::selectable_strips(self.master_rows(true).speakers, order, &self.apps);
         logic::shown_strip(self.strip_selected.as_deref(), &keys).map(str::to_string)
@@ -391,7 +391,7 @@ impl AudioModel {
         }
     }
 
-    /// The strips layout's height when it is `width` points wide (`logic::strips_height`).
+    /// The strips layout's height when it is `width` points wide.
     fn strips_height(&self, width: f32, cx: &App) -> f32 {
         let order: Vec<String> = self
             .apps
@@ -434,8 +434,7 @@ impl AudioModel {
         ))
     }
 
-    /// The rows layout's height (its rows, the permission notice, the balance rows and the
-    /// equalizer row) when it is `width` points wide.
+    /// The rows layout's height when it is `width` points wide.
     fn rows_height(&self, width: f32, cx: &App) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
@@ -459,7 +458,7 @@ impl AudioModel {
 
     /// The height the line at the end of `target`'s equalizer row adds, with the gap above it,
     /// in a row `width` points wide: its problem or its state line; 0 without either or without
-    /// the row (`PanelLine::MasterOff` counts itself).
+    /// the row ([`logic::PanelLine::MasterOff`] counts itself).
     fn state_space(&self, target: &EqTarget, width: f32, cx: &App) -> f32 {
         if self.equalizer_shown(target).is_none() {
             return 0.0;
@@ -490,7 +489,7 @@ impl AudioModel {
         }
     }
 
-    /// The state line of `target` (`processing::Processing::line`); `None` where it has none.
+    /// The state line of `target` ([`processing::Processing::line`]); `None` where it has none.
     fn processing_line(&self, target: &EqTarget) -> Option<processing::Line> {
         let subject = match target {
             EqTarget::Master => processing::Subject::Master,
@@ -514,14 +513,12 @@ impl AudioModel {
             .map(|app| (app, extra))
     }
 
-    /// The app whose balance row is on screen.
     fn app_balance_shown(&self) -> Option<&AudioApp> {
         self.app_extra_shown()
             .filter(|(_, extra)| *extra == AppExtra::Balance)
             .map(|(app, _)| app)
     }
 
-    /// The app whose equalizer row is on screen.
     fn app_equalizer_shown(&self) -> Option<&AudioApp> {
         self.app_extra_shown()
             .filter(|(_, extra)| *extra == AppExtra::Equalizer)
@@ -573,7 +570,7 @@ impl AudioModel {
         }
     }
 
-    /// Opens the extra row `clicked`, or closes it when it is the one open (`logic::toggle_extra`).
+    /// Opens the extra row `clicked`, or closes it when it is the one open.
     pub(super) fn toggle_extra(&mut self, clicked: ExtraRow, cx: &mut Context<Self>) {
         self.extra_open = logic::toggle_extra(self.extra_open.take(), clicked);
         cx.notify();
@@ -585,13 +582,13 @@ impl AudioModel {
     }
 
     /// The last update that saw an app playing or saw the last one stop; while an app plays,
-    /// `apps` says so and this may be older.
+    /// [`AudioModel::apps()`] says so and this may be older.
     pub fn played_at(&self) -> Option<Instant> {
         self.played_at
     }
 
-    /// Re-reads the apps from the service. `audible` is measured, not reported, so a view
-    /// that holds the meters' lease calls this on a timer to see it change.
+    /// Re-reads the state from the service. [`AudioApp::audible`] is measured, not reported, so a
+    /// view that holds the meters' lease calls this on a timer to see it change.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let was_playing = self.apps.iter().any(|app| app.playing);
         self.apps = self.handle.apps();
@@ -640,8 +637,8 @@ impl AudioModel {
 }
 
 /// The mixer's section for the popover, the island or the main window (`presentation`, which
-/// decides whether it may show strips: `logic::shown_layout`). `model` is the app's one
-/// `AudioModel`; `expected_width` is the section's width before it is first drawn (it is
+/// decides whether it may show strips: [`logic::shown_layout`]). `model` is the app's one
+/// [`AudioModel`]; `expected_width` is the section's width before it is first drawn (it is
 /// measured after).
 ///
 /// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
@@ -669,7 +666,7 @@ pub fn section(
     }
 }
 
-/// A narrow row's spectrum meter (see `MixerSection::spectrum`).
+/// A narrow row's spectrum meter (see [`MixerSection::spectrum`]).
 #[derive(Default)]
 struct Bands {
     target: [f32; METER_BARS],
@@ -740,14 +737,13 @@ impl KeyGuard {
     }
 }
 
-/// The section view: the header, the device rows or strips, an optional permission notice, then
-/// the app rows or strips.
+/// The section view, as rows or strips.
 pub struct MixerSection {
     model: Entity<AudioModel>,
     /// Where the section is shown; the popover never shows strips.
     presentation: Presentation,
     sliders: HashMap<String, RowSlider>,
-    /// Row keys in display order (see `MixerOrder`).
+    /// Row keys in display order (see [`MixerOrder`]).
     order: Vec<String>,
     sorter: MixerOrder,
     /// The pointer button is down on a row control; rows must not move under it.
@@ -910,9 +906,7 @@ impl MixerSection {
         }
     }
 
-    /// Levels are measured, not reported, so they are read on a timer, only while shown. While
-    /// an indicator shows, the timer ticks faster to animate it and reads levels every
-    /// `LEVEL_REFRESH`.
+    /// Levels are measured, not reported, so they are read on a timer, only while shown.
     fn read_levels_while_shown(&mut self, cx: &mut Context<Self>) {
         if self.levels_task.is_some() {
             return;
@@ -956,7 +950,7 @@ impl MixerSection {
     }
 
     /// Reads the levels, the spectra while the rows are narrow (only then do the taps keep
-    /// samples), and the app list (for `audible`).
+    /// samples), and the app list (for [`AudioApp::audible`]).
     fn read_levels(&mut self, cx: &mut Context<Self>) {
         let handle = self.model.read(cx).handle.clone();
         handle.refresh_players();
@@ -977,7 +971,6 @@ impl MixerSection {
         cx.notify();
     }
 
-    /// How tall the section wants to be now.
     pub fn height(&self, cx: &App) -> f32 {
         self.model
             .read(cx)
@@ -1229,7 +1222,7 @@ impl MixerSection {
     }
 
     /// The target the band sliders belong to and show: the selected strip's in strips, else the
-    /// open equalizer row's (`logic::eq_target`).
+    /// open equalizer row's.
     fn eq_target(&self, cx: &App) -> Option<EqTarget> {
         let model = self.model.read(cx);
         let strips = self.strips(cx);
@@ -1278,8 +1271,8 @@ impl MixerSection {
         }
     }
 
-    /// Moves the band sliders to the curve of their target (`eq_target`), except the one held
-    /// down.
+    /// Moves the band sliders to the curve of their target ([`Self::eq_target`]), except the
+    /// one held down.
     fn sync_eq_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.eq_target(cx);
         if !logic::still_held(
@@ -1355,7 +1348,7 @@ impl MixerSection {
     }
 
     /// The equalizer block of `target` (its switch, its chips, "Reset" and the
-    /// band sliders or the graph, see `equalizer_row`, then its state line) for a mixer `width`
+    /// band sliders or the graph, see [`equalizer_row`], then its state line) for a mixer `width`
     /// points wide; `None` where it has none.
     pub(super) fn render_equalizer(
         &self,
@@ -1406,7 +1399,7 @@ impl MixerSection {
         ))
     }
 
-    /// A state line, `processing::LINE_HEIGHT` high, with an info mark or the button to the
+    /// A state line, [`processing::LINE_HEIGHT`] high, with an info mark or the button to the
     /// master or to its setting where `line` has one.
     fn render_processing_line(&self, line: processing::Line, cx: &Context<Self>) -> gpui::Div {
         use processing::Line;
@@ -1474,7 +1467,7 @@ impl MixerSection {
 
     /// The focused control left the window. The mixer takes the focus when the control was inside
     /// it, or its keys would do nothing until the next Tab or click. Keys still meant for the
-    /// control change no sound and no order (`KeyGuard`). The open list of the user's presets
+    /// control change no sound and no order ([`KeyGuard`]). The open list of the user's presets
     /// keeps the focus of its own controls.
     fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(around) = window
@@ -1511,7 +1504,7 @@ impl MixerSection {
         self.model.read(cx).processing().marks(subject)
     }
 
-    /// `processed` for `app`; not while its row or strip shows `problem_mark`.
+    /// [`Self::processed`] for `app`; not while its row or strip shows [`Self::problem_mark`].
     fn app_processed(&self, app: &AudioApp, cx: &App) -> bool {
         let curve = processing::AppCurve::of(app);
         logic::problem_label(app).is_none() && self.processed(processing::Subject::App(curve), cx)
@@ -1640,7 +1633,7 @@ impl MixerSection {
         }
     }
 
-    /// The mixer's order as a `Sortable` list `group` laid along `axis`; a drop or a key that
+    /// The mixer's order as a [`Sortable`] list `group` laid along `axis`; a drop or a key that
     /// moves an app saves the new order as the manual one.
     fn sortable(&self, group: &'static str, axis: gpui::Axis) -> Sortable {
         let model = self.model.clone();
@@ -2147,8 +2140,8 @@ fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
 
 /// An equalizer row: the `switch` line; the chips of `shown` in its mode with the user's
 /// `presets` (a click calls `on_pick`), the `preset_cells` and "Reset" (calls `on_reset`) on as
-/// many lines as a mixer `width` points wide needs (`logic::equalizer_lines`); under them `body`,
-/// the band sliders or the graph. `name` tells a screen reader whose equalizer the controls
+/// many lines as a mixer `width` points wide needs ([`logic::equalizer_lines`]); under them
+/// `body`, the band sliders or the graph. `name` tells a screen reader whose equalizer the controls
 /// inside belong to.
 fn equalizer_row(
     (id, name): (String, String),
@@ -2235,7 +2228,7 @@ fn processing_note(line: processing::Line) -> gpui::Stateful<gpui::Div> {
         .child(text)
 }
 
-/// `processing::problem_height` in the font the problem is drawn in.
+/// [`processing::problem_height`] in the font the problem is drawn in.
 fn problem_height(text: &str, width: f32, cx: &App) -> f32 {
     let font = gpui::font(cx.theme().font_family.clone());
     let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
@@ -2442,7 +2435,7 @@ fn chip_cell() -> gpui::Div {
 /// Called with the device picked in a device menu (`None`: "System default").
 type OnPick = Rc<dyn Fn(Option<String>, &mut App)>;
 
-/// `element` with `MixerSection::pressed` set while a pointer button is down on it; seen
+/// `element` with [`MixerSection::pressed`] set while a pointer button is down on it; seen
 /// before its controls handle the press (they stop it from bubbling).
 fn tracking_press(
     element: gpui::Stateful<gpui::Div>,
@@ -2472,7 +2465,6 @@ fn drags(pressed: bool, window: &Window) -> bool {
     pressed || window.last_input_was_touch()
 }
 
-/// A device menu from its lines; a pick calls `on_pick`.
 fn device_menu(menu: PopupMenu, lines: Vec<logic::MenuLine>, on_pick: OnPick) -> PopupMenu {
     lines.into_iter().fold(menu, |menu, line| {
         let on_pick = on_pick.clone();
@@ -2594,7 +2586,7 @@ pub const OUTPUT_MUTE_ID: &str = "audio.output_mute";
 pub const MIC_MUTE_ID: &str = "audio.mic_mute";
 
 /// The audio feature's quick-strip items: the master (system output) mute and the microphone
-/// mute. Each follows the model (and so outside changes, through the watcher).
+/// mute. Each follows the model (and so outside changes).
 pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
     [
         (
@@ -2666,7 +2658,7 @@ impl Render for QuickMuteButton {
     }
 }
 
-/// A narrow row's spectrum meter, `METER_WIDTH` wide: bottom-aligned bars, low bands at the
+/// A narrow row's spectrum meter, [`METER_WIDTH`] wide: bottom-aligned bars, low bands at the
 /// left, `lit` ones in `lit`, the others in `dim`. Squeezed below its width, it loses its
 /// lowest bands.
 fn level_meter(bars: &[logic::MeterBar], lit: gpui::Hsla, dim: gpui::Hsla) -> impl IntoElement {
@@ -2688,10 +2680,10 @@ fn level_meter(bars: &[logic::MeterBar], lit: gpui::Hsla, dim: gpui::Hsla) -> im
         }))
 }
 
-/// Full height of the level indicator; its bars are 2 pt wide with 1 pt between them.
+/// Full height of the level indicator.
 const INDICATOR_HEIGHT: f32 = 10.0;
 
-/// Three bottom-aligned bars whose heights (shares of `INDICATOR_HEIGHT`) follow the level.
+/// Three bottom-aligned bars whose heights (shares of [`INDICATOR_HEIGHT`]) follow the level.
 fn level_indicator(bars: [f32; 3], color: gpui::Hsla) -> impl IntoElement {
     h_flex()
         .flex_none()
@@ -2821,7 +2813,7 @@ impl MixerSection {
 
     /// `app`'s output device button: the chosen device's icon (dimmed while it is away) and a
     /// menu of the devices, with the bar while the app plays on its own; only where
-    /// `logic::app_output_offered`.
+    /// [`logic::app_output_offered`].
     fn app_device_button(&self, app: &AudioApp, cx: &Context<Self>) -> impl IntoElement + use<> {
         let key = row_key(app);
         let (devices, _) = self.model.read(cx).handle.outputs();
@@ -4086,7 +4078,6 @@ mod tests {
         assert_eq!(names.len(), 13, "both microphone errors read the same");
     }
 
-    /// Draws one problem line.
     struct ProblemLine(String, f32);
 
     impl Render for ProblemLine {
@@ -4322,7 +4313,6 @@ mod tests {
         });
     }
 
-    /// The Settings pages asked for.
     #[derive(Default)]
     struct SettingsAsked(Vec<&'static str>);
 

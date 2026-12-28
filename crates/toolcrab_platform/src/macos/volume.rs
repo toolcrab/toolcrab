@@ -109,7 +109,7 @@ pub(crate) fn device_volume(device: AudioObjectID, side: Side) -> Option<f32> {
 }
 
 /// The `side` volume of `device` in dB: the main element's own dB, else the scalar volume
-/// (`device_volume`) converted by the first element that converts it. `None` without a
+/// ([`device_volume`]) converted by the first element that converts it. `None` without a
 /// volume control or a dB scale.
 ///
 /// Decision record: `docs/adr/0013-macos-core-audio.md`.

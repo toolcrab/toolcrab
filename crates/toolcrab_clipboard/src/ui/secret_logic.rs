@@ -45,7 +45,7 @@ pub fn password_mode_texts(mode: PasswordMode) -> (String, String) {
     }
 }
 
-/// The likely password's "Always delete passwords from <App>" button.
+/// The likely password's "Always delete passwords from `<App>`" button.
 pub fn passwords_rule_label(name: &str) -> String {
     t!("clipboard.password.always_delete", app = name)
 }
@@ -54,7 +54,7 @@ pub fn passwords_rule_label(name: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentLook {
     Shown,
-    /// A likely password's dots (`MASK`).
+    /// A likely password's dots ([`MASK`]).
     Masked,
     /// Privacy mode's neutral placeholder of the same size.
     Hidden,
@@ -86,7 +86,7 @@ pub fn hover_change(current: Option<String>, id: &str, entered: bool) -> Option<
     }
 }
 
-/// The text of a text or link entry as every view shows it (card, row, search): `MASK` for a
+/// The text of a text or link entry as every view shows it (card, row, search): [`MASK`] for a
 /// likely password unless `revealed`; `None` for images and files.
 pub fn shown_text(entry: &Entry, revealed: bool) -> Option<&str> {
     let text = match &entry.kind {
@@ -123,9 +123,9 @@ pub struct EntryActions {
     pub reveal: bool,
     /// "Keep": the entry is not a password.
     pub keep: bool,
-    /// "Always delete passwords from <App>".
+    /// "Always delete passwords from `<App>`".
     pub passwords_rule: bool,
-    /// "Never save from <App>".
+    /// "Never save from `<App>`".
     pub never_save: bool,
 }
 
@@ -156,7 +156,7 @@ pub fn entry_actions(
 }
 
 /// Whether a likely password of `kind` from `source_app` offers "Always delete passwords from
-/// <App>": a text from a named app that is not Toolcrab, not protected and has no rule yet.
+/// `<App>`": a text from a named app that is not Toolcrab, not protected and has no rule yet.
 pub fn shows_passwords_rule_button(
     kind: &EntryKind,
     source_app: Option<&AppId>,
@@ -168,12 +168,12 @@ pub fn shows_passwords_rule_button(
 }
 
 /// How many of an app's newest text entries must all be likely passwords for a likely entry to
-/// offer "Never save from <App>", and the fewest other entries that withdraw it.
+/// offer "Never save from `<App>`", and the fewest other entries that withdraw it.
 pub const NEVER_SAVE_STREAK: usize = 3;
 
-/// Whether likely password `entry` offers "Never save from <App>": the app could get the button
-/// at all, its `NEVER_SAVE_STREAK` newest entries in `entries` are likely passwords, and it has
-/// fewer than `NEVER_SAVE_STREAK` other entries (an app mostly used for passwords).
+/// Whether likely password `entry` offers "Never save from `<App>`": the app could get the button
+/// at all, its [`NEVER_SAVE_STREAK`] newest entries in `entries` are likely passwords, and it has
+/// fewer than [`NEVER_SAVE_STREAK`] other entries (an app mostly used for passwords).
 pub fn shows_never_save_for_likely(entry: &Entry, entries: &[Entry]) -> bool {
     let Some(app) = entry
         .app()
@@ -204,7 +204,7 @@ pub enum HeldBar {
 }
 
 /// The bar's next state from the one shown and the copy held now
-/// (`ClipboardHandle::held_password`).
+/// ([`crate::ClipboardHandle::held_password`]).
 pub fn held_bar(current: Option<&Banner>, held: Option<&HeldCopy>) -> HeldBar {
     let shown = current.and_then(Banner::held_id);
     match held {

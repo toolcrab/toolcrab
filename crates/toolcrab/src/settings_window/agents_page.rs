@@ -33,17 +33,17 @@ use toolcrab_core::setting::AgentPermission;
 const RECENT_ROWS: usize = 5;
 
 /// What the Agents page knows of each agent, filled in the background. The app owns it
-/// (`AgentsModel::shared`), so an operation finishes its bookkeeping after the window closed and
+/// ([`AgentsModel::shared`]), so an operation finishes its bookkeeping after the window closed and
 /// a reopened window shows the same state.
 pub struct AgentsModel {
     agents: Vec<AgentState>,
     /// Which agents show "Show what will change" open.
     open: Vec<bool>,
-    /// The first check was started (the page was shown).
+    /// The first check was started.
     started: bool,
 }
 
-/// The app's one `AgentsModel`.
+/// The app's one [`AgentsModel`].
 struct AgentsUi(Entity<AgentsModel>);
 
 impl Global for AgentsUi {}
@@ -59,7 +59,7 @@ impl AgentsModel {
         model
     }
 
-    /// Nothing known yet; nothing runs until the page is first drawn.
+    /// Nothing known yet, and no check started.
     fn new() -> Self {
         Self {
             agents: AGENTS
@@ -76,13 +76,13 @@ impl AgentsModel {
         cx.try_global::<AgentsUi>().map(|ui| ui.0.clone())
     }
 
-    /// What is known of each agent, in `AGENTS` order.
+    /// What is known of each agent, in [`AGENTS`] order.
     pub(crate) fn agents(&self) -> &[AgentState] {
         &self.agents
     }
 
-    /// Starts the first check unless one was started (by the Agents page or the Agents tab);
-    /// after it, reads again whether Claude Desktop still has to be restarted.
+    /// Starts the first check unless one was started; after it, reads again whether Claude Desktop
+    /// still has to be restarted.
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
         if self.started {
             self.recheck_restart(cx);
@@ -99,7 +99,7 @@ impl AgentsModel {
     }
 
     /// Reads Claude Desktop's processes again while it is connected, as the user may have
-    /// started, quit or restarted it since. For the page or tab being shown.
+    /// started, quit or restarted it since.
     pub(crate) fn recheck_restart(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.agents.iter().position(|state| {
             state.id == AgentId::ClaudeDesktop
@@ -268,8 +268,6 @@ fn cli() -> PathBuf {
     PathBuf::from(cli_path())
 }
 
-/// The Agents page: the calls waiting for "Allow once" (while any wait), one row per agent to
-/// connect, the switches about agents and the newest rows of the agent log.
 pub(super) fn agents_page(
     title: String,
     capabilities: &Capabilities,
@@ -320,7 +318,7 @@ pub(super) fn agents_page(
         )
 }
 
-/// A row per call waiting for "Allow once" (`agent_rows::once_row`) with Allow once and Dismiss,
+/// A row per call waiting for "Allow once" ([`agent_rows::once_row`]) with Allow once and Dismiss,
 /// and how a grant works under them; `None` while none waits.
 fn once_group(cx: &App) -> Option<SettingGroup> {
     let waiting = once::waiting(cx);
@@ -516,7 +514,8 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
 
 /// Under Claude Code's row while its usage bridge is installed (also in part or with an old
 /// path): what it does, Update when needed (not while Claude Code's row `row` Update does it
-/// too, see `row_updates_bridge`; `row_failed`: its last operation failed), and Remove.
+/// too, see [`crate::agent_hub::usage::row_updates_bridge`]; `row_failed`: its last operation
+/// failed), and Remove.
 fn bridge_item(
     group: SettingGroup,
     row: Option<Action>,
@@ -567,7 +566,7 @@ fn bridge_item(
     group.item(SettingItem::new(t!("settings.agents.bridge.title"), field).description(description))
 }
 
-/// The permission of agent `key` under its row (`agent_rows::permission_row`). `shared` is the
+/// The permission of agent `key` under its row ([`agent_rows::permission_row`]). `shared` is the
 /// explanation of the unnamed agents' record, which gets a row of its own and may be forgotten.
 fn permission_items(
     mut group: SettingGroup,
@@ -735,7 +734,8 @@ pub(super) fn agent_switch_on(spec: &SettingSpec, settings: &toolcrab_core::Sett
 
 /// The `toolcrab` program, which is also the CLI and the MCP server (in a bundle
 /// `Toolcrab.app/Contents/MacOS/toolcrab`, on Linux the AppImage it runs from), by the path
-/// that starts it again (`lasting_program`); `toolcrab` (found through `PATH`) when unknown.
+/// that starts it again ([`toolcrab_platform::lasting_program`]); `toolcrab` (found through `PATH`)
+/// when unknown.
 pub(crate) fn cli_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {

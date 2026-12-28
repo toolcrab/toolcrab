@@ -1,7 +1,7 @@
 //! Media controls: play / pause, next and previous, sent like the keyboard's media keys to
 //! the system's current player. Track details are not read. A feature (commands, CLI, MCP), one
-//! quick-strip item of three buttons and a widget (`ui`); what plays is read from the
-//! `toolcrab_ui::playback` source.
+//! quick-strip item of three buttons and a widget ([`ui`]); what plays is read from the
+//! [`toolcrab_ui::playback`] source.
 
 pub mod ui;
 
@@ -22,7 +22,6 @@ pub const QUICK_ID: &str = "media";
 const ACTS_ON: &str = "Acts on the system's current player, like the keyboard's media keys; \
                        returns no track information.";
 
-/// Sends a media key (the system in the app, a fake in tests).
 pub type SendKey = Box<dyn Fn(MediaKey) -> Result<(), MediaKeyError>>;
 
 pub struct MediaFeature {
@@ -37,7 +36,6 @@ impl Default for MediaFeature {
     }
 }
 
-/// The key a command sends.
 pub fn key_for(command: &str) -> Option<MediaKey> {
     match command {
         PLAY_PAUSE => Some(MediaKey::PlayPause),

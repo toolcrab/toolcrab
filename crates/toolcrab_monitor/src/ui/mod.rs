@@ -1,7 +1,7 @@
 //! The monitor section (popover and island) as cards with a history graph each, in one or two
 //! columns by the section's measured width, and the quick-strip indicators (gpui +
 //! gpui-component). Every view that is drawn renews the sampler's lease, so the sampler runs
-//! exactly while something shows its numbers; each new snapshot redraws the views.
+//! while something shows its numbers; each new snapshot redraws the views.
 
 pub mod contract;
 pub mod logic;
@@ -135,7 +135,7 @@ pub struct MonitorSection {
     model: Entity<MonitorModel>,
     toggle_wide: ToggleWide,
     reorder: ReorderCards,
-    /// One per card (in `CardId::ALL` order), so ⌥⇧ + arrows can move a focused card.
+    /// One per card (in [`CardId::ALL`] order), so ⌥⇧ + arrows can move a focused card.
     focus: Vec<FocusHandle>,
     /// The section's width at the last paint.
     width: Rc<Cell<f32>>,
@@ -497,7 +497,6 @@ impl Render for CardWidget {
     }
 }
 
-/// A card's metric before the first snapshot.
 fn metric_of(id: CardId) -> Metric {
     match id {
         CardId::Cpu => Metric::Cpu,

@@ -785,7 +785,8 @@ impl Render for HomebrewSection {
 }
 
 impl HomebrewSection {
-    /// The section for `state`, read under the state's lock: nothing here may call `Shared`.
+    /// The section for `state`, read under the state's lock: nothing here may call
+    /// [`crate::service::Shared`].
     fn render_state(&mut self, state: &State, cx: &mut Context<Self>) -> AnyElement {
         self._tick = state
             .operation

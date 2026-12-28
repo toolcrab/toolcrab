@@ -18,13 +18,14 @@ pub const VERSION: u32 = 1;
 /// Longest accepted request line, in bytes without the newline (1 MiB).
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
-/// Error codes added by the IPC layer, next to the command codes of `toolcrab_core::ErrorCode`.
+/// Error codes added by the IPC layer, next to the command codes of
+/// [`toolcrab_core::ErrorCode`].
 pub mod codes {
     /// The line is not a valid request object.
     pub const BAD_REQUEST: &str = "bad_request";
     /// The request speaks another protocol version.
     pub const VERSION_MISMATCH: &str = "version_mismatch";
-    /// The line is longer than `MAX_REQUEST_BYTES`.
+    /// The line is longer than [`super::MAX_REQUEST_BYTES`].
     pub const REQUEST_TOO_LARGE: &str = "request_too_large";
 }
 
@@ -34,11 +35,11 @@ pub struct Request {
     pub command: String,
     #[serde(default = "empty_object")]
     pub args: Value,
-    /// Who sends it; `toolcrab mcp` sets `Caller::Mcp`. Believed only from toolcrab's own program,
-    /// see `Caller`.
+    /// Who sends it; `toolcrab mcp` sets [`Caller::Mcp`]. Believed only from toolcrab's own
+    /// program, see [`Caller`].
     #[serde(default)]
     pub caller: Caller,
-    /// The label of the agent an MCP session serves; cut to `AgentLabel`'s form on arrival.
+    /// The label of the agent an MCP session serves; cut to [`AgentLabel`]'s form on arrival.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }

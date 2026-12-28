@@ -1,10 +1,10 @@
-//! The boost, for a volume above 100 % and for an equalizer (`session_model::boosted`): one
-//! thread per captured process tree takes the app's sound with a process loopback
-//! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the
-//! device the app's sessions are on, divided by the session volume it was captured at, through
-//! the equalizer and × gain. Without a boost the same capture runs without playback, only for
-//! the spectrum's samples, and starts playing in place when the app is boosted. The thread runs
-//! under MMCSS "Pro Audio" and has its own COM apartment; the rules live in `session_model`.
+//! The boost, for a volume above 100 % and for an equalizer ([`model::boosted`]): one thread per
+//! captured process tree takes the app's sound with a process loopback
+//! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the device
+//! the app's sessions are on, divided by the session volume it was captured at, through the
+//! equalizer and × gain. Without a boost the same capture runs without playback, only for the
+//! spectrum's samples, and starts playing in place when the app is boosted. The thread runs under
+//! MMCSS "Pro Audio" and has its own COM apartment; the rules live in [`super::session_model`].
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -86,22 +86,22 @@ pub(super) fn clock() -> u64 {
     (i128::from(count) * 10_000_000 / i128::from(frequency)) as u64
 }
 
-/// `time` on the `clock`.
+/// `time` on the [`clock`].
 pub(super) fn ticks(time: Duration) -> u64 {
     (time.as_nanos() / 100) as u64
 }
 
-/// The volumes a boost's captured sound was taken at, shared with the worker
-/// (`session_model::Replay`): from the start the copy tops the app up to the gain, and once the
-/// worker lowers the sessions it plays the whole gain.
+/// The volumes a boost's captured sound was taken at, shared with the worker ([`model::Replay`]):
+/// from the start the copy tops the app up to the gain, and once the worker lowers the sessions it
+/// plays the whole gain.
 pub(super) struct Level {
     before: AtomicU32,
     quiet: AtomicU32,
-    /// The app's own volume, which a relative tap's gain scales (`session_model::heard_gain`).
+    /// The app's own volume, which a relative tap's gain scales ([`model::heard_gain`]).
     own: AtomicU32,
     from: AtomicU64,
     gone: AtomicU64,
-    /// When the first block not hushed was handed to the playback (`clock`); 0 before.
+    /// When the first block not hushed was handed to the playback ([`clock`]); 0 before.
     first: AtomicU64,
     hush: Arc<model::Hush>,
 }
@@ -126,7 +126,6 @@ impl Level {
         self.before.store(before.to_bits(), Ordering::SeqCst);
     }
 
-    /// The app's own volume is `own` from now on.
     pub(super) fn set_own(&self, own: f32) {
         self.own.store(own.to_bits(), Ordering::SeqCst);
     }
@@ -135,13 +134,13 @@ impl Level {
         f32::from_bits(self.own.load(Ordering::SeqCst))
     }
 
-    /// When the copy handed its first block not hushed to the playback (`clock`).
+    /// When the copy handed its first block not hushed to the playback ([`clock`]).
     pub(super) fn first(&self) -> Option<u64> {
         Some(self.first.load(Ordering::SeqCst)).filter(|&first| first != 0)
     }
 
-    /// The sessions are at `quiet` for every block captured from `from` (`clock`) on, and the
-    /// app is no longer heard at its old volume from `gone` on.
+    /// The sessions are at `quiet` for every block captured from `from` ([`clock`]) on, and the app
+    /// is no longer heard at its old volume from `gone` on.
     pub(super) fn lower(&self, quiet: f32, from: u64, gone: u64) {
         self.quiet.store(quiet.to_bits(), Ordering::SeqCst);
         self.from.store(from, Ordering::SeqCst);
@@ -175,7 +174,7 @@ pub(super) fn hush(pid: Option<u32>) {
     CHANGED.mark(pid);
 }
 
-/// Whether a `hush` waits for the worker.
+/// Whether a [`hush`] waits for the worker.
 pub(super) fn hush_pending() -> bool {
     CHANGED.pending()
 }
@@ -191,11 +190,11 @@ pub(super) fn hushing(hush: &model::Hush) -> bool {
     hush.hushes(&CHANGED, clock())
 }
 
-/// How many pids a `PidSet` tells apart.
+/// How many pids a [`PidSet`] tells apart.
 const MOST_PIDS: usize = 64;
 
-/// Pids the worker publishes for the session callbacks: atomics only, so a callback can read
-/// them. Past `MOST_PIDS` every pid counts as listed.
+/// Pids the worker publishes for the session callbacks: atomics only, so a callback can read them.
+/// Past [`MOST_PIDS`] every pid counts as listed.
 pub(super) struct PidSet {
     /// The pids (0: a free slot).
     slots: [AtomicU32; MOST_PIDS],
@@ -211,12 +210,12 @@ impl PidSet {
     }
 
     /// Lists exactly `pids` (one writer at a time). A pid listed before and after stays in its
-    /// slot, so `contains` finds it at every moment of the update.
+    /// slot, so [`PidSet::contains`] finds it at every moment of the update.
     pub(super) fn set(&self, pids: &[u32]) {
         self.set_stepped(pids, || {});
     }
 
-    /// `set`, calling `step` after each store.
+    /// [`PidSet::set`], calling `step` after each store.
     fn set_stepped(&self, pids: &[u32], mut step: impl FnMut()) {
         let overflow = pids.len() > MOST_PIDS;
         if overflow {
@@ -266,7 +265,6 @@ impl PidSet {
 /// The pids of the apps a boost is on or starting on.
 static BOOSTED: PidSet = PidSet::new();
 
-/// Sets the pids of the boosted apps.
 pub(super) fn set_boosted(pids: &[u32]) {
     BOOSTED.set(pids);
 }
@@ -293,7 +291,7 @@ pub(super) struct Link {
 }
 
 impl Link {
-    /// Starts capturing the process tree of `root`; until `play`, the capture only feeds
+    /// Starts capturing the process tree of `root`; until [`Link::play`], the capture only feeds
     /// `meter`'s samples, as captured. Waits until the capture runs.
     ///
     /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
@@ -512,7 +510,7 @@ fn open_capture(root: u32) -> Result<Capture, TapError> {
     })
 }
 
-/// Opens the playback on endpoint `output` and starts it with `PREFILL` of silence.
+/// Opens the playback on endpoint `output` and starts it with [`PREFILL`] of silence.
 fn open_render(output: &HSTRING, level: Arc<Level>) -> Result<Render, TapError> {
     let wanted = format();
     // SAFETY: plain values; COM is initialised on this thread.
@@ -621,10 +619,10 @@ fn pump(
     }
 }
 
-/// Plays one block, captured at `captured` (`clock`), through the meter's equalizer: as much of
+/// Plays one block, captured at `captured` ([`clock`]), through the meter's equalizer: as much of
 /// it as the playback has room for, gliding on from where the last block played left off
-/// (`ReplayGlide`); a block not played leaves the glide there. A hushed block is cut to silence
-/// at once.
+/// ([`model::ReplayGlide`]); a block not played leaves the glide there. A hushed block is cut to
+/// silence at once.
 ///
 /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
 fn play(

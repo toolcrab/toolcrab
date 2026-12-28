@@ -1,4 +1,4 @@
-//! The Capture implementation over cpal: the default input device in its default config,
+//! The [`Capture`] implementation over cpal: the default input device in its default config,
 //! downmixed to mono in the audio callback.
 
 use std::fmt;

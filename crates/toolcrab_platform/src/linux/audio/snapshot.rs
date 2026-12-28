@@ -97,7 +97,7 @@ pub fn outputs(sinks: &[Sink]) -> Vec<OutputDevice> {
     outputs
 }
 
-/// The listed input devices (monitors left out), sorted as `outputs`. A source has no
+/// The listed input devices (monitors left out), sorted as [`outputs`]. A source has no
 /// transport the icon could tell, so it is `Other`.
 pub fn inputs(sources: &[Source]) -> Vec<OutputDevice> {
     let mut inputs: Vec<OutputDevice> = sources
@@ -233,7 +233,7 @@ pub fn default_input<'a>(info: &ServerInfo, sources: &'a [Source]) -> Option<&'a
         .find(|source| source.name == name && !source.monitor)
 }
 
-/// `crate::headset_call_mode` from the names of the default source and sink: a BlueZ node's
+/// [`crate::headset_call_mode`] from the names of the default source and sink: a BlueZ node's
 /// name holds its headset's address. A monitor of a sink is no microphone.
 pub fn headset_call_mode(info: &ServerInfo) -> bool {
     let facts = |name: &str| DeviceFacts {

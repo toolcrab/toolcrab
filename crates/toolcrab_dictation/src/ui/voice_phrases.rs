@@ -2,11 +2,11 @@
 //! phrase of each chosen language, the user's own phrases each with its remove button and, at
 //! the edge, "Add phrase", which the phrases never cover: they wrap to more lines in the width
 //! left. It opens a form for a new phrase under that command's line. Its
-//! microphone button fills the field with what the speech model hears (`Phrase`), as the model
+//! microphone button fills the field with what the speech model hears ([`Phrase`]), as the model
 //! spells it. The user's own commands follow in the same layout, each with the line of what it
 //! does and Edit and Delete after "Add phrase"; "Add command" under them opens the command form
-//! (`voice_commands` decides what it offers and sends). One form is open at a time, so a phrase
-//! has one field to fill.
+//! ([`super::voice_commands`] decides what it offers and sends). One form is open at a time, so a
+//! phrase has one field to fill.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -185,7 +185,6 @@ impl Form {
         }
     }
 
-    /// What the command form holds now.
     fn fields(&self, cx: &App) -> Fields {
         Fields {
             name: self.name.read(cx).value().to_string(),

@@ -13,7 +13,7 @@
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
 //! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
-//! native protocol (`pulse-native`); everything above the socket is plain Rust.
+//! native protocol; everything above the socket is plain Rust.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -130,7 +130,7 @@ pub(crate) fn launch(command: std::process::Command) -> anyhow::Result<()> {
 
 /// How the popover's window is made where the app's windows use `backend`: X11 window managers
 /// give an override-redirect pop-up no keyboard focus, so there it is a managed window that
-/// `finish_panel` makes a panel.
+/// [`crate::finish_panel`] makes a panel.
 pub fn panel_window_for(backend: Protocol) -> PanelWindow {
     match backend {
         Protocol::X11 => PanelWindow::Managed,
@@ -257,7 +257,7 @@ pub const BUS_PROBES_LATER: usize = 8;
 
 /// The tray's, the hotkeys', the paste keys', the media keys', keep awake's and the colour
 /// picker's support, asked on one session bus connection that must answer within
-/// `tray::PROBE_TIMEOUT` in all; `None` when it does not.
+/// [`tray::PROBE_TIMEOUT`] in all; `None` when it does not.
 #[cfg(target_os = "linux")]
 pub(crate) fn bus_support() -> Option<BusSupport> {
     let x11 = session::current().is_some_and(|session| x11_reachable(&session));
@@ -289,7 +289,7 @@ pub(crate) fn bus_support() -> Option<BusSupport> {
 }
 
 /// Asks the session bus again in the background, the pause growing, until it answers (the
-/// capabilities then take what it offers) or `BUS_PROBES_LATER` asks failed.
+/// capabilities then take what it offers) or [`BUS_PROBES_LATER`] asks failed.
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_bus_later() {
     let spawned = std::thread::Builder::new()
@@ -319,7 +319,8 @@ pub fn x11_reachable(session: &session::Session) -> bool {
     session.protocol == Protocol::X11 || session.xwayland
 }
 
-/// The clipboard watch: an X server with XFIXES that answers within `clipboard::PROBE_TIMEOUT`.
+/// The clipboard watch: an X server with XFIXES that answers within
+/// [`clipboard::PROBE_TIMEOUT`].
 #[cfg(target_os = "linux")]
 pub(crate) fn pasteboard_support() -> crate::Support {
     if !session::current().is_some_and(|session| x11_reachable(&session)) {
@@ -332,8 +333,7 @@ pub(crate) fn pasteboard_support() -> crate::Support {
 }
 
 /// Copy on select where the clipboard watch has `pasteboard`: only in an X11 session, where
-/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections. Not used by
-/// `capabilities` for now, which holds copy on select to macOS.
+/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections.
 pub fn selection_copy_for(
     session: &session::Session,
     pasteboard: crate::Support,

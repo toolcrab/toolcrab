@@ -5,8 +5,8 @@ use crate::{LangCode, SAMPLE_RATE};
 
 /// A detection is confident from this raw winner probability up, inclusive.
 pub const MIN_CONFIDENCE: f32 = 0.5;
-/// A language outside the chosen ones is suggested from this raw probability up, inclusive:
-/// above `MIN_CONFIDENCE`, since a wrong suggestion costs the user more than a missed one. Ours.
+/// A language outside the chosen ones is suggested from this raw probability up, inclusive: above
+/// [`MIN_CONFIDENCE`], since a wrong suggestion costs the user more than a missed one. Ours.
 pub const HINT_CONFIDENCE: f32 = 0.7;
 /// ... and only from a chunk with at least this much speech, inclusive: 2 s. Ours.
 pub const HINT_SPEECH: u32 = SAMPLE_RATE * 2;
@@ -21,14 +21,15 @@ pub struct Detection {
 /// What one detection pass over a piece of audio tells.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Detected {
-    /// The most likely of the languages asked for (`pick`); `None`: cannot tell.
+    /// The most likely of the languages asked for ([`pick`]); `None`: cannot tell.
     pub among: Option<Detection>,
-    /// The most likely of all offered languages (`languages::LANGUAGES`); `None`: cannot tell.
+    /// The most likely of all offered languages ([`crate::languages::LANGUAGES`]); `None`: cannot
+    /// tell.
     pub any: Option<Detection>,
 }
 
-/// The language to suggest from `any` (`Detected::any`) of a chunk with `speech` samples of
-/// speech: one outside `chosen`, at least `HINT_CONFIDENCE` sure, over at least `HINT_SPEECH`.
+/// The language to suggest from `any` ([`Detected::any`]) of a chunk with `speech` samples of
+/// speech: one outside `chosen`, at least [`HINT_CONFIDENCE`] sure, over at least [`HINT_SPEECH`].
 pub fn hint(any: Option<&Detection>, speech: u32, chosen: &[LangCode]) -> Option<LangCode> {
     any.filter(|d| d.p >= HINT_CONFIDENCE && speech >= HINT_SPEECH && !chosen.contains(&d.lang))
         .map(|d| d.lang.clone())
@@ -49,7 +50,7 @@ pub enum Source {
     Fallback,
     /// A weak detection, the chunk's own or else the nearest one, without a fallback language.
     Weak,
-    /// The only language allowed; nothing was detected. `resolve` never gives it.
+    /// The only language allowed; nothing was detected. [`resolve`] never gives it.
     Only,
 }
 
@@ -58,8 +59,8 @@ pub enum Source {
 pub struct Resolved {
     /// One entry per chunk, in order.
     pub chunks: Vec<(LangCode, Source)>,
-    /// The language to pass as `remembered` to the next dictation: the last confident chunk's,
-    /// else the `remembered` given.
+    /// The language to remember for the next dictation: the last confident chunk's, else the
+    /// remembered one given.
     pub remember: Option<LangCode>,
 }
 
@@ -82,7 +83,7 @@ pub fn pick(probabilities: &[f32], among: &[(LangCode, usize)]) -> Option<Detect
     best
 }
 
-/// The language of `d` when it is at least `MIN_CONFIDENCE` sure. `None` and a NaN probability
+/// The language of `d` when it is at least [`MIN_CONFIDENCE`] sure. `None` and a NaN probability
 /// are weak.
 pub fn confident(d: &Option<Detection>) -> Option<&LangCode> {
     d.as_ref()

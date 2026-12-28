@@ -69,7 +69,7 @@ impl Drop for PowerRequest {
     }
 }
 
-/// Held until `end`: nothing else drops a power request while the process lives.
+/// Held until [`AwakeGuard::end`]: nothing else drops a power request while the process lives.
 struct PowerGuard(Option<PowerRequest>);
 
 impl AwakeGuard for PowerGuard {

@@ -74,7 +74,7 @@ impl ProcessesModel {
         &self.handle
     }
 
-    /// The saved sub-view and sort (the app sets them at start and after a change).
+    /// The saved sub-view and sort.
     pub fn set_choice(&mut self, view: View, sort: Sort, cx: &mut Context<Self>) {
         (self.view, self.sort) = (view, sort);
         cx.notify();

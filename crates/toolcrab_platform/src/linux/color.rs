@@ -9,7 +9,7 @@ use crate::Support;
 pub const PICK_COLOR_VERSION: u32 = 2;
 
 /// Whether picking is offered. A portal not running yet counts: a desktop without PickColor
-/// then ends the pick as a cancel.
+/// then ends the pick with an error.
 pub fn support(seen: InterfaceSeen) -> Support {
     match seen {
         InterfaceSeen::Running(Some(version)) if version >= PICK_COLOR_VERSION => {

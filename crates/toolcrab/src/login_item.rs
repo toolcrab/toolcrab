@@ -1,9 +1,9 @@
 //! Launch at login: `[general] launch_at_login` (on by default) and the OS's entry kept in step
-//! with it at each GUI start, each change and every few seconds while the app runs. The entry starts this program with
-//! `cli::BACKGROUND`, so a login start shows the tray icon and no window (the window when no
-//! tray icon came: `tray::open_window_without_icon`). An entry the system
-//! switched off stays off while the setting is on; the General page's row says so, and the
-//! Permissions list (`permissions::Need::LaunchAtLogin`) asks for it back.
+//! with it at each GUI start, each change and every few seconds while the app runs. The entry
+//! starts this program with [`crate::cli::BACKGROUND`], so a login start shows the tray icon and no
+//! window (the window when no tray icon came: [`crate::tray::open_window_without_icon`]). An entry
+//! the system switched off stays off while the setting is on; the General page's row says so, and
+//! the Permissions list ([`crate::permissions::Need::LaunchAtLogin`]) asks for it back.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -26,7 +26,6 @@ use crate::settings;
 pub(crate) const SECTION: &str = "general";
 pub(crate) const KEY: &str = "launch_at_login";
 
-/// `[general] launch_at_login` for the settings registry.
 pub fn setting() -> SettingSpec {
     SettingSpec::new(
         SECTION,
@@ -50,7 +49,7 @@ pub fn wanted(settings: &Settings) -> bool {
 }
 
 /// The setting as Settings and the Permissions list show it: while the config file is unread
-/// and the key is missing, the entry as the OS has it (what Start fresh saves); else `wanted`.
+/// and the key is missing, the entry as the OS has it (what Start fresh saves); else [`wanted`].
 pub fn shown(cx: &App) -> bool {
     let status = STATUS
         .lock()
@@ -86,7 +85,7 @@ pub enum Status {
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 
-/// `apply` at the GUI start, unless the config file failed to load: its defaults say "on" and
+/// [`apply`] at the GUI start, unless the config file failed to load: its defaults say "on" and
 /// would register an entry the user switched off. A fresh install (no file yet) registers.
 pub fn apply_at_start(cx: &mut App) {
     if settings::loaded_at_start(cx) {
@@ -97,8 +96,8 @@ pub fn apply_at_start(cx: &mut App) {
 }
 
 /// Writes the entry as the OS has it into a missing `[general] launch_at_login` when Start fresh
-/// lets go of a config file that failed to load (`features::fill_unchosen`): a missing key reads
-/// as on, and the next start would register an entry the user switched off. Nothing where
+/// lets go of a config file that failed to load ([`crate::features::fill_unchosen`]): a missing key
+/// reads as on, and the next start would register an entry the user switched off. Nothing where
 /// launching at login is not offered or the entry cannot be read.
 pub fn fill_unchosen(settings: &mut Settings) {
     if toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
@@ -110,7 +109,7 @@ pub fn fill_unchosen(settings: &mut Settings) {
     }
 }
 
-/// `fill_unchosen` with the entry read by `read` for `command`, mapped by `on_at_login`.
+/// [`fill_unchosen`] with the entry read by `read` for `command`.
 fn fill_from(
     settings: &mut Settings,
     command: anyhow::Result<LoginCommand>,
@@ -125,8 +124,7 @@ fn fill_from(
     }
 }
 
-/// Brings the entry in line with the setting; at the GUI start and after a change of it. A
-/// failure is logged and shown in the row, never more.
+/// Brings the entry in line with the setting. A failure is logged and shown in the row, never more.
 pub fn apply(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         return;
@@ -146,21 +144,20 @@ pub fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The setting as `apply` last saw it: `UNSET` until then, so `watch` only reads an entry the
-/// start left alone (`apply_at_start`).
+/// The setting as [`apply`] last saw it: [`UNSET`] until then, so [`watch`] only reads an entry the
+/// start left alone ([`apply_at_start`]).
 static WANTED: AtomicU8 = AtomicU8::new(UNSET);
 const UNSET: u8 = 0;
 const OFF: u8 = 1;
 const ON: u8 = 2;
-/// Held around a reconcile, so a `watch` round never undoes a change `apply` just made.
+/// Held around a reconcile, so a [`watch`] round never undoes a change [`apply`] just made.
 static RECONCILE: Mutex<()> = Mutex::new(());
-/// How often `watch` reads the entry again.
+/// How often [`watch`] reads the entry again.
 const RECHECK: Duration = Duration::from_secs(2);
 
-/// Reads the entry again each `RECHECK` while the app runs, off the UI thread, since the system's
+/// Reads the entry again each [`RECHECK`] while the app runs, off the UI thread, since the system's
 /// switch tells the app nothing; writes a wanted entry that went missing
-/// (`login_recheck_action`), and redraws when the result changes. The warnings and the Permissions
-/// group read the result through `permission`.
+/// ([`login_recheck_action`]), and redraws when the result changes.
 pub fn watch(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         return;
@@ -191,8 +188,8 @@ pub fn watch(cx: &mut App) {
     .detach();
 }
 
-/// The status of one `watch` round for `wanted` (`WANTED`): a reconcile by
-/// `login_recheck_action`, or only a read while it is `UNSET`.
+/// The status of one [`watch`] round for `wanted` ([`WANTED`]): a reconcile by
+/// [`login_recheck_action`], or only a read while it is [`UNSET`].
 fn refresh(
     wanted: u8,
     command: anyhow::Result<LoginCommand>,
@@ -231,7 +228,7 @@ fn reconcile(
     reconcile_by(login_action, wanted, command, read, set)
 }
 
-/// `reconcile` with the rule `action` (`login_action`, `login_recheck_action`).
+/// [`reconcile`] with the rule `action` ([`login_action`], [`login_recheck_action`]).
 fn reconcile_by(
     action: fn(bool, LoginItem) -> LoginAction,
     wanted: bool,
@@ -257,9 +254,10 @@ fn reconcile_by(
     run().map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
 }
 
-/// The entry as a permission, from the last reconcile or `recheck`: `Granted` while it runs at
-/// login, `Missing` while the system's own switch keeps it off (`can_request` where Toolcrab may
-/// switch it back on), else `NotNeeded` (off as set, or a failure the row says).
+/// The entry as a permission, from the last reconcile or [`recheck`]: [`Permission::Granted`] while
+/// it runs at login, [`Permission::Missing`] while the system's own switch keeps it off
+/// (`can_request` where Toolcrab may switch it back on), else [`Permission::NotNeeded`] (off as
+/// set, or a failure the row says).
 pub fn permission() -> Permission {
     let status = STATUS
         .lock()
@@ -271,7 +269,7 @@ pub fn permission() -> Permission {
 /// Toolcrab may switch an entry the system switched off back on (not on macOS).
 const CAN_SWITCH_ON: bool = cfg!(not(target_os = "macos"));
 
-/// `item` (`None`: it could not be read) as a permission, as `permission` reads it in the app.
+/// `item` (`None`: it could not be read) as a permission, as [`permission`] reads it in the app.
 pub fn item_permission(item: Option<LoginItem>) -> Permission {
     permission_of(item.map(Status::Item).as_ref(), CAN_SWITCH_ON)
 }
@@ -286,8 +284,7 @@ fn permission_of(status: Option<&Status>, can_switch_on: bool) -> Permission {
     }
 }
 
-/// Reads the entry again (nothing is written) and keeps it for the row; the watch after a
-/// request reads it with this.
+/// Reads the entry again (nothing is written) and keeps it for the row.
 pub fn recheck() -> Permission {
     if toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         let status = refresh(
@@ -301,8 +298,9 @@ pub fn recheck() -> Permission {
     permission()
 }
 
-/// Asks for the entry the system switched off back (`request_launch_at_login`): written afresh
-/// where Toolcrab may, else the system's page of the switch. Returns whether it is on now.
+/// Asks for the entry the system switched off back
+/// ([`toolcrab_platform::request_launch_at_login`]): written afresh where Toolcrab may, else the
+/// system's page of the switch. Returns whether it is on now.
 pub fn request() -> bool {
     match LoginCommand::this_program(&[crate::cli::BACKGROUND]) {
         Ok(command) => toolcrab_platform::request_launch_at_login(&command),

@@ -1,8 +1,8 @@
 //! What Toolcrab's windows have behind their content: solid colour, our colour over what is
 //! behind the window, over the system's blur of it, or over the system's glass. The user picks
-//! the kind and the opacity (`set`); what the system offers and asks for (`System`) decides what
-//! is shown. We always paint our colour over the system's material ourselves: macOS drops a glass
-//! tint while the window is not active.
+//! the kind and the opacity ([`set`]); what the system offers and asks for ([`System`]) decides
+//! what is shown. We always paint our colour over the system's material ourselves: macOS drops a
+//! glass tint while the window is not active.
 
 use std::collections::HashMap;
 
@@ -19,7 +19,8 @@ pub mod mask;
 pub const DEFAULT_BACKDROP: Backdrop = Backdrop::Glass;
 pub const DEFAULT_OPACITY: u8 = 70;
 
-/// The opacity is one of `MIN_OPACITY`, `MIN_OPACITY + OPACITY_STEP`, … `MAX_OPACITY` percent.
+/// The opacity is one of [`MIN_OPACITY`], [`MIN_OPACITY`] + [`OPACITY_STEP`], … [`MAX_OPACITY`]
+/// percent.
 pub const MIN_OPACITY: u8 = 60;
 pub const MAX_OPACITY: u8 = 100;
 pub const OPACITY_STEP: u8 = 5;
@@ -208,7 +209,7 @@ fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
     }
 }
 
-/// The background every window has now; solid until the first `set`.
+/// The background every window has now; solid until the first [`set`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Shown {
     kind: Backdrop,
@@ -233,8 +234,8 @@ struct Windows(HashMap<WindowId, Followed>);
 
 impl Global for Windows {}
 
-/// Shows the user's choice, as far as the system lets it (`shown`), in every open window that
-/// `follow`s and in those opened later. Call `apply_theme` after it.
+/// Shows the user's choice, as far as the system lets it ([`shown`]), in every open window that
+/// [`follow`]s and in those opened later. Call [`apply_theme`] after it.
 ///
 /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn set(chosen: Backdrop, opacity: u8, cx: &mut App) {
@@ -265,8 +266,8 @@ pub fn set(chosen: Backdrop, opacity: u8, cx: &mut App) {
     });
 }
 
-/// Keeps the background of a window in `place` in step with `set`. Call while the window is
-/// built, with `look(place, cx).window` as its background.
+/// Keeps the background of a window in `place` in step with [`set`]. Call while the window is
+/// built, with the [`Look::window`] of its [`look`] as its background.
 pub fn follow(place: Place, window: &Window, cx: &mut App) {
     let open: Vec<WindowId> = cx.windows().iter().map(|open| open.window_id()).collect();
     let followed = Followed {
@@ -317,8 +318,8 @@ pub fn look(place: Place, cx: &App) -> Look {
 }
 
 /// The unseen child of a translucent surface that keeps the system's blur or glass under it. Add
-/// it to the element painted with `look(place, cx).paint(..)`. `radius` is the surface's
-/// (`None`: the window's own corners), `border` the width of its border.
+/// it to the element painted with [`Look::paint`] of the [`look`] in `place`. `radius` is the
+/// surface's (`None`: the window's own corners), `border` the width of its border.
 ///
 /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn material(

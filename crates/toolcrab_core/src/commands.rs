@@ -18,17 +18,16 @@
 //! ```
 //!
 //! Supported per property: `type` (`string`, `integer`, `boolean`), `description`, `enum`
-//! (strings), `minimum` / `maximum` (integers). A property without `type` takes any JSON
-//! value; its description says which shapes, and the command checks them (the CLI sends it
-//! as text). `x-positional` lists the properties the CLI takes as positional words, in
-//! order; other tools ignore it. `"x-open-world": true` on the top level says the command
-//! may reach outside this Mac (MCP's `openWorldHint`). `"x-private-flag": "<property>"` on
-//! the top level says a successful call with that boolean property `true` reads something
-//! private (the app logs an agent's such read). Any other keyword is ignored.
+//! (strings), `minimum` / `maximum` (integers). A property without `type` takes any JSON value; its
+//! description says which shapes, and the command checks them (the CLI sends it as text).
+//! `x-positional` lists the properties the CLI takes as positional words, in order; other tools
+//! ignore it. `"x-open-world": true` on the top level says the command may reach outside this
+//! computer (MCP's `openWorldHint`). `"x-private-flag": "<property>"` on the top level says a
+//! successful call with that boolean property `true` reads something private (the app logs an
+//! agent's such read). Any other keyword is ignored.
 //!
-//! What the app does around a call is declared on the spec too, in [`Rules`] (not sent over
-//! the socket): what the agent log may show of the arguments, the switches an agent's call
-//! needs and whether the app clears the screen of its panels first.
+//! What the app does around a call is declared on the spec too, in [`Rules`] (not sent over the
+//! socket).
 
 use std::time::Duration;
 
@@ -38,8 +37,8 @@ use serde_json::{Map, Value, json};
 use crate::Settings;
 
 /// Describes one command: its full name (`<feature id>.<command>`, e.g. `clipboard.list`), a
-/// one-line description, the parameter schema described in this module's docs and what it
-/// does to the user's Mac and data.
+/// one-line description, the parameter schema described in this module's docs and what it does to
+/// the user's computer and data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandSpec {
     pub name: String,
@@ -70,11 +69,11 @@ pub struct Rules {
     /// Its answer carries what the user copied or dictated (the clipboard history's entries), or
     /// it puts that on the clipboard, so an agent needs its own clipboard-reads permission.
     pub reads_content: bool,
-    /// A call that gives this property reads like `reads_content` (a search whose answer
-    /// quotes what the user wrote); `CommandSpec::reads_content_in`.
+    /// A call that gives this property reads like `reads_content` (a search whose answer quotes
+    /// what the user wrote); [`CommandSpec::reads_content_in`].
     pub reads_content_with: Option<&'static str>,
-    /// Only the user runs it (the CLI): it is left out of agents' tool lists, and the app
-    /// refuses an agent's call (`agents.permit` by the guard of the table setting it edits).
+    /// Only the user runs it (the CLI): it is left out of agents' tool lists, and the app refuses
+    /// an agent's call.
     pub user_only: bool,
     /// A call that gives this property this value is run only by the user, as `user_only`; the
     /// command stays offered to agents.
@@ -91,7 +90,7 @@ pub enum LogArgs {
     /// No argument: the command's name alone.
     Nothing,
     /// The setting the `key` property names, and the `value` property only for an
-    /// `Open` setting (`setting::Protection`); nothing else.
+    /// [`Protection::Open`](crate::setting::Protection::Open) setting; nothing else.
     Setting {
         key: &'static str,
         value: Option<&'static str>,
@@ -172,7 +171,6 @@ impl Effect {
 }
 
 impl CommandSpec {
-    /// A spec without parameters.
     pub fn without_params(name: &str, description: &str, effect: Effect) -> Self {
         Self {
             name: name.to_string(),
@@ -191,7 +189,6 @@ impl CommandSpec {
             .unwrap_or_default()
     }
 
-    /// Names of the required parameters.
     pub fn required(&self) -> Vec<String> {
         string_list(&self.params["required"])
     }
@@ -201,12 +198,12 @@ impl CommandSpec {
         string_list(&self.params["x-positional"])
     }
 
-    /// Whether the command may reach outside this Mac (`x-open-world`; absent: no).
+    /// Whether the command may reach outside this computer (`x-open-world`; absent: no).
     pub fn open_world(&self) -> bool {
         self.params["x-open-world"] == json!(true)
     }
 
-    /// The same spec, declared as one that may reach outside this Mac.
+    /// The same spec, declared as one that may reach outside this computer.
     pub fn reaching_out(mut self) -> Self {
         if let Some(params) = self.params.as_object_mut() {
             params.insert("x-open-world".into(), json!(true));
@@ -237,7 +234,8 @@ impl CommandSpec {
         self
     }
 
-    /// What an agent log row may show of the arguments: the declared [`LogArgs`], else `Safe`.
+    /// What an agent log row may show of the arguments: the declared [`LogArgs`], else
+    /// [`LogArgs::Safe`].
     pub fn log_args(&self) -> LogArgs {
         self.rules.log.unwrap_or(LogArgs::Safe)
     }
@@ -248,8 +246,8 @@ impl CommandSpec {
         self
     }
 
-    /// Whether agents are offered the command under `settings`: it is not `user_only` and every
-    /// [`When::Always`] switch is on.
+    /// Whether agents are offered the command under `settings`: it is not [`Rules::user_only`] and
+    /// every [`When::Always`] switch is on.
     pub fn offered_to_agents(&self, settings: &Settings) -> bool {
         !self.rules.user_only
             && self
@@ -259,21 +257,21 @@ impl CommandSpec {
                 .all(|gate| gate.when != When::Always || (gate.on)(settings))
     }
 
-    /// The same spec, run only by the user (`Rules::user_only`).
+    /// The same spec, run only by the user ([`Rules::user_only`]).
     pub fn user_only(mut self) -> Self {
         self.rules.user_only = true;
         self
     }
 
     /// The same spec, run only by the user when a call gives `property` the string `value`
-    /// (`Rules::user_only_with`).
+    /// ([`Rules::user_only_with`]).
     pub fn user_only_with(mut self, property: &'static str, value: &'static str) -> Self {
         self.rules.user_only_with = Some((property, value));
         self
     }
 
-    /// Whether only the user may make a call with `args`: always for `Rules::user_only`, else
-    /// when it gives the `Rules::user_only_with` value.
+    /// Whether only the user may make a call with `args`: always for [`Rules::user_only`], else
+    /// when it gives the [`Rules::user_only_with`] value.
     pub fn user_only_in(&self, args: &Value) -> bool {
         self.rules.user_only
             || self
@@ -282,32 +280,32 @@ impl CommandSpec {
                 .is_some_and(|(property, value)| args[property].as_str() == Some(value))
     }
 
-    /// The same spec, offered only where the session offers `capability` (`Rules::needs`).
+    /// The same spec, offered only where the session offers `capability` ([`Rules::needs`]).
     pub fn needs(mut self, capability: Option<toolcrab_platform::Capability>) -> Self {
         self.rules.needs = capability;
         self
     }
 
-    /// Whether the session's `capabilities` offer what the command needs (`Rules::needs`).
+    /// Whether the session's `capabilities` offer what the command needs ([`Rules::needs`]).
     pub fn offered_on(&self, capabilities: &toolcrab_platform::Capabilities) -> bool {
         capabilities.offers(self.rules.needs)
     }
 
-    /// The same spec, declared to answer with what the user copied (`Rules::reads_content`).
+    /// The same spec, declared to answer with what the user copied ([`Rules::reads_content`]).
     pub fn reads_content(mut self) -> Self {
         self.rules.reads_content = true;
         self
     }
 
     /// The same spec, declared to read content when a call gives `property`
-    /// (`Rules::reads_content_with`).
+    /// ([`Rules::reads_content_with`]).
     pub fn reads_content_with(mut self, property: &'static str) -> Self {
         self.rules.reads_content_with = Some(property);
         self
     }
 
-    /// Whether a call with `args` answers with content: always for `Rules::reads_content`,
-    /// else when it gives the `Rules::reads_content_with` property (not null).
+    /// Whether a call with `args` answers with content: always for [`Rules::reads_content`], else
+    /// when it gives the [`Rules::reads_content_with`] property (not null).
     pub fn reads_content_in(&self, args: &Value) -> bool {
         self.rules.reads_content
             || self
@@ -336,7 +334,7 @@ fn string_list(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A request to run a command. `args` is a JSON object.
+/// `args` is a JSON object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Command {
     pub name: String,
@@ -396,7 +394,8 @@ pub struct AgentLabel(String);
 impl AgentLabel {
     pub const MAX_CHARS: usize = 32;
 
-    /// `text` without its other characters and cut to `MAX_CHARS`; `None` when nothing is left.
+    /// `text` without its other characters and cut to [`AgentLabel::MAX_CHARS`]; `None` when
+    /// nothing is left.
     pub fn new(text: &str) -> Option<Self> {
         let safe: String = text
             .chars()
@@ -437,7 +436,8 @@ pub enum ErrorCode {
     Internal,
     /// The app could not answer in time.
     Unavailable,
-    /// What was asked needs a capability this system does not offer (`CommandError::unsupported`).
+    /// What was asked needs a capability this system does not offer
+    /// ([`CommandError::unsupported`]).
     Unsupported,
     /// The calling agent waits for the user to allow it in Toolcrab; nothing ran.
     AgentNotAllowed,
@@ -466,7 +466,6 @@ impl ErrorCode {
     }
 }
 
-/// An error with a code and a human-readable message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandError {
     pub code: ErrorCode,

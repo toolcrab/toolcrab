@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::procfs::{self, PF_KTHREAD, ProcFs};
 use crate::{AppGroup, AppId, AppIdKind, AppInfo, Pid};
 
-/// How many processes `owning_app` asks, the process itself and its parents.
+/// How many processes [`owning_app`] asks, the process itself and its parents.
 pub const MAX_DEPTH: usize = 6;
 /// The subdirectory levels below an `applications` folder that are scanned.
 const MAX_SUBDIRS: usize = 4;
@@ -726,7 +726,6 @@ pub fn app_group(fs: &impl ProcFs, index: &Index, pid: Pid) -> Option<AppGroup> 
     })
 }
 
-/// The parent of `pid` from its `stat`.
 pub fn parent(fs: &impl ProcFs, pid: Pid) -> Option<Pid> {
     procfs::parse_stat(&fs.read(&format!("{pid}/stat"))?).map(|stat| stat.ppid)
 }

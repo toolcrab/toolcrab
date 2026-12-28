@@ -1,7 +1,7 @@
 //! The timer section (popover and island) and its quick-strip item (gpui + gpui-component).
 //! Every change goes through a command; the views redraw once a second only while drawn and a
 //! timer runs. The model keeps the island activity's time current while a timer runs, and wakes
-//! its observers (the tray icon) when the quantised time left changes.
+//! its observers when the quantised time left changes.
 
 pub mod contract;
 pub mod logic;
@@ -48,14 +48,14 @@ pub struct TimerModel {
 }
 
 impl TimerModel {
-    /// Creates the model and starts listening for changes. Create it once per app.
+    /// Create it once per app.
     pub fn new(handle: TimerHandle, cx: &mut App) -> Entity<Self> {
         let posts = posts_system_notifications(std::env::consts::OS);
         Self::with_permission(handle, posts, toolcrab_platform::request_notifications, cx)
     }
 
-    /// `new`, where a notice no island showed becomes a system notification only if `posts`,
-    /// asking for the permission to post through `ask`.
+    /// [`Self::new`], where a notice no island showed becomes a system notification only if
+    /// `posts`, asking for the permission to post through `ask`.
     ///
     /// Decision record: `docs/adr/0101-timer-notice-at-launch.md`.
     fn with_permission(
@@ -173,8 +173,9 @@ fn posts_system_notifications(os: &str) -> bool {
     os != "windows"
 }
 
-/// What the timer asks of system notifications on `os` (`FeatureUi::posts_notifications`):
-/// nothing unless it is `running` there; they are its only sign while no `island` is connected.
+/// What the timer asks of system notifications on `os`
+/// ([`toolcrab_ui::feature::FeatureUi::posts_notifications`]): nothing unless it is `running`
+/// there; they are its only sign while no `island` is connected.
 fn notifications_need(os: &str, running: bool, island: bool) -> Option<bool> {
     (running && posts_system_notifications(os)).then_some(!island)
 }
@@ -194,7 +195,7 @@ fn refusal_line(error: Option<&str>) -> String {
 static NO_SYSTEM_NOTIFICATION: AtomicBool = AtomicBool::new(false);
 static NOTIFICATIONS_REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// True the first time it is called with `flag`, so a line is logged once per run.
+/// True the first time it is called with `flag`.
 fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::Relaxed)
 }
@@ -675,7 +676,6 @@ struct QuickTimer {
     _model: Subscription,
 }
 
-/// The command of a click on the single quick button.
 fn action_command(action: QuickAction, default: Duration) -> Command {
     match action {
         QuickAction::Start => command(

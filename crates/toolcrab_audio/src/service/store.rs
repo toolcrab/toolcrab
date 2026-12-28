@@ -1,7 +1,8 @@
 //! Remembered app volumes, balances and equalizers (a preset, a custom curve or points):
-//! `<dir>/volumes.json`, keyed by the text form of each app's `AppId` (the bundle id on macOS),
-//! and the master equalizer and the user's own presets at the top. Apps at 100 %, not muted, at the centre, following the
-//! master equalizer and without a custom curve or points are not stored.
+//! `<dir>/volumes.json`, keyed by the text form of each app's [`toolcrab_platform::AppId`] (the
+//! bundle id on macOS), and the master equalizer and the user's own presets at the top. Apps at
+//! 100 %, not muted, at the centre, following the master equalizer and without a custom curve or
+//! points are not stored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -81,7 +82,7 @@ impl VolumeStore {
         self.dir.join("volumes.json")
     }
 
-    /// The stored volumes (see `load_all`).
+    /// The stored volumes (see [`Self::load_all`]).
     pub fn load(&self) -> Result<BTreeMap<String, Setting>> {
         self.load_all().map(|saved| saved.apps)
     }

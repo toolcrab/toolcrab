@@ -8,19 +8,19 @@
 //!    at the output device's IO buffer size;
 //! 3. an IO block on the aggregate device. A volume tap plays the tap's stereo frames × gain
 //!    on the output's left and right channels (whatever the layout), with the app's balance,
-//!    gliding each buffer from the previous buffer's gains (a `TAP_FADE` from silence when it
-//!    first hears sound, to silence when it closes), after the app's equalizer (`Equalizer`,
-//!    tuned whenever the meter's wanted gains or the device's sample rate change, the rate
-//!    through a HAL listener); a meter tap only measures the peak and writes silence.
+//!    gliding each buffer from the previous buffer's gains (a [`crate::audio::TAP_FADE`] from
+//!    silence when it first hears sound, to silence when it closes), after the app's equalizer
+//!    ([`Equalizer`], tuned whenever the meter's wanted gains or the device's sample rate
+//!    change); a meter tap only measures the peak and writes silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain, the balance and
 //! the equalizer curve and writes the levels, and while the UI asks for them the latest mono
-//! samples, through atomics and one try-only lock (`TapMeter`, `Glide`), and never allocates or
-//! waits. A volume tap's input that keeps ending in zeros raises `TapMeter::take_starved_run`.
-//! `Drop` asks a volume tap to fade out at once; a short-lived thread then waits for that
-//! buffer (at most `FADE_WAIT`), stops the device and destroys the IO proc, the aggregate
-//! device and the tap, in that order. If Toolcrab crashes, the audio server drops the private
-//! tap and device with the process, and the app is heard normally again.
+//! samples, through atomics and one try-only lock ([`TapMeter`], [`Glide`]), and never allocates
+//! or waits. A volume tap's input that keeps ending in zeros raises
+//! [`TapMeter::take_starved_run`]. `Drop` asks a volume tap to fade out at once; a short-lived
+//! thread then waits for that buffer (at most [`FADE_WAIT`]) and releases the tap. If Toolcrab
+//! crashes, the audio server drops the private tap and device with the process, and the app is
+//! heard normally again.
 
 use std::ffi::c_void;
 use std::ops::Range;
@@ -58,7 +58,7 @@ use crate::audio::{
 };
 use crate::equalizer::{EqCurve, Equalizer};
 
-/// A running tap. `Drop` hands its `Parts` to a short-lived thread to release.
+/// A running tap. `Drop` hands its [`Parts`] to a short-lived thread to release.
 struct MacVolumeTap {
     parts: Option<Parts>,
     meter: Arc<TapMeter>,
@@ -72,15 +72,13 @@ struct Parts {
     started: bool,
     /// A volume tap's IO block state (`None`: a meter tap).
     glide: Option<Arc<Glide>>,
-    /// The output device, for the buffer size in the closing log line.
     output_device: AudioObjectID,
     /// The sample-rate listener's client, listening on `aggregate` and `output_device`.
     rate_watch: Option<&'static RateWatch>,
-    /// When `MacVolumeTap` was dropped.
+    /// When [`MacVolumeTap`] was dropped.
     closing: Option<Instant>,
-    /// For the counters in the closing log line.
     meter: Arc<TapMeter>,
-    /// The diagnostic capture (`tap_dump`), written once more after the tap is destroyed.
+    /// The diagnostic capture ([`tap_dump`]), written once more after the tap is destroyed.
     dump: Option<Arc<TapDump>>,
 }
 
@@ -99,7 +97,7 @@ struct Glide {
     left: AtomicU32,
     right: AtomicU32,
     state: AtomicU8,
-    /// The limiter's factor at the end of the last buffer (`Mixdown::limiter`), as f32 bits.
+    /// The limiter's factor at the end of the last buffer ([`Mixdown::limiter`]), as f32 bits.
     limiter: AtomicU32,
     /// The input sample time the next IO cycle should start at, as f64 bits (NaN: no cycle
     /// yet).
@@ -111,7 +109,7 @@ struct Glide {
     /// Output sample time minus input sample time of the first IO cycle, in frames
     /// (`u32::MAX`: not known).
     latency: AtomicU32,
-    /// The IO block only tries it; `start` takes it once before the IO block runs.
+    /// The IO block only tries it; [`start`] takes it once before the IO block runs.
     equalizer: Mutex<TapEqualizer>,
 }
 
@@ -139,7 +137,7 @@ impl TapEqualizer {
     }
 
     /// Tunes the filters to the meter's equalizer curve and sample rate when either changed
-    /// since the last call: gliding there (`Equalizer::set`), or at once when `at_once`.
+    /// since the last call: gliding there ([`Equalizer::set`]), or at once when `at_once`.
     fn follow(&mut self, meter: &TapMeter, at_once: bool) {
         let (generation, curve) = meter.equalizer();
         let rate = meter.sample_rate().unwrap_or(0.0);
@@ -376,7 +374,7 @@ struct RateWatch {
     held: Mutex<Held>,
 }
 
-/// What a `RateWatch` stores under its lock.
+/// What a [`RateWatch`] stores under its lock.
 struct Held {
     meter: Weak<TapMeter>,
     /// The ticket of the read the meter's rate came from; 0 before any.
@@ -445,9 +443,9 @@ impl RateWatch {
         })
     }
 
-    /// `refresh` with `read` in place of the HAL read. The read runs outside the lock (a HAL
-    /// call under a lock the HAL's listener thread also takes could deadlock); a read that began
-    /// before one already stored is dropped, so the newest rate wins.
+    /// [`RateWatch::refresh`] with `read` in place of the HAL read. The read runs outside the lock
+    /// (a HAL call under a lock the HAL's listener thread also takes could deadlock); a read that
+    /// began before one already stored is dropped, so the newest rate wins.
     fn refresh_with(&self, read: impl FnOnce(AudioObjectID) -> Option<f64>) -> Option<(f32, f64)> {
         if self.held().meter.strong_count() == 0 {
             return None;
@@ -481,9 +479,8 @@ impl RateWatch {
     }
 }
 
-/// Called by the HAL on its own thread when the aggregate's or the output device's nominal
-/// sample rate changes: the aggregate's new rate goes to the meter, where the IO block and the
-/// audio service read it.
+/// Called by the HAL on its own thread when the aggregate's or the output device's nominal sample
+/// rate changes: the aggregate's new rate goes to the meter.
 unsafe extern "C-unwind" fn on_rate_change(
     _object: AudioObjectID,
     _count: u32,
@@ -822,17 +819,16 @@ fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
     available.saturating_sub(tap_count)..available
 }
 
-/// Plays the tap's stream (its first buffer, interleaved, through the equalizer) on every
-/// output buffer, frame by frame (`Mixdown`), gliding over the buffer from the gains `glide` kept to the meter's;
-/// the first buffer with sound fades in, and once the tap closes one fades out, each over
-/// `fade_frames`. Counts the buffers whose input goes above full scale, those the limiter
-/// lowers, the cycles whose input does not start where the previous one's ended and those
-/// whose input and output frame counts differ (`TapCounters`); notes how the input ends
-/// (`TapMeter::note_input`); and, with a `dump`, notes the
-/// cycle and both sides' channel 0 for `out_frames` frames (missing input as zeros).
-/// The output's channels are counted across its buffers (interleaved or one per channel), so
-/// left and right reach the device's channels 0 and 1. Samples are 32-bit floats, the format
-/// the audio server uses for IO procs.
+/// Plays the tap's stream (its first buffer, interleaved, through the equalizer) on every output
+/// buffer, frame by frame ([`Mixdown`]), gliding over the buffer from the gains `glide` kept to the
+/// meter's; the first buffer with sound fades in, and once the tap closes one fades out, each over
+/// [`fade_frames`]. Counts the buffers whose input goes above full scale, those the limiter lowers,
+/// the cycles whose input does not start where the previous one's ended and those whose input and
+/// output frame counts differ ([`TapCounters`]); notes how the input ends
+/// ([`TapMeter::note_input`]); and, with a `dump`, notes the cycle and both sides' channel 0 for as
+/// many frames as the output holds (missing input as zeros). The output's channels are counted
+/// across its buffers (interleaved or one per channel), so left and right reach the device's
+/// channels 0 and 1. Samples are 32-bit floats, the format the audio server uses for IO procs.
 ///
 /// # Safety
 /// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.

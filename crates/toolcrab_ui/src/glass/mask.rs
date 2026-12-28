@@ -125,7 +125,7 @@ struct Masks {
 
 impl Global for Masks {}
 
-/// Gives the window `mask` once the frame being drawn is done. Call only while `on`.
+/// Gives the window `mask` once the frame being drawn is done. Call only while [`on`].
 pub fn show(mask: BlurMask, window: &Window, cx: &mut App) {
     window.defer(cx, move |window, cx| set(mask, window, cx));
 }
@@ -142,7 +142,8 @@ fn set(mask: BlurMask, window: &Window, cx: &mut App) {
     shown.insert(id, mask);
 }
 
-/// Returns whether the panes had to be laid: the window did not have them, or had another size.
+/// Returns whether the panes had to be laid: the window did not have them, or had another size or
+/// another `dark`.
 fn set_glass(panes: Vec<GlassPane>, dark: bool, window: &Window, cx: &mut App) -> bool {
     let shown = &mut cx.default_global::<Masks>().glass;
     let id = window.window_handle().window_id();

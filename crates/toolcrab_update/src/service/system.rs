@@ -1,5 +1,5 @@
-//! What the update worker needs of the world besides HTTP (`System`), the saved state file
-//! `update.json` and the real `System`.
+//! What the update worker needs of the world besides HTTP ([`System`]), the saved state file
+//! `update.json` and the real [`System`].
 
 use std::ffi::OsString;
 use std::fs;
@@ -151,7 +151,7 @@ struct SavedFile {
 }
 
 /// Reads `path`: missing is empty; a broken file or one of another version is moved aside
-/// (`VersionedFile`), logged, and empty.
+/// ([`VersionedFile`]), logged, and empty.
 pub fn load_file(path: &Path) -> Saved {
     match FILE.load(path, |file: SavedFile| Ok(file.saved)) {
         Ok(saved) => saved.unwrap_or_default(),
@@ -172,7 +172,7 @@ pub fn save_file(path: &Path, saved: &Saved) -> anyhow::Result<()> {
         .with_context(|| format!("cannot save {}", path.display()))
 }
 
-/// The `System` of the running program.
+/// The [`System`] of the running program.
 pub struct RealSystem {
     state_file: PathBuf,
     updates: PathBuf,

@@ -1,7 +1,7 @@
 //! Copy on select in an X11 session: the PRIMARY selection, which an app takes for the text the
 //! user selects. A watch thread learns its owner changes through XFIXES; each read asks the owner
 //! on its own short connection. Toolcrab never takes PRIMARY. The timing rules live in
-//! `selection.rs`; the owner watch and the reader in `clipboard.rs`.
+//! [`super::selection`]; the owner watch and the reader in [`super::clipboard`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,10 +1,10 @@
 //! Widget panels: compact views of a few features (the CPU, GPU and memory cards, the media
-//! controls, the timer, the output device) in two columns, each half or full width. One panel
-//! sits in the island between the quick strip and the tabs (`Place::Island`: at most
-//! `tokens::WIDGET_ROWS` rows, `[island] widgets` / `wide_widgets`, absent means none; while
-//! it is empty a "+" at the end of the island's quick strip adds one), one on the main
-//! window's Home (`Place::Home`: any number of rows, `[window] home_widgets` /
-//! `home_wide_widgets`, absent means the CPU, GPU and memory cards). The popover has none.
+//! controls, the timer, the output device) in two columns, each half or full width. One panel sits
+//! in the island between the quick strip and the tabs ([`Place::Island`]: at most
+//! [`tokens::WIDGET_ROWS`] rows, `[island] widgets` / `wide_widgets`, absent means none; while it
+//! is empty a "+" at the end of the island's quick strip adds one), one on the main window's Home
+//! ([`Place::Home`]: any number of rows, `[window] home_widgets` / `home_wide_widgets`, absent
+//! means the CPU, GPU and memory cards). The popover has none.
 
 use std::rc::Rc;
 
@@ -141,7 +141,7 @@ pub fn settings(place: Place) -> Vec<toolcrab_core::setting::SettingSpec> {
 /// The quick-strip id of the "+" that adds the first widget.
 pub const ADD_ID: &str = "widgets.add";
 
-/// A widget a feature declares (`FeatureUi::widgets`), by its config name.
+/// A widget a feature declares ([`toolcrab_ui::feature::FeatureUi::widgets`]), by its config name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Widget(&'static str);
 
@@ -173,7 +173,8 @@ impl Widget {
             .find(|widget| widget.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    /// Its English title, for the commands' answers (`widgets.list`); the UI shows `label`.
+    /// Its English title, for the commands' answers (`widgets.list`); the UI shows
+    /// [`Widget::label`].
     pub fn title(self) -> &'static str {
         self.spec().map_or(self.0, |(spec, _)| spec.title)
     }
@@ -193,7 +194,7 @@ impl Widget {
         self.spec().map_or("", |(_, feature)| feature)
     }
 
-    /// The capability it needs besides its feature's (`WidgetSpec::needs`).
+    /// The capability it needs besides its feature's ([`WidgetSpec::needs`]).
     pub(crate) fn needs(self) -> Option<toolcrab_platform::Capability> {
         self.spec().and_then(|(spec, _)| spec.needs)
     }
@@ -311,7 +312,7 @@ pub fn order_fits(place: Place, shown: &[(Widget, Span)], order: &[Widget]) -> b
     fits(place, &spans)
 }
 
-/// The `wide` list after making `widget` full (`full`) or half width, in `Widget::all()` order.
+/// The `wide` list after making `widget` full (`full`) or half width, in [`Widget::all`] order.
 pub fn toggled_wide(wide: &[Widget], widget: Widget, full: bool) -> Vec<Widget> {
     Widget::all()
         .into_iter()
@@ -325,8 +326,7 @@ pub fn toggled_wide(wide: &[Widget], widget: Widget, full: bool) -> Vec<Widget> 
         .collect()
 }
 
-/// A change of one panel's widgets asked for by a command; the panel's buttons make the
-/// same ones.
+/// A change of one panel's widgets asked for by a command; the panel's buttons make the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edit {
     /// Add at the end, at half width (the "+").
@@ -475,7 +475,6 @@ pub(crate) fn list_now(place: Place, cx: &App) -> Vec<Widget> {
     list_in(place, settings::get(cx))
 }
 
-/// The list of `place` with `settings`.
 pub(crate) fn list_in(place: Place, settings: &Settings) -> Vec<Widget> {
     place.list(configured(place, place.list_key(), settings).as_deref())
 }
@@ -484,7 +483,6 @@ pub(crate) fn wide_now(place: Place, cx: &App) -> Vec<Widget> {
     wide_in(place, settings::get(cx))
 }
 
-/// The wide list of `place` with `settings`.
 pub(crate) fn wide_in(place: Place, settings: &Settings) -> Vec<Widget> {
     parse(configured(place, place.wide_key(), settings).as_deref())
 }
@@ -509,7 +507,6 @@ pub(crate) fn available_in(
         .collect()
 }
 
-/// What the panel of `place` shows now.
 pub fn shown_now(place: Place, cx: &App) -> Vec<(Widget, Span)> {
     shown_in(place, settings::get(cx), &available(cx))
 }
@@ -528,7 +525,6 @@ pub(crate) fn shown_in(
     )
 }
 
-/// What the "+" of `place` offers now.
 pub fn addable_now(place: Place, cx: &App) -> Vec<Widget> {
     addable(&list_now(place, cx), &available(cx))
 }
@@ -649,8 +645,8 @@ impl Render for AddWidget {
     }
 }
 
-/// The island's widget panel; `None` while it shows no widget. `show_section` opens a tab of
-/// the island (the timer's and the output device's widgets use it).
+/// The island's widget panel; `None` while it shows no widget. `show_section` opens a tab of the
+/// island.
 pub fn panel(show_section: ShowSection, cx: &mut App) -> Option<Panel> {
     let shown = shown_now(Place::Island, cx);
     if shown.is_empty() {
@@ -694,7 +690,7 @@ fn view(widget: Widget, show_section: ShowSection, cx: &mut App) -> AnyView {
 }
 
 /// The view of a widget no feature builds (a config from another version); never drawn, as
-/// `available` leaves such widgets out.
+/// [`available`] leaves such widgets out.
 struct Unknown;
 
 impl Render for Unknown {

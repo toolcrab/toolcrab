@@ -1,5 +1,5 @@
-//! The downloaded speech model files on the disk and the removal of one that is not in use;
-//! their downloads run in `toolcrab_fetch::set::Downloads`.
+//! The downloaded speech model files on the disk and the removal of one that is not in use; their
+//! downloads run in [`toolcrab_fetch::set::Downloads`].
 
 use std::fmt;
 use std::path::Path;

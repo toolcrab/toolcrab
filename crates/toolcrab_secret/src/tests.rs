@@ -1359,7 +1359,7 @@ const RANDOM_TEXTS: &[&str] = &[
     "Xk9mP2vL5qR7tZ4wN8bQ-.online",
 ];
 
-/// `assert_steady` for every text; the texts are shared by threads.
+/// `assert_steady` for every text.
 fn assert_always(texts: &[&str], verdict: Verdict) {
     std::thread::scope(|scope| {
         for share in texts.chunks(texts.len().div_ceil(8)) {

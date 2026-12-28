@@ -22,7 +22,7 @@ pub fn balance_to_platform(balance: i32) -> f32 {
     0.5 + balance as f32 / (2.0 * MAX_BALANCE as f32)
 }
 
-/// `balance` clamped to -100..=100, with values within `BALANCE_SNAP` of the centre made 0.
+/// `balance` clamped to -100..=100, with values within [`BALANCE_SNAP`] of the centre made 0.
 pub fn snap_balance(balance: i32) -> i32 {
     let balance = balance.clamp(-MAX_BALANCE, MAX_BALANCE);
     if balance.abs() <= BALANCE_SNAP {

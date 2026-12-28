@@ -34,7 +34,7 @@ const LOOK_AROUND: Duration = Duration::from_millis(50);
 /// How a walk ended.
 #[derive(Debug)]
 pub enum Outcome {
-    /// The folder was read, up to the room limit if `files.is_cut()`.
+    /// The folder was read, up to the room limit if [`RootFiles::is_cut`].
     Done {
         files: RootFiles,
         /// How many folders and items in it could not be read and are left out or empty.
@@ -53,8 +53,8 @@ pub enum Outcome {
         took: Duration,
     },
     Cancelled,
-    /// The chosen folder itself could not be read, or does not answer: an older part of it stays
-    /// good.
+    /// The chosen folder itself could not be read, or does not answer, or nothing was found and
+    /// something below it could not be read: an older part of it stays good.
     Failed(FolderState),
 }
 
@@ -155,10 +155,10 @@ enum Message {
 }
 
 impl Walk {
-    /// Starts to read `root` and takes at most `room` entries, from `FileIndex::room_for`. Call
-    /// [`Walk::wait`] soon: the walk pauses when a few thousand entries wait. `guarded` are the
-    /// folders for which the system asks the user, wherever they are. An error means that the
-    /// system gave no thread.
+    /// Starts to read `root` and takes at most `room` entries, from
+    /// [`crate::service::files::FileIndex::room_for`]. Call [`Walk::wait`] soon: the walk pauses
+    /// when a few thousand entries wait. `guarded` are the folders for which the system asks the
+    /// user, wherever they are. An error means that the system gave no thread.
     pub fn start(
         root: &Root,
         room: usize,
@@ -479,9 +479,9 @@ fn path_of(error: &ignore::Error) -> Option<&Path> {
 
 /// Walks through the root of `finder` until everything is read or the walk is stopped.
 ///
-/// What protects from a download is the cloud flag, looked at here for the root and in the filter
-/// for each folder below, before it is read. The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set
-/// it no earlier than after its first listing.
+/// What protects from a download is the cloud flag, looked at for each folder before it is read.
+/// The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set it no
+/// earlier than after its first listing.
 ///
 /// Decision record: `docs/adr/0048-launcher-no-paths-in-log.md`.
 /// Decision record: `docs/adr/0050-launcher-walk-failures.md`.

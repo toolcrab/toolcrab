@@ -1,6 +1,6 @@
 //! The window Translate and Summarize open by a selection: a header with the module's name and
 //! a close button over the text, read-only and scrolling, and the row of text actions under it.
-//! A click runs the action on the selected text through the text model on a `job`: the window
+//! A click runs the action on the selected text through the text model on a [`job`]: the window
 //! shows the selected text muted with a spinner, then the answer as it grows, then the result; a
 //! failure shows the selected text again with a line saying why. The row runs Summarize on the
 //! text shown, translates it (into the rule's target, or a language picked in its menu, which is
@@ -77,28 +77,29 @@ struct System {
     displays: fn() -> Vec<Display>,
     /// The app in front.
     front: fn() -> Option<AppId>,
-    /// Watches Escape (`toolcrab_platform::watch_escape`).
+    /// Watches Escape ([`toolcrab_platform::watch_escape`]).
     escape: Open,
-    /// Watches activations of apps other than Toolcrab (`toolcrab_platform::watch_activations`).
+    /// Watches activations of apps other than Toolcrab
+    /// ([`toolcrab_platform::watch_activations`]).
     activations: Open,
-    /// Watches mouse presses (`toolcrab_platform::watch_pointer`).
+    /// Watches mouse presses ([`toolcrab_platform::watch_pointer`]).
     presses: OpenPresses,
-    /// The frame of the panel shown at the one panel place (`panel::shown_panel_frame`).
+    /// The frame of the panel shown at the one panel place ([`panel::shown_panel_frame`]).
     panel: fn(&App) -> Option<ScreenRect>,
     /// The OS's preferred languages, most preferred first
-    /// (`toolcrab_platform::preferred_languages`).
+    /// ([`toolcrab_platform::preferred_languages`]).
     languages: fn() -> Vec<String>,
-    /// Whether the text model is there (`ui_contract::model_ready`).
+    /// Whether the text model is there ([`crate::ui_contract::model_ready`]).
     model: fn(&App) -> bool,
-    /// Opens the pasteboard Copy writes to (`toolcrab_platform::system_pasteboard`).
+    /// Opens the pasteboard Copy writes to ([`toolcrab_platform::system_pasteboard`]).
     board: fn() -> anyhow::Result<Box<dyn Pasteboard>>,
-    /// Whether Paste is offered at a place of this editability (`paste::system_pastes`).
+    /// Whether Paste is offered at a place of this editability ([`paste::system_pastes`]).
     pastes: fn(Editability) -> bool,
-    /// The OS calls of Paste (`PasteOs::system`).
+    /// The OS calls of Paste ([`PasteOs::system`]).
     paste: fn() -> PasteOs,
 }
 
-/// A platform watch (activations, the pointer), held as a hold of `EscapeHold`.
+/// A platform watch (activations, the pointer), held as a hold of [`EscapeHold`].
 struct Watch<W: ?Sized> {
     _watch: Box<W>,
 }
@@ -115,7 +116,7 @@ fn watch_activations(press: Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn Hotk
     }))
 }
 
-/// Reports the press point of each `PointerEvent::Down`, its moves and releases left out.
+/// Reports the press point of each [`PointerEvent::Down`], its moves and releases left out.
 fn watch_presses(press: Box<dyn Fn(At) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
     let watch = toolcrab_platform::watch_pointer(Box::new(move |event| {
         if let PointerEvent::Down { at, .. } = event {
@@ -131,7 +132,7 @@ struct TextWindow {
     /// What runs the actions.
     service: TextService,
     window: PopupWindow,
-    /// The tooltips of its buttons, each in a window of its own (`PopupTips::tipped`).
+    /// The tooltips of its buttons, each in a window of its own ([`PopupTips::tipped`]).
     tips: PopupTips,
     /// What the window shows while it is to show (also where it could not be opened).
     shown: Option<Shown>,
@@ -154,8 +155,8 @@ struct Shown {
     /// The frame the window was put at.
     frame: ScreenRect,
     view: Entity<TextView>,
-    /// The last run started on the shown text; `None` when none started. Ended only by `cancel`
-    /// and `quit`.
+    /// The last run started on the shown text; `None` when none started. Ended only by [`cancel`]
+    /// and [`quit`].
     job: Option<Job>,
 }
 
@@ -177,8 +178,8 @@ impl By {
     }
 }
 
-/// The window's frame for a text selected at `origin` (`result_frame`); without an origin, at the
-/// bottom centre of the primary display. `None` without a display.
+/// The window's frame for a text selected at `origin` ([`panel::result_frame`]); without an
+/// origin, at the bottom centre of the primary display. `None` without a display.
 fn place(origin: Option<&Origin>, displays: &[Display]) -> Option<(ScreenRect, By)> {
     let Some(origin) = origin else {
         let anchor = panel::bottom_centre(displays)?;
@@ -348,7 +349,6 @@ fn install_with(system: System, service: TextService, cx: &mut App) {
     .detach();
 }
 
-/// Whether the window is installed.
 pub(crate) fn installed(cx: &App) -> bool {
     cx.has_global::<TextWindow>()
 }
@@ -359,7 +359,7 @@ fn code(code: Option<&str>) -> &str {
 }
 
 /// Shows `given`'s text for the selection action `id`, by its selection, in place of what the
-/// window showed, and runs the text model's `action` on it (`run`). Without a display it shows
+/// window showed, and runs the text model's `action` on it ([`run()`]). Without a display it shows
 /// nothing. Does not block.
 ///
 /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
@@ -417,12 +417,11 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
     });
 }
 
-/// Plans the built-in `action` on the text `view` shows (`run::plan`), Translate writing in
-/// `picked` or else by the rule under the languages the view holds, puts it at work there and
-/// starts it with `action`'s engine options; `label` only names the run in the log (a selection
-/// action's id, which is not a model action). `None` when nothing runs (no language to
-/// translate into, which sets the view's `choose`, or a run at work), or when the job's thread
-/// cannot start.
+/// Runs the built-in `action` on the text `view` shows ([`plan`]), Translate writing in `picked`
+/// or else by the rule under the languages the view holds; `label` only names the run in the log
+/// (a selection action's id, which is not a model action). `None` when nothing runs (no language
+/// to translate into, which sets the view's [`Work::choose`], or a run at work), or when the
+/// job's thread cannot start.
 fn run(
     label: &'static str,
     action: &'static str,
@@ -489,9 +488,9 @@ fn run(
     )
 }
 
-/// Starts the model call, with `opts`, on a job whose events reach `view` through a cell and a
-/// follower of their own, so no event of this run reaches another view; `label` names it in the
-/// log. `None`, with the failure in `view`, when the job's thread cannot start.
+/// Starts the model call, with `opts`, on a job whose events reach `view` and no other view;
+/// `label` names it in the log. `None`, with the failure in `view`, when the job's thread cannot
+/// start.
 fn start(
     label: &'static str,
     system: String,
@@ -553,8 +552,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Cancels the run of `shown` without waiting for it: it ends by itself soon, and its end keeps
-/// the text (`Work::cancel`). The one cancel of a run that goes on living: on close, on replace
-/// and by the Cancel button. `by` names why, for the log.
+/// the text ([`Work::cancel`]). The one cancel of a run that goes on living. `by` names why, for
+/// the log.
 fn cancel(shown: &Shown, by: &str, cx: &mut App) {
     let Some(job) = &shown.job else {
         return;
@@ -569,17 +568,18 @@ fn cancel(shown: &Shown, by: &str, cx: &mut App) {
     }
 }
 
-/// The built-in action with id `id`.
+/// The action `id` of the two the row runs, Summarize and Translate; `None` for any other id, a
+/// built-in one too.
 fn builtin(id: &str) -> Option<&'static str> {
     [actions::SUMMARIZE, actions::TRANSLATE]
         .into_iter()
         .find(|action| *action == id)
 }
 
-/// Takes a click in the row of the window shown: a run on the text it shows (a new job in
-/// `Shown`), Undo, Cancel. A language picked in the Translate menu that is not the button's
-/// target is stored as `text.translate_to` (its one writer) before it runs. While a run is at
-/// work only Cancel does something; with no window shown nothing does.
+/// Takes a click in the row of the window shown: a run on the text it shows, Undo, Cancel. A
+/// language picked in the Translate menu that is not the button's target is stored as
+/// `text.translate_to` before it runs. While a run is at work only Cancel does something; with no
+/// window shown nothing does.
 fn clicked(click: GroupClick, cx: &mut App) {
     let Some((id, view)) = cx
         .try_global::<TextWindow>()
@@ -663,7 +663,7 @@ fn copy_shown(cx: &mut App) {
     on(Event::Copy, cx);
 }
 
-/// Paste: the text shown goes in place of the selection (`paste::paste_text`) while the app it
+/// Paste: the text shown goes in place of the selection ([`paste::paste_text`]) while the app it
 /// was selected in is in front, at the click and again before the keys; the window closes once
 /// the paste started. Nothing while a run is at work or with no window shown; the window stays,
 /// its text kept, when another app is in front.
@@ -704,7 +704,7 @@ fn read_shown(cx: &mut App) {
     });
 }
 
-/// Cancels the run in flight and waits up to `job::QUIT_WAIT` for it, so none is mid-answer
+/// Cancels the run in flight and waits up to [`job::QUIT_WAIT`] for it, so none is mid-answer
 /// when the app exits unless one model step outlasts that wait; the app then exits without it.
 fn quit(cx: &mut App) {
     if !installed(cx) {
@@ -727,7 +727,7 @@ fn quit(cx: &mut App) {
     }
 }
 
-/// Closes the window when `event` closes it (`closes`), cancelling its run; an event while it
+/// Closes the window when `event` closes it ([`closes`]), cancelling its run; an event while it
 /// does not show, such as a press queued before it hid, does nothing.
 fn on(event: Event, cx: &mut App) {
     let Some(text) = cx.try_global::<TextWindow>() else {
@@ -764,14 +764,14 @@ struct TextView {
     /// The read aloud action was ready when the window showed: Read aloud is offered.
     read_aloud: bool,
     /// When the window showed, the selection's place took text in a known app and a paste
-    /// could work there (`System::pastes`): Paste is offered.
+    /// could work there ([`System::pastes`]): Paste is offered.
     pastes: bool,
-    /// The window's tooltips (`TextWindow::tips`); a view made without the installed window
+    /// The window's tooltips ([`TextWindow::tips`]); a view made without the installed window
     /// (tests only) has its own, which never show.
     tips: PopupTips,
     /// What the rule needs besides the text; the remembered one changes with a stored pick.
     languages: Languages,
-    /// The Translate button for the text shown (`Languages::button`), made again only when that
+    /// The Translate button for the text shown ([`Languages::button`]), made again only when that
     /// text changes while nothing is at work and when a pick is stored, never in `render`.
     translate: Translate,
     /// What the body shows, split when the view is made and at each update, never in `render`.
@@ -817,14 +817,14 @@ impl TextView {
         };
     }
 
-    /// Puts `action` at work on the text shown (`Work::start`); whether it did.
+    /// Puts `action` at work on the text shown ([`Work::start`]); whether it did.
     fn start(&mut self, action: &'static str) -> bool {
         let started = self.work.start(action);
         self.split();
         started
     }
 
-    /// Steps back one version (`Work::undo`), the body back at the top; whether it did.
+    /// Steps back one version ([`Work::undo`]), the body back at the top; whether it did.
     fn undo(&mut self) -> bool {
         let undone = self.work.undo();
         if undone {
@@ -835,7 +835,7 @@ impl TextView {
         undone
     }
 
-    /// Takes the run's `events` (`Work::apply`); whether there were any. The body goes back to
+    /// Takes the run's `events` ([`Work::apply`]); whether there were any. The body goes back to
     /// the top when the answer replaces the waiting text, and does not follow the answer's end.
     fn take(&mut self, events: Vec<job::Event>) -> bool {
         if events.is_empty() {

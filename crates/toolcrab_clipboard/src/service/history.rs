@@ -8,7 +8,8 @@ use toolcrab_platform::AppId;
 /// How many unpinned entries are kept. Pinned entries do not count.
 pub const MAX_UNPINNED: usize = 50;
 
-/// How long after its latest copy an entry still marked `Likely` is deleted (when enabled).
+/// How long after its latest copy an entry still marked [`SecretMark::Likely`] is deleted (when
+/// enabled).
 pub const LIKELY_SECRET_LIFETIME_SECS: u64 = 5 * 60;
 
 /// One remembered copy.
@@ -137,13 +138,12 @@ impl Entry {
             .flatten()
     }
 
-    /// True while the entry is marked as a likely secret.
     pub fn is_likely_secret(&self) -> bool {
         self.secret == Some(SecretMark::Likely)
     }
 
-    /// True when it is unpinned, marked `Likely` and its latest copy is at least
-    /// `LIKELY_SECRET_LIFETIME_SECS` before `now` (Unix seconds).
+    /// True when it is unpinned, marked [`SecretMark::Likely`] and its latest copy is at least
+    /// [`LIKELY_SECRET_LIFETIME_SECS`] before `now` (Unix seconds).
     pub fn is_expired_secret(&self, now: u64) -> bool {
         self.is_likely_secret()
             && !self.pinned
@@ -211,7 +211,7 @@ impl EntryKind {
     }
 }
 
-/// How `History::insert` merges a copy into the entry with the same content.
+/// How [`History::insert`] merges a copy into the entry with the same content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Merge {
     /// The copy's formatting and origin replace the entry's.
@@ -256,11 +256,11 @@ impl History {
         &self.entries
     }
 
-    /// Puts `entry` on top of its group. If the same content is already present, that entry
-    /// moves up instead, keeping its id, pin, image and secret mark (it takes the new copy's
-    /// mark only when it had none); its time is updated, its source app too when the new copy
-    /// names one, and its formatting and origin become the new copy's (also none). Then drops
-    /// the oldest unpinned entries beyond `MAX_UNPINNED`.
+    /// Puts `entry` on top of its group. If the same content is already present, that entry moves
+    /// up instead, keeping its id, pin, image and secret mark (it takes the new copy's mark only
+    /// when it had none); its time is updated, its source app too when the new copy names one, and
+    /// its formatting and origin become the new copy's (also none). Then drops the oldest unpinned
+    /// entries beyond [`MAX_UNPINNED`].
     ///
     /// Returns the files (images, formatting) no entry refers to any more, for the caller to
     /// delete.
@@ -268,23 +268,23 @@ impl History {
         self.insert(entry, Merge::Copy)
     }
 
-    /// True when `kind` is the same content as the newest copy, by the rule `add` merges by:
-    /// a copy of it again moves nothing and is no new copy to announce.
+    /// True when `kind` is the same content as the newest copy, by the rule [`History::add`] merges
+    /// by: a copy of it again moves nothing and is no new copy to announce.
     pub fn is_latest(&self, kind: &EntryKind) -> bool {
         self.entries
             .first()
             .is_some_and(|latest| latest.kind.same_content(kind))
     }
 
-    /// Like `add` for a copy Toolcrab itself wrote (choosing an entry): an existing entry
-    /// keeps its formatting, so a plain paste does not lose it, and its origin. `entry` should
-    /// carry no formatting.
+    /// Like [`History::add`] for a copy Toolcrab itself wrote (choosing an entry): an existing
+    /// entry keeps its formatting, so a plain paste does not lose it, and its origin. `entry`
+    /// should carry no formatting.
     pub fn add_own(&mut self, entry: Entry) -> Vec<String> {
         self.insert(entry, Merge::Own)
     }
 
-    /// Like `add` for the plain text copy on select wrote: `entry` is marked
-    /// `Origin::Selection`, and an existing entry keeps its formatting but takes the mark.
+    /// Like [`History::add`] for the plain text copy on select wrote: `entry` is marked
+    /// [`Origin::Selection`], and an existing entry keeps its formatting but takes the mark.
     pub fn add_selection(&mut self, entry: Entry) -> Vec<String> {
         let entry = Entry {
             origin: Some(Origin::Selection),
@@ -335,8 +335,8 @@ impl History {
         orphans
     }
 
-    /// Pins or unpins the entry with `id`; `None` when there is no such entry. Unpinning can
-    /// push the oldest unpinned entry over the limit; its image is returned as orphan.
+    /// Pins or unpins the entry with `id`; `None` when there is no such entry. Unpinning can push
+    /// the oldest unpinned entry over the limit; its files are returned as orphans.
     pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Option<Vec<String>> {
         let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
         entry.pinned = pinned;
@@ -350,8 +350,8 @@ impl History {
         Some(self.entries.remove(index).owned_files())
     }
 
-    /// Takes the entry with `id` out, keeping its files, to be put back by `put_back`; `None`
-    /// when there is no such entry.
+    /// Takes the entry with `id` out, keeping its files, to be put back by [`History::put_back`];
+    /// `None` when there is no such entry.
     pub fn take(&mut self, id: &str) -> Option<Taken> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         let entry = self.entries.remove(index);
@@ -359,8 +359,8 @@ impl History {
         Some(Taken { entry, index, next })
     }
 
-    /// Takes out what `clear(all)` would remove, keeping the files; putting the result back
-    /// last to first restores the order.
+    /// Takes out what [`clear(all)`](History::clear) would remove, keeping the files; putting the
+    /// result back last to first restores the order.
     pub fn take_cleared(&mut self, all: bool) -> Vec<Taken> {
         let ids: Vec<String> = self
             .entries
@@ -371,8 +371,9 @@ impl History {
         ids.iter().filter_map(|id| self.take(id)).collect()
     }
 
-    /// `entry`, not in the history, as if taken from the top: `put_back` adds it where a new
-    /// copy goes.
+    /// `entry`, not in the history, as if taken from the top: [`History::put_back`] adds it right
+    /// above the entry that is the newest now, wherever that one is then; on top when that one is
+    /// gone, and last when the history is empty now.
     pub fn taken_new(&self, entry: Entry) -> Taken {
         let next = self.entries.first().map(|first| first.id.clone());
         Taken {
@@ -398,7 +399,7 @@ impl History {
         self.entries.iter().any(|old| old.kind.same_content(kind))
     }
 
-    /// True when an entry with the same content is marked `Kept`.
+    /// True when an entry with the same content is marked [`SecretMark::Kept`].
     pub fn is_kept(&self, kind: &EntryKind) -> bool {
         self.mark_of(kind) == Some(SecretMark::Kept)
     }
@@ -411,7 +412,8 @@ impl History {
             .and_then(|old| old.secret)
     }
 
-    /// Marks entry `id` `Kept` when it is marked `Likely`; `None` when there is no such entry.
+    /// Marks entry `id` [`SecretMark::Kept`] when it is marked [`SecretMark::Likely`]; `None` when
+    /// there is no such entry.
     pub fn keep_secret(&mut self, id: &str) -> Option<Vec<String>> {
         let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
         if entry.secret == Some(SecretMark::Likely) {
@@ -420,7 +422,7 @@ impl History {
         Some(Vec::new())
     }
 
-    /// Marks the entry with the same content as `kind` `Kept`, whatever its mark was.
+    /// Marks the entry with the same content as `kind` [`SecretMark::Kept`], whatever its mark was.
     pub fn keep_same(&mut self, kind: &EntryKind) {
         if let Some(entry) = self
             .entries
@@ -431,14 +433,14 @@ impl History {
         }
     }
 
-    /// True when any entry is marked `Likely`.
+    /// True when any entry is marked [`SecretMark::Likely`].
     pub fn has_likely_secret(&self) -> bool {
         self.entries.iter().any(Entry::is_likely_secret)
     }
 
-    /// Removes the unpinned entries still marked `Likely` whose latest copy is at least
-    /// `LIKELY_SECRET_LIFETIME_SECS` before `now` (Unix seconds). Their files, or `None` when
-    /// nothing went.
+    /// Removes the unpinned entries still marked [`SecretMark::Likely`] whose latest copy is at
+    /// least [`LIKELY_SECRET_LIFETIME_SECS`] before `now` (Unix seconds). Their files, or `None`
+    /// when nothing went.
     pub fn remove_expired_secrets(&mut self, now: u64) -> Option<Vec<String>> {
         let before = self.entries.len();
         let mut orphans = Vec::new();
@@ -460,8 +462,8 @@ impl History {
         Ok(self.trim())
     }
 
-    /// Puts back entries taken in this order, last first as `put_back` does, then applies the
-    /// limit once. Returns the files of the entries refused or dropped by the limit.
+    /// Puts back entries taken in this order, last first as [`History::put_back`] does, then
+    /// applies the limit once. Returns the files of the entries refused or dropped by the limit.
     pub fn put_back_all(&mut self, taken: Vec<Taken>) -> Vec<String> {
         let mut orphans: Vec<String> = taken
             .into_iter()

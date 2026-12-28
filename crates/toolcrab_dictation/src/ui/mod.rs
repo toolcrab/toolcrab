@@ -1,6 +1,6 @@
-//! What the app shows of the dictation: whether it records (for the tray mark), the chosen
-//! model's state (for the settings page), the rows of the section's list and what plays,
-//! brought from the service to the main thread through a channel and a GPUI task.
+//! What the app shows of the dictation: whether it records (for the tray mark), the chosen model's
+//! state (for the settings page), the rows of the section's list and what plays, brought from the
+//! service to the main thread.
 
 pub mod contract;
 mod language_picker;
@@ -31,12 +31,11 @@ use crate::service::{
     Replacement, RewriterState, SpeakerProblem, TagUse, Trouble, UserPhrase,
 };
 
-/// The tray mark for a service that `recording`.
 pub fn tray_mark(recording: bool) -> Option<TrayMark> {
     recording.then_some(TrayMark::Recording)
 }
 
-/// The row of the speech model of `size` bytes in `state` (`model_block::model_view`).
+/// The row of the speech model of `size` bytes in `state` ([`model_block::model_view`]).
 pub fn model_view(state: &ModelState, size: u64) -> ModelView {
     model_block::model_view(state, size, MODEL_DOWNLOAD, MODEL_CANCEL)
 }
@@ -46,67 +45,67 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
 pub struct DictationModel {
     pub recording: bool,
     pub phase: panel::Phase,
-    /// The recording is paused (`Snapshot::paused`).
+    /// The recording is paused ([`crate::service::Snapshot::paused`]).
     pub paused: bool,
     /// `None` while the service does not run.
     pub model: Option<ModelState>,
-    /// `Snapshot::to_fetch`.
+    /// [`crate::service::Snapshot::to_fetch`].
     pub to_fetch: u64,
     /// The microphone's last problem.
     pub mic: Option<MicProblem>,
-    /// What plays (`Shared::play_position` says where).
+    /// What plays ([`Shared::play_position`] says where).
     pub playing: Option<Playing>,
     /// The audio output's last problem; cleared by the next playback that starts.
     pub speaker: Option<SpeakerProblem>,
     /// The end of the panel's dictation decoded so far and its draft after it, and where the
-    /// draft starts in it (`panel::draft`, `panel::joined`).
+    /// draft starts in it ([`panel::draft`], [`panel::joined`]).
     pub draft: Option<(SharedString, usize)>,
-    /// The dictation in review (`panel::reviewed`).
+    /// The dictation in review ([`panel::reviewed`]).
     pub review: Option<panel::Reviewed>,
-    /// The dictations of the list (`logic::listed`), taken again only when the service's
-    /// `Snapshot::revision` changes.
+    /// The dictations of the list ([`logic::listed`]), taken again only when the service's
+    /// [`crate::service::Snapshot::revision`] changes.
     pub listed: Rc<Vec<Dictation>>,
     /// The row of each of `listed`, in its order.
     pub items: Rc<Vec<logic::Item>>,
     /// Every tag with its use count, most used first; a rename changes no revision.
     pub tags: Rc<Vec<TagUse>>,
-    /// Of every dictation, not only `listed` (`logic::deletable_prompts`).
+    /// Of every dictation, not only `listed` ([`logic::deletable_prompts`]).
     pub deletable_prompts: usize,
     revision: u64,
     /// Why the last start from the section did not happen; cleared by the next change of phase.
     pub refusal: Option<String>,
-    /// `Snapshot::language_hint`.
+    /// [`crate::service::Snapshot::language_hint`].
     pub language_hint: Option<LangCode>,
-    /// `Snapshot::replacements`, in the user's order.
+    /// [`crate::service::Snapshot::replacements`], in the user's order.
     pub replacements: Rc<Vec<Replacement>>,
-    /// `Snapshot::builtin_off`.
+    /// [`crate::service::Snapshot::builtin_off`].
     pub builtin_off: Rc<Vec<String>>,
-    /// `Snapshot::builtin_on`.
+    /// [`crate::service::Snapshot::builtin_on`].
     pub builtin_on: bool,
-    /// `Snapshot::voice_phrases`.
+    /// [`crate::service::Snapshot::voice_phrases`].
     pub voice_phrases: Rc<Vec<UserPhrase>>,
-    /// `Snapshot::voice_commands`.
+    /// [`crate::service::Snapshot::voice_commands`].
     pub voice_commands: Rc<Vec<OwnCommandRow>>,
-    /// `Snapshot::downloaded`.
+    /// [`crate::service::Snapshot::downloaded`].
     pub downloaded: Vec<&'static str>,
-    /// `Snapshot::probe`.
+    /// [`crate::service::Snapshot::probe`].
     pub probe: Option<Probe>,
-    /// `Snapshot::probe_asked`.
+    /// [`crate::service::Snapshot::probe_asked`].
     pub probe_asked: Option<ProbeAsked>,
-    /// `Snapshot::actions`.
+    /// [`crate::service::Snapshot::actions`].
     pub actions: Rc<Vec<Action>>,
-    /// `Snapshot::rewriter`.
+    /// [`crate::service::Snapshot::rewriter`].
     pub rewriter: RewriterState,
     /// The text actions, the one at work and its last failure, for the list's open row.
     pub text_actions: panel_actions::ActionsState,
-    /// `Snapshot::troubles`.
+    /// [`crate::service::Snapshot::troubles`].
     pub troubles: Vec<Trouble>,
 }
 
 impl DictationModel {
     /// Creates the model and follows the service's changes; it notifies only when something it
-    /// holds changes, at most once per `follow::UPDATE_GAP`, and always with the latest state. Create it
-    /// once per app.
+    /// holds changes, at most once per [`follow::UPDATE_GAP`], and always with the latest state.
+    /// Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (on_change, changes) = follow::changes();
         shared.set_on_change(on_change);

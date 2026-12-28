@@ -1,69 +1,70 @@
-//! What this OS backend can do (`capabilities`), the error a function gives where it cannot
-//! (`Unsupported`), and the state of a permission the user grants (`Permission`). A feature or
-//! a UI part asks the capabilities before it offers something, so a missing function is
-//! hidden or said, never a silent no-op or an empty list that looks normal.
+//! What this OS backend can do ([`capabilities()`]), the error a function gives where it cannot
+//! ([`Unsupported`]), and the state of a permission the user grants ([`Permission`]). A feature or
+//! a UI part asks the capabilities before it offers something, so a missing function is hidden or
+//! said, never a silent no-op or an empty list that looks normal.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-/// How far this session offers each function. A function whose capability is `Absent` returns
-/// `Unsupported` (or, for a read without an error, its documented "unknown" value). On Linux the
-/// same OS offers different functions per session (GNOME on Wayland has no layer shell and no
-/// clipboard data control, KDE has both), so the backend probes them once at start.
+/// How far this session offers each function. A function whose capability is [`Support::Absent`]
+/// returns [`Unsupported`] (or, for a read without an error, its documented "unknown" value). On
+/// Linux the same OS offers different functions per session (GNOME on Wayland has no layer shell
+/// and no clipboard data control, KDE has both).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// A tray (menu-bar) icon with a menu (`create_tray`).
+    /// A tray (menu-bar) icon with a menu ([`crate::create_tray`]).
     pub tray: Support,
     /// Reading and writing the clipboard and noticing its changes in the background
-    /// (`system_pasteboard`).
+    /// ([`crate::system_pasteboard`]).
     pub pasteboard_watch: Support,
-    /// The app a copy came from (`PasteboardContent::source_app`), which the per-app clipboard
-    /// rules need.
+    /// The app a copy came from (the `source_app` of [`crate::PasteboardRead::Content`]).
     pub source_app: Support,
-    /// Keeping a window out of screenshots and screen sharing (`set_window_capture_hidden`).
+    /// Keeping a window out of screenshots and screen sharing
+    /// ([`crate::set_window_capture_hidden`]).
     pub capture_hiding: Support,
-    /// Pasting into the focused app with a synthetic key press (`paste_into_frontmost`).
+    /// Pasting into the focused app with a synthetic key press ([`crate::paste_into_frontmost`]).
     pub synthetic_paste: Support,
-    /// System-wide hotkeys (`register_hotkeys`).
+    /// System-wide hotkeys ([`crate::register_hotkeys`]).
     pub global_hotkeys: Support,
-    /// The system media keys (`send_media_key`).
+    /// The system media keys ([`crate::send_media_key`]).
     pub media_keys: Support,
-    /// Per-app volume, level meters and output devices (`system_audio_source`).
+    /// Per-app volume, level meters and output devices ([`crate::system_audio_source`]).
     pub per_app_volume: Support,
-    /// Play / pause of one app's own player (`media_players`, `command_player`).
+    /// Play / pause of one app's own player ([`crate::media_players`], [`crate::command_player`]).
     pub per_app_playback: Support,
-    /// The screen colour picker (`pick_color`).
+    /// The screen colour picker ([`crate::pick_color`]).
     pub color_pick: Support,
-    /// Keeping the machine awake (`keep_awake`).
+    /// Keeping the machine awake ([`crate::keep_awake`]).
     pub keep_awake: Support,
-    /// Machine load samples (`system_sample`).
+    /// Machine load samples ([`crate::system_sample`]).
     pub system_sample: Support,
-    /// The GPU's load in those samples (`SystemSample::gpu_percent`); offered only with
+    /// The GPU's load in those samples ([`crate::SystemSample::gpu_percent`]); offered only with
     /// `system_sample`.
     pub gpu_sample: Support,
-    /// The user's processes and listening ports, and stopping one (`user_processes`).
+    /// The user's processes and listening ports, and stopping one ([`crate::user_processes`]).
     pub processes: Support,
-    /// Windows placed at absolute screen positions above others that take the pointer only
-    /// on part of themselves (`set_overlay_frame`, `set_input_zone`): the island.
+    /// Windows placed at absolute screen positions above others that take the pointer only on part
+    /// of themselves ([`crate::set_overlay_frame`], [`crate::set_input_zone`]).
     pub overlay_windows: Support,
     /// Pointer events for the whole screen and the modifier keys held system-wide
-    /// (`watch_pointer`, `modifier_held`): closing on a click outside, the hover key.
+    /// ([`crate::watch_pointer`], [`crate::modifier_held`]).
     pub global_pointer: Support,
-    /// Opening a terminal app (`open_terminal`).
+    /// Opening a terminal app ([`crate::open_terminal`]).
     pub terminal: Support,
-    /// The level of the default output (`AudioSource::start_level`); offered only with
+    /// The level of the default output ([`crate::AudioSource::start_level`]); offered only with
     /// `per_app_volume`.
     pub output_level: Support,
-    /// The level of the default input, the microphone (`AudioSource::start_level`); offered
-    /// only with `per_app_volume`.
+    /// The level of the default input, the microphone ([`crate::AudioSource::start_level`]);
+    /// offered only with `per_app_volume`.
     pub input_level: Support,
-    /// The list of input devices and choosing the default one (`AudioSnapshot::inputs`,
-    /// `AudioSource::set_default_input`); offered only with `per_app_volume`.
+    /// The list of input devices and choosing the default one ([`crate::AudioSnapshot::inputs`],
+    /// [`crate::AudioSource::set_default_input`]); offered only with `per_app_volume`.
     pub input_choice: Support,
     /// The Homebrew package manager can be installed on this OS: a fact of the OS, never probed
     /// (whether it is installed is the Homebrew feature's own state).
     pub homebrew: Support,
-    /// Starting the app at login (`launch_at_login`, `set_launch_at_login`); never in a test build.
+    /// Starting the app at login ([`crate::launch_at_login`], [`crate::set_launch_at_login`]);
+    /// never in a test build.
     pub launch_at_login: Support,
     /// Per-app volume above 100 % (the mixer goes up to 200 %); offered only with
     /// `per_app_volume`.
@@ -71,40 +72,40 @@ pub struct Capabilities {
     /// The boost above 100 % delays the app's sound, so it stays off until the user turns it
     /// on (`audio.boost_above_100`); offered only with `app_boost`.
     pub delayed_boost: Support,
-    /// Playing one app on another output device than the default (`AudioSource::start_tap`'s
-    /// `output`); offered only with `per_app_volume`.
+    /// Playing one app on another output device than the default
+    /// ([`crate::AudioSource::start_tap`]); offered only with `per_app_volume`.
     pub app_output: Support,
-    /// Choosing the default output device (`AudioSource::set_default_output`); offered only
-    /// with `per_app_volume`.
+    /// Choosing the default output device ([`crate::AudioSource::set_default_output`]); offered
+    /// only with `per_app_volume`.
     pub output_choice: Support,
-    /// An equalizer on one app's sound, played by its volume tap (`TapMeter::set_equalizer`);
-    /// offered only with `per_app_volume` (on Windows from build 20348, as `app_boost`).
+    /// An equalizer on one app's sound, played by its volume tap
+    /// ([`crate::TapMeter::set_equalizer`]); offered only with `per_app_volume` (on Windows from
+    /// build 20348, as `app_boost`).
     pub app_equalizer: Support,
-    /// Where the text caret of the focused app is (`caret`), for placing a window by it.
+    /// Where the text caret of the focused app is ([`crate::caret`]).
     pub caret_position: Support,
-    /// Bringing another app to the front (`activate_app`).
+    /// Bringing another app to the front ([`crate::activate_app`]).
     pub app_activation: Support,
-    /// Listing the installed apps (`installed_apps`) and starting one (`launch_app`).
+    /// Listing the installed apps ([`crate::installed_apps`]) and starting one
+    /// ([`crate::launch_app`]).
     pub app_list: Support,
-    /// Playing a named system sound (`play_system_sound`).
+    /// Playing a named system sound ([`crate::play_system_sound`]).
     pub system_sound: Support,
     /// Noticing a finished text selection in another app and reading its text
-    /// (`system_selection`): copy on select and the buttons at a selection. Offered on macOS and
-    /// on Windows where UI Automation starts.
+    /// ([`crate::system_selection`]). Offered on macOS and on Windows where UI Automation starts.
     pub selection_copy: Support,
-    /// Dragging a file out of one of the app's windows into another app: gpui hands the drag to
-    /// the system.
+    /// Dragging a file out of one of the app's windows into another app.
     pub drag_out: Support,
     /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
     /// probed.
     pub model_gpu: Support,
-    /// Windows that show what is behind them, with a blur or without (`display_needs`,
-    /// `set_blur_mask`, `set_glass`).
+    /// Windows that show what is behind them, with a blur or without ([`crate::display_needs`],
+    /// [`crate::set_blur_mask`], [`crate::set_glass`]).
     pub translucency: Support,
 }
 
-/// One field of `Capabilities` by name: what a feature, a settings page or a single option
-/// needs, so it shows exactly where this session offers it (`Capabilities::offers`).
+/// One field of [`Capabilities`] by name: what a feature, a settings page or a single option needs,
+/// so it shows exactly where this session offers it ([`Capabilities::offers`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     Tray,
@@ -266,9 +267,8 @@ impl Support {
     }
 }
 
-/// This session's capabilities, probed at the first call (macOS: every function) and updated
-/// when a service that did not answer then does (`on_capabilities_changed`), without the ones
-/// withdrawn since (`withdraw`).
+/// This session's capabilities, probed at the first call and updated when a service that did not
+/// answer then does ([`on_capabilities_changed`]), without the ones withdrawn since ([`withdraw`]).
 pub fn capabilities() -> Capabilities {
     let probed = *PROBED
         .lock()
@@ -314,13 +314,13 @@ pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilit
     }
 }
 
-/// The capabilities withdrawn while running, one bit per position in `Capability::ALL`.
+/// The capabilities withdrawn while running, one bit per position in [`Capability::ALL`].
 static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
 const _: () = assert!(Capability::ALL.len() <= u64::BITS as usize);
 
-/// Takes `capability` away for the rest of this run: a function that turned out not to work
-/// here (an undocumented system interface that changed) is hidden from then on, like one the
-/// probe did not find. The UI reads `capabilities()` when it draws, so it goes at the next draw.
+/// Takes `capability` away for the rest of this run: a function that turned out not to work here
+/// (an undocumented system interface that changed) is hidden from then on, like one the probe did
+/// not find.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn withdraw(capability: Capability) {
     WITHDRAWN.fetch_or(bit(capability), Ordering::SeqCst);
@@ -494,7 +494,6 @@ impl Capabilities {
         }
     }
 
-    /// The support of `capability`.
     pub fn get(&self, capability: Capability) -> Support {
         match capability {
             Capability::Tray => self.tray,
@@ -535,16 +534,14 @@ impl Capabilities {
         }
     }
 
-    /// Whether something that `needs` a capability (`None`: none) is offered: shown and
-    /// usable, though perhaps with its limit, and so is what it `requires`. What it is not
-    /// offered is not shown at all.
+    /// Whether something that `needs` a capability (`None`: none) is offered: shown and usable,
+    /// though perhaps with its limit, and so is what it [requires](Capability::requires).
     pub fn offers(&self, needs: Option<Capability>) -> bool {
         needs.is_none_or(|capability| {
             self.get(capability).usable() && self.offers(capability.requires())
         })
     }
 
-    /// `self` with `capability` set to `support`.
     pub fn with(mut self, capability: Capability, support: Support) -> Self {
         let field = match capability {
             Capability::Tray => &mut self.tray,
@@ -667,7 +664,8 @@ impl Capabilities {
 }
 
 /// A function this OS backend does not implement; `what` names it ("hiding windows from
-/// screen capture"), read as "not available on this system: <what>". Carried inside `anyhow::Error`, so callers can `downcast_ref` it.
+/// screen capture"), read as "not available on this system: `<what>`". Carried inside
+/// `anyhow::Error`, so callers can `downcast_ref` it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsupported(pub &'static str);
 
@@ -690,7 +688,8 @@ pub enum Permission {
     /// This OS asks for none: nothing to show.
     NotNeeded,
     Granted,
-    /// Not granted; `can_request` when the system can show its prompt (`request_accessibility`).
+    /// Not granted; `can_request` when the system can show its prompt
+    /// ([`crate::request_accessibility`]).
     Missing {
         can_request: bool,
     },

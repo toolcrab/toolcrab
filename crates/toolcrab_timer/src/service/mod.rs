@@ -31,7 +31,7 @@ const NAMED_AT_MOST: usize = 3;
 
 /// The notice for the timers that ended together: "Timer done" for one, "N timers done" for
 /// several, with each timer as "label · set time" (an unlabeled one as its set time alone),
-/// joined, at most `NAMED_AT_MOST`, then "+N more". `None` without any.
+/// joined, at most [`NAMED_AT_MOST`], then "+N more". `None` without any.
 fn done_notice(ended: &[Timer]) -> Option<Notice> {
     let labels: Vec<String> = ended
         .iter()
@@ -107,7 +107,7 @@ pub struct Shared {
     notifier: Mutex<Notifier>,
     on_change: Mutex<Option<OnChange>>,
     on_unshown: Mutex<Option<OnUnshown>>,
-    /// How often the waiter went round (for the "no wake-ups" check).
+    /// How often the waiter went round.
     rounds: AtomicUsize,
 }
 
@@ -153,7 +153,7 @@ impl Shared {
         lock(&self.notifier).notice(notice)
     }
 
-    /// Whether an island shows the notices (`show_notice` would answer true).
+    /// Whether an island shows the notices ([`Self::show_notice`] would answer true).
     pub fn island_connected(&self) -> bool {
         lock(&self.notifier).connected()
     }
@@ -176,7 +176,7 @@ impl Shared {
         }
     }
 
-    /// The timers as shown (see `Timers::sorted`).
+    /// The timers as shown (see [`Timers::sorted`]).
     pub fn timers(&self) -> Vec<Timer> {
         lock(&self.inner).timers.sorted()
     }
@@ -211,7 +211,7 @@ impl Shared {
         }
     }
 
-    /// The tray mark of `Timers::next_up`; `None` with no such timer.
+    /// The tray mark of [`Timers::next_up`]; `None` with no such timer.
     pub fn tray_mark(&self) -> Option<TrayMark> {
         let now = self.now();
         let timer = lock(&self.inner).timers.next_up().cloned()?;
@@ -250,7 +250,8 @@ impl Shared {
         result
     }
 
-    /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
+    /// Loads the saved timers, none from a broken file. The ones that ended meanwhile still count
+    /// as running: the waiter or the next [`Self::change`] ends them, and they signal once.
     pub(crate) fn load(&self, store: Store) {
         let timers = store.load().unwrap_or_else(|error| {
             log::warn!("the timers start empty: {error:#}");
@@ -262,7 +263,7 @@ impl Shared {
         inner.stopping = false;
     }
 
-    /// Ends the timers whose time is over: done, saved, a notice and the sound for each.
+    /// Ends the timers whose time is over: done, saved, one notice and one sound for all.
     fn end_due(&self) {
         let ended = {
             let mut inner = lock(&self.inner);
@@ -292,7 +293,7 @@ impl Shared {
         self.notify();
     }
 
-    /// One notice for the timers that ended together (`done_notice`) and one sound; nothing
+    /// One notice for the timers that ended together ([`done_notice`]) and one sound; nothing
     /// without any. A notice no island showed goes to `on_unshown`.
     fn announce(&self, ended: &[Timer]) {
         let Some(notice) = done_notice(ended) else {
@@ -310,7 +311,7 @@ impl Shared {
     }
 
     /// The waiter: ends due timers and removes old done ones, then sleeps until the nearest
-    /// end (at most `MAX_WAIT`) or removal (at most `SWEEP_WAIT`), or until a change; with
+    /// end (at most [`MAX_WAIT`]) or removal (at most [`SWEEP_WAIT`]), or until a change; with
     /// neither it sleeps until a change.
     fn run(&self) {
         loop {

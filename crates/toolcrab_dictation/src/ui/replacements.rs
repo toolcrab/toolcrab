@@ -257,7 +257,7 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
         .into_any_element()
 }
 
-/// A box of lines that scrolls by itself past `LIST_MAX_HEIGHT`, so the page keeps its height.
+/// A box of lines that scrolls by itself past [`LIST_MAX_HEIGHT`], so the page keeps its height.
 ///
 /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
 fn bounded(rows: &Rows<String>, cx: &App) -> AnyElement {

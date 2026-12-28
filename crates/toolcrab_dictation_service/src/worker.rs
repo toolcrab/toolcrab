@@ -1,8 +1,8 @@
 //! The worker thread `toolcrab-dictation-worker`: decodes the recorded audio of one job at a
 //! time and reports each chunk as it is done, then a draft of the unfinished end when asked. The
-//! engines live in a `toolcrab_engine_kit::Holder` of the worker: loaded by a preload or a job,
-//! unloaded after five minutes without one by the holder's thread `toolcrab-speech-model`, and
-//! loaded again for a job with other model files.
+//! engines live in a [`Holder`] of the worker: loaded by a preload or a job, unloaded after five
+//! minutes without one by the holder's thread `toolcrab-speech-model`, and loaded again for a job
+//! with other model files.
 
 use std::io;
 use std::path::PathBuf;
@@ -39,21 +39,19 @@ pub struct Job {
     pub from: u32,
     pub to: u32,
     /// Every chunk up to `to` is final: the recording has ended, or a voice command closed its
-    /// last chunk at `to` (`Controller::drafted`). Otherwise the job stops at the last chunk that
-    /// is.
+    /// last chunk at `to`. Otherwise the job stops at the last chunk that is.
     pub last: bool,
     pub files: ModelFiles,
     pub policy: Policy,
     pub carry: Carry,
-    /// Set: the job ends early with `Report::Aborted`; the chunks reported stay reported.
+    /// Set: the job ends early with [`Report::Aborted`]; the chunks reported stay reported.
     pub abort: Arc<AtomicBool>,
     /// The final chunks are looked for; otherwise only the draft is made.
     pub finals: bool,
     /// Some: after the final chunks, a draft of the audio after them up to `to` is decoded
-    /// (`pipeline::preview`); setting the flag ends only the draft, at once.
+    /// ([`preview`]); setting the flag ends only the draft, at once.
     pub draft: Option<Arc<AtomicBool>>,
-    /// Where the speech of the last draft decoded ends (`pipeline::preview`'s `after`); 0 when
-    /// no draft stands.
+    /// Where the speech of the last draft decoded ends; 0 when no draft stands.
     pub drafted_to: u32,
 }
 
@@ -78,7 +76,7 @@ pub enum Report {
         base: u32,
     },
     /// The draft of the audio after the reported chunks up to `to`, decoded in `took_ms`; its
-    /// text stands for those words until their chunk comes. `None`: it was ended (`Job::draft`)
+    /// text stands for those words until their chunk comes. `None`: it was ended ([`Job::draft`])
     /// after `took_ms`. Not sent when there was nothing new to decode.
     Draft {
         id: String,
@@ -96,7 +94,7 @@ pub enum Report {
     },
 }
 
-/// What a job failed on (`Report::Failed`).
+/// What a job failed on ([`Report::Failed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     /// The speech model did not load.

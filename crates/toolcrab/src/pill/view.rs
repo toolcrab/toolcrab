@@ -1,13 +1,14 @@
-//! The pill's window: one row in a `PopupWindow` that never takes the focus, in the theme's
-//! popover colours: the buttons (`act::buttons`), Copy and Paste as icon-only squares first, a
-//! divider wherever their service changes; of a service with several ready actions only the
-//! pinned ones (`settings::pinned`), then its "…" square, which opens the menu of all of them;
-//! after a divider, while a quick action can run (`act::toggles`), the ⚡ button, which opens the
-//! quick menu; after another divider an icon-only Close. Its size is laid out from the titles' widths in the current language before
-//! the frame is placed (`WindowSink::shape`). A ring around Close shows the time the pill still
-//! has. An open menu is drawn in the same window beside the row, the window growing to hold both
-//! (`menu::Placed`). Every button has a tooltip, none while a menu is open; the window is no
-//! larger than the pill, so each shows in a window of its own beside it (`PopupTips`).
+//! The pill's window: one row in a [`PopupWindow`] that never takes the focus, in the theme's
+//! popover colours: the buttons ([`act::buttons`]), Copy and Paste as icon-only squares first, a
+//! divider wherever their service changes; of a service with several ready actions only the pinned
+//! ones ([`settings::pinned`]), then its "…" square, which opens the menu of all of them; after a
+//! divider, while a quick action can run ([`act::toggles`]), the ⚡ button, which opens the quick
+//! menu; after another divider an icon-only Close. Its size is laid out from the titles' widths in
+//! the current language before the frame is placed ([`PillSink::shape`]). A ring around Close shows
+//! the time the pill still has. An open menu is drawn in the same window beside the row, the window
+//! growing to hold both ([`Placed`]). Every button has a tooltip, none while a menu is open; the
+//! window is no larger than the pill, so each shows in a window of its own beside it
+//! ([`PopupTips`]).
 
 use std::cell::Cell;
 use std::f32::consts::TAU;
@@ -59,7 +60,6 @@ pub struct Metrics {
     pub ring_width: f64,
 }
 
-/// The compact pill.
 pub const COMPACT: Metrics = Metrics {
     button: 28.0,
     pad: 8.0,
@@ -72,7 +72,7 @@ pub const COMPACT: Metrics = Metrics {
     ring_width: 1.5,
 };
 
-/// The large pill: about one and a half times `COMPACT`, its titles a little smaller than that.
+/// The large pill: about one and a half times [`COMPACT`], its titles a little smaller than that.
 pub const LARGE: Metrics = Metrics {
     button: 44.0,
     pad: 12.0,
@@ -117,19 +117,19 @@ pub struct QuickRow {
 /// One element of the pill's row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
-    /// The button at this index of `Layout::buttons`.
+    /// The button at this index of [`Layout::buttons`].
     Button(usize),
     /// A divider before the element drawn as `pill-<id>`; itself drawn as `pill-divider-<id>`.
     Divider(&'static str),
-    /// The "…" button of this service, which opens its menu (`MenuKind::More`).
+    /// The "…" button of this service, which opens its menu ([`MenuKind::More`]).
     More(&'static str),
     /// The ⚡ button, which opens the quick menu.
     Quick,
     Close,
 }
 
-/// A menu that a button of the row opens: which, the button's span in the row (as
-/// `Tip::span`) and the menu's size.
+/// A menu that a button of the row opens: which, the button's span in the row (as [`Tip::span`])
+/// and the menu's size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Menu {
     pub kind: MenuKind,
@@ -196,12 +196,12 @@ fn more_rows<'a>(
 }
 
 /// Lays `buttons` out with their titles in `locale`: Copy and Paste as squares of the button
-/// height, each action as wide as its icon and its title measured in the theme's font, so no
-/// title is cut, with a divider between two neighbours of different services. Of a service
-/// with several actions only those `pinned` names (`settings::pinned`) are buttons, followed
-/// by its "…" square. Then, with any `toggles`, a divider and the ⚡ button, a square while
-/// `quick` is not one of them, else as wide as ⚡ and `quick`'s icon; then a divider and a
-/// square Close. A menu is as wide as its header and its widest row, measured the same way.
+/// height, each action as wide as its icon and its title measured in the theme's font, so no title
+/// is cut, with a divider between two neighbours of different services. Of a service with several
+/// actions only those `pinned` names ([`settings::pinned`]) are buttons, followed by its "…"
+/// square. Then, with any `toggles`, a divider and the ⚡ button, a square while `quick` is not one
+/// of them, else as wide as ⚡ and `quick`'s icon; then a divider and a square Close. A menu is as
+/// wide as its header and its widest row, measured the same way.
 ///
 /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 pub fn layout(
@@ -423,7 +423,7 @@ fn is_action(button: &PillButton) -> bool {
     matches!(button, PillButton::Action(_))
 }
 
-/// The service `button` belongs to (`settings::service`).
+/// The service `button` belongs to ([`settings::service`]).
 fn group(button: &PillButton) -> &'static str {
     settings::service(button.id())
 }
@@ -446,14 +446,14 @@ pub struct PillView {
     header: SharedString,
     more: SharedString,
     pin: (SharedString, SharedString),
-    /// The menus of the row's buttons (`Layout::menus`).
+    /// The menus of the row's buttons ([`Layout::menus`]).
     opens: Vec<Menu>,
     /// The menu open, if any.
     opened: Option<Opened>,
-    /// The side the pill's menus open on (`Shown::menus`): an open menu is drawn against the
-    /// window's edge on that side and the row against the opposite edge, both from its left
-    /// edge, so the row stays put while the window's frame and its view change a turn apart; the
-    /// window holds its last picture to the same corner (`held`).
+    /// The side the pill's menus open on ([`Shown::menus`]): an open menu is drawn against the
+    /// window's edge on that side and the row against the opposite edge, both from its left edge,
+    /// so the row stays put while the window's frame and its view change a turn apart; the window
+    /// holds its last picture to the same corner ([`held()`]).
     menus: CaretSide,
     clicks: Rc<Clicks>,
     tips: Vec<Tip>,
@@ -546,9 +546,9 @@ impl PillView {
         self.tips = layout.tips;
     }
 
-    /// The quick menu: its header, then a row per quick action that can run, the one that is
-    /// on checked; a click on a row switches the quick action (`Clicks::toggle`) and closes
-    /// the menu.
+    /// The quick menu: its header, then a row per quick action that can run, the one that is on
+    /// checked; a click on a row switches the quick action ([`Clicks::toggle`]) and closes the
+    /// menu.
     ///
     /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn quick_menu(&self, cx: &App) -> gpui::Div {
@@ -601,10 +601,10 @@ impl PillView {
         menu_surface(&self.header, metrics, cx).children(rows)
     }
 
-    /// The "…" menu of `service`: its header, then a row per ready action of the service in
-    /// rank order. A click on its name runs it as its button does (`Clicks::click`); the pin at
-    /// its end, selected while the action is a button of the row, shows or hides that button
-    /// (`Clicks::pin`), the menu staying open.
+    /// The "…" menu of `service`: its header, then a row per ready action of the service in rank
+    /// order. A click on its name runs it as its button does ([`Clicks::click`]); the pin at its
+    /// end, selected while the action is a button of the row, shows or hides that button
+    /// ([`Clicks::pin`]), the menu staying open.
     fn more_menu(&self, service: &'static str, cx: &App) -> gpui::Div {
         let metrics = self.metrics;
         let icon = |icon: Lucide| Icon::from(icon).size(px(metrics.icon as f32)).flex_none();
@@ -670,7 +670,7 @@ impl PillView {
 /// How the ring shows a countdown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RingMotion {
-    /// Standing at this part of `TIMEOUT`.
+    /// Standing at this part of [`TIMEOUT`].
     Still(f32),
     /// Running down from `left` at `since`.
     Running { since: Instant, left: Duration },
@@ -736,7 +736,7 @@ fn menu_surface(header: &SharedString, metrics: &Metrics, cx: &App) -> gpui::Div
     .child(header)
 }
 
-/// An icon-only square button of `metrics`, labelled; its tooltip is the pill's (`tipped`).
+/// An icon-only square button of `metrics`, labelled; its tooltip is the pill's ([`tipped`]).
 fn square(id: String, icon: Lucide, label: &SharedString, metrics: &Metrics) -> Button {
     Button::new(SharedString::from(id))
         .ghost()
@@ -967,8 +967,8 @@ impl Render for PillView {
     }
 }
 
-/// The corner of the pill's window its row is drawn against while its menus open on `menus`
-/// (`PillView::render`), where the window keeps its last picture while its frame changes.
+/// The corner of the pill's window its row is drawn against while its menus open on `menus`, where
+/// the window keeps its last picture while its frame changes.
 fn held(menus: CaretSide) -> Held {
     match menus {
         CaretSide::Above => Held::BottomLeft,
@@ -982,18 +982,21 @@ pub struct WindowSink {
     /// The tooltips of the pill shown.
     tips: PopupTips,
     board: OpenBoard,
-    /// What the last `shape` or `reshape` laid out, for the `show` or `place` that follows it,
-    /// with the menu `reshape` laid out.
+    /// What the last [`PillSink::shape`] or [`PillSink::reshape`] laid out, for the
+    /// [`PillSink::show`] or [`PillSink::place`] that follows it, with the menu that a reshape laid
+    /// out.
     laid: Option<Layout>,
     menu: Option<MenuKind>,
-    /// Where the pill shown was selected, and the side away from it, for `reshape` and `place`.
+    /// Where the pill shown was selected, and the side away from it, for [`PillSink::reshape`] and
+    /// [`PillSink::place`].
     editability: Editability,
     away: CaretSide,
     /// The view of the pill shown, told its countdown.
     view: Option<Entity<PillView>>,
     /// Whether the system asks for reduced motion now.
     reduce_motion: fn() -> bool,
-    /// Whether Paste is enabled now at a place of this editability (`paste::pastes`, toolcrab_ui).
+    /// Whether Paste is enabled now at a place of this editability
+    /// ([`toolcrab_ui::paste::pastes`]).
     pastes: fn(Editability) -> bool,
     paste: PasteInto,
 }

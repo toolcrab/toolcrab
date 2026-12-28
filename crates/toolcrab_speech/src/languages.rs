@@ -27,7 +27,7 @@ const fn lang(code: &'static str, tier: Tier) -> Language {
     Language { code, tier }
 }
 
-/// Every offered language: the `Main` ones, then the `Weaker` ones. No other is offered.
+/// Every offered language: the [`Main`] ones, then the [`Weaker`] ones. No other is offered.
 pub const LANGUAGES: &[Language] = &[
     lang("es", Main),
     lang("it", Main),

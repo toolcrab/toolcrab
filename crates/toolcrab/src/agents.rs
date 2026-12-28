@@ -1,9 +1,9 @@
-//! The AI agents Toolcrab can register its MCP server in: who each one is, how it takes a
-//! server (`Route`: its own CLI, a merge into its config file, or the CLI to add and the file to
-//! remove) and where its config file lives. `detect` finds which of them are installed; `connect`
-//! registers, checks and removes the server by that route (`config_file` edits JSON through the
-//! byte-keeping `jsonc`). Every OS access (environment, files, the login shell, program runs)
-//! goes through `System`, so the rules are tested with a fake for macOS, Linux and Windows on any
+//! The AI agents Toolcrab can register its MCP server in: who each one is, how it takes a server
+//! ([`Route`]: its own CLI, a merge into its config file, or the CLI to add and the file to remove)
+//! and where its config file lives. [`detect`] finds which of them are installed; [`connect`]
+//! registers, checks and removes the server by that route ([`config_file`] edits JSON through the
+//! byte-keeping [`jsonc`]). Every OS access (environment, files, the login shell, program runs)
+//! goes through [`System`], so the rules are tested with a fake for macOS, Linux and Windows on any
 //! machine.
 
 pub mod config_file;
@@ -53,7 +53,7 @@ impl AgentId {
             .find(|id| id.as_str() == label)
     }
 
-    /// This agent's entry in `AGENTS`.
+    /// This agent's entry in [`AGENTS`].
     pub fn agent(self) -> &'static Agent {
         AGENTS
             .iter()
@@ -156,19 +156,19 @@ pub trait System {
     fn folders(&self, dir: &Path) -> Vec<PathBuf>;
     /// When the file at `path` last changed; `None` when unknown.
     fn modified(&self, path: &Path) -> Option<SystemTime>;
-    /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when
-    /// it cannot start or does not end within `detect::SHELL_TIMEOUT`.
+    /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when it
+    /// cannot start or does not end within [`detect::SHELL_TIMEOUT`].
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String>;
-    /// An agent's `config_env` variable as the user's login shell exports it, for one this
-    /// process lacks (an app started from the Dock or a login item). Blocking: the first call
-    /// of a run may wait up to `detect::SHELL_TIMEOUT` for the shell. `None` when it is unset
-    /// there, is no `config_env` name or the shell fails.
+    /// An agent's [`Agent::config_env`] variable as the user's login shell exports it, for one this
+    /// process lacks (an app started from the Dock or a login item). Blocking: the first call of a
+    /// run may wait up to [`detect::SHELL_TIMEOUT`] for the shell. `None` when it is unset there,
+    /// is no `config_env` name or the shell fails.
     fn shell_env(&self, name: &str) -> Option<String>;
     /// Runs `program` with `args` in `dir`: arguments as a list, no shell (on Windows a `.cmd` or
     /// `.bat` runs through `cmd.exe` with std's argument escaping), stdin closed, environment
-    /// inherited with `PATH` led by `run_path`'s folders and the `shell_env` variables the
-    /// process lacks. `Err` with the reason when it cannot
-    /// start or does not end within `timeout`.
+    /// inherited with `PATH` led by [`run_path`]'s folders and the [`System::shell_env`] variables
+    /// the process lacks. `Err` with the reason when it cannot start or does not end within
+    /// `timeout`.
     fn run(
         &self,
         program: &Path,
@@ -199,7 +199,7 @@ pub trait System {
     fn process_args(&self, pid: Pid) -> Option<Vec<String>>;
 }
 
-/// Why `System::replace_file` did not replace.
+/// Why [`System::replace_file`] did not replace.
 #[derive(Debug)]
 pub enum ReplaceError {
     /// The file no longer holds what was expected.
@@ -363,9 +363,9 @@ impl System for RealSystem {
     }
 }
 
-/// The `PATH` of a vendor run: `program`'s folder, then `known`, then `inherited`, each folder
-/// once at its first place, empty entries dropped. A GUI app's `PATH` lacks the folders where a script's interpreter
-/// (`#!/usr/bin/env node`) usually is.
+/// The `PATH` of a vendor run: `program`'s folder, then `known`, then `inherited`, each folder once
+/// at its first place, empty entries dropped. A GUI app's `PATH` lacks the folders where a script's
+/// interpreter (`#!/usr/bin/env node`) usually is.
 fn run_path(os: Os, program: &Path, known: &[PathBuf], inherited: &str) -> String {
     let separator = if os == Os::Windows { ';' } else { ':' };
     let mut dirs: Vec<String> = Vec::new();
@@ -407,13 +407,12 @@ fn env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Every agent's `config_env` name.
 fn config_envs() -> impl Iterator<Item = &'static str> {
     AGENTS.iter().filter_map(|agent| agent.config_env)
 }
 
 /// The folder in the config variable `name`: this process's, else the login shell's
-/// (`System::shell_env`); unset, empty or relative is `None`.
+/// ([`System::shell_env`]); unset, empty or relative is `None`.
 fn config_env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
     env_dir(system, os, name).or_else(|| {
         system
@@ -442,9 +441,9 @@ fn xdg_config(system: &dyn System, os: Os) -> Option<PathBuf> {
 }
 
 /// Claude Desktop's folder: `~/Library/Application Support/Claude` on macOS,
-/// `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux, on Windows `%APPDATA%\Claude`
-/// or a Store package's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, as
-/// `pick_desktop_dir` chooses.
+/// `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux, on Windows `%APPDATA%\Claude` or a
+/// Store package's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, as
+/// [`pick_desktop_dir`] chooses.
 fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
     match os {
         Os::Mac => Some(
@@ -577,7 +576,6 @@ pub(crate) mod tests {
         pub unreadable: HashSet<PathBuf>,
         /// A file every run writes, as an agent CLI that changes its config.
         pub run_writes: Option<(PathBuf, String)>,
-        /// Files that are read-only.
         pub read_only: HashSet<PathBuf>,
         /// What `processes` lists; `None`: the listing fails.
         pub processes: Option<Vec<ProcessSample>>,
@@ -615,7 +613,6 @@ pub(crate) mod tests {
             self
         }
 
-        /// The text of a file, `None` when there is none.
         pub fn text(&self, path: &Path) -> Option<String> {
             let files = self.files.borrow();
             Some(String::from_utf8(files.get(path)?.clone()).unwrap())
@@ -747,7 +744,6 @@ pub(crate) mod tests {
             .env("APPDATA", r"C:\Users\me\AppData\Roaming")
     }
 
-    /// `base` joined with each of `parts`.
     pub(crate) fn under(base: &str, parts: &[&str]) -> PathBuf {
         parts
             .iter()

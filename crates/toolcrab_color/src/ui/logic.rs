@@ -5,7 +5,7 @@ use toolcrab_ui::{t, tokens};
 use crate::service::color::{Levels, Rgb, contrast, levels};
 use crate::service::format::{Format, ParseError};
 
-/// Height of the header (pick button and swatch), of one format row, of a contrast line.
+/// Height of the header (pick button and swatch).
 pub const HEADER_HEIGHT: f32 = 32.0;
 pub const FORMAT_ROW_HEIGHT: f32 = 26.0;
 pub const CONTRAST_LINE_HEIGHT: f32 = 22.0;
@@ -13,7 +13,7 @@ pub const SWATCH: f32 = 22.0;
 pub const SWATCH_GAP: f32 = 6.0;
 pub const HINT_HEIGHT: f32 = 16.0;
 
-/// The sentence under an input for a text `parse` refused.
+/// The sentence under an input for a text [`crate::service::format::parse`] refused.
 pub fn hint_text(error: &ParseError) -> String {
     match error {
         ParseError::Empty => t!("color.hint.empty"),

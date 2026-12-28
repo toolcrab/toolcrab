@@ -1,7 +1,7 @@
 //! Per-agent permission: whether the user allowed the agent a call's label names
-//! (`[agents.permissions.<key>]`, `setting::AgentPermission`) and the question the app asks the
-//! first time an agent it was not told about calls. The decision is pure (`decide`); the
-//! questions waiting for an answer live in memory (`Questions`) and show as attention items that
+//! (`[agents.permissions.<key>]`, [`setting::AgentPermission`]) and the question the app asks the
+//! first time an agent it was not told about calls. The decision is pure ([`decide`]); the
+//! questions waiting for an answer live in memory ([`Questions`]) and show as attention items that
 //! open the Agents page, where the user answers. The label is the shim's claim, so this keeps
 //! well-behaved agents apart; it is no boundary against a hostile local program.
 
@@ -51,7 +51,6 @@ pub fn name(key: &str) -> String {
     name_in(key, &toolcrab_ui::i18n::locale())
 }
 
-/// The name of agent `key` in `locale`.
 pub fn name_in(key: &str, locale: &str) -> String {
     match known(Some(key)) {
         Some(id) => id.agent().name.to_string(),
@@ -67,12 +66,12 @@ pub enum Verdict {
     Refuse(CommandError),
     /// Refused, and the user is asked about the agent.
     Ask(CommandError),
-    /// Refused unless the user allows this one call (`once`); the guard still applies.
+    /// Refused unless the user allows this one call ([`super::once`]); the guard still applies.
     Confirm(CommandError),
 }
 
-/// The verdict on a call by `caller` from agent `key` with record `permission`, of a command
-/// whose answer carries what the user copied (`reads_content`, `Rules::reads_content`).
+/// The verdict on a call by `caller` from agent `key` with record `permission`, of a command whose
+/// answer carries what the user copied (`reads_content`, [`toolcrab_core::Rules::reads_content`]).
 pub fn decide(
     caller: Caller,
     key: &str,
@@ -170,7 +169,7 @@ pub fn store(key: &str, permission: Option<AgentPermission>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The attention items for the agents in `waiting`: "Allow <agent> to use Toolcrab?" (or the
+/// The attention items for the agents in `waiting`: "Allow `<agent>` to use Toolcrab?" (or the
 /// question about unnamed agents), opening the Agents page.
 pub fn attention_items(waiting: &[&'static str]) -> Vec<Item> {
     waiting
@@ -204,8 +203,8 @@ pub fn attention_items(waiting: &[&'static str]) -> Vec<Item> {
         .collect()
 }
 
-/// The spec of `agents.permit`, the CLI's way to change a record; agents are refused it like
-/// any change of an `AgentSwitch` setting.
+/// The spec of `agents.permit`, the CLI's way to change a record; agents are refused it like any
+/// change of a [`setting::Protection::AgentSwitch`] setting.
 pub fn spec() -> CommandSpec {
     let keys: Vec<&str> = keys().collect();
     CommandSpec {

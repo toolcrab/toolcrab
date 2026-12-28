@@ -7,10 +7,10 @@
 //!
 //! A stream a relative tap lowered that ends while lowered cannot get its volume back, and the
 //! server starts the app's next stream at that lowered volume. So its app (and its media
-//! role, `memory_keys`) is remembered with the volume before and the one left (`Remembered`),
-//! also in the file and across server sessions (the server's own memory outlives them), until
-//! a later stream of the app shows up at exactly that volume and gets the one before, or at
-//! another one (the server did not keep it), or `REMEMBER_FOR` passed.
+//! role, [`memory_keys`]) is remembered with the volume before and the one left
+//! ([`Remembered`]), also in the file and across server sessions (the server's own memory
+//! outlives them), until a later stream of the app shows up at exactly that volume and gets the
+//! one before, or at another one (the server did not keep it), or [`REMEMBER_FOR`] passed.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,17 +38,17 @@ pub const ORPHAN: u64 = 0;
 /// One changed stream and what it had before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Touched {
-    /// The tap that changed it last (taps are numbered upwards), or `ORPHAN`.
+    /// The tap that changed it last (taps are numbered upwards), or [`ORPHAN`].
     pub owner: u64,
     pub pid: u32,
     /// Its raw volumes before, one per channel in channel-map order, or one for all.
     pub volumes: Vec<u32>,
     /// The sink it played on before it was moved, when it was.
     pub sink: Option<String>,
-    /// What the server may remember its volume by (`memory_keys`).
+    /// What the server may remember its volume by ([`memory_keys`]).
     pub keys: Vec<String>,
     /// The volumes a relative tap set on it last; empty once an absolute tap set some (those
-    /// are the user's). The file gets them once they stop moving (`Ledger::settle`).
+    /// are the user's). The file gets them once they stop moving ([`Ledger::settle`]).
     pub lowered: Vec<u32>,
     /// The `lowered` before the last write, which a read may still show while the server
     /// applies the last one; not in the file.
@@ -75,7 +75,7 @@ const REMEMBER_FOR: u64 = 7 * 24 * 60 * 60;
 /// How long a new stream may show another volume before the server's own restore (which
 /// can come after the stream, as on PipeWire) gives it the remembered one.
 const RESTORE_WAIT: Duration = Duration::from_secs(1);
-/// How often aged keys are looked for on server events (`Ledger::prune_aged`).
+/// How often aged keys are looked for on server events ([`Ledger::prune_aged`]).
 const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
 fn unix_now() -> u64 {
@@ -94,14 +94,14 @@ pub fn current(stream: &Stream) -> Vec<u32> {
     }
 }
 
-/// The app a stream belongs to: its first identity (`Stream::identities`).
+/// The app a stream belongs to: its first identity ([`Stream::identities`]).
 fn app_of(stream: &Stream) -> Option<String> {
     stream.identities().first().map(|app| (*app).to_owned())
 }
 
 /// What a stream's volume may be remembered by on the server, for its kind's next stream: its
-/// media role (`ROLE_KEY` and the role), which the servers' stream restore looks at before the
-/// app, then its app (`app_of`).
+/// media role ([`ROLE_KEY`] and the role), which the servers' stream restore looks at before the
+/// app, then its app ([`app_of`]).
 pub fn memory_keys(stream: &Stream) -> Vec<String> {
     let role = stream
         .properties
@@ -126,14 +126,14 @@ pub struct Ledger {
     loaded: bool,
     /// The volumes last set on each process's streams in this run.
     last_set: BTreeMap<u32, Vec<u32>>,
-    /// By memory key (`memory_keys`).
+    /// By memory key ([`memory_keys`]).
     remembered: BTreeMap<String, Remembered>,
-    /// A `lowered` changed since the file was last written.
+    /// A [`Touched::lowered`] changed since the file was last written.
     unsaved: bool,
     /// When each free stream of a remembered key was first seen at another volume than the
-    /// remembered one (`forget_moved`).
+    /// remembered one ([`Ledger::forget_moved`]).
     unrestored: BTreeMap<u32, Instant>,
-    /// When `prune_aged` last pruned.
+    /// When [`Ledger::prune_aged`] last pruned.
     pruned_at: Option<Instant>,
 }
 
@@ -163,7 +163,6 @@ impl Ledger {
         self.streams.get(&index)
     }
 
-    /// Whether tap `owner` holds stream `index`.
     pub fn holds(&self, owner: u64, index: u32) -> bool {
         self.streams.get(&index).is_some_and(|t| t.owner == owner)
     }
@@ -244,8 +243,9 @@ impl Ledger {
         }
     }
 
-    /// Writes the file when a `lowered` changed since: the taps' volumes stopped moving. Not
-    /// on each step of a ramp, so a crash mid-ramp leaves the lowered volumes of before it.
+    /// Writes the file when a [`Touched::lowered`] changed since: the taps' volumes stopped
+    /// moving. Not on each step of a ramp, so a crash mid-ramp leaves the lowered volumes of
+    /// before it.
     pub fn settle(&mut self) {
         if self.unsaved {
             self.save();
@@ -253,9 +253,10 @@ impl Ledger {
     }
 
     /// Takes `observed` on stream `index` as changed from outside when it is not what a
-    /// relative tap set on it last (`lowered`) or the time before (`earlier`): each channel's
-    /// volume before becomes `rebased_before`, `factors` being what the tap scaled each with,
-    /// and `observed` is noted as set. True when the volumes before changed.
+    /// relative tap set on it last ([`Touched::lowered`]) or the time before
+    /// ([`Touched::earlier`]): each channel's volume before becomes [`crate::rebased_before`],
+    /// `factors` being what the tap scaled each with, and `observed` is noted as set. True when
+    /// the volumes before changed.
     pub fn rebase(&mut self, index: u32, observed: &[u32], factors: &[f64]) -> bool {
         let Some(touched) = self.streams.get_mut(&index) else {
             return false;
@@ -305,7 +306,7 @@ impl Ledger {
         self.save();
     }
 
-    /// Removes stream `index` if tap `owner` holds it (its give-back is done or it is gone).
+    /// Removes stream `index` if tap `owner` holds it: its give-back is done.
     pub fn release(&mut self, owner: u64, index: u32) {
         if self.holds(owner, index) {
             self.streams.remove(&index);
@@ -346,8 +347,8 @@ impl Ledger {
         self.prune(at);
     }
 
-    /// Forgets the keys remembered `REMEMBER_FOR` before `now`, then the oldest beyond
-    /// `REMEMBER_MOST`.
+    /// Forgets the keys remembered [`REMEMBER_FOR`] before `now`, then the oldest beyond
+    /// [`REMEMBER_MOST`].
     fn prune(&mut self, now: u64) {
         self.remembered
             .retain(|_, remembered| remembered.at.saturating_add(REMEMBER_FOR) > now);
@@ -363,8 +364,8 @@ impl Ledger {
         }
     }
 
-    /// `prune` for keys that age while nothing new is remembered, at most once a
-    /// `PRUNE_EVERY` (`now`).
+    /// [`Ledger::prune`] for keys that age while nothing new is remembered, at most once a
+    /// [`PRUNE_EVERY`] (`now`).
     pub fn prune_aged(&mut self, now: Instant) {
         if self
             .pruned_at
@@ -380,15 +381,15 @@ impl Ledger {
         }
     }
 
-    /// Whether a key is remembered (see `give_back_remembered`).
+    /// Whether a key is remembered (see [`Ledger::give_back_remembered`]).
     pub fn remembers(&self) -> bool {
         !self.remembered.is_empty()
     }
 
     /// The calls that give the remembered volume before back to each stream of `streams` that
     /// no tap holds, of a remembered key, at exactly its lowered volume, unless its pid is in
-    /// `covered` (a running tap takes it, see `claim`); each with the stream's keys, to
-    /// `forget` once the call went through.
+    /// `covered` (a running tap takes it, see [`Ledger::claim`]); each with the stream's keys, to
+    /// [`Ledger::forget`] once the call went through.
     pub fn give_back_remembered(
         &self,
         streams: &[Stream],
@@ -415,8 +416,8 @@ impl Ledger {
     }
 
     /// Forgets each remembered key that a stream of `streams` no tap holds (or covers, see
-    /// `give_back_remembered`) still shows at another volume than its lowered one
-    /// `RESTORE_WAIT` after it was first seen so (at `now`): the server did not give it the
+    /// [`Ledger::give_back_remembered`]) still shows at another volume than its lowered one
+    /// [`RESTORE_WAIT`] after it was first seen so (at `now`): the server did not give it the
     /// lowered volume, so it no longer would.
     pub fn forget_moved(&mut self, streams: &[Stream], covered: &[u32], now: Instant) {
         let mut moved = Vec::new();
@@ -470,7 +471,6 @@ impl Ledger {
         }
     }
 
-    /// The streams tap `owner` holds.
     pub fn held(&self, owner: u64) -> Vec<(u32, Touched)> {
         self.streams
             .iter()
@@ -496,7 +496,7 @@ impl Ledger {
         }
     }
 
-    /// The list an earlier run left, until `adopt` handled it; a corrupt file is removed.
+    /// The list an earlier run left, until [`Ledger::adopt`] handled it; a corrupt file is removed.
     pub fn left_over(&mut self) -> Option<LeftOver> {
         if self.loaded {
             return None;
@@ -577,7 +577,7 @@ fn encode(
     json!({ "server": server, "streams": streams, "remembered": remembered }).to_string()
 }
 
-/// Raw volumes as a file holds them: a non-empty list of numbers up to `VOLUME_MAX`.
+/// Raw volumes as a file holds them: a non-empty list of numbers up to [`VOLUME_MAX`].
 fn read_volumes(value: Option<&Value>) -> Option<Vec<u32>> {
     let volumes: Option<Vec<u32>> = value?
         .as_array()?
@@ -847,7 +847,6 @@ pub(crate) mod tests {
         assert!(!ledger.remembers(), "the last set was absolute");
     }
 
-    /// `of_app` with media role `role`.
     fn with_role(role: &str, mut stream: Stream) -> Stream {
         stream.properties.insert("media.role".into(), role.into());
         stream

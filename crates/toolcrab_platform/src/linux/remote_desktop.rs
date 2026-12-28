@@ -38,8 +38,8 @@ const TOKEN_MAX: usize = 1024;
 /// previous job is not counted: it is no dialog.
 pub const START_LIMIT: Duration = Duration::from_millis(1500);
 /// How long after they were asked for the keys may still go out, queue and start counted: the
-/// one who asked gives up on them later than this (the dictation's `KEYS_ANSWER_MS`), so keys
-/// never go out after it said they failed. Long enough for an Enter queued behind its paste's
+/// one who asked (the dictation) gives up on them later than this, so keys never go out after it
+/// said they failed. Long enough for an Enter queued behind its paste's
 /// slow session close.
 pub const KEYS_LIMIT: Duration = Duration::from_millis(2500);
 
@@ -63,7 +63,7 @@ pub fn serves_paste(version: Option<u32>, device_types: Option<u32>) -> bool {
     restores && keyboard
 }
 
-/// Whether pasting is offered: the portal serves it (`serves_paste`) or the bus starts it (the
+/// Whether pasting is offered: the portal serves it ([`serves_paste`]) or the bus starts it (the
 /// paste thread checks it then), and an X server is reachable (it tells the focused window and
 /// the keyboard layout).
 pub fn paste_support(seen: PortalSeen, x11_reachable: bool) -> Support {
@@ -135,8 +135,8 @@ pub fn token_change(outcome: Outcome) -> TokenChange {
 }
 
 /// Whether the keys of a job go out after its session ended as `outcome`, started
-/// `since_created` after its creation (`START_LIMIT`) and `since_asked` after the keys were
-/// asked for (`KEYS_LIMIT`); else why not, for the one who asked.
+/// `since_created` after its creation ([`START_LIMIT`]) and `since_asked` after the keys were
+/// asked for ([`KEYS_LIMIT`]); else why not, for the one who asked.
 pub fn keys_due(
     outcome: &Outcome,
     since_asked: Duration,
@@ -170,7 +170,7 @@ pub enum PasteKeys {
 /// How to send Ctrl+V with the X core keyboard mapping (`GetKeyboardMapping` from `min_keycode`,
 /// `per_keycode` keysyms each), whose first two layout groups are columns 0–1 and 2–3 (later
 /// groups have no fixed column and are not read). The active group is unknown, so keysyms only
-/// when every group has `v`; else the code of `v` in the first group that has it, `V_FALLBACK`
+/// when every group has `v`; else the code of `v` in the first group that has it, [`V_FALLBACK`]
 /// when none has (apps fall back to the Latin group for shortcuts).
 ///
 /// Decision record: `docs/adr/0016-synthetic-keys.md`.
@@ -239,9 +239,9 @@ pub fn read_token(path: &Path) -> Option<String> {
         .and_then(parse_token)
 }
 
-/// The restore token of the paste thread: the file at `path` (owner-only, replaced atomically)
-/// and, while that file cannot be written, the token in memory. A file that could not be
-/// replaced or removed may hold a spent token, so it is not read again until a write succeeds.
+/// The restore token: the file at `path` (owner-only, replaced atomically) and, while that file
+/// cannot be written, the token in memory. A file that could not be replaced or removed may hold
+/// a spent token, so it is not read again until a write succeeds.
 #[derive(Debug)]
 pub struct TokenStore {
     path: PathBuf,
@@ -269,7 +269,6 @@ impl TokenStore {
         self.held()
     }
 
-    /// Whether a token is held.
     pub fn has_token(&self) -> bool {
         self.held().is_some()
     }

@@ -1,9 +1,8 @@
 //! The settings pages of the main window's Settings mode: gpui-component's `Settings` with
-//! one `SettingPage` per page. General, Island and Selection are declared here (`app_pages`;
-//! Selection's groups and settings come from the clipboard feature), each
-//! feature declares its own (`FeatureUi::settings_page`), About with the update is
-//! `about_page`, and one renderer draws them all;
-//! Modules and Agents are hand-written.
+//! one `SettingPage` per page. General, Island and Selection are declared here ([`app_pages`]),
+//! each feature declares its own ([`toolcrab_ui::feature::FeatureUi::settings_page`]), About with
+//! the update is [`about_page`], and one renderer draws them all; Modules and Agents are
+//! hand-written.
 
 pub use agents_page::AgentsModel;
 
@@ -157,7 +156,7 @@ fn pages(uis: &UiRegistry, read_aloud_ready: bool) -> Vec<Page> {
 }
 
 /// The pages the sidebar lists with `settings` where the session offers `capabilities`: not a
-/// page that needs what the session lacks (`section_needs`), nor one left with nothing to show.
+/// page that needs what the session lacks ([`section_needs`]), nor one left with nothing to show.
 fn listed(
     uis: &UiRegistry,
     read_aloud_ready: bool,
@@ -181,9 +180,9 @@ fn listed(
 
 /// For a registry setting, the capability it needs that `capabilities` lacks; `None`: the
 /// setting is offered (`settings.list` lists it, `get` and `set` take it). A setting a Settings
-/// row edits (`Row::setting`, an Agents switch) is offered while one such row would be listed
-/// (its page's need and its own); any other (a `features.<id>` switch, a row shown only while
-/// another setting is on) while the feature it belongs to is.
+/// row edits ([`toolcrab_ui::settings_page::Row::setting`], an Agents switch) is offered while one
+/// such row would be listed (its page's need and its own); any other (a `features.<id>` switch, a
+/// row shown only while another setting is on) while the feature it belongs to is.
 pub fn setting_lacks(
     capabilities: &Capabilities,
 ) -> impl Fn(&SettingSpec) -> Option<toolcrab_platform::Capability> + use<> {

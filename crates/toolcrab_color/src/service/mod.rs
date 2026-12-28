@@ -187,7 +187,7 @@ impl Shared {
             .collect()
     }
 
-    /// `{ hex, formats: { name: text } }` for the commands.
+    /// `{ hex, formats: { name: text } }`.
     pub fn describe(&self, color: Rgb) -> Value {
         let formats: serde_json::Map<String, Value> = self
             .formatted(color)

@@ -278,8 +278,9 @@ fn has_one_typo(query: &str, text: &str) -> bool {
 }
 
 /// Whether `query` is the start of `word` (or all of it) but for one wrong, extra, missing or
-/// swapped letter. The edit can always be placed at the first letter that differs, so what
-/// follows it must agree.
+/// swapped letter.
+///
+/// Decision record: `docs/adr/0110-launcher-typo-check.md`.
 fn starts_with_one_typo(query: &str, word: &str) -> bool {
     let (mut query, mut word) = (query.chars(), word.chars());
     loop {

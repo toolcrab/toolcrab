@@ -23,7 +23,7 @@ pub const EVENTS: [(&str, &str); 14] = [
     ("Tink", "bell"),
 ];
 
-/// The programs `play_command` plays with, preferred first.
+/// The programs [`play_command`] plays with, preferred first.
 pub const PLAYERS: [&str; 3] = ["canberra-gtk-play", "pw-play", "paplay"];
 
 /// The theme every sound theme falls back to, the one whose files are looked for.
@@ -79,7 +79,7 @@ pub fn play_command(
     Some(command)
 }
 
-/// Whether system sounds can play: `find` (as for `play_command`) finds one of `PLAYERS`.
+/// Whether system sounds can play: `find` (as for [`play_command`]) finds one of [`PLAYERS`].
 pub fn support(find: impl Fn(&str) -> Option<PathBuf>) -> crate::Support {
     if PLAYERS.iter().any(|player| find(player).is_some()) {
         crate::Support::Available

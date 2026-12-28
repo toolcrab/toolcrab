@@ -28,17 +28,17 @@ fn reap(mut child: Child, name: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts `command` so that it outlives this process: stdin, stdout and stderr are null, and
-/// the child runs in a session of its own and keeps no other descriptor of this process (Unix)
-/// or in a new process group without a console (Windows). It is reaped like `spawn_and_reap`
-/// while this process runs.
+/// Starts `command` so that it outlives this process: stdin, stdout and stderr are null, and the
+/// child runs in a session of its own and keeps no other descriptor of this process (Unix) or in a
+/// new process group without a console (Windows). It is reaped like [`spawn_and_reap`] while this
+/// process runs.
 pub fn spawn_detached(command: Command) -> anyhow::Result<()> {
     spawn_and_reap(detached(command))
 }
 
-/// Starts `command` like `spawn_detached` and waits up to `timeout` for its exit: an error when
-/// it cannot start or exits with a failure, which names the program and its status. One that
-/// still runs then counts as started: it goes on, and is reaped while this process runs.
+/// Starts `command` like [`spawn_detached`] and waits up to `timeout` for its exit: an error when
+/// it cannot start or exits with a failure, which names the program and its status. One that still
+/// runs then counts as started: it goes on, and is reaped while this process runs.
 pub fn spawn_detached_and_check(command: Command, timeout: Duration) -> anyhow::Result<()> {
     use anyhow::Context;
 
@@ -69,7 +69,7 @@ pub fn spawn_detached_and_check(command: Command, timeout: Duration) -> anyhow::
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) const OPEN_WAIT: Duration = Duration::from_secs(2);
 
-/// `command` with null stdio and apart from this process (see `spawn_detached`).
+/// `command` with null stdio and apart from this process (see [`spawn_detached`]).
 fn detached(mut command: Command) -> Command {
     command
         .stdin(Stdio::null())
@@ -255,8 +255,8 @@ fn program_name(command: &Command) -> String {
         .into_owned()
 }
 
-/// A child process this app started, kept for as long as it runs; `end` kills exactly this
-/// child and waits for it.
+/// A child process this app started, kept for as long as it runs; [`AwakeGuard::end`] kills exactly
+/// this child and waits for it.
 pub struct ChildGuard(pub Child);
 
 impl AwakeGuard for ChildGuard {

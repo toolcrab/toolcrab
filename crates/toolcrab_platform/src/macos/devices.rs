@@ -1,6 +1,5 @@
-//! The output and input devices (name, UID, transport) from the HAL, and switching the
-//! default ones.
-//! Called on the audio watcher's and controller's threads, never on the main thread.
+//! The output and input devices (name, UID, transport) from the HAL, and switching the default
+//! ones. Never called on the main thread.
 
 use std::ptr::{NonNull, null};
 
@@ -47,7 +46,6 @@ fn data_size(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> usi
     if status == 0 { size as usize } else { 0 }
 }
 
-/// Every audio device object.
 fn device_ids() -> Vec<AudioObjectID> {
     object_list(SYSTEM, kAudioHardwarePropertyDevices)
 }
@@ -57,7 +55,7 @@ fn object_list(object: AudioObjectID, selector: AudioObjectPropertySelector) -> 
     scoped_object_list(object, selector, kAudioObjectPropertyScopeGlobal)
 }
 
-/// `object_list` in `scope`.
+/// [`object_list`] in `scope`.
 fn scoped_object_list(
     object: AudioObjectID,
     selector: AudioObjectPropertySelector,
@@ -168,7 +166,7 @@ fn devices(scope: AudioObjectPropertyScope) -> Vec<OutputDevice> {
         .collect()
 }
 
-/// `crate::headset_call_mode`: the device `input` (a UID; `None`: the default input) and the
+/// [`crate::headset_call_mode`]: the device `input` (a UID; `None`: the default input) and the
 /// default output.
 pub(crate) fn headset_call_mode(input: Option<&str>) -> bool {
     let input = match input {
@@ -181,7 +179,7 @@ pub(crate) fn headset_call_mode(input: Option<&str>) -> bool {
     crate::audio::one_bluetooth_headset(&facts(input), &facts(output))
 }
 
-/// What `one_bluetooth_headset` needs of `device`.
+/// What [`crate::audio::one_bluetooth_headset`] needs of `device`.
 fn facts(device: AudioObjectID) -> DeviceFacts {
     let transport = read_value::<u32>(device, kAudioDevicePropertyTransportType).unwrap_or(0);
     DeviceFacts {
@@ -195,7 +193,6 @@ fn facts(device: AudioObjectID) -> DeviceFacts {
     }
 }
 
-/// The device object with `uid`, if it is connected.
 /// The UIDs of the output devices the process objects `processes` play to now, each once;
 /// empty when none plays or nothing can be read.
 pub(crate) fn process_outputs(processes: &[AudioObjectID]) -> Vec<String> {
@@ -217,6 +214,7 @@ pub(crate) fn process_outputs(processes: &[AudioObjectID]) -> Vec<String> {
     uids
 }
 
+/// The device object with `uid`, if it is connected.
 pub(crate) fn device_of(uid: &str) -> Option<AudioObjectID> {
     device_ids()
         .into_iter()

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use toolcrab_platform::ScreenRect;
 
 /// The time a pill has when it shows; after the pointer leaves it, the time left runs on, at
-/// least `FLOOR`.
+/// least [`FLOOR`].
 pub const TIMEOUT: Duration = Duration::from_secs(6);
 
 /// The least time a pill has when the pointer leaves it.
@@ -22,7 +22,7 @@ pub struct Countdown {
 }
 
 impl Countdown {
-    /// The part of `TIMEOUT` the pill still has at `now`, from 1.0 down to 0.0.
+    /// The part of [`TIMEOUT`] the pill still has at `now`, from 1.0 down to 0.0.
     pub fn fraction(self, now: Instant) -> f32 {
         let gone = self
             .running
@@ -43,7 +43,7 @@ pub enum CloseReason {
     NewGesture,
     /// Another app came to the front.
     AppSwitch,
-    /// Its time ran out (`TIMEOUT`).
+    /// Its time ran out ([`TIMEOUT`]).
     Timeout,
     /// The pill was switched off.
     SwitchedOff,
@@ -123,7 +123,7 @@ struct Open {
 
 impl Closer {
     /// Shows a pill for the gesture counted `gestures` at `frame`; the one shown before closes
-    /// as `NewGesture`.
+    /// as [`CloseReason::NewGesture`].
     pub fn show(&mut self, gestures: u64, frame: ScreenRect, now: Instant) -> Option<Closed> {
         let replaced = self.close(CloseReason::NewGesture, now);
         self.open = Some(Open {
@@ -153,7 +153,7 @@ impl Closer {
     }
 
     /// Takes `event` at `now`; the pill that closed, if one did. A move over the pill stops its
-    /// time and a move off it lets the time left run on, at least `FLOOR`.
+    /// time and a move off it lets the time left run on, at least [`FLOOR`].
     pub fn on(&mut self, event: Event, now: Instant) -> Option<Closed> {
         let open = self.open.as_mut()?;
         let reason = match event {
@@ -200,7 +200,7 @@ impl Closer {
 
 impl Open {
     /// The pointer is at `at`: over the frame the time stops; off it the time left runs on, at
-    /// least `FLOOR`.
+    /// least [`FLOOR`].
     fn pointer_at(&mut self, at: (f64, f64), now: Instant) {
         let over = self.frame.contains(at);
         match self.running {

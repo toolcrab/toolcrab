@@ -27,7 +27,6 @@ fn started(name: &str, after: AfterStop) -> (Rig, DictationHandle) {
     (rig, handle)
 }
 
-/// The text and detail of the last notice.
 fn last_notice(rig: &Rig) -> (Label, Option<Detail>) {
     match lock(&rig.glances.0).last() {
         Some(Glance::Notice(notice)) => (notice.text.clone(), notice.detail.clone()),

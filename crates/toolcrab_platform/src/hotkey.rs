@@ -37,7 +37,8 @@ pub enum Key {
     /// F1..=F20.
     Function(u8),
     Space,
-    /// Escape; only `escape_grab` takes it, never a setting (`parse` does not read it).
+    /// Escape; only [`crate::grab_escape`] takes it, never a setting ([`Hotkey::parse`] does not
+    /// read it).
     Escape,
     /// The modifier pressed twice quickly on its own (`"opt+opt"`), with no other modifiers;
     /// Option, Control, Shift or Command. With a side (`"right_cmd+right_cmd"`) both taps are of
@@ -127,9 +128,9 @@ impl Hotkey {
         Ok(Some(Hotkey { modifiers, key }))
     }
 
-    /// The text `parse` reads back as this hotkey, in the form the OS's defaults use:
-    /// `ctrl`, the option word, `shift`, the command word (`words.hotkey_option`,
-    /// `words.hotkey_command`), then the key, joined by `+`.
+    /// The text [`Self::parse`] reads back as this hotkey, in the form the OS's defaults use:
+    /// `ctrl`, the option word, `shift`, the command word ([`crate::OsWords::hotkey_option`],
+    /// [`crate::OsWords::hotkey_command`]), then the key, joined by `+`.
     pub fn text(&self, words: &crate::OsWords) -> String {
         let word = |modifier| match modifier {
             ModifierKey::Control => "ctrl",
@@ -201,7 +202,7 @@ impl std::fmt::Display for HotkeyTaken {
 
 impl std::error::Error for HotkeyTaken {}
 
-/// One hotkey of the app's set (`register_hotkeys`).
+/// One hotkey of the app's set ([`crate::register_hotkeys`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyRequest {
     /// The same between starts: a desktop that lets the user pick keys keeps the pick under it.
@@ -217,9 +218,9 @@ pub struct HotkeyRequest {
 pub enum HotkeysState {
     /// Waiting for the desktop, whose dialog may be asking the user.
     Pending,
-    /// Set up; each hotkey's `HotkeyBinding` says whether it works.
+    /// Set up; each hotkey's [`HotkeyBinding`] says whether it works.
     Ready,
-    /// The user dismissed the desktop's dialog: no hotkey works until `Hotkeys::ask_again`.
+    /// The user dismissed the desktop's dialog: no hotkey works until [`Hotkeys::ask_again`].
     Cancelled,
     /// The desktop binds keys only for an app whose `<app id>.desktop` file is installed.
     DesktopFileMissing,
@@ -248,7 +249,8 @@ pub struct HotkeysStatus {
 }
 
 impl HotkeysStatus {
-    /// The binding of hotkey `id`; `Unassigned` for an id the status does not know.
+    /// The binding of hotkey `id`; [`HotkeyBinding::Unassigned`] for an id the status does not
+    /// know.
     pub fn binding(&self, id: &str) -> &HotkeyBinding {
         self.bindings
             .iter()
@@ -274,28 +276,29 @@ pub trait Hotkeys {
     /// again, so its dialog shows once more for a key it does not know. Elsewhere it does nothing.
     fn ask_again(&self);
 
-    /// Whether `configure` has a place to open: where the desktop assigns the keys and lets
+    /// Whether [`Self::configure`] has a place to open: where the desktop assigns the keys and lets
     /// the app open its dialog or settings page for them.
     fn can_configure(&self) -> bool {
         false
     }
 
-    /// Opens the desktop's place for changing the keys (see `can_configure`).
+    /// Opens the desktop's place for changing the keys (see [`Self::can_configure`]).
     fn configure(&self) {}
 
-    /// Whether `install` can end `HotkeysState::DesktopFileMissing`: the desktop refused an app
-    /// missing from its apps menu, and Toolcrab can add itself there.
+    /// Whether [`Self::install`] can end [`HotkeysState::DesktopFileMissing`]: the desktop refused
+    /// an app missing from its apps menu, and Toolcrab can add itself there.
     fn can_install(&self) -> bool {
         false
     }
 
     /// Adds Toolcrab to the desktop's apps menu for this user, then asks for every hotkey again
-    /// (see `can_install`); a failure goes to the log and leaves the status as it is.
+    /// (see [`Self::can_install`]); a failure goes to the log and leaves the status as it is.
     fn install(&self) {}
 }
 
-/// `Hotkeys` for a system that registers each key on its own (`register` is the OS call): a
-/// request without a key is `Unassigned`, a failed one `Failed` with the error's full text.
+/// [`Hotkeys`] for a system that registers each key on its own (`register` is the OS call): a
+/// request without a key is [`HotkeyBinding::Unassigned`], a failed one [`HotkeyBinding::Failed`]
+/// with the error's full text.
 pub fn hotkeys_one_by_one<R>(
     requests: Vec<HotkeyRequest>,
     on_event: Box<dyn Fn(HotkeyEvent)>,
@@ -316,8 +319,9 @@ where
 }
 
 /// Registers each request that has a key through `register` (its id, its key), in order, and
-/// returns the registrations that worked with the `Ready` status of them all: a request without
-/// a key is `Unassigned`, a failed one `Failed` with the error's full text.
+/// returns the registrations that worked with the [`HotkeysState::Ready`] status of them all: a
+/// request without a key is [`HotkeyBinding::Unassigned`], a failed one [`HotkeyBinding::Failed`]
+/// with the error's full text.
 pub fn bind_each<R>(
     requests: Vec<HotkeyRequest>,
     mut register: impl FnMut(&'static str, Hotkey) -> anyhow::Result<R>,

@@ -1,10 +1,10 @@
 //! Toolcrab's entry in the JSON config files of Claude Desktop (`claude_desktop_config.json`,
 //! strict JSON: `mcpServers.toolcrab = {command, args}`) and OpenCode (`opencode.json[c]`, with
-//! comments: `{type: "local", command: [...]}` under `mcp.servers.toolcrab` (2.x) or
-//! `mcp.toolcrab` (1.x)). `status` reads it; `plan_add` and `plan_remove` give the whole text
-//! before and after one change of only the entry's bytes, checked before it is offered; `apply`
-//! keeps a backup and writes it safely. Pure but for `read` and `apply`, which go through
-//! `System`; both block, so never on the UI thread.
+//! comments: `{type: "local", command: [...]}` under `mcp.servers.toolcrab` (2.x) or `mcp.toolcrab`
+//! (1.x)). [`status`] reads it; [`plan_add`] and [`plan_remove`] give the whole text before and
+//! after one change of only the entry's bytes, checked before it is offered; [`apply`] keeps a
+//! backup and writes it safely. Pure but for [`read`] and [`apply`], which go through [`System`];
+//! both block, so never on the UI thread.
 
 use std::fmt;
 use std::io;
@@ -149,7 +149,7 @@ pub fn read(system: &dyn System, path: &Path) -> Result<Option<String>, FileErro
 
 /// Whether `text` (of `id`'s config file at `path`, `None`: no file) holds Toolcrab's entry with
 /// the command `cli mcp`. With both OpenCode places filled it is connected only when both are.
-/// Never `Status::Unknown`: what cannot be read is an error.
+/// Never [`Status::Unknown`]: what cannot be read is an error.
 pub fn status(
     id: AgentId,
     path: &Path,
@@ -229,8 +229,8 @@ pub fn plan_add(
     finish(path, before, after, cli)
 }
 
-/// Claude Desktop's config holding only Toolcrab's entry (`cli mcp --agent claude_desktop`):
-/// what `plan_add` writes into a missing or empty file, and the preview of a connection.
+/// Claude Desktop's config holding only Toolcrab's entry (`cli mcp --agent claude_desktop`): what
+/// [`plan_add`] writes into a missing or empty file.
 pub fn desktop_entry(cli: &str) -> String {
     let keys = DESKTOP_PATHS[0];
     let entry = Json::Object(desktop_fields(cli).to_vec());
@@ -355,9 +355,9 @@ pub fn plan_remove(
     }))
 }
 
-/// Writes `change`: first a copy of the current text to `<path>.toolcrab-backup` (none when
-/// the file is new), then the new text through `System::replace_file`, refused when the file
-/// no longer holds `change.before`. A read-only file is refused before anything is written.
+/// Writes `change`: first a copy of the current text to `<path>.toolcrab-backup` (none when the
+/// file is new), then the new text through [`System::replace_file`], refused when the file no
+/// longer holds `change.before`. A read-only file is refused before anything is written.
 pub fn apply(system: &dyn System, change: &Change) -> Result<(), FileError> {
     let path = &change.path;
     let unwritable = |path: &Path, error: io::Error| FileError::Unwritable {

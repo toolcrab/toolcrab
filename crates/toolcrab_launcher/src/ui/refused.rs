@@ -45,7 +45,7 @@ fn height(content: Content) -> f32 {
         + buttons * (tokens::GAP + BUTTON_HEIGHT)
 }
 
-/// The names of `folders`, long ones cut, and how many more there are after `MAX_NAMES`.
+/// The names of `folders`, long ones cut, and how many more there are after [`MAX_NAMES`].
 pub(super) fn names(folders: &[PathBuf], locale: &str) -> String {
     let names: Vec<String> = folders.iter().map(|folder| short_name(folder)).collect();
     listed(&names, locale)
@@ -61,7 +61,7 @@ pub(super) fn short_name(folder: &Path) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// The first `MAX_NAMES` of `names` and how many more there are.
+/// The first [`MAX_NAMES`] of `names` and how many more there are.
 pub(super) fn listed(names: &[String], locale: &str) -> String {
     let more = names.len().saturating_sub(MAX_NAMES);
     let names = names[..names.len() - more].join(", ");
@@ -139,8 +139,8 @@ impl LauncherSection {
     }
 
     /// Measures the notice at the section's width. Holds the rows that it moves when other folders
-    /// are refused than at the last call or the second button came or went, unless the user did something since then
-    /// that shows or hides it (`refused_seen` is `None`).
+    /// are refused than at the last call or the second button came or went, unless the user did
+    /// something since then that shows or hides it (`refused_seen` is `None`).
     ///
     /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_refused(&mut self, window: &mut Window, cx: &App) {

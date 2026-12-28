@@ -20,7 +20,7 @@ use crate::wav::WavSink;
 
 /// Frequency bands of the meter, lowest first.
 pub const BANDS: usize = 16;
-/// Samples a spectrum is taken from: 32 ms at `SAMPLE_RATE`, 31.25 Hz between bins.
+/// Samples a spectrum is taken from: 32 ms at [`SAMPLE_RATE`], 31.25 Hz between bins.
 const WINDOW: usize = 512;
 /// The spectrum's lowest and highest band edges in Hz.
 pub const BAND_RANGE_HZ: (f32, f32) = (100.0, 7_000.0);
@@ -35,37 +35,37 @@ pub const STALL: Duration = Duration::from_secs(1);
 pub const SILENT_AFTER: u32 = SAMPLE_RATE * 3 / 2;
 /// Below this peak the opening stretch is silent: under one step of 16-bit audio. Ours.
 pub const SILENT_FLOOR: f32 = 1.0 / 32768.0;
-/// How long `pause` and `resume` wait for the writer thread. Ours.
+/// How long [`Recorder::pause`] and [`Recorder::resume`] wait for the writer thread. Ours.
 pub const HANDSHAKE: Duration = Duration::from_millis(4 * TICK.as_millis() as u64);
 
 /// What the recorder reports while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecEvent {
-    /// The first `SILENT_AFTER` samples stayed below `SILENT_FLOOR`: a muted or wrong
+    /// The first [`SILENT_AFTER`] samples stayed below [`SILENT_FLOOR`]: a muted or wrong
     /// microphone, or no permission. Sent at most once.
     Silent,
     /// Audio is missing at sample `at` of the file: `ms` of it was dropped because the ring was
     /// full, or the device sent nothing for `ms` when this was sent (once per stall). A device
-    /// glitch (`Severity::Glitch`) loses an unknown length: `ms` 0 unless the ring dropped too.
-    /// At most one per `TICK` for drops and glitches together.
+    /// glitch ([`crate::capture::Severity::Glitch`]) loses an unknown length: `ms` 0 unless the
+    /// ring dropped too. At most one per [`TICK`] for drops and glitches together.
     Gap { at: u32, ms: u32 },
-    /// The device reported an error. The recorder does not stop on it: it keeps writing
-    /// whatever audio still arrives until `stop`.
+    /// The device reported an error. The recorder does not stop on it: it keeps writing whatever
+    /// audio still arrives until [`Recorder::stop`].
     Failed(String),
     /// Writing the file failed; nothing more is written. Sent once.
     DiskFull,
-    /// More audio can be read from the file: `Recorder::flushed` grew. Sent after each flush,
-    /// every `wav::FLUSH_EVERY` samples; the stop sends none.
+    /// More audio can be read from the file: [`Recorder::flushed`] grew. Sent after each flush,
+    /// every [`crate::wav::FLUSH_EVERY`] samples; the stop sends none.
     Flushed,
-    /// While paused, speech started (`true`) or ended (`false`) by `heard::Heard`. Sent only on a
-    /// change; each pause starts from not heard, and `resume` sends nothing.
+    /// While paused, speech started (`true`) or ended (`false`) by [`crate::heard::Heard`]. Sent
+    /// only on a change; each pause starts from not heard, and [`Recorder::resume`] sends nothing.
     Heard(bool),
 }
 
 /// The result of a finished recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
-    /// Samples at `SAMPLE_RATE` in the file.
+    /// Samples at [`SAMPLE_RATE`] in the file.
     pub samples: u32,
     pub duration: Duration,
     /// Device samples lost to a full ring.
@@ -78,7 +78,7 @@ struct Shared {
     flushed: AtomicU32,
     stop: AtomicBool,
     pause: Mutex<Pause>,
-    /// Signalled when the writer takes up `Pause::wanted`.
+    /// Signalled when the writer takes up [`Pause::wanted`].
     settled: Condvar,
 }
 
@@ -108,7 +108,7 @@ impl Shared {
     }
 }
 
-/// A recording in progress. Dropping it stops it like `stop`, without the summary.
+/// A recording in progress. Dropping it stops it like [`Recorder::stop`], without the summary.
 pub struct Recorder {
     capture: Box<dyn Capture>,
     shared: Arc<Shared>,
@@ -116,13 +116,14 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Creates `wav`, starts `capture` and the writer thread.
+    /// Creates `wav` and starts `capture`.
     pub fn start(wav: &Path, capture: Box<dyn Capture>, events: Sender<RecEvent>) -> Result<Self> {
         Self::start_with(WavSink::create(wav)?, capture, events)
     }
 
     /// Records after the first `keep` samples of `wav`, a file a recorder wrote, as
-    /// `WavSink::append` opens it; `flushed`, the gaps and the summary count from its start.
+    /// [`WavSink::append`] opens it; [`Recorder::flushed`], the gaps and the summary count from its
+    /// start.
     pub fn append(
         wav: &Path,
         keep: u32,
@@ -180,23 +181,24 @@ impl Recorder {
         self.meter().flushed()
     }
 
-    /// `bands`, `flushed` and `paused` for another thread; they stay at their last values after the
-    /// stop.
+    /// [`Meter::bands`], [`Meter::flushed`] and [`Meter::paused`] for another thread; they stay at
+    /// their last values after the stop.
     pub fn meter(&self) -> Meter {
         Meter(self.shared.clone())
     }
 
-    /// Stops writing while the microphone stays open: audio captured before the call is written
-    /// and readable (`flushed` reaches it), audio captured after it returns is read for the meter
-    /// and `RecEvent::Heard` only. Returns the file's samples at the pause; paused already, the
-    /// same count at once. Waits up to `HANDSHAKE` for the writer thread; past that it returns
-    /// `flushed()`, a lower bound, and the writer pauses when it gets to the request.
+    /// Stops writing while the microphone stays open: audio captured before the call is written and
+    /// readable ([`Recorder::flushed`] reaches it), audio captured after it returns is read for the
+    /// meter and [`RecEvent::Heard`] only. Returns the file's samples at the pause; paused already,
+    /// the same count at once. Waits up to [`HANDSHAKE`] for the writer thread; past that it
+    /// returns [`Recorder::flushed`], a lower bound, and the writer pauses when it gets to the
+    /// request.
     pub fn pause(&self) -> u32 {
         self.settle(true).unwrap_or_else(|| self.flushed())
     }
 
     /// Writes again, from the audio captured after it returns on; what came in while paused is
-    /// dropped. Not paused, it does nothing. Waits up to `HANDSHAKE` like `pause`.
+    /// dropped. Not paused, it does nothing. Waits up to [`HANDSHAKE`] like [`Recorder::pause`].
     pub fn resume(&self) {
         self.settle(false);
     }
@@ -239,7 +241,7 @@ impl Recorder {
     }
 }
 
-/// The live numbers of one recording (`Recorder::meter`), readable from any thread.
+/// The live numbers of one recording ([`Recorder::meter`]), readable from any thread.
 #[derive(Clone)]
 pub struct Meter(Arc<Shared>);
 
@@ -255,7 +257,8 @@ impl Meter {
         self.0.flushed.load(Ordering::Acquire)
     }
 
-    /// Whether the writer is paused: from when `Recorder::pause` takes effect until `resume` does.
+    /// Whether the writer is paused: from when [`Recorder::pause`] takes effect until
+    /// [`Recorder::resume`] does.
     pub fn paused(&self) -> bool {
         self.0.pause().at.is_some()
     }
@@ -417,8 +420,9 @@ impl<W: Write + Seek> Writer<W> {
         let _ = self.events.send(event);
     }
 
-    /// Takes up `at` (`Some`: paused at those file samples) unless the owner changed its mind
-    /// since `wanted` was read (a timed-out `pause` and then `resume`); whether it did.
+    /// Takes up `at` (`Some`: paused at those file samples) unless the owner changed its mind since
+    /// [`Pause::wanted`] was read (a timed-out [`Recorder::pause`] and then [`Recorder::resume`]);
+    /// whether it did.
     fn settle(&self, at: Option<u32>) -> bool {
         let mut state = self.shared.pause();
         if state.wanted != at.is_some() {

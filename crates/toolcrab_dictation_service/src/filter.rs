@@ -28,7 +28,7 @@ pub struct Filter {
 }
 
 /// The dictations `filter` lets through, newest first. A tag no tag has is
-/// `Error::UnknownTag`.
+/// [`Error::UnknownTag`].
 pub fn filter<'a>(
     dictations: &'a [Dictation],
     tags: &[Tag],
@@ -92,7 +92,7 @@ fn words(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
 }
 
-/// About `SNIPPET_CHARS` characters of `text` around the first place a word of `query` occurs
+/// About [`SNIPPET_CHARS`] characters of `text` around the first place a word of `query` occurs
 /// (the start when none does), with `…` where it is cut.
 ///
 /// Decision record: `docs/adr/0086-lowercase-search-offsets.md`.

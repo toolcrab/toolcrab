@@ -12,9 +12,9 @@ pub enum Phase {
     Closed,
     /// Slightly grown under the pointer: "you can open me".
     Peek,
-    /// Open. A click outside or on the top strip, or Esc, closes it; with `close_on_leave`, so
-    /// does the pointer staying away for the close delay. `by_hover`: opened by hovering, so
-    /// without focus.
+    /// Open. A click outside or on the top strip, or Esc, closes it; with
+    /// [`Machine::set_close_on_leave`] on, so does the pointer staying away for the close delay.
+    /// `by_hover`: opened by hovering, so without focus.
     Expanded {
         by_hover: bool,
     },
@@ -32,7 +32,7 @@ pub enum Event {
     Hotkey,
     /// The user switched to another window (a click elsewhere where no global pointer tells).
     WindowSwitch,
-    /// Time passed (the caller ticks at `next_deadline`).
+    /// Time passed (the caller ticks at [`Machine::next_deadline`]).
     Tick,
 }
 
@@ -98,8 +98,7 @@ pub struct Machine {
     /// Whether hovering may open the island (`[island] open_on_hover`), and after how long.
     open_on_hover: bool,
     open_delay: Duration,
-    /// Hovering does nothing (the tray popover is open; only one of them shows at a time).
-    /// Clicks and the hotkey still open the island.
+    /// Hovering does nothing. Clicks and the hotkey still open the island.
     hover_blocked: bool,
 }
 
@@ -169,7 +168,7 @@ impl Machine {
         !self.hover_blocked && !self.held_from_outside
     }
 
-    /// When the caller must send the next `Tick`, if a delay is running.
+    /// When the caller must send the next [`Event::Tick`], if a delay is running.
     pub fn next_deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::Closed if self.inside && self.armed && self.hover_may_open() => self

@@ -1,6 +1,6 @@
 //! The one place that names the features: each is registered here with its UI
-//! (`toolcrab_ui::feature::FeatureUi`), then started, synced with `[features]` and given the
-//! app's side (`toolcrab_ui::host::Host`).
+//! ([`toolcrab_ui::feature::FeatureUi`]), then started, synced with `[features]` and given the
+//! app's side ([`Host`]).
 
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ use crate::{island, launcher_window, main_window, pill, popover, settings};
 const HEADLESS: [&str; 1] = [toolcrab_island::ID];
 
 /// Values a fresh install starts with where a feature's fixed default does not fit this machine:
-/// the speech model `models::suggest` offers it. A saved file never gets them.
+/// the speech model suggested for it. A saved file never gets them.
 pub fn fresh_defaults(settings: &mut toolcrab_core::Settings) {
     if let Some(model) = toolcrab_dictation::fresh_model(toolcrab_platform::machine_facts().memory)
     {
@@ -56,8 +56,8 @@ pub fn fill_unchosen(settings: &mut toolcrab_core::Settings) {
     crate::login_item::fill_unchosen(settings);
 }
 
-/// Every feature of the app, constructed but not started (constructing one is cheap), with
-/// the UI of each. The app registers these; `toolcrab mcp` reads their command specs.
+/// Every feature of the app, constructed but not started (constructing one is cheap), with the UI
+/// of each.
 pub struct AppFeatures {
     pub features: Vec<Box<dyn Feature>>,
     pub uis: UiRegistry,
@@ -88,8 +88,8 @@ fn memory_budget(memory: Option<u64>) -> u64 {
         .map_or(u64::MAX, |bytes| bytes / 2)
 }
 
-/// The app's one text model service, its model counted in `budget`. Cheap: the folder (made and
-/// kept out of backups), the fetch and the holder are made at its `start`.
+/// The app's one text model service, its model counted in `budget`. Cheap: its parts are made at
+/// its [`TextService::start`].
 fn text_service(budget: Arc<Budget>) -> TextService {
     TextService::new(Box::new(move || {
         let budget = budget.clone();
@@ -114,7 +114,7 @@ fn text_service(budget: Arc<Budget>) -> TextService {
 }
 
 /// The app's one dictation over `text`, its microphone and replay taking turns through `arbiter`.
-/// Cheap: its parts are made at its `start`.
+/// Cheap: its parts are made at its [`DictationService::start`].
 fn dictation_service(
     notifier: Notifier,
     ducking: Ducking,
@@ -135,7 +135,7 @@ fn dictation_service(
 }
 
 /// The app's one Read aloud, its voice model counted in `budget`, its speech taking turns through
-/// `arbiter`. Cheap: its parts are made at its `start`.
+/// `arbiter`. Cheap: its parts are made at its [`ReadAloudService::start`].
 fn read_aloud_service(budget: Arc<Budget>, arbiter: Arbiter, ducking: Ducking) -> ReadAloudService {
     ReadAloudService::new(Box::new(move |keep, hooks| {
         toolcrab_read_aloud_service::start_system(
@@ -183,7 +183,7 @@ impl Services {
 
 /// The clipboard feature on the app's one hub of selections and one press engine, and clones
 /// of both for the pill, so the two press through the same marks, with the clipboard's
-/// `KeptCheck`.
+/// [`KeptCheck`].
 fn clipboard_on_selections(
     notifier: &Notifier,
 ) -> (
@@ -241,7 +241,7 @@ thread_local! {
         .collect();
 }
 
-/// Every feature id with the capability it needs (`Feature::needs`), in registration order.
+/// Every feature id with the capability it needs ([`Feature::needs`]), in registration order.
 pub fn needs_by_feature() -> Vec<(&'static str, Option<Capability>)> {
     NEEDS.with(Clone::clone)
 }
@@ -257,7 +257,7 @@ pub fn needs(id: &str) -> Option<Capability> {
 }
 
 /// The first capability that quick item, widget or tab `id` of `feature` needs (its feature's,
-/// then its own: `item_needs`) and `capabilities` lacks; `None` when the session offers both.
+/// then its own: [`item_needs`]) and `capabilities` lacks; `None` when the session offers both.
 pub fn lacking_need(
     feature: Option<&str>,
     id: &str,
@@ -269,8 +269,9 @@ pub fn lacking_need(
         .find(|need| !capabilities.offers(Some(*need)))
 }
 
-/// The capability quick item or widget `id` needs besides its feature's (`QuickSpec::needs`,
-/// `WidgetSpec::needs`); `None` for any other id.
+/// The capability quick item or widget `id` needs besides its feature's
+/// ([`toolcrab_ui::feature::QuickSpec::needs`], [`toolcrab_ui::feature::WidgetSpec::needs`]);
+/// `None` for any other id.
 pub fn item_needs(id: &str) -> Option<Capability> {
     let uis = uis();
     let quick = uis.quick_items().into_iter().find(|item| item.id == id);
@@ -284,8 +285,8 @@ pub fn item_needs(id: &str) -> Option<Capability> {
     }
 }
 
-/// The features' UI declarations, for what is decided without a running app (the settings
-/// registry, the command specs, tests). The running app uses its `UiRegistry` global.
+/// The features' UI declarations, for what is decided without a running app. The running app uses
+/// its [`UiRegistry`] global.
 pub fn uis() -> UiRegistry {
     UIS.with(UiRegistry::clone)
 }
@@ -344,7 +345,7 @@ pub fn close_panels(cx: &mut App) {
     });
 }
 
-/// Opens the launcher window from a click in a panel. Deferred, as in `close_panels`: the clicked
+/// Opens the launcher window from a click in a panel. Deferred, as in [`close_panels`]: the clicked
 /// panel closes too.
 pub(crate) fn open_launcher(cx: &mut App) {
     cx.defer(launcher_window::open);
@@ -507,7 +508,7 @@ pub fn capabilities_changed(cx: &mut App) {
 }
 
 /// The features whose running state differs from `before` in `after` (both
-/// `Registry::features` of one registry), with the new state.
+/// [`Registry::features`] of one registry), with the new state.
 pub(crate) fn running_changes(
     before: &[FeatureInfo],
     after: &[FeatureInfo],
@@ -520,7 +521,7 @@ pub(crate) fn running_changes(
         .collect()
 }
 
-/// The Modules page's switch: `set_feature_enabled`, with an alert when the feature fails.
+/// [`set_feature_enabled`], with an alert when the feature fails.
 ///
 /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {

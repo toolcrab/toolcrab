@@ -1,6 +1,6 @@
 //! Running a short piece of work on the main thread from any thread, for the APIs that assert
 //! the main queue (Text Input Sources); it also defers AppKit calls past the current run-loop
-//! turn (`defer`).
+//! turn ([`defer`]).
 
 use std::ffi::c_void;
 use std::sync::mpsc;

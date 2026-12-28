@@ -7,9 +7,9 @@
 //!
 //! Invariants:
 //! - Words go only into Italian-evident text: Italian has a join table, so the evidence rule of
-//!   `prepare` holds for it (Italian must beat each of its rivals alone: English, German, Spanish,
-//!   French and Portuguese). A sentence without a number needs no evidence, so its short forms
-//!   are said; a sentence with a number that is not evident goes as written whole.
+//!   [`mod@crate::prepare`] holds for it (Italian must beat each of its rivals alone: English,
+//!   German, Spanish, French and Portuguese). A sentence without a number needs no evidence, so its
+//!   short forms are said; a sentence with a number that is not evident goes as written whole.
 //! - Only 1 depends on the gender of the noun it counts ("un / uno / una"); 21, 31 … take the bare
 //!   number's "ventuno", right for both genders, and hundreds and "mila" carry none. So a lone 1
 //!   stays as written before an ordinary word and alone ("1 sorella"); it is said where the token
@@ -22,11 +22,11 @@
 //!   reading of long joined words ("duemilaventisei") was garbled. Older years are said.
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Ten digits in groups of 2–4 starting with 3 or 0 are a phone; grouped like thousands or with
-//!   a word that may be a noun after them, only after "+39" or a cue word (`PHONE_CUES`) among the
-//!   three words before; with a unit, a currency or a scale word after them they are an amount.
-//! - `H:MM` is a time only with a cue (`TIME_BEFORE`, `TIME_AFTER`, "dalle … alle …") or a
-//!   two-digit hour, never with a ratio or score word (`RATIOS`) among the three words before it;
-//!   `H.MM` only right after a word of `TIME_BEFORE` ("alle 21.00").
+//!   a word that may be a noun after them, only after "+39" or a cue word ([`PHONE_CUES`]) among
+//!   the three words before; with a unit, a currency or a scale word after them they are an amount.
+//! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "dalle … alle …") or a
+//!   two-digit hour, never with a ratio or score word ([`RATIOS`]) among the three words before it;
+//!   `H.MM` only right after a word of [`TIME_BEFORE`] ("alle 21.00").
 //!
 //! Words chosen: decimals "tre virgola cinque" (1–2 decimals with no leading zero as a number, more
 //! or a leading zero digit by digit); money "dodici euro e cinquanta"; ranges "tre a cinque giorni";
@@ -38,7 +38,7 @@
 //! the hour mark with spaced minutes or before the hour noun ("alle 18 h 30", "alle 21 h ore"),
 //! "º" with no word that may be a noun after it ("3º", "arrivato 1º") or before "C" or a unit
 //! ("5º C"), Roman numerals ("XXI secolo", "Carlo III": no CLDR ordinal words), ordinals from 11.
-//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
+//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
@@ -790,7 +790,6 @@ mod tests {
         }
     }
 
-    /// The known ceilings, as they are said.
     #[test]
     fn known_ceilings() {
         check(

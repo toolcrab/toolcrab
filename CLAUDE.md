@@ -16,6 +16,20 @@ This rule replaces any general habit or plugin convention about comments. Write 
 
 Allowed: `///` and `//!` docs, and `// SAFETY:` on `unsafe` code.
 
+Doc comments (the reasons are in `docs/adr/0109-doc-comments-state-the-contract.md`):
+
+- State the contract only: what a caller must know and cannot read from the signature (units,
+  defaults, what `None` means, the thread, errors, ordering, a difference between the OSes).
+- Do not restate the signature, and do not tell how the body works. If a sentence must change when
+  the body changes but the behaviour does not, leave it out.
+- Do not name the callers of the item. A duty of the caller is contract.
+- A reason that explains the contract may take up to 3 lines. A longer one goes into an ADR.
+- Refer to other code with a rustdoc link (``[`Name`]``, ``[`Type::method`]``), never with a bare
+  name in backticks: the docs build fails on a broken link. What cannot be linked is said in plain
+  words, without the name. The item's own parameters, fields and variants, and the names of OS and
+  library APIs, stay in plain backticks.
+- Write no links in test docs: rustdoc does not check them. The test's name carries the scenario.
+
 When you touch a file, do not add to its old comments. Delete the ones that no longer earn their
 place, then run `python3 scripts/comments/comment_ratchet.py --update`.
 
@@ -67,5 +81,6 @@ python3 -m unittest discover -s scripts/adr
 python3 scripts/adr/adr_links.py
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --no-deps --workspace --document-private-items
 TOOLCRAB_OS_WORDS=macos cargo test --workspace
 ```

@@ -1,8 +1,7 @@
 //! The portable rules of the Linux clipboard (the X11 CLIPBOARD selection): which targets are
 //! read and how their bytes become the values the macOS pasteboard gives, how the owner changes
 //! of one copy fold into one, how an incremental (INCR) transfer is put together, and when a new
-//! PRIMARY selection is no longer being dragged. Pure, so it builds and is tested on every OS;
-//! `clipboard.rs` and `primary.rs` do the X11 calls.
+//! PRIMARY selection is no longer being dragged. Pure, so it builds and is tested on every OS.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +32,7 @@ pub const TEXT_ANY: &str = "TEXT";
 /// The text targets, best first.
 pub const TEXT: [&str; 4] = [UTF8_STRING, TEXT_PLAIN_UTF8, TEXT_PLAIN, STRING];
 
-/// The X selection target names for each decision of `read_offer`.
+/// The X selection target names for each decision of [`crate::pasteboard_kind::read_offer`].
 pub const KINDS: Kinds = Kinds {
     file_url: &[URI_LIST, GNOME_FILES],
     other_files: &[],
@@ -230,9 +229,10 @@ pub fn percent_decode(text: &str) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
-/// The targets `read_offer` decides on, and the files they name. A file target that does not
-/// name local files only (a copied link) is dropped, so the copy reads as the text or image it
-/// also offers. `fetch` reads one target's bytes; a marked copy fetches nothing.
+/// The targets [`crate::pasteboard_kind::read_offer`] decides on, and the files they name. A
+/// file target that does not name local files only (a copied link) is dropped, so the copy reads
+/// as the text or image it also offers. `fetch` reads one target's bytes; a marked copy fetches
+/// nothing.
 pub fn file_offer(
     mut targets: Vec<String>,
     fetch: impl Fn(&str) -> Option<Vec<u8>>,
@@ -320,8 +320,8 @@ pub const MAX_BUTTON_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether the pointer's buttons came up, so a new PRIMARY selection is no longer being dragged:
 /// asks `mask` (the pointer's key-and-button mask; `None` when the ask failed or the watch
-/// stopped) at once and after each `BUTTON_POLL` that `pause` sleeps. False on a failed ask, or
-/// when a button is still held after `MAX_BUTTON_WAIT`.
+/// stopped) at once and after each [`BUTTON_POLL`] that `pause` sleeps. False on a failed ask, or
+/// when a button is still held after [`MAX_BUTTON_WAIT`].
 pub fn await_release(
     mut mask: impl FnMut() -> Option<u16>,
     mut pause: impl FnMut(Duration),
@@ -380,15 +380,15 @@ pub fn is_restore(targets: &[String]) -> bool {
 }
 
 /// Whether `targets` offer anything but meta targets; an offer without any (no owner, or an
-/// owner that answers nothing) neither replaces nor clears `LastRead`.
+/// owner that answers nothing) neither replaces nor clears [`LastRead`].
 fn has_data(targets: &[String]) -> bool {
     targets
         .iter()
         .any(|target| !META_TARGETS.contains(&target.as_str()))
 }
 
-/// The largest text copy, formatting included, that `LastRead` keeps; a larger one is not kept,
-/// so its restore reads as plain text.
+/// The largest text copy, formatting included, that [`LastRead`] keeps; a larger one is not
+/// kept, so its restore reads as plain text.
 pub const MAX_REMEMBERED_BYTES: usize = MAX_RICH_BYTES;
 
 /// What the previous read gave, as far as a restore needs it (see [`is_restore`]).
@@ -399,7 +399,7 @@ pub enum LastRead {
     Unknown,
     /// A password manager's copy, never fetched: its restore is not fetched either.
     Concealed,
-    /// A text copy at most `MAX_REMEMBERED_BYTES`: its restore reads as this same read.
+    /// A text copy at most [`MAX_REMEMBERED_BYTES`]: its restore reads as this same read.
     Text(PasteboardRead),
 }
 
@@ -501,7 +501,7 @@ pub struct Transfer {
     limit: usize,
 }
 
-/// What a chunk did to a `Transfer`.
+/// What a chunk did to a [`Transfer`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Chunk {
     More,
@@ -622,7 +622,7 @@ impl OwnOffer {
         self.served.iter().find(|served| served.target == target)
     }
 
-    /// No data target at all: the offer of a `clear`.
+    /// No data target at all: the offer of a clear.
     pub fn is_empty(&self) -> bool {
         self.served.is_empty()
     }
@@ -732,7 +732,7 @@ pub fn is_own_owner(owner: u32, own: u32) -> bool {
 }
 
 /// Whether the CLIPBOARD owned by `owner` holds nothing: no owner, or Toolcrab's window `own`
-/// with an empty offer (`own_empty`), as a `clear` leaves it.
+/// with an empty offer (`own_empty`), as a clear leaves it.
 pub fn holds_nothing(owner: u32, own: u32, own_empty: bool) -> bool {
     owner == 0 || (own_empty && is_own_owner(owner, own))
 }

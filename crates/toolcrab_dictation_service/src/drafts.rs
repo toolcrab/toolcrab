@@ -10,9 +10,10 @@ pub const DRAFT_STEP_MIN: u32 = SAMPLE_RATE / 2;
 pub const DRAFT_TOO_SLOW_MS: u64 = 3_000;
 /// Too slow drafts in a row that switch drafts off: one may be the GPU warming up. Ours.
 pub const SLOW_IN_ROW: u8 = 2;
-/// The pause after a draft's last speech (`Draft::silence`) from which a voice command it ends
-/// with is done without waiting for its final chunk: 300 ms. Over `pipeline::SPAN_CLOSED`, so a running
-/// span never does it; Silero closes a span only after 500 ms of silence anyway. Ours.
+/// The pause after a draft's last speech ([`toolcrab_speech::pipeline::Draft::silence`]) from
+/// which a voice command it ends with is done without waiting for its final chunk: 300 ms. Over
+/// [`toolcrab_speech::pipeline::SPAN_CLOSED`], so a running span never does it; Silero closes a
+/// span only after 500 ms of silence anyway. Ours.
 pub const COMMAND_SILENCE: u32 = SAMPLE_RATE * 3 / 10;
 
 /// The drafts of one recording.
@@ -60,7 +61,7 @@ impl Drafts {
         !self.off && flushed.saturating_sub(self.to) >= self.step
     }
 
-    /// Where the speech of the last draft decoded ends (`Job::drafted_to`).
+    /// Where the speech of the last draft decoded ends.
     pub fn speech_to(&self) -> u32 {
         self.speech_to
     }
@@ -87,8 +88,8 @@ impl Drafts {
     }
 
     /// The draft up to `to` took `took_ms`. The next draft comes once twice that time in audio is
-    /// recorded, never sooner than `DRAFT_STEP_MIN`. After `SLOW_IN_ROW` too slow ones in a row
-    /// (`DRAFT_TOO_SLOW_MS`) drafts are off for good; true when this one turned them off.
+    /// recorded, never sooner than [`DRAFT_STEP_MIN`]. After [`SLOW_IN_ROW`] too slow ones in a row
+    /// ([`DRAFT_TOO_SLOW_MS`]) drafts are off for good; true when this one turned them off.
     /// `ended` (it was ended before it was done) and a draft for an older ask (`to` is not the
     /// last ask) change nothing.
     pub fn took(&mut self, to: u32, took_ms: u64, ended: bool) -> bool {

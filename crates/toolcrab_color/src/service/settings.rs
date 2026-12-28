@@ -19,7 +19,7 @@ pub const HISTORY_LIMIT_CHOICES: [i64; 5] = [10, 25, 50, 100, 500];
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ColorSettings {
-    /// The formats the section lists, by name (see `Format::name`); `None`: the default.
+    /// The formats the section lists, by name (see [`Format::name`]); `None`: the default.
     pub formats: Option<Vec<String>>,
     /// The format a pick copies.
     pub copy_format: String,
@@ -62,7 +62,6 @@ impl Default for ColorSettings {
     }
 }
 
-/// The `[color]` settings for the settings registry.
 pub fn specs() -> Vec<SettingSpec> {
     let defaults = ColorSettings::default();
     let names: Vec<&'static str> = Format::ALL.map(Format::name).to_vec();
@@ -159,8 +158,9 @@ impl ColorSettings {
         self
     }
 
-    /// Writes into `raw` the `history_limit` that `keep_unless_chosen(false, raw)` applies when
-    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    /// Writes into `raw` the `history_limit` that [`ColorSettings::keep_unless_chosen`] applies
+    /// when `loaded` is false and `raw` lacks it, so a file saved from `raw` keeps applying it once
+    /// it loads.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
         raw.set_key_if_missing(crate::ID, "history_limit", MAX_HISTORY_LIMIT);
     }

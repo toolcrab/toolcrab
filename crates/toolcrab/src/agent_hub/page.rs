@@ -1,7 +1,7 @@
-//! What the Agents tab shows, as plain data: which agents get a card (connected), which a row
-//! with Connect (disabled with a note for one not installed), which wait under "Show more",
-//! whether the tab carries the warning mark, and how tall it is. The rows' status, button and error come from the Agents page's
-//! `agent_rows::row`. No GPUI and no OS access, so every state is tested.
+//! What the Agents tab shows, as plain data: which agents get a card (connected), which a row with
+//! Connect (disabled with a note for one not installed), which wait under "Show more", whether the
+//! tab carries the warning mark, and how tall it is. The rows' status, button and error come from
+//! the Agents page's [`agent_rows::row`]. No GPUI and no OS access, so every state is tested.
 
 use toolcrab_core::setting::AgentPermission;
 use toolcrab_ui::{t, tokens};
@@ -31,7 +31,7 @@ const TRY_GAP: f32 = 4.0;
 /// One agent as a row or a card's head.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Entry {
-    /// Its place in `AGENTS` and in the model.
+    /// Its place in [`crate::agents::AGENTS`] and in the model.
     pub index: usize,
     pub name: &'static str,
     /// Where Toolcrab works with Codex, for a user of the ChatGPT desktop app: the Codex CLI
@@ -57,9 +57,9 @@ pub(crate) struct Card {
     pub entry: Entry,
     /// Whether it may read the clipboard history, for an allowed agent.
     pub clipboard_reads: Option<String>,
-    /// Its newest calls in Toolcrab (`agent_log::agent_calls`), at most `CALLS`.
+    /// Its newest calls in Toolcrab ([`crate::agent_log::agent_calls`]), at most [`CALLS`].
     pub calls: Vec<String>,
-    /// Claude Code's usage and sessions block (`usage::usage`); no other agent has one.
+    /// Claude Code's usage and sessions block; no other agent has one.
     pub usage: Option<Usage>,
     /// Requests to try with this agent, each copied by a click; empty when none fits.
     pub examples: Vec<String>,
@@ -95,11 +95,12 @@ pub(crate) struct Inputs<'a> {
     pub waiting: bool,
     /// The stored permission of an agent.
     pub permission: &'a dyn Fn(AgentId) -> AgentPermission,
-    /// The newest `CALLS` calls of an agent.
+    /// The newest [`CALLS`] calls of an agent.
     pub calls: &'a dyn Fn(AgentId) -> Vec<String>,
     /// Claude Code's usage block.
     pub usage: Option<Usage>,
-    /// Whether Connect and Update of Claude Code also act on the bridge (`usage::with_connect`).
+    /// Whether Connect and Update of Claude Code also act on the bridge
+    /// ([`super::usage::with_connect`]).
     pub bridge_with_connect: bool,
     /// Whether the Dictation and Timer modules are on: an example about one needs it.
     pub dictation: bool,
@@ -113,9 +114,9 @@ pub(crate) fn linked(state: &AgentState) -> bool {
     matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
 }
 
-/// Whether an agent is registered with Toolcrab (`linked`) or called it in this run; `None`
-/// while that is not known: before every agent was detected and every installed one's
-/// registration read, or when a read could not tell.
+/// Whether an agent is registered with Toolcrab ([`linked`]) or called it in this run; `None` while
+/// that is not known: before every agent was detected and every installed one's registration read,
+/// or when a read could not tell.
 pub(crate) fn connected(agents: &[AgentState]) -> Option<bool> {
     if agents
         .iter()
@@ -201,7 +202,7 @@ fn card(entry: Entry, id: AgentId, inputs: &Inputs, usage: Option<Usage>) -> Car
     }
 }
 
-/// The page for `agents` (in `AGENTS` order).
+/// The page for `agents` (in [`crate::agents::AGENTS`] order).
 pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
     let mut page = Page {
         checking: agents.iter().any(|state| state.detection.is_none()),

@@ -2,11 +2,13 @@
 //! of files this machine's quality tier gets, its download and deletion, the holder that keeps it
 //! in memory within the app's memory budget), its `[read_aloud]` settings, `read_aloud.status`,
 //! and the reading of the clipboard, the selection, a text handed over in the app (a selection
-//! action) or a sample in a chosen voice, with cues for every end and a system notification with
-//! the reason when a reading is refused or fails.
-//! Offered only where `toolcrab_tts::tier` gives a tier. `service` (the crate
-//! `toolcrab_read_aloud_service`) holds the logic, without gpui; `ui` holds the quick-strip
-//! buttons, the notifications and the Settings page.
+//! action) or a sample in a chosen voice. A cue tells that there is nothing to read, that a
+//! reading failed or that the text was cut; a system notification gives the reason of an error
+//! that has the error cue ([`ReadError::notified`]). A refusal while a dictation records has
+//! neither.
+//! Offered only where [`toolcrab_tts::tier()`] gives a tier. [`toolcrab_read_aloud_service`] holds
+//! the logic, without gpui; [`ui`] holds the quick-strip buttons, the notifications and the
+//! Settings page.
 //!
 //! The reading commands are the user's only (agents are never offered them) and no answer or
 //! notification carries the text read or its length; an agent is not told whether one runs.
@@ -61,18 +63,18 @@ const MAX_SPEED_PERCENT: i64 = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReadAloudSettings {
-    /// A `Keep` word: how long the voice model stays in memory.
+    /// A [`Keep`] word: how long the voice model stays in memory.
     pub keep: String,
-    /// The reading speed in percent, `MIN_SPEED_PERCENT..=MAX_SPEED_PERCENT`.
+    /// The reading speed in percent, [`MIN_SPEED_PERCENT`] to [`MAX_SPEED_PERCENT`].
     pub speed_percent: i64,
-    /// `AUTO` or a code of `LANGUAGES`: the language of text whose language is unclear.
+    /// [`AUTO`] or a code of [`LANGUAGES`]: the language of text whose language is unclear.
     pub default_language: String,
-    /// Other apps play quieter while a reading sounds (`duck_level`).
+    /// Other apps play quieter while a reading sounds ([`Self::duck_level`]).
     pub duck_others: bool,
     /// Percent of each other app's own volume it plays at while ducked; 0: silent.
     pub duck_percent: i64,
-    /// `AUTO` or the id of a voice of the language (`toolcrab_tts::voices`): the voice English
-    /// is read in; the other `voice_<code>` alike. Any other word reads as `AUTO`.
+    /// [`AUTO`] or the id of a voice of the language ([`toolcrab_tts::voices`]): the voice English
+    /// is read in; the other `voice_<code>` alike. Any other word reads as [`AUTO`].
     pub voice_en: String,
     pub voice_de: String,
     pub voice_es: String,
@@ -119,7 +121,7 @@ impl ReadAloudSettings {
     }
 
     /// The code of the language of unclear text when the app shows `ui_locale` (`en`, `pt-BR`):
-    /// the chosen one, or for `AUTO` or an unknown code the app's language when it is read,
+    /// the chosen one, or for [`AUTO`] or an unknown code the app's language when it is read,
     /// else English.
     pub fn language(&self, ui_locale: &str) -> &'static str {
         let app = ui_locale.split('-').next().unwrap_or_default();
@@ -128,19 +130,19 @@ impl ReadAloudSettings {
             .unwrap_or("en")
     }
 
-    /// The code of `default_language` when it names a language read; `None` for `AUTO` and
+    /// The code of `default_language` when it names a language read; `None` for [`AUTO`] and
     /// an unknown code.
     pub fn chosen_language(&self) -> Option<&'static str> {
         read_code(&self.default_language)
     }
 
-    /// The level other apps play at while a reading sounds (`toolcrab_core::duck::duck_level`);
+    /// The level other apps play at while a reading sounds ([`toolcrab_core::duck::duck_level`]);
     /// `None`: they are not lowered.
     pub fn duck_level(&self) -> Option<f32> {
         duck_level(self.duck_others, self.duck_percent)
     }
 
-    /// The stored `voice_<code>` word of `code`; `AUTO` for a code not in `LANGUAGES`.
+    /// The stored `voice_<code>` word of `code`; [`AUTO`] for a code not in [`LANGUAGES`].
     pub fn voice_word(&self, code: &str) -> &str {
         match code {
             "en" => &self.voice_en,
@@ -155,13 +157,12 @@ impl ReadAloudSettings {
         }
     }
 
-    /// The voice chosen for the language of `code`; `None` for `AUTO` and a word that is no
+    /// The voice chosen for the language of `code`; `None` for [`AUTO`] and a word that is no
     /// voice of that language.
     pub fn chosen_voice(&self, code: &str) -> Option<&'static TtsVoice> {
         voice_of(code, self.voice_word(code))
     }
 
-    /// The voices chosen for a reading.
     fn chosen_voices(&self) -> Chosen {
         LANGUAGES.map(|(code, _)| self.chosen_voice(code))
     }
@@ -173,7 +174,7 @@ pub fn voice_of(code: &str, word: &str) -> Option<&'static TtsVoice> {
 }
 
 /// Each language's `voice_<code>` setting: its key, its registry name and its description;
-/// its label is the language's own name (`speech_language_name`).
+/// its label is the language's own name ([`toolcrab_ui::i18n::speech_language_name`]).
 macro_rules! voice_setting {
     ($code:literal, $english:literal) => {
         VoiceSetting {
@@ -196,7 +197,7 @@ pub(crate) struct VoiceSetting {
     description: &'static str,
 }
 
-/// In the order of `LANGUAGES`.
+/// In the order of [`LANGUAGES`].
 const VOICE_SETTINGS: [VoiceSetting; LANGUAGES.len()] = [
     voice_setting!("en", "English"),
     voice_setting!("de", "German"),
@@ -208,7 +209,7 @@ const VOICE_SETTINGS: [VoiceSetting; LANGUAGES.len()] = [
     voice_setting!("uk", "Ukrainian"),
 ];
 
-/// The `voice_<code>` setting of `code`, a code of `LANGUAGES`.
+/// The `voice_<code>` setting of `code`, a code of [`LANGUAGES`].
 pub(crate) fn voice_setting(code: &str) -> &'static VoiceSetting {
     LANGUAGES
         .iter()
@@ -218,7 +219,7 @@ pub(crate) fn voice_setting(code: &str) -> &'static VoiceSetting {
         .expect("a code of LANGUAGES")
 }
 
-/// `code` as a code of `LANGUAGES`, when it is one.
+/// `code` as a code of [`LANGUAGES`], when it is one.
 fn read_code(code: &str) -> Option<&'static str> {
     LANGUAGES
         .iter()
@@ -309,7 +310,7 @@ pub fn settings() -> Vec<SettingSpec> {
     specs
 }
 
-/// Takes the hold that keeps other apps' selections readable (`ReadAloudFeature::hold_selections`).
+/// Takes the hold that keeps other apps' selections readable.
 type HoldSelections = dyn Fn() -> Option<Box<dyn SelectionHold>>;
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -401,7 +402,7 @@ impl Shared {
         }
     }
 
-    /// `reading` with the settings as they are at each call.
+    /// [`reading`] with the settings as they are at each call.
     fn as_set(&self) -> AsSet {
         let settings = self.settings.clone();
         Arc::new(move |source| reading(&lock(&settings), source))
@@ -430,7 +431,7 @@ pub struct ReadAloudFeature {
     hold: Option<Box<dyn SelectionHold>>,
 }
 
-/// The system's hold on selections (`SelectionSource::hold`).
+/// The system's hold on selections ([`toolcrab_platform::SelectionSource::hold`]).
 fn hold_system_selections() -> Option<Box<dyn SelectionHold>> {
     toolcrab_platform::system_selection()
         .ok()
@@ -447,7 +448,7 @@ impl ReadAloudFeature {
         }
     }
 
-    /// The service given to `new`.
+    /// The service given to [`Self::new`].
     pub fn service(&self) -> &ReadAloudService {
         &self.shared.service
     }
@@ -457,9 +458,7 @@ impl ReadAloudFeature {
     }
 }
 
-/// The text of `error` in `locale`, for the user: a read command's error and `read_aloud.status`'s
-/// `detail` (in English), a quick-strip button's tooltip and the system notification of a
-/// refused or failed reading (in the app's language).
+/// The text of `error` in `locale`, for the user.
 pub fn read_error_text(locale: &str, error: &ReadError) -> String {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
         toolcrab_ui::i18n::text_in(locale, key, args)
@@ -488,8 +487,8 @@ pub fn read_error_text(locale: &str, error: &ReadError) -> String {
     }
 }
 
-/// The answer of a read command or of `READ_RESULT` for reading `id` at `outcome`: a `poll` of
-/// `READ_RESULT` until the speech is heard or the reading ended.
+/// The answer of a read command or of [`READ_RESULT`] for reading `id` at `outcome`: a `poll` of
+/// [`READ_RESULT`] until the speech is heard or the reading ended.
 fn outcome_json(id: u64, outcome: Outcome) -> Result<Value> {
     let ended = |state: &str| json!({ "reading": id, "state": state });
     Ok(match outcome {

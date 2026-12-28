@@ -1,7 +1,7 @@
 //! The processes from a Toolhelp snapshot, each read through a query-only handle (times,
 //! working set, exe, owner by the token's user SID, else by the logon session); the listening
 //! ports from the TCP owner tables; a stop as `WM_CLOSE` to the process's windows or
-//! `TerminateProcess`. The rules live in `process_table`.
+//! `TerminateProcess`. The rules live in [`super::process_table`].
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -39,10 +39,10 @@ use super::apps;
 use super::process_table::{self as table, TokenOwner, TopWindow};
 use crate::{ListeningPort, Pid, ProcessSample, StopMode};
 
-/// How long the listener table read by `user_processes` serves its pass's per-process asks.
+/// How long the listener table read by [`user_processes`] serves its pass's per-process asks.
 const PORTS_FRESH: Duration = Duration::from_millis(500);
 
-/// The ports of the pids `user_processes` last listed and when it read them, each handed out
+/// The ports of the pids [`user_processes`] last listed and when it read them, each handed out
 /// once.
 type PassPorts = Option<(Instant, HashMap<Pid, Vec<ListeningPort>>)>;
 static PASS_PORTS: Mutex<PassPorts> = Mutex::new(None);
@@ -224,7 +224,7 @@ fn token_user(process: HANDLE) -> Option<Vec<u64>> {
     Some(buffer)
 }
 
-/// The user SID in a buffer from `token_user`; it points into the buffer.
+/// The user SID in a buffer from [`token_user`]; it points into the buffer.
 fn user_sid(buffer: &[u64]) -> PSID {
     // SAFETY: `token_user` filled the 8-aligned buffer with a `TOKEN_USER`, which fits.
     unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid }
@@ -267,7 +267,7 @@ fn session_of(pid: u32) -> Option<u32> {
     Some(session)
 }
 
-/// Also reads the listener table once for the listed pids' `listening_ports` asks.
+/// Also reads the listener table once for the listed pids' [`listening_ports`] asks.
 pub(crate) fn user_processes() -> Vec<ProcessSample> {
     let listed: Vec<ProcessSample> = opened(entries())
         .into_iter()
@@ -336,8 +336,8 @@ pub(crate) fn process_args(pid: Pid) -> Option<Vec<String>> {
     Some(std::iter::once(program).chain(command.args).collect())
 }
 
-/// The first ask per pid after `user_processes` takes that pass's table; any other reads the
-/// system, so a re-check before a stop sees the sockets as they are now.
+/// The first ask per pid within [`PORTS_FRESH`] of [`user_processes`] takes that pass's table; any
+/// other reads the system, so a re-check before a stop sees the sockets as they are now.
 pub(crate) fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
     let from_pass = pass_ports()
         .as_mut()
@@ -394,7 +394,7 @@ fn listeners<R: Copy>(
     rows.iter().map(port).collect()
 }
 
-/// The listener table of `family` and its size in bytes, the buffer grown while too small.
+/// The listener table of `family` and its size in bytes.
 fn tcp_table(family: ADDRESS_FAMILY) -> Option<(Vec<u64>, usize)> {
     let mut buffer: Vec<u64> = Vec::new();
     let mut size = 0u32;
@@ -424,7 +424,8 @@ fn tcp_table(family: ADDRESS_FAMILY) -> Option<(Vec<u64>, usize)> {
     None
 }
 
-/// `AskToClose` posts `WM_CLOSE` to the process's windows; `Force` terminates it.
+/// [`StopMode::AskToClose`] posts `WM_CLOSE` to the process's windows; [`StopMode::Force`]
+/// terminates it.
 pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     table::check_stoppable(pid)?;
     match mode {

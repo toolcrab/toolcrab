@@ -58,7 +58,7 @@ pub trait System: Send + Sync {
     }
 }
 
-/// The real system, through `toolcrab_platform`.
+/// The real system, through [`toolcrab_platform`].
 pub struct RealSystem;
 
 impl System for RealSystem {
@@ -158,7 +158,7 @@ pub type FileOpening<T> = oneshot::Receiver<Result<T, OpenError>>;
 /// The list and the usage at one moment. Empty while the feature is off.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
-    /// The apps, in no particular order; `rank` orders them.
+    /// The apps, in no particular order; [`crate::service::rank`] orders them.
     pub items: Vec<Item>,
     pub usage: Usage,
     /// When `items` were listed; `None` while no scan has succeeded.
@@ -252,12 +252,12 @@ impl Launcher {
     }
 
     /// The current state; cheap (a shared pointer). It does not change: take a new one after
-    /// `on_change`.
+    /// [`Launcher::on_change`].
     pub fn snapshot(&self) -> Arc<Snapshot> {
         lock(&self.inner).snapshot.clone()
     }
 
-    /// The time for `rank`, in unix seconds.
+    /// The time for [`crate::service::rank`], in unix seconds.
     pub fn unix_now(&self) -> u64 {
         self.system
             .now()
@@ -299,7 +299,7 @@ impl Launcher {
         }
     }
 
-    /// Opens the item with `key` (`Item::key`), or brings it to the front when it runs. A key
+    /// Opens the item with `key` ([`Item::key`]), or brings it to the front when it runs. A key
     /// that is not in the current list is refused at once. The result comes when the system
     /// answered; by then a success is counted in the usage. Scans and openings share one queue:
     /// this one begins after those asked for before it, however long they take, and then takes at

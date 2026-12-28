@@ -1,5 +1,5 @@
 //! What happened in the app, for agents that poll `events.list` with a cursor: the newest
-//! `CAPACITY` events, in memory only, numbered from 1 in each run of the app. An event names
+//! [`CAPACITY`] events, in memory only, numbered from 1 in each run of the app. An event names
 //! what happened and never carries content (no clipboard text, kind or source app).
 
 use std::collections::VecDeque;
@@ -52,7 +52,7 @@ struct Event {
 struct Events {
     /// This run of the app: when the ring was made, in Unix seconds.
     run: u64,
-    /// Oldest first, at most `CAPACITY`.
+    /// Oldest first, at most [`CAPACITY`].
     ring: VecDeque<Event>,
     /// The newest event's number; 0 before the first.
     last: u64,
@@ -80,7 +80,7 @@ impl Default for Events {
 }
 
 impl Events {
-    /// Adds `kind` at `at` (Unix seconds); a `clipboard.changed` within `CLIPBOARD_GAP` of the
+    /// Adds `kind` at `at` (Unix seconds); a `clipboard.changed` within [`CLIPBOARD_GAP`] of the
     /// last one (`now`) takes its place, with a new number.
     fn add(&mut self, kind: Kind, at: u64, now: Instant) {
         if kind == Kind::ClipboardChanged {
@@ -155,7 +155,6 @@ fn entry(event: &Event) -> Value {
     value
 }
 
-/// The spec of `events.list`, for the command list and the MCP tools.
 pub fn spec() -> CommandSpec {
     CommandSpec {
         name: LIST.into(),
@@ -203,7 +202,6 @@ pub fn run(command: &Command, clipboard: bool, cx: &mut App) -> Result<Value, Co
     Ok(cx.default_global::<Events>().list(since, limit, clipboard))
 }
 
-/// Records that `feature` was turned on or off.
 pub fn feature_changed(feature: &'static str, on: bool, cx: &mut App) {
     record(Kind::FeatureChanged { feature, on }, cx);
 }
@@ -213,9 +211,8 @@ pub fn update_changed(state: &'static str, cx: &mut App) {
     record(Kind::UpdateChanged { state }, cx);
 }
 
-/// Records `timer.done` and `clipboard.changed` from the changes the timer and clipboard models
-/// already bring to the main thread: a timer seen running or paused that is now done, and a
-/// change of the history's entries or pins while the clipboard feature runs.
+/// Records `timer.done` and `clipboard.changed` from now on: a timer seen running or paused that is
+/// now done, and a change of the history's entries or pins while the clipboard feature runs.
 pub fn follow(cx: &mut App) {
     if let Some(model) = cx
         .try_global::<toolcrab_timer::ui::contract::TimerUi>()

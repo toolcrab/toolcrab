@@ -12,7 +12,7 @@ use crate::service::{Entry, EntryKind};
 
 use super::secret_logic::shown_text;
 
-/// Resting on an image card this long shows the large preview.
+/// Resting on an image or file card this long shows the large preview.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// The clipboard island's width: three full cards and a hint of the fourth.
 pub const ISLAND_WIDTH: f32 = 532.0;
@@ -66,7 +66,7 @@ pub fn card_content(entry: &Entry, revealed: bool) -> CardContent {
     }
 }
 
-/// The first `max` lines of `text`, each cut to its first `PREVIEW_CHARS` characters, with tabs
+/// The first `max` lines of `text`, each cut to its first [`PREVIEW_CHARS`] characters, with tabs
 /// as spaces and trailing spaces removed (leading spaces stay, for code), and whether more lines
 /// followed. Leading and trailing blank lines are skipped.
 pub fn card_lines(text: &str, max: usize) -> (Vec<String>, bool) {
@@ -74,7 +74,7 @@ pub fn card_lines(text: &str, max: usize) -> (Vec<String>, bool) {
     (lines.into_iter().map(|(line, _)| line).collect(), more)
 }
 
-/// Like `card_lines`, with `spans` (byte ranges over `text`) moved onto each shown line:
+/// Like [`card_lines`], with `spans` (byte ranges over `text`) moved onto each shown line:
 /// shifted by the tab expansion and cut at the removed trailing spaces.
 pub fn card_lines_styled(
     text: &str,
@@ -128,7 +128,7 @@ pub fn pixel_size(size: (u32, u32)) -> String {
 }
 
 /// The size to show content `width` × `height` at inside a box `box_width` × `box_height`:
-/// as large as fits with its aspect ratio kept, at most `MAX_UPSCALE` times its own size.
+/// as large as fits with its aspect ratio kept, at most [`MAX_UPSCALE`] times its own size.
 /// `None` for an empty image or box.
 pub fn fit(width: f32, height: f32, box_width: f32, box_height: f32) -> Option<(f32, f32)> {
     if !(width > 0.0 && height > 0.0 && box_width > 0.0 && box_height > 0.0) {
@@ -153,13 +153,13 @@ pub fn preview_size(size: Option<(u32, u32)>) -> (f32, f32) {
     .unwrap_or((tokens::PREVIEW_MAX_WIDTH, tokens::PREVIEW_MAX_HEIGHT))
 }
 
-/// When the large preview shows: after the pointer rested on one image card for
-/// `PREVIEW_DELAY`. It stays while the pointer stays on that card and goes when the pointer
-/// leaves the cards or moves to a card without an image. Moving to another image card while a
-/// preview shows switches to it at once (the user is already looking at previews).
-/// The caller reports the card under the pointer from the pointer position against the row,
-/// not from element hover, and shows the preview below the row, so showing it never moves or
-/// covers the card under the pointer.
+/// When the large preview shows: after the pointer rested on one card with a picture (an image or
+/// files) for [`PREVIEW_DELAY`]. It stays while the pointer stays on that card and goes when the
+/// pointer leaves the cards or moves to a card without one. Moving to another such card while a
+/// preview shows switches to it at once (the user is already looking at previews). The caller
+/// reports the card under the pointer from the pointer position against the row, not from element
+/// hover, and shows the preview below the row, so showing it never moves or covers the card under
+/// the pointer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PreviewTimer {
     resting: Option<(String, Instant)>,
@@ -167,7 +167,7 @@ pub struct PreviewTimer {
 }
 
 impl PreviewTimer {
-    /// The pointer is on image card `id` (or on no image card) at `now`.
+    /// The pointer is on card `id`, an image or files (or on no such card) at `now`.
     pub fn hover(&mut self, id: Option<&str>, now: Instant) {
         match id {
             Some(id)
@@ -329,7 +329,7 @@ pub fn built_cards(offset: f32, viewport: f32, count: usize) -> Range<usize> {
     first.saturating_sub(1).min(count)..(end + 1).min(count)
 }
 
-/// The whole cards a viewport `viewport` wide shows, at least one: what a page button moves.
+/// The whole cards a viewport `viewport` wide shows, at least one.
 pub fn page_size(viewport: f32) -> usize {
     let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
     (((viewport + tokens::CARD_GAP + EDGE_SLACK) / step).floor() as usize).max(1)
@@ -351,7 +351,7 @@ pub struct Glide {
 }
 
 impl Glide {
-    /// The scroll distance at `now` (ease-out cubic over `GLIDE`).
+    /// The scroll distance at `now` (ease-out cubic over [`GLIDE`]).
     pub fn at(&self, now: Instant) -> f32 {
         let t = (now.saturating_duration_since(self.start).as_secs_f32() / GLIDE.as_secs_f32())
             .clamp(0.0, 1.0);
@@ -379,7 +379,7 @@ pub fn open_target(entry: &Entry, image_path: Option<std::path::PathBuf>) -> Opt
     open_target_where(toolcrab_platform::REVEALS_FILES, entry, image_path)
 }
 
-/// `open_target` on an OS that opens and shows files (`opens`) or not.
+/// [`open_target`] on an OS that opens and shows files (`opens`) or not.
 fn open_target_where(
     opens: bool,
     entry: &Entry,
@@ -513,16 +513,17 @@ pub fn file_key(
 pub enum FilePreview {
     /// The file is gone: the "missing" placeholder.
     Missing,
-    /// Quick Look is working: the file names meanwhile.
+    /// The preview is being made: the file names meanwhile.
     Loading,
-    /// The preview (a thumbnail, or the type icon when Quick Look cannot render the file).
+    /// The preview: a thumbnail, or on macOS the type icon when the file cannot be rendered.
     Ready,
     /// Not even an icon came: the file names.
     Names,
 }
 
-/// The preview state of a file card from whether the file exists and what the cache holds
-/// (`None`: nothing asked yet, `Some(true)`: a preview, `Some(false)`: it failed).
+/// The preview state of a file card from whether the file exists and what the cache holds (`None`:
+/// nothing asked yet, `Some(None)`: on its way, `Some(Some(true))`: a preview, `Some(Some(false))`:
+/// it failed).
 pub fn file_preview(exists: bool, cached: Option<Option<bool>>) -> FilePreview {
     match (exists, cached) {
         (false, _) => FilePreview::Missing,
@@ -568,7 +569,7 @@ pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-/// The card's dim hint of what a click does (the same rule as the popover's row tooltip).
+/// The card's dim hint of what a click does.
 pub fn click_hint(paste: bool) -> String {
     if paste {
         t!("clipboard.card.click_paste")

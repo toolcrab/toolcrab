@@ -1,10 +1,9 @@
 //! Toolcrab entry. Without arguments: starts GPUI as a normal Dock app with a menu bar, loads
-//! settings, starts features, the IPC socket and the update service, keeps the login entry in
-//! step, opens the main window (with `--background`, the start at login, only when no tray icon
-//! came: `tray::open_window_without_icon`), and toggles a
-//! popover under the tray icon on left click. `--after-update` (the new version started by the
-//! old one) first waits for the old instance to quit. With other arguments: a CLI client of the
-//! running app (no GPUI, no tray icon).
+//! settings, starts features, the IPC socket and the update service, keeps the login entry in step,
+//! opens the main window (with `--background`, the start at login, only when no tray icon came:
+//! [`tray::open_window_without_icon`]), and toggles a popover under the tray icon on left click.
+//! `--after-update` (the new version started by the old one) first waits for the old instance to
+//! quit. With other arguments: a CLI client of the running app (no GPUI, no tray icon).
 
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 

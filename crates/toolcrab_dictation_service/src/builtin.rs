@@ -15,7 +15,7 @@ pub enum State {
     On,
     /// Switched off by the user.
     Off,
-    /// A replacement of the user has the same `heard` (ignoring case).
+    /// A replacement of the user has the same [`Replacement::heard`] (ignoring case).
     Overridden,
 }
 
@@ -52,8 +52,8 @@ pub fn named(written: &str) -> Vec<&'static Replacement> {
         .collect()
 }
 
-/// The built-in pairs that apply: none when `on` is false, else those whose folded `heard`
-/// is not in `off`.
+/// The built-in pairs that apply: none when `on` is false, else those whose folded
+/// [`Replacement::heard`] is not in `off`.
 pub fn enabled(on: bool, off: &[String]) -> impl Iterator<Item = &'static Replacement> + '_ {
     all()
         .iter()

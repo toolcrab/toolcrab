@@ -1,7 +1,5 @@
 //! The permissions Toolcrab asks the system for, in one list: whether a feature that is on
-//! needs each, how it reads now and how it is asked for. The island's warnings
-//! (`attention::permission_items`), the General page's Permissions group and `toolcrab doctor`
-//! are built from it; the dictation's setup steps read the same platform reads.
+//! needs each, how it reads now and how it is asked for.
 
 use gpui::App;
 use toolcrab_platform::Permission;
@@ -26,7 +24,7 @@ impl Need {
         Need::Notifications,
     ];
 
-    /// Its id in an attention item's target (`Target::RequestPermission`).
+    /// Its id in an attention item's target ([`toolcrab_core::notice::Target::RequestPermission`]).
     pub fn id(self) -> &'static str {
         match self {
             Need::Accessibility => "accessibility",
@@ -63,8 +61,7 @@ impl Need {
     }
 
     /// The platform's read `read` as the list shows it on `os`: a microphone that nothing blocks
-    /// on a system that has switches for it (Windows' privacy switches on) is allowed. The
-    /// dictation keeps the platform's read, since there a switch only explains a failed stream.
+    /// on a system that has switches for it (Windows' privacy switches on) is allowed.
     pub fn listed(self, os: &str, read: Permission) -> Permission {
         match (self, read) {
             (Need::Microphone, Permission::NotNeeded) if self.asked_on(os) => Permission::Granted,
@@ -73,7 +70,7 @@ impl Need {
     }
 
     /// Asks for it (the system's prompt, a rewrite of the entry, else its settings pane) and
-    /// redraws until the answer shows (`toolcrab_ui::permission`).
+    /// redraws until the answer shows ([`toolcrab_ui::permission`]).
     pub fn request(self, cx: &mut App) {
         use toolcrab_ui::permission::{self, Asked};
         match self {
@@ -120,7 +117,7 @@ impl Entry {
     }
 }
 
-/// Every permission of the list now, in `Need::ALL` order.
+/// Every permission of the list now, in [`Need::ALL`] order.
 pub fn entries(cx: &App) -> Vec<Entry> {
     let uis = cx.global::<UiRegistry>();
     Need::ALL
@@ -149,7 +146,8 @@ pub fn entries(cx: &App) -> Vec<Entry> {
 }
 
 /// Whether something that is on needs the Accessibility permission now: a feature
-/// (`FeatureUi::needs_accessibility`) or the pill (`pill::needs_accessibility`).
+/// ([`toolcrab_ui::feature::FeatureUi::needs_accessibility`]) or the pill
+/// ([`crate::pill::needs_accessibility`]).
 pub fn needs_accessibility(cx: &App) -> bool {
     cx.global::<UiRegistry>()
         .iter()
@@ -157,8 +155,8 @@ pub fn needs_accessibility(cx: &App) -> bool {
         || crate::pill::needs_accessibility(cx)
 }
 
-/// `need` as `read` gives it, except notifications that nothing on posts: `NotNeeded`, unread,
-/// so the system's notification center is not touched for them.
+/// `need` as `read` gives it, except notifications that nothing on posts:
+/// [`Permission::NotNeeded`], unread, so the system's notification center is not touched for them.
 fn state_for(need: Need, used: bool, read: impl FnOnce(Need) -> Permission) -> Permission {
     if need == Need::Notifications && !used {
         Permission::NotNeeded

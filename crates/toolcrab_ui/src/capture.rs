@@ -53,9 +53,10 @@ impl CaptureMode {
     }
 }
 
-/// `[general] hide_from_capture`. A missing key is `Clipboard`, except after a config file that
-/// failed to load (`loaded` false) until the key is set again; that, and a value this version
-/// cannot read (an unknown word, not text, `[general]` not a table), is `Always`.
+/// `[general] hide_from_capture`. A missing key is [`CaptureMode::Clipboard`], except after a
+/// config file that failed to load (`loaded` false) until the key is set again; that, and a value
+/// this version cannot read (an unknown word, not text, `[general]` not a table), is
+/// [`CaptureMode::Always`].
 pub fn mode_of(settings: &Settings, loaded: bool) -> CaptureMode {
     let Some(section) = settings.other.get(SECTION) else {
         return unset(loaded);
@@ -72,8 +73,8 @@ pub fn mode_of(settings: &Settings, loaded: bool) -> CaptureMode {
     }
 }
 
-/// The mode with no key: the default, or `Always` when the file that may hold the user's choice
-/// could not be read.
+/// The mode with no key: the default, or [`CaptureMode::Always`] when the file that may hold the
+/// user's choice could not be read.
 fn unset(loaded: bool) -> CaptureMode {
     if loaded {
         CaptureMode::default()
@@ -82,8 +83,8 @@ fn unset(loaded: bool) -> CaptureMode {
     }
 }
 
-/// Writes into `raw` the mode `mode_of(raw, false)` gives without the key when `raw` lacks it,
-/// so a file saved from `raw` keeps that mode once it loads.
+/// Writes into `raw` the mode [`mode_of`] gives without the key after a failed load, when `raw`
+/// lacks it, so a file saved from `raw` keeps that mode once it loads.
 pub fn fill_unchosen(raw: &mut Settings) {
     raw.set_key_if_missing(SECTION, KEY, CaptureMode::Always.as_config());
 }
@@ -101,7 +102,7 @@ pub struct Flag {
 impl Flag {
     /// Hides `window` from capture when `mode` says so for `clipboard_visible`. Main thread
     /// only; call it from the window's render, which runs before each frame.
-    /// Does nothing where the OS cannot hide windows (the Settings row says so).
+    /// Does nothing where the OS cannot hide windows.
     pub fn apply(&mut self, mode: CaptureMode, clipboard_visible: bool, window: &Window) {
         if !toolcrab_platform::capabilities().capture_hiding.usable() {
             return;

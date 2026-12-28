@@ -1,13 +1,13 @@
 //! Where the app keeps its files. On macOS every kind is `~/Library/Application Support/toolcrab`,
-//! as always; the XDG mapping (`xdg_dirs`) and the Windows mapping (`windows_dirs`) are pure
-//! path logic, ready for those backends and tested everywhere.
+//! as always; the XDG mapping ([`xdg_dirs`]) and the Windows mapping ([`windows_dirs`]) are pure
+//! path logic.
 //!
 //! | Kind | Holds |
 //! | --- | --- |
 //! | `config` | `config.toml` and the copy of a config that failed to load |
-//! | `data` | what the user would miss: the clipboard history (`clipboard/`), the colour history (`color/`) |
-//! | `state` | what the app remembers between runs: app volumes (`audio/`), timers (`timer/`), the paste permission (`paste/`) |
-//! | `cache` | what can be made again: the updater's downloads (`updates/`) |
+//! | `data` | what the user would miss, such as the clipboard history (`clipboard/`) |
+//! | `state` | what the app remembers between runs, such as timers (`timer/`) |
+//! | `cache` | what can be made again, such as the updater's downloads (`updates/`) |
 //! | `runtime` | files that live only while the app runs: the IPC socket; `None` where IPC is no file (Windows: a named pipe) |
 
 use std::path::{Path, PathBuf};

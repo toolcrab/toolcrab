@@ -1,8 +1,8 @@
 //! The pure decisions of the user's own voice commands on the settings page (drawn in
-//! `voice_phrases`): the line that says what a command does, the choices of its form, whether
-//! Save can be pressed, and what Save and the phrase chips send. The form checks with the
-//! service's own rules (`voice::command_add`, `command_update`) on a copy of the lists, so a
-//! refusal shows under its field before anything is sent.
+//! [`super::voice_phrases`]): the line that says what a command does, the choices of its form,
+//! whether Save can be pressed, and what Save and the phrase chips send. The form checks with the
+//! service's own rules ([`voice::command_add`], [`voice::command_update`]) on a copy of the lists,
+//! so a refusal shows under its field before anything is sent.
 
 use serde_json::{Value, json};
 use toolcrab_core::Command;
@@ -28,8 +28,8 @@ pub enum Kind {
     Stop,
 }
 
-/// What the command form holds; `text` counts for `Kind::Insert`, `action` and `ending` for
-/// `Kind::Stop`, `phrase` for a new command only.
+/// What the command form holds; `text` counts for [`Kind::Insert`], `action` and `ending` for
+/// [`Kind::Stop`], `phrase` for a new command only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fields {
     pub name: String,
@@ -194,7 +194,7 @@ fn effect_args(effect: &Effect) -> Value {
     }
 }
 
-/// The command `save` dispatches; none for `Save::Unchanged`.
+/// The command `save` dispatches; none for [`Save::Unchanged`].
 pub fn save_command(save: Save) -> Option<Command> {
     match save {
         Save::Add {
@@ -283,7 +283,7 @@ pub fn without_phrase(command: &OwnCommand, phrase: &str) -> Option<Vec<String>>
 }
 
 /// The "And then" choices: as set, then the endings "After stopping" offers where the session
-/// `sends` (`after_stop_choices`); the review only where the `panel` shows.
+/// `sends` ([`after_stop_choices`]); the review only where the `panel` shows.
 pub fn ending_choices(sends: bool, panel: bool) -> Vec<Ending> {
     let endings = after_stop_choices(sends)
         .into_iter()
@@ -354,7 +354,7 @@ pub struct DoesLine {
     pub warning: bool,
 }
 
-/// `text` on one line, its whitespace joined, cut after `SHOWN_TEXT_CHARS` characters.
+/// `text` on one line, its whitespace joined, cut after [`SHOWN_TEXT_CHARS`] characters.
 fn shown_text(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(SHOWN_TEXT_CHARS) {

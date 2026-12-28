@@ -1,7 +1,7 @@
 //! The plain parts of the media controls on Windows: the app a media session's AppUserModelID
 //! names, its playback status, the session call of a key or a command, the media key's virtual
 //! key and when a key goes out as a key press. Plain Rust, so it builds and is tested on every
-//! OS; `media` asks the system's media sessions (`GlobalSystemMediaTransportControls`).
+//! OS; the system's media sessions (`GlobalSystemMediaTransportControls`) are asked elsewhere.
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,6 @@ pub const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 pub const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
 pub const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
 
-/// The virtual key of `key`.
 pub fn virtual_key(key: MediaKey) -> u16 {
     match key {
         MediaKey::PlayPause => VK_MEDIA_PLAY_PAUSE,
@@ -50,7 +49,7 @@ pub fn key_call(key: MediaKey) -> SessionCall {
     }
 }
 
-/// The call `command_player` makes on one session.
+/// The call [`crate::command_player`] makes on one session.
 pub fn command_call(command: PlayerCommand) -> SessionCall {
     match command {
         PlayerCommand::Play => SessionCall::Play,
@@ -80,9 +79,9 @@ pub enum SessionAnswer {
     Refused,
     /// The session manager failed.
     Unreachable,
-    /// The session did not answer by its `call_deadline`, and its call was cancelled.
+    /// The session did not answer by its [`call_deadline`], and its call was cancelled.
     Late,
-    /// Too little time was left to ask the session (`call_deadline` is `None`): it was not
+    /// Too little time was left to ask the session ([`call_deadline`] is `None`): it was not
     /// asked.
     NoTime,
     /// The media thread did not answer within the budget: its call may still arrive.
@@ -97,8 +96,8 @@ pub const KEY_SLACK: Duration = Duration::from_millis(100);
 pub const MIN_CALL_WAIT: Duration = Duration::from_millis(50);
 
 /// When a session call (or the session manager's request) about to start at `now` must have
-/// answered, its answer being due at `answer_by`; `None` when less than `MIN_CALL_WAIT` is
-/// left, so the call is not started. Decided once, before the start.
+/// answered, its answer being due at `answer_by`; `None` when less than [`MIN_CALL_WAIT`]
+/// is left, so the call is not started. Decided once, before the start.
 pub fn call_deadline(now: Instant, answer_by: Instant) -> Option<Instant> {
     let wait = answer_by
         .saturating_duration_since(now)

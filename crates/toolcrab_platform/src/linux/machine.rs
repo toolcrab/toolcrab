@@ -1,5 +1,5 @@
-//! `MachineFacts` from files: the OS from `/etc/os-release`, the model from DMI (else the device
-//! tree on boards without DMI), the processor from `/proc/cpuinfo`, the memory from
+//! [`MachineFacts`] from files: the OS from `/etc/os-release`, the model from DMI (else the
+//! device tree on boards without DMI), the processor from `/proc/cpuinfo`, the memory from
 //! `/proc/meminfo` and the boot time from `/proc/stat`. Plain Rust, tested on every OS.
 
 use std::time::{Duration, SystemTime};

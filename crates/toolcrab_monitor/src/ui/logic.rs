@@ -12,7 +12,6 @@ use toolcrab_ui::i18n::bytes as format_bytes;
 pub const MAX_NAME_CHARS: usize = 40;
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const MODEL_ROW_HEIGHT: f32 = 20.0;
-/// The parts of a card.
 pub const CARD_PADDING: f32 = 8.0;
 pub const CARD_HEADER: f32 = 22.0;
 pub const CARD_GAP: f32 = 8.0;
@@ -48,8 +47,8 @@ impl Tone {
     }
 }
 
-/// One load row of the CLI table: label, value text, the bar's fill (0–1; `None`: no value, no
-/// bar fill).
+/// One load row of the CLI table: label, value text, the load as a share (0–1; `None`: no value).
+/// The table prints no bar.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub label: &'static str,
@@ -112,7 +111,7 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
     rows
 }
 
-/// One loaded model: runner, name (cut to `MAX_NAME_CHARS`) and size when known.
+/// One loaded model: runner, name (cut to [`MAX_NAME_CHARS`]) and size when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelLine {
     pub runner: &'static str,
@@ -181,7 +180,6 @@ pub fn indicator_width() -> f32 {
     (text + 14.0 + 2.0 * tokens::QUICK_GAP + 4.0).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
 }
 
-/// An indicator's shape in the quick strip.
 pub fn indicator_shape() -> QuickShape {
     QuickShape {
         kind: QuickKind::Indicator,
@@ -231,7 +229,6 @@ pub struct Card {
     pub models: Vec<ModelLine>,
 }
 
-/// The key of card `id`'s title.
 pub fn card_title_key(id: CardId) -> &'static str {
     match id {
         CardId::Gpu => toolcrab_ui::key!("monitor.card.gpu"),
@@ -320,7 +317,7 @@ pub fn section_height(rows: &[LayoutRow], height_of: impl Fn(CardId) -> f32) -> 
     rows_height + (rows.len() - 1) as f32 * CARD_GAP
 }
 
-/// The status as a small text table, for the CLI (the GPU row when `gpu`, as `rows`).
+/// The status as a small text table, for the CLI (the GPU row when `gpu`, as [`rows`]).
 pub fn table(snapshot: &Snapshot, gpu: bool) -> String {
     let pressure = match snapshot.pressure {
         Pressure::Normal => "",

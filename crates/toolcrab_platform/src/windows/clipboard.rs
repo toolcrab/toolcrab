@@ -1,6 +1,6 @@
 //! The Windows clipboard: the change count is the clipboard sequence number; a read lists the
-//! offered formats and fetches through `read_offer`, a write empties the clipboard and sets each
-//! format of `formats::offer`. The rules and byte layouts live in `formats`.
+//! offered formats and fetches through [`read_offer`], a write empties the clipboard and sets each
+//! format of [`formats::offer`]. The rules and byte layouts live in [`formats`].
 
 use std::cell::RefCell;
 use std::path::PathBuf;

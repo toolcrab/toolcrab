@@ -1,13 +1,12 @@
-//! The player: a bar in the one panel place (`toolcrab_ui::panel`) from the moment a reading
+//! The player: a bar in the one panel place ([`toolcrab_ui::panel`]) from the moment a reading
 //! other than a sample is accepted until it ends, with the language and the whole text in a
 //! scrolling area that marks the unit spoken and follows it (a click on a unit goes to it), a
 //! line of the place in the text (a click goes to the unit under it) with its counter, and the
 //! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
 //! right edge; Close sits at the right end of a row over the text, as in the dictation panel. A
-//! reading that ends by itself or by Stop while the pointer is over the window
-//! leaves the bar up, ended (`Stay`): its text stays, Repeat reads it again, and it goes
-//! `ENDED_STAY` after the pointer left. While its window shows, Escape pressed anywhere does
-//! what Close does.
+//! reading that ends by itself or by Stop while the pointer is over the window leaves the bar up,
+//! ended ([`Stay`]): its text stays, Repeat reads it again, and it goes [`ENDED_STAY`] after the
+//! pointer left. While its window shows, Escape pressed anywhere does what Close does.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
@@ -49,10 +48,10 @@ const SIZE: (f64, f64) = (660.0, 284.0);
 const MENU_ROOM: f64 = 280.0;
 const TEXT_SIZE: f32 = 15.0;
 const LINE_HEIGHT: f32 = 22.0;
-/// A heading's text size: gpui's `text_lg` at the default rem, fixed as `TEXT_SIZE` is.
+/// A heading's text size: gpui's `text_lg` at the default rem, fixed as [`TEXT_SIZE`] is.
 const HEADING_SIZE: f32 = 18.0;
 /// The least width of a list item's marker column, in points: a bullet or a one-digit label
-/// ("1.") and a gap after it at `TEXT_SIZE`; wider markers push the text.
+/// ("1.") and a gap after it at [`TEXT_SIZE`]; wider markers push the text.
 const MARKER_WIDTH: f32 = 22.0;
 /// The height of the "Preparing speech…" line, in points: its spinner's.
 const STATUS_HEIGHT: f32 = 26.0;
@@ -68,7 +67,7 @@ pub(crate) const FIRMNESS: Firmness = Firmness::Holds;
 /// How long an ended bar stays after the pointer left its window.
 const ENDED_STAY: Duration = Duration::from_secs(2);
 
-/// What the bar shows; it is up only while there is one (`bar`).
+/// What the bar shows; it is up only while there is one ([`bar`]).
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct Bar {
@@ -85,7 +84,7 @@ pub(crate) struct Bar {
     /// The place in the text; `None` before the text is prepared.
     pub at: Option<At>,
     pub paused: bool,
-    /// The reading ended under the pointer (`Stay`): the text stays without a mark, and only
+    /// The reading ended under the pointer ([`Stay`]): the text stays without a mark, and only
     /// Repeat (which reads it again), Speed and Close work.
     pub ended: bool,
 }
@@ -122,7 +121,7 @@ impl At {
         Some((unit.max(0.0) as usize).min(self.units - 1))
     }
 
-    /// Whether a line `width` wide shows one segment per unit, each at least `MIN_SEGMENT`; not
+    /// Whether a line `width` wide shows one segment per unit, each at least [`MIN_SEGMENT`]; not
     /// before the line is laid out (`width` 0).
     fn segmented(self, width: f32) -> bool {
         self.units > 0 && width / self.units as f32 >= MIN_SEGMENT
@@ -176,7 +175,7 @@ pub(crate) struct Stay {
 }
 
 impl Stay {
-    /// The bar to show while `running` is the bar of reading `number` that runs (`bar`): that
+    /// The bar to show while `running` is the bar of reading `number` that runs ([`bar`]): that
     /// one; once it ended, its last bar with a text, ended, while the pointer is over the window
     /// when it ended and Close did not end it; else none.
     fn next(&mut self, running: Option<Bar>, number: Option<u64>) -> Option<Bar> {
@@ -210,8 +209,9 @@ impl Stay {
     }
 }
 
-/// The text and blocks that read `texts` again as they show (`ReadAloudService::read_text`): each
-/// paragraph a block of its own, with a list item's marker before its words.
+/// The text and blocks that read `texts` again as they show
+/// ([`crate::service::ReadAloudService::read_text`]): each paragraph a block of its own, with a
+/// list item's marker before its words.
 fn text_of(texts: &[UnitText]) -> (String, Vec<TextBlock>) {
     let flow = Flow::new(texts);
     let mut text = String::new();
@@ -334,7 +334,7 @@ pub(crate) enum Control {
 }
 
 impl Control {
-    /// The button row from the left edge; the last `FIXED` sit at the right edge, as in the
+    /// The button row from the left edge; the last [`Self::FIXED`] sit at the right edge, as in the
     /// dictation panel.
     pub(crate) const ALL: [Control; 5] = [
         Control::Previous,
@@ -484,7 +484,7 @@ struct Player {
     /// The window is sized for the speed menu open (`true`) or the bar alone.
     window: PanelWindow<bool>,
     stay: Stay,
-    /// Takes the ended bar away once `ENDED_STAY` passed; dropping it drops that.
+    /// Takes the ended bar away once [`ENDED_STAY`] passed; dropping it drops that.
     leave: Option<Task<()>>,
 }
 
@@ -512,8 +512,8 @@ impl DerefMut for Escape {
     }
 }
 
-/// Makes the Escape watch of `open` (`toolcrab_platform::watch_escape`; a fake in tests)
-/// global, unheld; a press while it is held runs Close.
+/// Makes the Escape watch of `open` ([`toolcrab_platform::watch_escape`]; a fake in
+/// tests) global, unheld; a press while it is held runs Close.
 ///
 /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 fn install_escape(open: OpenEscape, cx: &mut App) {
@@ -571,7 +571,7 @@ fn place(cx: &mut App) {
     toolcrab_ui::panel::place(window, wanted, Some(view), "read aloud player", cx);
 }
 
-/// Claims the place as `place` does, holds Escape while the window is to show, times an ended
+/// Claims the place as [`place`] does, holds Escape while the window is to show, times an ended
 /// bar out while the pointer is away, and gives what the window is to be.
 ///
 /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.

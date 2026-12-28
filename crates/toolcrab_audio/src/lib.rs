@@ -1,8 +1,10 @@
 //! Per-app audio feature: lists the apps that use audio and sets their volume, mute and balance
-//! through `toolcrab_platform` on macOS, Linux and Windows; an app's output device and the
-//! per-app and master equalizers only where the system offers them (`app_output`,
-//! `app_equalizer`). `service` holds the logic (no gpui); `commands` the `audio.*` commands;
-//! `ui` the mixer as rows or strips (the tray panel always shows rows).
+//! through [`toolcrab_platform`] on macOS, Linux and Windows; an app's output device and the
+//! per-app and master equalizers only where the system offers them
+//! ([`toolcrab_platform::Capabilities::app_output`],
+//! [`toolcrab_platform::Capabilities::app_equalizer`]). [`service`] holds the logic (no gpui);
+//! [`commands`] the `audio.*` commands; [`ui`] the mixer as rows or strips (the tray panel always
+//! shows rows).
 
 mod commands;
 pub mod service;
@@ -32,7 +34,7 @@ pub enum SortMode {
     /// Sorted once when the mixer opens, then fixed until the popover closes.
     #[default]
     Fixed,
-    /// Playing apps first, then changed or muted ones, kept calm (see `ui::logic::MixerOrder`).
+    /// Playing apps first, then changed or muted ones, kept calm (see [`ui::logic::MixerOrder`]).
     ActiveFirst,
 }
 
@@ -88,7 +90,7 @@ impl MixerLayout {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
-    /// `"fixed"` or `"active_first"`; see `sort_mode`.
+    /// `"fixed"` or `"active_first"`; see [`AudioSettings::sort_mode`].
     pub sort: String,
     /// The mixer rows in the order the user dragged them (row keys: bundle ids). Empty: the
     /// automatic order. Apps not in the list follow it in the automatic order.
@@ -97,16 +99,16 @@ pub struct AudioSettings {
     pub listen_mic: bool,
     /// The sound panel's device controls (speakers, input and microphone rows) are open.
     pub device_controls_open: bool,
-    /// `"rows"` or `"strips"`; see `layout`.
+    /// `"rows"` or `"strips"`; see [`AudioSettings::layout()`].
     pub layout: String,
     /// The key of the strip selected in the strips layout (empty: none).
     pub strip_selected: String,
     /// In the strips layout, selecting a strip scrolls the page down to its panel.
     pub strip_scroll_to_panel: bool,
-    /// Call apps (see `service::Denial::CallApp`) are controlled like any other app.
+    /// Call apps (see [`service::Denial::CallApp`]) are controlled like any other app.
     pub allow_call_apps: bool,
     /// An app's volume may go above 100 % where that delays its sound (Windows); see
-    /// `service::max_volume`.
+    /// [`service::max_volume`].
     pub boost_above_100: bool,
     /// The master equalizer plays; off, it is kept in `audio/volumes.json` and apps without
     /// their own equalizer play flat.
@@ -145,8 +147,8 @@ impl AudioSettings {
     }
 
     /// Writes "off" into `raw` when it lacks `master_equalizer_on`: after a config file that
-    /// failed to load the user's word is unknown, and `turns_master_on` must not guess it. Logged
-    /// when that silences a saved master.
+    /// failed to load the user's word is unknown, and [`turns_master_on`] must not guess it.
+    /// Logged when that silences a saved master.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
         Self::fill_unchosen_over(raw, || {
             toolcrab_platform::capabilities()
@@ -157,7 +159,8 @@ impl AudioSettings {
         });
     }
 
-    /// `fill_unchosen` with the saved master equalizer read by `master` (`None`: none to play).
+    /// [`Self::fill_unchosen`] with the saved master equalizer read by `master` (`None`: none to
+    /// play).
     fn fill_unchosen_over(
         raw: &mut toolcrab_core::Settings,
         master: impl FnOnce() -> Option<service::EqSetting>,
@@ -172,10 +175,9 @@ impl AudioSettings {
     }
 }
 
-/// `[audio] master_equalizer_on`.
 const MASTER_ON_KEY: &str = "master_equalizer_on";
 
-/// The log line of `AudioSettings::fill_unchosen` over a saved master that is not flat.
+/// The log line of [`AudioSettings::fill_unchosen`] over a saved master that is not flat.
 const MASTER_SILENCED: &str = "the master equalizer was turned off: the config file did not load. \
     Its curve is kept; to turn it on: Settings, Audio, \"Master equalizer\" \
     ([audio] master_equalizer_on)";
@@ -196,7 +198,6 @@ fn turns_master_on(settings: &toolcrab_core::Settings, store: &VolumeStore) -> b
     }
 }
 
-/// Where the app keeps its volumes.
 fn volume_store() -> Result<VolumeStore> {
     let state = toolcrab_platform::app_dirs()?.state;
     Ok(VolumeStore::new(state.join("audio")))
@@ -328,7 +329,7 @@ pub fn settings() -> Vec<SettingSpec> {
     ]
 }
 
-/// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
+/// The [`Feature`] that runs an [`AudioService`] while enabled. Constructing it starts nothing.
 #[derive(Default)]
 pub struct AudioFeature {
     shared: Arc<Shared>,
@@ -366,7 +367,7 @@ impl AudioFeature {
         }
     }
 
-    /// A read handle for the UI, valid whether or not the feature runs.
+    /// A handle for the UI, valid whether or not the feature runs.
     pub fn audio_handle(&self) -> AudioHandle {
         AudioHandle {
             shared: self.shared.clone(),
@@ -374,7 +375,7 @@ impl AudioFeature {
     }
 }
 
-/// Cheap-to-clone read access to the app list.
+/// Cheap-to-clone access to the app list, the devices and their settings.
 #[derive(Clone)]
 pub struct AudioHandle {
     shared: Arc<Shared>,
@@ -386,8 +387,7 @@ impl AudioHandle {
         self.shared.apps()
     }
 
-    /// Has the apps' media players read again, at most every `PLAYERS_REFRESH`; for a view
-    /// on screen that ticks anyway.
+    /// Has the apps' media players read again, at most every [`service::PLAYERS_REFRESH`].
     pub fn refresh_players(&self) {
         self.shared.refresh_players();
     }
@@ -402,14 +402,14 @@ impl AudioHandle {
         self.shared.set_on_change(Arc::new(callback));
     }
 
-    /// Sets an app's volume (0 to `max_volume`, clamped) without waiting, muting it at 0 and
-    /// unmuting it above (`mute_at_zero`); the same path `audio.set` uses.
+    /// Sets an app's volume (0 to [`Self::max_volume`], clamped) without waiting, muting it at 0
+    /// and unmuting it above ([`service::mute_at_zero`]).
     pub fn set_volume(&self, bundle_id: &str, volume: i64) -> Result<(), String> {
         self.drag_volume(bundle_id, volume, None)
     }
 
-    /// `set_volume` for a step of a slider drag; `start` is the app's `volume_level` when the
-    /// drag began.
+    /// [`Self::set_volume`] for a step of a slider drag; `start` is the app's
+    /// [`Self::volume_level`] when the drag began.
     pub fn drag_volume(
         &self,
         bundle_id: &str,
@@ -426,8 +426,8 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Mutes or unmutes an app without waiting; the same path `audio.mute` uses. Unmuting at
-    /// 0 brings back the volume before 0, or 100 %.
+    /// Mutes or unmutes an app without waiting. Unmuting at 0 brings back the volume before 0, or
+    /// 100 %.
     pub fn set_muted(&self, bundle_id: &str, muted: bool) -> Result<(), String> {
         let change = Change::Mute(muted);
         self.shared
@@ -439,8 +439,7 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Sets an app's balance (-100..=100, snapped to the centre near it) without waiting; the
-    /// same path `audio.balance` uses.
+    /// Sets an app's balance (-100..=100, snapped to the centre near it) without waiting.
     pub fn set_balance(&self, bundle_id: &str, balance: i64) -> Result<(), String> {
         self.shared
             .update(
@@ -451,10 +450,10 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Sets an app's equalizer (a preset, `Custom` for its own curve, `Points` for its own
-    /// points or `Saved` for one of the user's own presets) without waiting; the same path
-    /// `audio.equalizer` uses. Refused where this system offers no app equalizer and for a user's
-    /// preset that is gone; the curve is always the one the list has.
+    /// Sets an app's equalizer (a preset, [`EqChoice::Custom`] for its own curve,
+    /// [`EqChoice::Points`] for its own points or [`EqChoice::Saved`] for one of the user's own
+    /// presets) without waiting. Refused where this system offers no app equalizer and for a
+    /// user's preset that is gone; the curve is always the one the list has.
     pub fn set_equalizer(&self, bundle_id: &str, choice: EqChoice) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         self.shared
@@ -479,11 +478,11 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Sets one band (0 to `BANDS - 1`, lowest first) of an app's own curve to `db` (clamped to
-    /// ±12) and plays that curve, without waiting; the curve starts as the one that plays (a
-    /// preset's, or the master's while the app follows). The running tap takes it at once and
-    /// the file is saved shortly after, so a slider may call this on every move. Refused where
-    /// this system offers no app equalizer.
+    /// Sets one band (lowest first, below [`toolcrab_platform::equalizer::BANDS`]) of an app's
+    /// own curve to `db` (clamped to ±12) and plays that curve, without waiting; the curve starts
+    /// as the one that plays (a preset's, or the master's while the app follows). The running tap
+    /// takes it at once and the file is saved shortly after, so a slider may call this on every
+    /// move. Refused where this system offers no app equalizer.
     pub fn set_equalizer_band(&self, bundle_id: &str, band: usize, db: i64) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         check_band(band)?;
@@ -497,8 +496,9 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// Sets an app's whole own curve (exactly `BANDS` values in dB, each clamped to ±12) and
-    /// plays it, without waiting. Refused where this system offers no app equalizer.
+    /// Sets an app's whole own curve (exactly [`toolcrab_platform::equalizer::BANDS`] values in dB,
+    /// each clamped to ±12) and plays it, without waiting. Refused where this system offers no app
+    /// equalizer.
     pub fn set_equalizer_bands(&self, bundle_id: &str, bands: &[i64]) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         let curve = curve_of(bands)?;
@@ -537,34 +537,34 @@ impl AudioHandle {
     }
 
     /// The master equalizer as saved: its choice, its kept custom curve and points, and what
-    /// every following app plays while it is on (`EqSetting::bands`, `EqSetting::playing_points`).
+    /// every following app plays while it is on ([`EqSetting::bands`],
+    /// [`EqSetting::playing_points`]).
     pub fn master_equalizer(&self) -> EqSetting {
         self.shared.master_equalizer()
     }
 
-    /// Sets the master equalizer (as `set_equalizer`) without waiting; the same path
-    /// `audio.master_equalizer` uses. Refused where there is no app equalizer and while the
-    /// master is off (`set_master_equalizer_on`).
+    /// Sets the master equalizer (as [`Self::set_equalizer`]) without waiting. Refused where there
+    /// is no app equalizer and while the master is off ([`Self::set_master_equalizer_on`]).
     pub fn set_master_equalizer(&self, choice: EqChoice) -> Result<(), String> {
         self.change_master(|master| master.with_choice(choice))
     }
 
-    /// Sets one band of the master's own curve (as `set_equalizer_band`) and plays it; from a
-    /// preset the curve starts as the preset's.
+    /// Sets one band of the master's own curve (as [`Self::set_equalizer_band`]) and plays it; from
+    /// a preset the curve starts as the preset's.
     pub fn set_master_equalizer_band(&self, band: usize, db: i64) -> Result<(), String> {
         check_band(band)?;
         self.change_master(|master| master.with_band(band, db))
     }
 
-    /// Sets the master's whole own curve (exactly `BANDS` values, each clamped to ±12) and plays
-    /// it, without waiting.
+    /// Sets the master's whole own curve (exactly [`toolcrab_platform::equalizer::BANDS`] values,
+    /// each clamped to ±12) and plays it, without waiting.
     pub fn set_master_equalizer_bands(&self, bands: &[i64]) -> Result<(), String> {
         let curve = curve_of(bands)?;
         self.change_master(|master| master.with_curve(curve))
     }
 
-    /// Sets the master's points (as `set_equalizer_points`) and plays them in every app that
-    /// follows it.
+    /// Sets the master's points (as [`Self::set_equalizer_points`]) and plays them in every app
+    /// that follows it.
     pub fn set_master_equalizer_points(&self, points: EqPoints) -> Result<(), String> {
         self.change_master(|master| master.with_points(points))
     }
@@ -589,7 +589,7 @@ impl AudioHandle {
     /// Saves what `source` plays as a new preset, which the app or the master then plays,
     /// without waiting. `reserved` are the names it may not take, ignoring case: the ids
     /// commands use and the labels on screen. Refused, as every change of the presets, where
-    /// this system offers no app equalizer. A tap that does not start shows up in `apps()`.
+    /// this system offers no app equalizer. A tap that does not start shows up in [`Self::apps`].
     pub fn save_preset(
         &self,
         name: &str,
@@ -613,7 +613,7 @@ impl AudioHandle {
             .map(|saved| saved.preset)
     }
 
-    /// Renames a preset; `reserved` as in `save_preset`.
+    /// Renames a preset; `reserved` as in [`Self::save_preset`].
     pub fn rename_preset(
         &self,
         id: u32,
@@ -649,14 +649,13 @@ impl AudioHandle {
         require_master(&self.shared).is_ok()
     }
 
-    /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
+    /// Resets one app (or all with `None`) without waiting.
     pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
         self.shared.reset(bundle_id, Apply::Async).map(|_| ())
     }
 
     /// Sets every app back to 100 %, unmuted and centred without waiting; each keeps its
-    /// equalizer choice and the master equalizer stays. The Settings button "Reset all"
-    /// (`saved_count`).
+    /// equalizer choice and the master equalizer stays.
     pub fn reset_volumes(&self) {
         self.shared.reset_volumes(Apply::Async);
     }
@@ -693,25 +692,25 @@ impl AudioHandle {
             .map(|_| ())
     }
 
-    /// How many apps `reset_volumes` would change.
+    /// How many apps [`Self::reset_volumes`] would change.
     pub fn saved_count(&self) -> usize {
         self.shared.saved_count()
     }
 
-    /// Keeps passive level meters running for about a second; call it repeatedly while the
-    /// mixer or the media buttons are on screen. Returns at once.
+    /// Keeps passive level meters running for [`service::METER_LEASE`]; call it repeatedly while
+    /// the mixer or the media buttons are on screen. Returns at once.
     pub fn keep_metering(&self) {
         self.shared.keep_metering();
     }
 
-    /// Keeps the app meters and the device levels running for about a second; call it
+    /// Keeps the app meters and the device levels running for [`service::METER_LEASE`]; call it
     /// repeatedly while the sound panel is on screen (only there: it may record the mic).
     pub fn keep_panel(&self) {
         self.shared.keep_panel();
     }
 
-    /// `keep_panel` while the panel shows its strips: the device levels run even with the rows'
-    /// device controls closed.
+    /// [`Self::keep_panel`] while the panel shows its strips: the device levels run even with the
+    /// rows' device controls closed.
     pub fn keep_strips(&self) {
         self.shared.keep_strips();
     }
@@ -722,7 +721,7 @@ impl AudioHandle {
     }
 
     /// Tries the volume taps the audio server refused again each second for `period`, while
-    /// the user may be allowing audio capture; see `Shared::retry_refused_for`.
+    /// the user may be allowing audio capture; see [`Shared::retry_refused_for`].
     pub fn retry_refused_for(&self, period: std::time::Duration) {
         self.shared.retry_refused_for(period);
     }
@@ -737,7 +736,8 @@ impl AudioHandle {
         self.shared.device_controls_open()
     }
 
-    /// Opens or closes the device controls; closed, no device level runs (not even the mic).
+    /// Opens or closes the device controls; closed, no device level runs (not even the mic) unless
+    /// the strips show.
     pub fn set_device_controls_open(&self, open: bool) {
         self.shared.set_device_controls_open(open);
     }
@@ -801,8 +801,8 @@ impl AudioHandle {
         self.shared.set_device_volume(side, volume, None)
     }
 
-    /// `set_device_volume` for a step of a slider drag; `start` is the device's `device_level`
-    /// when the drag began.
+    /// [`Self::set_device_volume`] for a step of a slider drag; `start` is the device's
+    /// [`Self::device_level`] when the drag began.
     pub fn drag_device_volume(
         &self,
         side: toolcrab_platform::AudioSide,
@@ -838,7 +838,7 @@ impl AudioHandle {
     }
 
     /// The spectrum bands (0..=1, low first) of every playing metered app; keeps the taps
-    /// collecting samples while it is called. One reader only: the narrow mixer.
+    /// collecting samples while it is called.
     pub fn spectra(&self) -> std::collections::BTreeMap<String, [f32; service::spectrum::BANDS]> {
         self.shared.spectra()
     }
@@ -849,7 +849,6 @@ impl AudioHandle {
     }
 
     /// Mutes or unmutes all sound (the system output mute) without waiting; `None` toggles.
-    /// The same path `audio.mute_all` uses.
     pub fn mute_all(&self, muted: Option<bool>) -> Result<bool, String> {
         self.shared.mute_all(muted, Apply::Async)
     }
@@ -859,8 +858,7 @@ impl AudioHandle {
         self.shared.input_muted()
     }
 
-    /// Mutes or unmutes the microphone without waiting; `None` toggles. The same path
-    /// `audio.mic_mute` uses.
+    /// Mutes or unmutes the microphone without waiting; `None` toggles.
     pub fn mic_mute(&self, muted: Option<bool>) -> Result<bool, String> {
         self.shared.mic_mute(muted, Apply::Async)
     }
@@ -880,7 +878,7 @@ impl AudioHandle {
         self.shared.set_output_balance(balance)
     }
 
-    /// True while at least one app's volume is being changed (a tap runs).
+    /// True while at least one app's sound is being changed (a volume tap runs).
     pub fn has_taps(&self) -> bool {
         self.shared.has_taps()
     }
@@ -905,7 +903,7 @@ impl Feature for AudioFeature {
         cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
-    /// What the service offers now, so a command's `needs` follows the same session as its
+    /// What the service offers now, so what a command needs follows the same session as its
     /// handler (in tests, the fake one).
     fn offers(&self, capability: Option<toolcrab_platform::Capability>) -> bool {
         capability.is_none_or(|capability| self.shared.offers(capability))
@@ -1317,7 +1315,6 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        /// The live tap meter of `pids`.
         fn tap_meter(&self, pids: &[u32]) -> Arc<TapMeter> {
             let state = self.0.lock().unwrap();
             let tap = state
@@ -1622,12 +1619,11 @@ pub(crate) mod tests {
         registry.dispatch(Command::new(name, args))
     }
 
-    /// The numbers of `pids`, as the fake records them.
     fn raw(pids: &[Pid]) -> Vec<u32> {
         pids.iter().map(|pid| pid.0).collect()
     }
 
-    /// Waits until the controller thread has caught up (10 s at most).
+    /// Waits until `done` (10 s at most).
     pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {

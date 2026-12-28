@@ -1,7 +1,7 @@
 //! Launch at login, the part every OS shares: the command a login start runs, the state of the
 //! OS's entry for it against the command wanted, and what to do so it matches the setting. Each
-//! OS writes its own format (`macos::login_item`, `linux::login_item`, `windows::run_key`); the
-//! file-based ones read, write and remove their file through the helpers here.
+//! OS writes its own format; the file-based ones read, write and remove their file through the
+//! helpers here.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use crate::Support;
 pub const ENTRY_NAME: &str = "Toolcrab";
 
 /// The entry's file name and label (the LaunchAgent, the autostart entry): the release app id
-/// in every build, for the same reason as `ENTRY_NAME`.
+/// in every build, for the same reason as [`ENTRY_NAME`].
 pub const ENTRY_ID: &str = "org.toolcrab.Toolcrab";
 
 /// What the OS starts at login: a program and its arguments.
@@ -27,7 +27,7 @@ pub struct LoginCommand {
 }
 
 impl LoginCommand {
-    /// This program, by the path that starts it again (`lasting_program`), with `args`.
+    /// This program, by the path that starts it again ([`crate::lasting_program`]), with `args`.
     pub fn this_program(args: &[&str]) -> Result<Self> {
         Ok(Self {
             program: crate::lasting_program().context("cannot find this program's path")?,
@@ -130,7 +130,6 @@ pub enum SystemSwitch {
     DesktopTool,
 }
 
-/// This OS's switch.
 pub const SYSTEM_SWITCH: Option<SystemSwitch> = if cfg!(target_os = "macos") {
     Some(SystemSwitch::LoginItems)
 } else if cfg!(target_os = "windows") {

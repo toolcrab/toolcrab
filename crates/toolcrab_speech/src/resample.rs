@@ -1,5 +1,4 @@
-//! Downmixes audio and resamples it, across buffer borders: device audio to 16 kHz for the
-//! recording, the recording to the device rate for playback.
+//! Downmixes audio and resamples it, across buffer borders.
 //!
 //! Downsampling averages the input samples that fall into each output sample (a box filter);
 //! upsampling interpolates linearly. The output does not depend on how the input is split.
@@ -25,7 +24,7 @@ pub struct Resampler {
 }
 
 impl Resampler {
-    /// To mono at `SAMPLE_RATE` from `rate` in Hz and `channels` of the interleaved input; both
+    /// To mono at [`SAMPLE_RATE`] from `rate` in Hz and `channels` of the interleaved input; both
     /// at least 1.
     pub fn new(rate: u32, channels: u16) -> Self {
         Self::between(rate, channels, SAMPLE_RATE)

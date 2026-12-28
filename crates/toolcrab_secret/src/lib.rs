@@ -9,7 +9,7 @@
 
 use zxcvbn::matching::patterns::MatchPattern;
 
-/// What `classify` thinks of a text.
+/// What [`classify`] thinks of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     No,
@@ -24,13 +24,14 @@ pub enum Reason {
     PrivateKey,
     /// A random-looking mix of character classes that zxcvbn finds hard to guess.
     HighEntropy,
-    /// A known token shape as one word of a longer text.
+    /// A known token shape as one word of a longer text or inside a link.
     EmbeddedToken(TokenKind),
-    /// A credential key (`password`, `token`, …), a separator (`=`, `:`, `:=`, `=>`) and a value.
+    /// A credential key (`password`, `token`, …), a separator (`=`, `:`, `:=`, `=>`) and a value,
+    /// or the password of a `user:password@` link.
     CredentialAssignment,
     /// A credential flag (`--password`, `--token`, …) followed by a word.
     CredentialFlag,
-    /// A word of `MIX_CHARS` that mixes letters, digits and symbols.
+    /// A word of [`MIX_CHARS`] that mixes letters, digits and symbols.
     RandomMix,
 }
 
@@ -53,13 +54,13 @@ pub enum TokenKind {
 pub const MIN_CHARS: usize = 8;
 pub const MAX_CHARS: usize = 64;
 
-/// The length range of a `RandomMix` word, in characters.
+/// The length range of a [`Reason::RandomMix`] word, in characters.
 pub const MIX_CHARS: std::ops::RangeInclusive<usize> = 20..=160;
 
 /// Words that make a name a credential when they end it: `password`, `DB_PASSWORD`, `myToken`.
 const CREDENTIAL_WORDS: &[&str] = &["password", "passwd", "pwd", "passphrase", "secret", "token"];
 
-/// The words of `CREDENTIAL_WORDS` that count without a border before them: `PGPASSWORD`.
+/// The words of [`CREDENTIAL_WORDS`] that count without a border before them: `PGPASSWORD`.
 const UNMISTAKABLE_WORDS: &[&str] = &["password", "passwd", "passphrase"];
 
 /// What a `key` must be to count: `api_key`, `privateKey` or `secretkey`, but not `sort_key` or
@@ -114,7 +115,7 @@ const PIECE_CHARS: usize = 12;
 /// Shorter parts of a longer text (`v2`, `11`, `rc`) say nothing about it.
 const MIN_PART_CHARS: usize = 3;
 
-/// What `MIN_RANDOM_PERCENT` asks of the shortest text that is cut, so a name with one or two
+/// What [`MIN_RANDOM_PERCENT`] asks of the shortest text that is cut, so a name with one or two
 /// technical parts (`x86`, `arm64`) is not taken for random.
 const MIN_RANDOM_CHARS: usize = 10;
 
@@ -158,12 +159,13 @@ pub fn classify(text: &str) -> Verdict {
     Verdict::No
 }
 
-/// One word of `MIN_CHARS..=MAX_CHARS` that zxcvbn finds hard to guess and mostly unexplained.
-/// Longer than `PIECE_CHARS`, it is cut at joiners and then into runs of `PIECE_CHARS`; parts
-/// under `MIN_PART_CHARS` are ignored, and of the rest at least `MIN_RANDOM_PERCENT` and
-/// `MIN_RANDOM_CHARS` characters must belong to no word, date, sequence or keyboard run. In a text
-/// that is `unlike_a_name` the joiners and the short parts are random too, except small letters
-/// and digits (`v2`, `rs`), and more than `MIN_RANDOM_PERCENT` of the whole text is enough.
+/// One word of [`MIN_CHARS`] to [`MAX_CHARS`] characters that zxcvbn finds hard to guess and mostly
+/// unexplained. Longer than [`PIECE_CHARS`], it is cut at joiners and then into runs of
+/// [`PIECE_CHARS`]; parts under [`MIN_PART_CHARS`] are ignored, and of the rest at least
+/// [`MIN_RANDOM_PERCENT`] and [`MIN_RANDOM_CHARS`] characters must belong to no word, date,
+/// sequence or keyboard run. In a text that is [`unlike_a_name`] the joiners and the short parts
+/// are random too, except small letters and digits (`v2`, `rs`), and more than
+/// [`MIN_RANDOM_PERCENT`] of the whole text is enough.
 ///
 /// Decision record: `docs/adr/0068-secret-detection-rules.md`.
 fn is_random_word(text: &str) -> bool {
@@ -206,7 +208,7 @@ fn is_random_word(text: &str) -> bool {
         || (unlike_a_name(text) && (random + random_between) * 100 > MIN_RANDOM_PERCENT * length)
 }
 
-/// Whether `text` has what names, versions, slugs and dates joined by `is_joiner` rarely have: a
+/// Whether `text` has what names, versions, slugs and dates joined by [`is_joiner`] rarely have: a
 /// symbol other than the `+` of `1.3.0+build`, or a capital right after a small letter.
 fn unlike_a_name(text: &str) -> bool {
     text.split('+').any(has_symbol)
@@ -239,7 +241,7 @@ fn has_symbol(word: &str) -> bool {
         .any(|c| !c.is_alphanumeric() && !is_joiner(c))
 }
 
-/// `MIX_CHARS` characters that mix letters, digits and symbols. Joiners do not count as symbols,
+/// [`MIX_CHARS`] characters that mix letters, digits and symbols. Joiners do not count as symbols,
 /// so identifiers, versions, file names and paths pass, with a retina mark too.
 fn is_random_mix(word: &str) -> bool {
     let length = word.chars().count();
@@ -260,7 +262,7 @@ fn before_retina_mark(word: &str) -> Option<&str> {
 }
 
 /// A credential key, a separator and a value: the value is the last word on the line, or
-/// `is_value_before_more` tells it from prose like "password: click the link below".
+/// [`is_value_before_more`] tells it from prose like "password: click the link below".
 ///
 /// Decision record: `docs/adr/0068-secret-detection-rules.md`.
 fn has_credential_assignment(line: &str) -> bool {
@@ -468,7 +470,7 @@ fn is_declared(before: &str) -> bool {
 
 /// Whether a call or a member is code by its own words. `Welcome.Home` and `Welcome(1)` have the
 /// same shape and are likely passwords, so it takes one of
-/// - a start in `CODE_ROOTS`: `config.get(key)`;
+/// - a start in [`CODE_ROOTS`]: `config.get(key)`;
 /// - the name of the key at the end: `user.token`;
 /// - `::`, a quoted argument or a list of arguments;
 /// - empty brackets after a name of more than one word: `getToken()`, `text.trim()`.
@@ -611,8 +613,8 @@ fn without_number(text: &str) -> &str {
     }
 }
 
-/// Whether the last word of `name` is one of `CREDENTIAL_WORDS`, or its last two are one of
-/// `SECRET_KEY_KINDS` and `key`: `access_token`, `X-Api-Key`, `clientSecret`, but not `mytoken`.
+/// Whether the last word of `name` is one of [`CREDENTIAL_WORDS`], or its last two are one of
+/// [`SECRET_KEY_KINDS`] and `key`: `access_token`, `X-Api-Key`, `clientSecret`, but not `mytoken`.
 /// A number after them is ignored: `API_KEY_2`.
 fn is_credential_name(name: &str) -> bool {
     let unnumbered = name.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -646,7 +648,7 @@ fn strip_end<'a>(name: &'a str, word: &str) -> Option<&'a str> {
     last.eq_ignore_ascii_case(word).then_some(before)
 }
 
-/// `strip_end`, when `word` is a whole word: it starts after a character that is no letter, or
+/// [`strip_end`], when `word` is a whole word: it starts after a character that is no letter, or
 /// with a capital after a small letter.
 fn strip_last_word<'a>(name: &'a str, word: &str) -> Option<&'a str> {
     strip_end(name, word).filter(|before| {

@@ -10,8 +10,8 @@
 //!
 //! Invariants:
 //! - Words go only into Portuguese-evident text: Portuguese has a join table, so the evidence rule
-//!   of `prepare` holds for it (Portuguese must beat each of its rivals alone: English, German,
-//!   Spanish, French and Italian).
+//!   of [`mod@crate::prepare`] holds for it (Portuguese must beat each of its rivals alone:
+//!   English, German, Spanish, French and Italian).
 //! - A number whose words depend on the gender of the noun after it ([`gendered`]: "um / uma",
 //!   "dois / duas", also in 21, 22 …; a hundreds digit 2–9, "duzentos / duzentas"; the same in the
 //!   thousands group, "duas mil") stays as written before an ordinary word and alone. It is said
@@ -20,7 +20,8 @@
 //!   part depends on the gender stays as written before a feminine noun ("2,5 h").
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Nine digits grouped like thousands ("912 345 678"), or with a word that may be a noun after
-//!   them, are a phone only after "+351" or a cue word (`PHONE_CUES`) among the three words before.
+//!   them, are a phone only after "+351" or a cue word ([`PHONE_CUES`]) among the three words
+//!   before.
 //!
 //! Words chosen: decimals "três vírgula cinco"; money "doze euros e cinquenta", "vinte reais";
 //! ranges "três a cinco dias"; times on the 24-hour clock, "dezoito e trinta", and with the hour
@@ -33,7 +34,7 @@
 //! horas", "às 21h horas"), "º" glued to a number before "C", "F" or a unit ("5º C"; "5ª C" is
 //! "quinta C"), "Dr." / "Dra." (the model reads them better).
 //! Centuries I–X take the masculine ordinal ("século quinto"), from XI the cardinal.
-//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
+//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
@@ -960,7 +961,6 @@ mod tests {
         }
     }
 
-    /// The known ceilings, as they are said.
     #[test]
     fn known_ceilings() {
         check(

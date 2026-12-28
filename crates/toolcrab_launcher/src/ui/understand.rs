@@ -1,14 +1,14 @@
 //! What a phrase about files says: the kind and the time of the files, and the words left over
 //! for the search in their names.
 //! Pure; whole words of the text against the phrases of `understood.tsv`, in every language at
-//! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; `parse` knows the meanings.
+//! once. The file has one `lang<TAB>meaning<TAB>phrase` per line; [`parse`] knows the meanings.
 //! `skip` is a glue word, which says nothing beside a kind, a time or words in quotes. One that
 //! ends with an apostrophe (`d'`) is an elision: it is a word of its own also when the next one
 //! follows without a blank, unless that begins with a consonant (`l'viv`). Of several kinds the
 //! first counts, but a document gives way to a PDF, a spreadsheet or a presentation; of several
 //! times the first.
 //! A counted phrase has the place `{n}` for one number: digits, also inside a word (`{n}日前`), or a
-//! word of `NUMBERS`. A phrase without the place wins over a counted one of as many words.
+//! word of [`NUMBERS`]. A phrase without the place wins over a counted one of as many words.
 //! A weekday, the weekend or a year is a time only with a word that makes it one (`last friday`,
 //! `on friday`, `from 2021`), and no phrase is a bare weekday, a year or a season: those are words
 //! of names. `name` is a phrase that holds such a time but means another one (`antes de {n}`); it
@@ -80,7 +80,7 @@ pub struct Understood {
     /// Whether `name` lacks words of the text: those of the kind and the time, and glue.
     pub leaves_out: bool,
     pub kind: Option<Found<FileKind>>,
-    /// Seen from the day of the `Times` it was understood with.
+    /// Seen from the day of the [`Times`] it was understood with.
     pub time: Option<Found<Named>>,
 }
 

@@ -24,7 +24,8 @@ use super::{Entry, FileIndex, RootFiles};
 /// A file that matches or is to go on with, with all that is needed to show and to open it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
-    /// The exact path, for `Launcher::open_file`, `Launcher::reveal` and [`FileSearch::forget`].
+    /// The exact path, for [`Launcher::open_file`], [`Launcher::reveal`] and
+    /// [`FileSearch::forget`].
     pub path: PathBuf,
     /// To show; not exact when the name is not valid Unicode.
     pub name: String,
@@ -103,7 +104,7 @@ impl FileRow {
 /// The answer to one [`FileSearch::ask_phrase`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileResults {
-    /// What `ask_phrase` returned for it.
+    /// What [`FileSearch::ask_phrase`] returned for it.
     pub generation: u64,
     /// Whether no file was found for what was asked, and these are the files for the whole phrase
     /// instead: `text` is that phrase, and `only`, `kind` and `between` are `None`.
@@ -119,9 +120,10 @@ pub struct FileResults {
     /// The stretch of time asked for, `None` for any time; files outside it are in no row and no
     /// count.
     pub between: Option<Between>,
-    /// The best first: by score, then by the weight of its uses as in `rank`, then in the order of
-    /// [`find`]; for a text without a word the newest first, whatever was used. At most `MAX_HITS`,
-    /// and beside them all matching files that were opened before.
+    /// The best first: by score, then by the weight of its uses as in
+    /// [`rank`](crate::service::rank), then in the order of [`find`]; for a text without a word the
+    /// newest first, whatever was used. At most [`MAX_HITS`](super::find::MAX_HITS), and beside
+    /// them all matching files that were opened before.
     pub rows: Vec<FileRow>,
     /// For each of `spans` the number of all files in it that match, also of those without a row.
     /// Empty when nothing was asked yet.
@@ -157,16 +159,16 @@ impl FileResults {
 /// The answer to one [`FileSearch::ask_recent`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecentFiles {
-    /// What `ask_recent` returned for it; 0 when nothing was asked yet.
+    /// What [`FileSearch::ask_recent`] returned for it; 0 when nothing was asked yet.
     pub generation: u64,
-    /// In the order of [`recent`], at most `MAX_RECENT`.
+    /// In the order of [`recent`], at most [`MAX_RECENT`](super::recent::MAX_RECENT).
     pub files: Vec<RecentFile>,
 }
 
 /// A file to go on with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFile {
-    /// Its `score` and `span` mean nothing: no text was matched.
+    /// Its [`FileRow::score`] and [`FileRow::span`] mean nothing: no text was matched.
     pub row: Arc<FileRow>,
     /// The latest thing that happened to it.
     pub reason: Reason,
@@ -204,8 +206,9 @@ struct Inner {
     /// The newest request, until its search starts.
     waiting: Option<Request>,
     results: Arc<FileResults>,
-    /// The last generation given out by `ask_recent`, counted apart from `FileSearch::newest`: no
-    /// such request may stop a search. Never goes back, not even at a stop.
+    /// The last generation given out by [`FileSearch::ask_recent`], counted apart from
+    /// [`FileSearch::newest`]: no such request may stop a search. Never goes back, not even at a
+    /// stop.
     newest_recent: u64,
     /// The newest request for the files to go on with, until its pick starts.
     waiting_recent: Option<u64>,
@@ -229,8 +232,8 @@ pub struct FileSearch {
     inner: Mutex<Inner>,
     /// Goes with `inner`: a request waits or the run is over.
     changed: Condvar,
-    /// The last generation given out by `ask`. Changes only under `inner`; a search reads it
-    /// without.
+    /// The last generation given out by [`FileSearch::ask`]. Changes only under `inner`; a search
+    /// reads it without.
     newest: AtomicU64,
     on_change: Mutex<Option<OnChange>>,
     #[cfg(test)]
@@ -346,12 +349,13 @@ impl FileSearch {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
 
-    /// For a file that turned out to be gone (`OpenError::FileGone`): takes its row out of the
-    /// published answer and the file out of its count; the answer keeps its generation and text
-    /// because it still answers the same request. A row that stands for a mass stays and counts one
-    /// file less. A file without a row there stays counted in it. Takes the file out of the files
-    /// to go on with, too. Later answers leave the file out until its chosen folder has been read
-    /// again. Looks at no disk.
+    /// For a file that turned out to be gone
+    /// ([`OpenError::FileGone`](crate::service::launcher::OpenError::FileGone)): takes its row out
+    /// of the published answer and the file out of its count; the answer keeps its generation and
+    /// text because it still answers the same request. A row that stands for a mass stays and
+    /// counts one file less. A file without a row there stays counted in it. Takes the file out of
+    /// the files to go on with, too. Later answers leave the file out until its chosen folder has
+    /// been read again. Looks at no disk.
     pub fn forget(&self, path: &Path) {
         {
             let mut inner = lock(&self.inner);
@@ -377,7 +381,6 @@ impl FileSearch {
         self.notify();
     }
 
-    /// Starts the search thread.
     pub(crate) fn start(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
         inner.running = true;
@@ -625,14 +628,12 @@ fn used_files(usage: &Usage) -> HashMap<&Path, Used> {
         .collect()
 }
 
-/// Tells whether an entry is not `gone`.
 fn is_there(gone: &HashSet<PathBuf>) -> impl Fn(&Entry) -> bool {
     // Asked for very many entries, so a path is put together only for a name that is gone.
     let names: HashSet<&OsStr> = gone.iter().filter_map(|path| path.file_name()).collect();
     move |entry| !(names.contains(entry.name()) && gone.contains(&entry.path()))
 }
 
-/// Whether `part` is one of the parts of `index`.
 fn holds(index: &FileIndex, part: &Weak<RootFiles>) -> bool {
     let mut parts = index.parts().iter();
     parts.any(|other| std::ptr::eq(Arc::as_ptr(other), part.as_ptr()))

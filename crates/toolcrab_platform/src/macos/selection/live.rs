@@ -764,7 +764,6 @@ fn reads_as(read: &SelectionRead, case: &Case) -> bool {
         && (case.markers.is_empty() || markers == case.markers)
 }
 
-/// Whether `flag` is on in `app`.
 fn flag_on(app: &Owned, flag: TreeFlag) -> bool {
     ax::attribute(app, flag.name()).is_some_and(|on| ax::is_true(&on))
 }

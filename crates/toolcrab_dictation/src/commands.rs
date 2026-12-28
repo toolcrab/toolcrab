@@ -1,10 +1,9 @@
-//! The dictation's commands: their specs, the answers of the reads (metadata only, except
-//! `get` and a `list` with a `query`), the microphone-permission decision of a start and the
-//! reasons a call failed. An agent finds dictations with `tags`, then `list` with filters,
-//! then reads one with `get`. Agents
-//! never start a recording: `toggle` and `start` are `user_only`, which the app refuses to
-//! agents. Every call that changes something runs on the feature's call thread
-//! (`calls::Calls`) and answers through `status --call`.
+//! The dictation's commands: their specs, the answers of the reads (metadata only, except `get` and
+//! a `list` with a `query`), the microphone-permission decision of a start and the reasons a call
+//! failed. An agent finds dictations with `tags`, then `list` with filters, then reads one with
+//! `get`. Agents never start a recording: `toggle` and `start` are [`CommandSpec::user_only`],
+//! which the app refuses to agents. Every call that changes something runs on the feature's call
+//! thread ([`crate::calls::Calls`]) and answers through `status --call`.
 
 use std::time::Duration;
 
@@ -34,10 +33,10 @@ pub const TOGGLE: &str = "dictation.toggle";
 pub const START: &str = "dictation.start";
 pub const STOP: &str = "dictation.stop";
 pub const DISCARD: &str = "dictation.discard";
-/// Pauses and resumes the dictation that records (`DictationHandle::pause`).
+/// Pauses and resumes the dictation that records ([`crate::service::DictationHandle::pause`]).
 pub const PAUSE: &str = "dictation.pause";
 pub const RESUME: &str = "dictation.resume";
-/// Closes the panel's line about the last quiet stop (`service::SavedNote`).
+/// Closes the panel's line about the last quiet stop ([`crate::service::SavedNote`]).
 pub const NOTE_CLOSE: &str = "dictation.note_close";
 pub const STATUS: &str = "dictation.status";
 pub const LIST: &str = "dictation.list";
@@ -52,7 +51,8 @@ pub const PLAY_STOP: &str = "dictation.play_stop";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
 pub const MODEL_DELETE: &str = "dictation.model_delete";
-/// The text model's file (`service::text_model`); it is chosen by the setting `text.model`.
+/// The text model's file ([`crate::service::text_model`]); it is chosen by the setting
+/// `text.model`.
 pub const TEXT_MODEL_DOWNLOAD: &str = "dictation.text_model_download";
 pub const TEXT_MODEL_CANCEL: &str = "dictation.text_model_cancel";
 pub const TEXT_MODEL_DELETE: &str = "dictation.text_model_delete";
@@ -68,27 +68,27 @@ pub const REPLACEMENT_BUILTIN: &str = "dictation.replacement_builtin";
 pub const VOICE_PHRASES: &str = "dictation.voice_phrases";
 pub const VOICE_PHRASE_ADD: &str = "dictation.voice_phrase_add";
 pub const VOICE_PHRASE_REMOVE: &str = "dictation.voice_phrase_remove";
-/// The user's own voice commands (`service::OwnCommand`).
+/// The user's own voice commands ([`OwnCommand`]).
 pub const VOICE_COMMANDS: &str = "dictation.voice_commands";
 pub const VOICE_COMMAND_ADD: &str = "dictation.voice_command_add";
 pub const VOICE_COMMAND_UPDATE: &str = "dictation.voice_command_update";
 pub const VOICE_COMMAND_REMOVE: &str = "dictation.voice_command_remove";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
-/// The "say the phrase" capture (`DictationHandle::probe_start`) without an owner, so no field
-/// takes what it hears.
+/// The "say the phrase" capture ([`crate::service::DictationHandle::probe_start`]) without an
+/// owner, so no field takes what it hears.
 pub const PROBE_START: &str = "dictation.probe_start";
 pub const PROBE_STOP: &str = "dictation.probe_stop";
 pub const PROBE_CANCEL: &str = "dictation.probe_cancel";
-/// The panel's buttons for the dictation in review (`service::Review`).
+/// The panel's buttons for the dictation in review ([`crate::service::Review`]).
 pub const REVIEW_PASTE: &str = "dictation.review_paste";
 pub const REVIEW_COPY: &str = "dictation.review_copy";
 pub const REVIEW_CLOSE: &str = "dictation.review_close";
-/// Stops the countdown of a previewed paste-and-send (`service::ReviewState::Sending`).
+/// Stops the countdown of a previewed paste-and-send ([`crate::service::ReviewState::Sending`]).
 pub const REVIEW_HOLD: &str = "dictation.review_hold";
-/// Records more words into the text in review (`service::ReviewState::Continuing`).
+/// Records more words into the text in review ([`crate::service::ReviewState::Continuing`]).
 pub const REVIEW_CONTINUE: &str = "dictation.review_continue";
-/// Text actions: a language model rewrites a dictation's text (`service::actions`).
+/// Text actions: a language model rewrites a dictation's text ([`crate::service::actions`]).
 pub const ACTIONS: &str = "dictation.actions";
 pub const ACTION_RUN: &str = "dictation.action_run";
 pub const ACTION_CANCEL: &str = "dictation.action_cancel";
@@ -98,7 +98,7 @@ pub const ACTION_UPDATE: &str = "dictation.action_update";
 pub const ACTION_RESET: &str = "dictation.action_reset";
 pub const ACTION_REMOVE: &str = "dictation.action_remove";
 
-/// The UI texts of a refused text action change or run (`action_refusal`, `refusal_text`).
+/// The UI texts of a refused text action change or run ([`action_refusal`], [`refusal_text`]).
 pub const ACTION_EMPTY_NAME: &str = key!("dictation.action.empty_name");
 pub const ACTION_NAME_TOO_LONG: &str = key!("dictation.action.name_too_long");
 pub const ACTION_NAME_TAKEN: &str = key!("dictation.action.name_taken");
@@ -109,25 +109,25 @@ pub const ACTION_BUILTIN: &str = key!("dictation.action.builtin");
 pub const ACTION_RUNNING: &str = key!("dictation.action.running");
 pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo");
 
-/// The UI texts of a refused tag name (`NameError`).
+/// The UI texts of a refused tag name ([`NameError`]).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
 pub const TAG_TOO_LONG: &str = key!("dictation.tag.too_long");
 pub const TAG_TAKEN: &str = key!("dictation.tag.taken");
 
-/// The UI texts of a refused replacement (`EntryError`).
+/// The UI texts of a refused replacement ([`EntryError`]).
 pub const REPLACEMENT_EMPTY: &str = key!("dictation.replacement.empty");
 pub const REPLACEMENT_HEARD_TOO_LONG: &str = key!("dictation.replacement.heard_too_long");
 pub const REPLACEMENT_WRITTEN_TOO_LONG: &str = key!("dictation.replacement.written_too_long");
 pub const REPLACEMENT_SAME: &str = key!("dictation.replacement.same");
 
-/// The UI texts of a refused phrase of a voice command (`PhraseError`).
+/// The UI texts of a refused phrase of a voice command ([`PhraseError`]).
 pub const VOICE_PHRASE_EMPTY: &str = key!("dictation.voice_phrase.empty");
 pub const VOICE_PHRASE_TOO_LONG: &str = key!("dictation.voice_phrase.too_long");
 pub const VOICE_PHRASE_TOO_SHORT: &str = key!("dictation.voice_phrase.too_short");
 pub const VOICE_PHRASE_TAKEN: &str = key!("dictation.voice_phrase.taken");
 pub const VOICE_PHRASE_TWICE: &str = key!("dictation.voice_phrase.twice");
 
-/// The UI texts of a refused own voice command (`CommandError`).
+/// The UI texts of a refused own voice command ([`CommandError`]).
 pub const VOICE_COMMAND_EMPTY_NAME: &str = key!("dictation.voice_command.empty_name");
 pub const VOICE_COMMAND_NAME_TOO_LONG: &str = key!("dictation.voice_command.name_too_long");
 pub const VOICE_COMMAND_NO_PHRASE: &str = key!("dictation.voice_command.no_phrase");
@@ -139,7 +139,7 @@ pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
 /// The UI text of a start refused while microphone access is off.
 pub const MIC_BLOCKED: &str = key!("dictation.refusal.mic_blocked");
 
-/// The UI texts of a refused edit or playback and of a failed output (`refusal_text`).
+/// The UI texts of a refused edit or playback and of a failed output ([`refusal_text`]).
 pub const EDIT_EMPTY: &str = key!("dictation.refusal.edit_empty");
 pub const PLAY_RECORDING: &str = key!("dictation.refusal.play_recording");
 pub const AUDIO_GONE: &str = key!("dictation.refusal.audio_gone");
@@ -157,7 +157,7 @@ pub enum MicAccess {
     Blocked,
 }
 
-/// The decision for a start under `permission` (`toolcrab_platform::microphone`).
+/// The decision for a start under `permission` ([`toolcrab_platform::microphone_gate`]).
 pub fn mic_access(permission: Permission) -> MicAccess {
     match permission {
         Permission::NotNeeded | Permission::Granted => MicAccess::Go,
@@ -274,7 +274,6 @@ fn list_spec() -> CommandSpec {
     .reads_content_with("query")
 }
 
-/// The ids of the catalog models, for the CLI and agents.
 fn model_ids() -> String {
     MODELS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
 }
@@ -337,7 +336,7 @@ fn builtin_spec() -> CommandSpec {
     .logs(LogArgs::All)
 }
 
-/// `voice_command_add` (no `id`) or `voice_command_update` (an `id`, the rest optional).
+/// [`VOICE_COMMAND_ADD`] (no `id`) or [`VOICE_COMMAND_UPDATE`] (an `id`, the rest optional).
 fn voice_command_spec(update: bool) -> CommandSpec {
     let endings: Vec<&str> = voice::Ending::ALL.iter().map(|e| e.key()).collect();
     let mut properties = json!({
@@ -1140,7 +1139,7 @@ fn tag_words(value: &Value) -> Result<Vec<String>, String> {
     }
 }
 
-/// The `Filter` of `list`'s arguments.
+/// The [`Filter`] of [`list`]'s arguments.
 pub fn filter_of(args: &Value) -> Result<Filter, String> {
     let text = |key: &str| args[key].as_str().map(str::to_string);
     let at = |key: &str| text(key).map(|text| moment(&text)).transpose();
@@ -1157,7 +1156,7 @@ pub fn filter_of(args: &Value) -> Result<Filter, String> {
     })
 }
 
-/// `list`: the dictations `args` (`filter_of`) let through, newest first. With a query each row
+/// `list`: the dictations `args` ([`filter_of`]) let through, newest first. With a query each row
 /// has a `snippet` of its text.
 pub fn list(snapshot: &Snapshot, args: &Value) -> Result<Value, String> {
     let filter = filter_of(args)?;
@@ -1447,7 +1446,7 @@ pub fn name_refusal(locale: &str, error: &NameError) -> String {
     }
 }
 
-/// The sentence for an output that is missing or failed (`Snapshot::speaker`), in `locale`.
+/// The sentence for an output that is missing or failed ([`Snapshot::speaker`]), in `locale`.
 pub fn speaker_text(locale: &str, problem: &SpeakerProblem) -> String {
     match problem {
         SpeakerProblem::NoDevice => toolcrab_ui::i18n::text_in(locale, NO_OUTPUT, &[]),
@@ -1457,8 +1456,8 @@ pub fn speaker_text(locale: &str, problem: &SpeakerProblem) -> String {
     }
 }
 
-/// The sentence for a refused edit or playback, in `locale`; `None` for the errors whose
-/// `reason` the views show as it is. `AlreadyRecording` reads as a refused playback, the only
+/// The sentence for a refused edit or playback, in `locale`; `None` for the errors whose [`reason`]
+/// the views show as it is. [`Refusal::AlreadyRecording`] reads as a refused playback, the only
 /// call of the two that a recording refuses.
 pub fn refusal_text(locale: &str, error: &Error) -> Option<String> {
     let text = |key| toolcrab_ui::i18n::text_in(locale, key, &[]);
@@ -1592,9 +1591,8 @@ pub fn reason(error: &Error) -> String {
     }
 }
 
-/// The refusal of a start for `access`, in English for the CLI; `None` for `Go`.
 /// Why a start failed: a microphone that did not open or stays silent while `permission` reads
-/// blocked says the blocked microphone; anything else says `reason`.
+/// blocked says the blocked microphone; anything else says [`reason`].
 pub fn start_reason(error: &Error, permission: Permission) -> String {
     match error {
         Error::Mic(MicProblem::Failed(_) | MicProblem::Silent)
@@ -1606,6 +1604,7 @@ pub fn start_reason(error: &Error, permission: Permission) -> String {
     }
 }
 
+/// The refusal of a start for `access`, in English for the CLI; `None` for [`MicAccess::Go`].
 pub fn mic_refusal(access: MicAccess) -> Option<String> {
     let key = match access {
         MicAccess::Go => return None,

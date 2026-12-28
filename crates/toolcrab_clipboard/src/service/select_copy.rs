@@ -42,7 +42,7 @@ impl SelectAppRule {
 /// App → copy-on-select rule.
 pub type SelectAppRules = BTreeMap<AppId, SelectAppRule>;
 
-/// The copy-on-select switches of `[clipboard]`.
+/// The copy-on-select switches of `[selection]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SelectSwitches {
     /// `quick_action` is Copy: the feature itself.
@@ -67,8 +67,9 @@ pub struct Selection<'a> {
 pub struct Current {
     /// It holds the selected text already.
     pub same_text: bool,
-    /// The history kept its content (false for another app's concealed copy or one from a
-    /// `Never` app, which a selection copy must not overwrite).
+    /// The history kept its content, Toolcrab wrote it, or it holds nothing (false for another
+    /// app's concealed copy or one from an [`AppRule::Never`] app, which a selection copy must not
+    /// overwrite).
     pub kept: bool,
 }
 
@@ -79,23 +80,25 @@ pub enum Skip {
     FeatureOff,
     /// Selected in Toolcrab itself.
     OwnApp,
-    /// The app's entry is `Off`.
+    /// The app's entry is [`SelectAppRule::Off`].
     AppOff,
-    /// The app (or, when the app is unknown, any app) has the clipboard rule `Never`.
+    /// The app (or, when the app is unknown, any app) has the clipboard rule [`AppRule::Never`].
     ClipboardNever,
     /// Nothing but whitespace.
     Blank,
-    /// Fewer than `MIN_CHARS` characters without the surrounding whitespace.
+    /// Fewer than [`toolcrab_core::selection::MIN_CHARS`] characters without the surrounding
+    /// whitespace.
     TooShort,
-    /// More than `MAX_TEXT_CHARS` characters.
+    /// More than [`MAX_TEXT_CHARS`] characters.
     TooLong,
     /// The clipboard holds this text already.
     Same,
     /// The clipboard holds something the history did not keep.
     ClipboardNotKept,
-    /// In a text field, with neither `fields` nor the app's `Everywhere`.
+    /// In a text field, with neither `fields` nor the app's [`SelectAppRule::Everywhere`].
     Field,
-    /// Text that cannot be edited, with neither `read_only` nor the app's `Everywhere`.
+    /// Text that cannot be edited, with neither `read_only` nor the app's
+    /// [`SelectAppRule::Everywhere`].
     ReadOnlyOff,
 }
 
@@ -111,12 +114,14 @@ pub enum Verdict {
 }
 
 /// Whether `selection` goes to the clipboard. The first reason that holds wins, in this order:
-/// feature off, Toolcrab itself, the app's `Off`, a clipboard `Never` rule (for an unknown app
-/// any `Never` rule in `clip_rules`), blank, too short, too long, the same text, a clipboard
-/// the history did not keep, then where it was selected: a text field (`Editable` or
-/// `Unknown`) needs `fields_everywhere` or the app's `Everywhere`, read-only text needs
-/// `read_only` or the app's `Everywhere`. A copied selection that looks like a password
-/// (`password_mode` not `Off`) is kept out of the history.
+/// feature off, Toolcrab itself, the app's [`SelectAppRule::Off`], a clipboard [`AppRule::Never`]
+/// rule (for an unknown app any such rule in `clip_rules`), blank, too short, too long, the same
+/// text, a clipboard the history did not keep, then where it was selected: a text field
+/// ([`Editability::Editable`] or [`Editability::Unknown`]) needs
+/// [`SelectSwitches::fields_everywhere`] or the app's [`SelectAppRule::Everywhere`], read-only text
+/// needs [`SelectSwitches::read_only`] or the app's [`SelectAppRule::Everywhere`]. A copied
+/// selection that looks like a password (`password_mode` not [`PasswordMode::Off`]) is kept out of
+/// the history.
 pub fn decide(
     switches: SelectSwitches,
     select_rules: &SelectAppRules,
@@ -155,9 +160,9 @@ pub fn decide(
     }
 }
 
-/// Whether the app's own Copy may be pressed for a selection Toolcrab cannot read (`None`, else
-/// why not): `decide` for what can be known before its text, in the same order without the
-/// text's checks; `kept` as `Current::kept`.
+/// Whether the app's own Copy may be pressed for a selection Toolcrab cannot read (`None`, else why
+/// not): [`decide`] for what can be known before its text, in the same order without the text's
+/// checks; `kept` as [`Current::kept`].
 pub fn may_press(
     switches: SelectSwitches,
     select_rules: &SelectAppRules,
@@ -187,7 +192,7 @@ pub fn offered_editability(focus: CopyFocus) -> Editability {
     }
 }
 
-/// `decide`'s first checks, on the app alone: the app's `[selection] apps` rule when they pass.
+/// [`decide`]'s first checks, on the app alone: the app's `[selection] apps` rule when they pass.
 /// An unknown app fails closed on every system: the strictest clipboard rule applies.
 fn app_gate(
     switches: SelectSwitches,
@@ -211,7 +216,7 @@ fn app_gate(
     Ok(rule)
 }
 
-/// `decide`'s last check: where the text was selected, under the app's `rule`.
+/// [`decide`]'s last check: where the text was selected, under the app's `rule`.
 fn place_gate(
     switches: SelectSwitches,
     rule: Option<SelectAppRule>,
@@ -227,8 +232,8 @@ fn place_gate(
     }
 }
 
-/// The terminals `[selection] apps` holds as `Everywhere` while it is absent, by OS
-/// (`OsWords::name`), as `AppId` text; on Linux the desktop file name, case kept, as the app
+/// The terminals `[selection] apps` holds as [`SelectAppRule::Everywhere`] while it is absent, by
+/// OS ([`OsWords::name`]), as [`AppId`] text; on Linux the desktop file name, case kept, as the app
 /// lookup names a running app.
 const PRESETS: &[(&str, &[&str])] = &[
     (
@@ -273,7 +278,7 @@ const PRESETS: &[(&str, &[&str])] = &[
 ];
 
 /// The `[selection] apps` table of `os` while the config has none: its terminals as `everywhere`,
-/// keyed by `AppId` text. Empty for an OS without presets.
+/// keyed by [`AppId`] text. Empty for an OS without presets.
 pub fn presets(os: &OsWords) -> BTreeMap<String, String> {
     PRESETS
         .iter()
@@ -288,8 +293,8 @@ pub fn presets(os: &OsWords) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The rules of a `[selection] apps` table, keyed by `AppId` text; an absent table (`None`) reads
-/// as the `presets` of `os`. A word this version does not know is left out.
+/// The rules of a `[selection] apps` table, keyed by [`AppId`] text; an absent table (`None`) reads
+/// as the [`presets`] of `os`. A word this version does not know is left out.
 pub fn rules_from_config(table: Option<&BTreeMap<String, String>>, os: &OsWords) -> SelectAppRules {
     let parse = |table: &BTreeMap<String, String>| -> SelectAppRules {
         table

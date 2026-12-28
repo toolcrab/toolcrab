@@ -20,7 +20,6 @@ pub(super) struct Ch {
     pub escaped: bool,
 }
 
-/// The characters of `chars` as a string.
 pub(super) fn text(chars: &[Ch]) -> String {
     chars.iter().map(|ch| ch.c).collect()
 }

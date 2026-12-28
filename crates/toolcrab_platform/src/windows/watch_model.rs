@@ -1,15 +1,15 @@
-//! The plain rules of the key and app watches (`watches`): which key event of the keyboard hook
-//! is a key-down a watch hears, whether it is a repeat, which of Toolcrab's own key events are
-//! left out, and which foreground change counts as another app becoming active.
+//! The plain rules of the key and app watches: which key event of the keyboard hook is a key-down a
+//! watch hears, whether it is a repeat, which of Toolcrab's own key events are left out, and which
+//! foreground change counts as another app becoming active.
 
 use super::keys::{
     VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 
-/// The `dwExtraInfo` Toolcrab puts on each key event it sends (`paste::send_strokes`), so its
-/// own paste does not count as typing; other programs' sent keys, such as an on-screen keyboard
-/// or a voice-typing tool, still count.
+/// The `dwExtraInfo` Toolcrab puts on each key event it sends, so its own paste does not count as
+/// typing; other programs' sent keys, such as an on-screen keyboard or a voice-typing tool, still
+/// count.
 pub const OWN_INPUT: usize = 0x7463_7262;
 
 /// `VK_CAPITAL`: like the modifiers it changes a state, not text (macOS tells it apart too).

@@ -40,8 +40,8 @@ pub fn inhibitor(version: Option<u32>, screensaver: bool) -> Option<Inhibitor> {
     }
 }
 
-/// Whether keep awake is offered. A portal not running yet counts: `keep_awake` starts it and
-/// falls back to the ScreenSaver.
+/// Whether keep awake is offered. A portal not running yet counts: [`crate::keep_awake`] starts
+/// it and falls back to the ScreenSaver.
 pub fn support(seen: InterfaceSeen, screensaver: bool) -> Support {
     let offered = match seen {
         InterfaceSeen::Running(version) => inhibitor(version, screensaver).is_some(),
@@ -111,11 +111,10 @@ pub fn ending(request: Option<&str>, seen: Seen<'_>) -> Option<Ended> {
 pub trait Hold: Send {
     /// Why the system dropped it, once it did (the bus connection or the request is gone).
     fn ended(&mut self) -> Option<Ended>;
-    /// Gives it back.
     fn release(&mut self);
 }
 
-/// The guard over a `Hold`: ended once released or dropped by the system.
+/// The guard over a [`Hold`]: ended once released or dropped by the system.
 pub struct Held<H: Hold>(Option<H>);
 
 impl<H: Hold> Held<H> {

@@ -1,7 +1,7 @@
 //! The installed apps and starting one: the entries of the shell's virtual folder
 //! `shell:AppsFolder`, which holds what the Start menu lists (Win32 shortcuts and packaged apps
 //! alike), each named by its AppUserModelID. Every shell call runs on a thread of its own
-//! (`on_shell_thread_within`). The rules live in `app_list_model`.
+//! ([`on_shell_thread_within`]). The rules live in [`app_list_model`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -33,7 +33,7 @@ const LIST_WAIT: Duration = Duration::from_secs(30);
 const ENTRY_WAIT: Duration = Duration::from_secs(10);
 
 /// The apps of the Start menu, as found: an id may repeat. Its web links, documents, folders and
-/// Inno Setup uninstallers are left out (`app_list_model::listing`).
+/// Inno Setup uninstallers are left out ([`app_list_model::listing`]).
 pub(crate) fn installed_apps() -> Result<Vec<AppListing>> {
     on_shell_thread_within("the list of apps", LIST_WAIT, entries)?
         .context("Windows did not list the apps in time")
@@ -132,7 +132,6 @@ fn item(entry: &str) -> Result<IShellItem> {
     .with_context(|| format!("{entry} is not installed"))
 }
 
-/// The name of `item` in `form`.
 fn text(item: &IShellItem, form: SIGDN) -> Option<String> {
     // SAFETY: a live item; the string it returns is taken (and freed) at once.
     audio::take(unsafe { item.GetDisplayName(form) }.ok()?)

@@ -1,12 +1,9 @@
 //! The tray icon with its right-click menu and the global hotkeys: a left click or the "open"
-//! hotkey (`[general] hotkey`) toggles the popover on the section shown last, a feature's
-//! hotkey (`FeatureUi::hotkey`) on its section, the island's hotkey opens the island. All
-//! hotkeys are registered at once (`register_hotkeys`): those of the features that run (where
-//! the desktop assigns the keys, of all it can run: `keeps_hotkey`), then "open"; again after a
-//! change of one or of what runs (`rebind_hotkeys`). Their handle, texts and latest status live
-//! in `toolcrab_ui::hotkeys`. The icon shows the features' marks (`FeatureUi::tray_mark`): a
-//! recording always, a running timer and keep awake where `[island] activities_in` puts them
-//! (`shown_marks`).
+//! hotkey (`[general] hotkey`) toggles the popover on the section shown last, a feature's hotkey
+//! ([`toolcrab_ui::feature::FeatureUi::hotkey`]) on its section, the island's hotkey opens the
+//! island. The hotkeys' handle, texts and latest status live in [`toolcrab_ui::hotkeys`]. The icon
+//! shows the features' marks ([`toolcrab_ui::feature::FeatureUi::tray_mark`]): a recording always,
+//! a running timer and keep awake where `[island] activities_in` puts them.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -30,7 +27,7 @@ use crate::{island, launcher_window, main_window, popover, settings};
 /// What happened on the tray icon or the hotkeys.
 enum AppEvent {
     Tray(TrayEvent),
-    /// A press of the "open" hotkey (id `open`), the island's (`island`) or a feature's (its
+    /// A press of the "open" hotkey (id [`OPEN`]), the island's ([`ISLAND`]) or a feature's (its
     /// id: its section).
     Hotkeys(HotkeyEvent),
     /// The capabilities changed while running.
@@ -51,7 +48,7 @@ const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
 
 /// `[general] hotkey` for the settings registry; read at start. The default is the OS's
-/// (`OsWords::open_hotkey`).
+/// ([`toolcrab_platform::OsWords::open_hotkey`]).
 pub fn setting() -> SettingSpec {
     toolcrab_ui::hotkeys::when_applied(SettingSpec::new(
         SECTION,
@@ -80,10 +77,10 @@ pub fn open_hotkey(settings: &Settings) -> String {
         .to_string()
 }
 
-/// The tray icon's menu. `with_open` adds an entry that toggles the popover as a click does, for
-/// a tray whose clicks do not reach the app (`toolcrab_platform::tray_reports_clicks`); a
-/// working "open" hotkey (`open_key`, as shown) adds it too, with the key in its title.
-/// `launcher`: the launcher runs, with its working hotkey.
+/// The tray icon's menu. `with_open` adds an entry that toggles the popover as a click does, for a
+/// tray whose clicks do not reach the app ([`toolcrab_platform::tray_reports_clicks`]); a working
+/// "open" hotkey (`open_key`, as shown) adds it too, with the key in its title. `launcher`: the
+/// launcher runs, with its working hotkey.
 fn tray_menu(
     with_open: bool,
     open_key: Option<&str>,
@@ -130,17 +127,16 @@ pub fn update_menu(cx: &App) {
     }
 }
 
-/// Whether the tray icon was created.
 pub fn has_icon(cx: &App) -> bool {
     cx.has_global::<TrayIcon>()
 }
 
-/// How long a login start waits for a tray icon that comes late (a watcher or panel that
-/// starts after Toolcrab, created by `capabilities_changed`) before it opens the main window.
+/// How long a login start waits for a tray icon that comes late (a watcher or panel that starts
+/// after Toolcrab) before it opens the main window.
 const LATE_ICON: Duration = Duration::from_secs(10);
 
-/// At a login start: opens the main window when there is still no tray icon `LATE_ICON` after
-/// the start (stock GNOME without the AppIndicator extension), so the start shows something.
+/// At a login start: opens the main window when there is still no tray icon [`LATE_ICON`] after the
+/// start (stock GNOME without the AppIndicator extension), so the start shows something.
 pub fn open_window_without_icon(cx: &mut App) {
     open_unless_icon(LATE_ICON, has_icon, main_window::raise_or_open, cx);
 }
@@ -163,11 +159,11 @@ fn open_unless_icon(wait: Duration, icon: fn(&App) -> bool, open: fn(&mut App), 
 }
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
-/// starts a foreground task that toggles the popover on a left click or the "open" hotkey
-/// (last section shown) or a feature's hotkey press (its section, unless `feature_hotkey` handles
-/// the press). A tray that cannot be created is reported in
-/// one line and the app runs with its main window. `seen`: the capabilities read before the
-/// features started; a change since is caught up with.
+/// starts a foreground task that toggles the popover on a left click or the "open" hotkey (last
+/// section shown) or a feature's hotkey press (its section, unless [`feature_hotkey`] handles the
+/// press). A tray that cannot be created is reported in one line and the app runs with its main
+/// window. `seen`: the capabilities read before the features started; a change since is caught up
+/// with.
 ///
 /// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn start(seen: Capabilities, cx: &mut App) {
@@ -308,10 +304,10 @@ struct HotkeyEvents(mpsc::UnboundedSender<AppEvent>);
 
 impl Global for HotkeyEvents {}
 
-/// Registers the app's hotkeys again as the settings and the running features give them now,
-/// after a change of a hotkey setting (`Host::rebind_hotkeys`) or of what runs. Where the
-/// desktop assigns the keys, only at start: a new desktop session would ask the user again.
-/// Not while a row records a combination: it registers them when it ends.
+/// Registers the app's hotkeys again as the settings and the running features give them now, after
+/// a change of a hotkey setting or of what runs. Where the desktop assigns the keys, only at start:
+/// a new desktop session would ask the user again. Not while a row records a combination: it
+/// registers them when it ends.
 pub fn rebind_hotkeys(cx: &mut App) {
     if toolcrab_ui::i18n::words().desktop_assigns_hotkeys
         || !cx.has_global::<HotkeyEvents>()
@@ -428,9 +424,9 @@ fn hotkeys_summary(
     format!("hotkeys: {}", parts.join(", "))
 }
 
-/// Where a popover opened by `click` goes under: the icon's frame, else the reported point
-/// where it is usable (`click_anchor`), else nowhere (`layout::place` picks a corner). Main
-/// thread.
+/// Where a popover opened by `click` goes under: the icon's frame, else the reported point where it
+/// is usable ([`toolcrab_platform::click_anchor`]), else nowhere (the [`popover`] picks a corner).
+/// Main thread.
 fn click_frame(click: TrayClick) -> Option<ScreenRect> {
     click.anchor.or_else(|| {
         let (x, y) = click.point?;
@@ -438,8 +434,9 @@ fn click_frame(click: TrayClick) -> Option<ScreenRect> {
     })
 }
 
-/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`), or toggles the
-/// launcher window for one that opens there (`FeatureUi::hotkey_opens`); `false` when the popover
+/// Lets the feature of hotkey `id` handle its press
+/// ([`toolcrab_ui::feature::FeatureUi::hotkey_action`]), or toggles the launcher window for one
+/// that opens there ([`toolcrab_ui::feature::FeatureUi::hotkey_opens`]); `false` when the popover
 /// is to open, or no feature has that id.
 pub(crate) fn feature_hotkey(id: &str, cx: &mut App) -> bool {
     let ui = cx.global::<UiRegistry>().get(id).cloned();
@@ -458,13 +455,13 @@ pub(crate) fn feature_hotkey(id: &str, cx: &mut App) -> bool {
 struct TrayIcon {
     tray: Box<dyn toolcrab_platform::Tray>,
     marks: Vec<TrayMark>,
-    /// Re-reads the marks when a feature's may have changed (`follow_marks`).
+    /// Re-reads the marks when a feature's may have changed.
     _follow: Vec<Subscription>,
 }
 
 impl Global for TrayIcon {}
 
-/// Shows the features' marks now (`shown_marks`) on the tray icon, when they changed; nothing
+/// Shows the features' marks now ([`shown_marks`]) on the tray icon, when they changed; nothing
 /// without a tray.
 pub(crate) fn update_mark(cx: &mut App) {
     if !cx.has_global::<TrayIcon>() {
@@ -490,7 +487,8 @@ pub(crate) fn update_mark(cx: &mut App) {
     }
 }
 
-/// Updates the tray marks now and on every feature's `observe_quick` change.
+/// Updates the tray marks now and on every feature's
+/// [`toolcrab_ui::feature::FeatureUi::observe_quick`] change.
 fn follow_marks(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow = uis
@@ -548,9 +546,9 @@ pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
 }
 
 /// Whether a hotkey owner is in the bound set. Where the desktop assigns the keys it forgets the
-/// ids left out of a bind and the set is bound only at start, so every feature this session
-/// can run keeps its hotkey there (`press_acts` ignores a stopped one's press); elsewhere only
-/// a running feature has one.
+/// ids left out of a bind and the set is bound only at start, so every feature this session can run
+/// keeps its hotkey there ([`press_acts`] ignores a stopped one's press); elsewhere only a running
+/// feature has one.
 fn keeps_hotkey(desktop_assigns: bool, offered: bool, running: bool) -> bool {
     if desktop_assigns { offered } else { running }
 }
@@ -563,9 +561,9 @@ fn press_acts(id: &str, runs: impl Fn(&str) -> bool) -> bool {
 }
 
 /// The app's hotkeys with the texts the settings give: the island's and each feature's that has
-/// one, of the features that keep theirs (`keeps`: by id, `keeps_hotkey`), then "open" always
-/// (it needs nothing else; last, so a feature keeps a combination both have). A desktop that
-/// assigns the keys forgets those of ids left out.
+/// one, of the features that keep theirs (`keeps`: by id, [`keeps_hotkey`]), then "open" always (it
+/// needs nothing else; last, so a feature keeps a combination both have). A desktop that assigns
+/// the keys forgets those of ids left out.
 fn hotkey_set(
     open: String,
     island: String,
@@ -578,10 +576,10 @@ fn hotkey_set(
     kept.chain(std::iter::once((OPEN, open))).collect()
 }
 
-/// The ids in `texts`, in their order, whose combination another one keeps (parsed, so
-/// differently written texts of one combination clash; `Hotkey::overlaps`): one whose press
-/// `acts` (`press_acts`) keeps it before one whose press does not, otherwise the earlier one
-/// does. No text and a bad one clash with none.
+/// The ids in `texts`, in their order, whose combination another one keeps (parsed, so differently
+/// written texts of one combination clash; [`Hotkey::overlaps`]): one whose press `acts`
+/// ([`press_acts`]) keeps it before one whose press does not, otherwise the earlier one does. No
+/// text and a bad one clash with none.
 fn duplicates(texts: &[(&'static str, String)], acts: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let (acting, idle): (Vec<_>, Vec<_>) = texts.iter().partition(|(id, _)| acts(id));
     let mut seen = Vec::new();

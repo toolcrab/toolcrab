@@ -1,4 +1,4 @@
-//! The monitors as `Display`s. Win32 gives device pixels; GPUI places a window opened without a
+//! The monitors as [`Display`]s. Win32 gives device pixels; GPUI places a window opened without a
 //! display in points of the primary monitor's scale (and only on that monitor), so the global
 //! points here are device pixels divided by the primary monitor's scale, on every monitor.
 

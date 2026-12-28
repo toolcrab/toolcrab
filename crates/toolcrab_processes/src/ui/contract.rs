@@ -1,4 +1,4 @@
-//! The processes feature's place in the app (`FeatureUi`): its `[processes]` settings, its
+//! The processes feature's place in the app ([`FeatureUi`]): its `[processes]` settings, its
 //! section and its settings page.
 
 use std::rc::Rc;
@@ -26,7 +26,7 @@ pub fn processes_settings(cx: &App) -> ProcessesSettings {
     host::section(cx, ID)
 }
 
-/// Gives the section the saved sub-view and sort (at start and after every change).
+/// Gives the section the saved sub-view and sort.
 pub fn apply(cx: &mut App) {
     let settings = processes_settings(cx);
     let view = View::parse(settings.view.as_deref());
@@ -104,12 +104,13 @@ impl FeatureUi for ProcessesFeatureUi {
         Some(super::section(model, Rc::new(save_choice), window, cx))
     }
 
-    /// The one setting about it, whether agents may stop processes, lives on the Agents page
-    /// with the other agent switches; this row leads there.
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
         crate::settings()
     }
 
+    /// Whether agents may stop processes is set on the Agents page with the other agent switches;
+    /// the one row here leads there.
+    ///
     /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
     fn settings_page(&self) -> Option<PageSpec> {
         Some(PageSpec {

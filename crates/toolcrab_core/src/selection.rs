@@ -1,12 +1,11 @@
-//! Selections in other apps for the features that listen to them: one `SelectionHub` for the
-//! app makes one source and one watch, hands every gesture to each `Listener` that watches, and
-//! shares a read in flight with every listener asking for the same end (`Inbox::read`); nothing
-//! read is kept once the read ends. What a listener judged or pressed before stays with it, but
-//! for what an app's pressed Copy gave: while a listener fetches (`Listener::set_fetching`), the
-//! hub keeps it for the gesture it was pressed at, until the next gesture, until the fetchers
-//! forget that gesture (`Inbox::forget_copied`) or until the last fetcher stops fetching.
-//! `PressEngine` presses an app's own Copy for any feature (`press`, `fetch_text`). The selected
-//! text is never logged.
+//! Selections in other apps for the features that listen to them: one [`SelectionHub`] for the app
+//! makes one source and one watch, hands every gesture to each [`Listener`] that watches, and
+//! shares a read in flight with every listener asking for the same end ([`Inbox::read`]); nothing
+//! read is kept once the read ends. The one exception is what an app's pressed Copy gave: while a
+//! listener fetches ([`Listener::set_fetching`]), the hub keeps it for the gesture it was pressed
+//! at, until the next gesture, until the fetchers forget that gesture ([`Inbox::forget_copied`]) or
+//! until the last fetcher stops fetching. [`PressEngine`] presses an app's own Copy for any
+//! feature. The selected text is never logged.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -87,11 +86,10 @@ pub struct SelectionHub {
 
 struct Hub {
     make: MakeSource,
-    /// `None`: `Instant::now`.
+    /// `None`: [`Instant::now`].
     clock: Option<Clock>,
     /// The source while a listener holds it.
     source: Mutex<Option<Weak<dyn SelectionSource>>>,
-    /// The listeners that watch.
     watching: Mutex<Vec<Arc<Waiting>>>,
     /// The end being read and its read, while that read is in flight and no gesture came since.
     reading: Mutex<Option<(SelectionEnd, Arc<Slot>)>>,
@@ -120,7 +118,7 @@ impl Copied {
     }
 }
 
-/// What a press of an app's Copy gave (`PressEngine::fetch_text`). No `Debug`: it holds text.
+/// What a press of an app's Copy gave ([`PressEngine::fetch_text`]). No `Debug`: it holds text.
 #[derive(Clone)]
 enum CopiedText {
     /// The press `owner` is awaited until the time given.
@@ -129,12 +127,12 @@ enum CopiedText {
     Text { text: String, kept: bool },
     /// It ended with no plain text.
     NoText,
-    /// The fetchers do not want this gesture's press (`Inbox::forget_copied`): nothing of it is
+    /// The fetchers do not want this gesture's press ([`Inbox::forget_copied`]): nothing of it is
     /// kept.
     Forgotten,
 }
 
-/// What the hub keeps of a press of an app's Copy for the current gesture (`Inbox::copied`).
+/// What the hub keeps of a press of an app's Copy for the current gesture ([`Inbox::copied`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopiedState {
     /// Nothing was pressed while a listener fetched, or the gesture was forgotten.
@@ -153,7 +151,7 @@ struct Waiting {
     state: Mutex<(Option<(SelectionEnd, u64)>, bool)>,
     wake: Condvar,
     on_click: Box<dyn Fn() + Send + Sync>,
-    /// Whether a plain click's end is also put as the newest end (`Listener::set_clicks`).
+    /// Whether a plain click's end is also put as the newest end ([`Listener::set_clicks`]).
     clicks: AtomicBool,
 }
 
@@ -165,8 +163,8 @@ struct Slot {
     done: Condvar,
 }
 
-/// A feature's registration with the hub; main thread only. Dropping it stops watching and
-/// fetching and ends its `Inbox::next`.
+/// A feature's registration with the hub; main thread only. Dropping it stops watching and fetching
+/// and ends its [`Inbox::next`].
 pub struct Listener {
     hub: SelectionHub,
     inbox: Inbox,
@@ -182,7 +180,7 @@ pub struct Inbox {
     source: Arc<dyn SelectionSource>,
 }
 
-/// The listener stopped (`Inbox::next`).
+/// The listener stopped ([`Inbox::next`]).
 #[derive(Debug)]
 pub struct Stopped;
 
@@ -191,16 +189,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SelectionHub {
-    /// A hub over the source `make` makes at the first `listen`; made again at a `listen`
-    /// after a failure, or once no listener nor its `Inbox` holds it any more.
+    /// A hub over the source `make` makes at the first [`SelectionHub::listen`]; made again at a
+    /// later one after a failure, or once no listener nor its [`Inbox`] holds it any more.
     pub fn new(
         make: impl Fn() -> Result<Box<dyn SelectionSource>> + Send + Sync + 'static,
     ) -> Self {
         Self::build(Box::new(make), None)
     }
 
-    /// Like `new`, with `clock` as the time the retries of `Inbox::read` go by; their waits
-    /// poll it, so a clock a test holds may move without waking them.
+    /// Like [`SelectionHub::new`], with `clock` as the time the retries of [`Inbox::read`] go by;
+    /// their waits poll it, so a clock a test holds may move without waking them.
     pub fn with_clock(
         make: impl Fn() -> Result<Box<dyn SelectionSource>> + Send + Sync + 'static,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
@@ -338,12 +336,10 @@ impl Hub {
 }
 
 impl Listener {
-    /// The side for the listener's thread.
     pub fn inbox(&self) -> Inbox {
         self.inbox.clone()
     }
 
-    /// Whether this listener watches.
     pub fn watching(&self) -> bool {
         self.watching
     }
@@ -395,26 +391,25 @@ impl Listener {
         }
     }
 
-    /// Whether this listener gets plain clicks' ends (`set_clicks`).
+    /// Whether this listener gets plain clicks' ends ([`Listener::set_clicks`]).
     pub fn clicks(&self) -> bool {
         self.inbox.waiting.clicks.load(Ordering::SeqCst)
     }
 
-    /// Asks (`on`) or stops asking for plain clicks' ends: while on and watching, a click's end
-    /// is this listener's newest end, as a finished selection's is, after its `on_click`. Off by
-    /// default; kept across `set_watching`.
+    /// Asks (`on`) or stops asking for plain clicks' ends: while on and watching, a click's end is
+    /// this listener's newest end, as a finished selection's is, after its click callback ran. Off
+    /// by default; kept across [`Listener::set_watching`].
     pub fn set_clicks(&mut self, on: bool) {
         self.inbox.waiting.clicks.store(on, Ordering::SeqCst);
     }
 
-    /// Whether this listener fetches.
     pub fn fetching(&self) -> bool {
         self.fetching
     }
 
-    /// Starts (`on`) or stops this listener's fetching: while one listener fetches, the hub
-    /// keeps what a press of an app's Copy gives for the gesture it was made at
-    /// (`PressEngine::fetch_text`); once none does, it drops it and keeps nothing. A press made
+    /// Starts (`on`) or stops this listener's fetching: while one listener fetches, the hub keeps
+    /// what a press of an app's Copy gives for the gesture it was made at
+    /// ([`PressEngine::fetch_text`]); once none does, it drops it and keeps nothing. A press made
     /// before fetching is on is never kept, so switch it on before the gestures it fetches for.
     pub fn set_fetching(&mut self, on: bool) {
         if on == self.fetching {
@@ -432,7 +427,7 @@ impl Listener {
         self.fetching = on;
     }
 
-    /// Stops watching and fetching for good and ends `Inbox::next`, as dropping the listener
+    /// Stops watching and fetching for good and ends [`Inbox::next`], as dropping the listener
     /// does.
     pub fn stop(&mut self) {
         self.set_fetching(false);
@@ -448,8 +443,8 @@ impl Drop for Listener {
     }
 }
 
-/// Ends the read in `slot` when dropped, also on unwind: fills `slot` with `read` (none: an
-/// error), takes it out of `Hub::reading` if still there and wakes who waits for it.
+/// Ends the read in `slot` when dropped, also on unwind: fills `slot` with `read` (none: an error),
+/// takes it out of [`Hub::reading`] if still there and wakes who waits for it.
 struct Ending<'a> {
     hub: &'a Hub,
     slot: Arc<Slot>,
@@ -487,13 +482,13 @@ impl Inbox {
         self.hub.gestures.load(Ordering::SeqCst)
     }
 
-    /// How many reads of the source started since the last gesture; an ask that joined a read
-    /// in flight (`read`) starts none.
+    /// How many reads of the source started since the last gesture; an ask that joined a read in
+    /// flight ([`Inbox::read`]) starts none.
     pub fn reads(&self) -> u64 {
         self.hub.reads.load(Ordering::SeqCst)
     }
 
-    /// Whether the listener was dropped.
+    /// Whether the listener was stopped or dropped.
     pub fn stopped(&self) -> bool {
         lock(&self.waiting.state).1
     }
@@ -522,9 +517,9 @@ impl Inbox {
         }
     }
 
-    /// Waits for the next end and the gesture count it got (`gestures`), until `until` at most
-    /// (`Ok(None)`); `Err` once stopped. A newer gesture replaces an end not taken: a newer end
-    /// takes its place, a click leaves none.
+    /// Waits for the next end and the gesture count it got ([`Inbox::gestures`]), until `until` at
+    /// most (`Ok(None)`); `Err` once stopped. A newer gesture replaces an end not taken: a newer
+    /// end takes its place, a click leaves none.
     pub fn next(&self, until: Option<Instant>) -> Result<Option<(SelectionEnd, u64)>, Stopped> {
         let mut state = lock(&self.waiting.state);
         loop {
@@ -554,8 +549,13 @@ impl Inbox {
         }
     }
 
-    /// Reads `end` as `read_warm` does: a listener asking while another reads the same end,
-    /// with no gesture since, waits for that read and gets its result; a later ask reads again.
+    /// Reads `end`; when no text is found in an app whose tree is being built, reads again at the
+    /// times in [`RETRIES`] (never when the tree was set about more than [`WARMING_FOR`] ago), so
+    /// it can block for a few seconds. It ends early when text is found, a read fails, a newer end
+    /// comes, the app leaves the front or the listener stops, and gives the last read.
+    ///
+    /// A listener asking while another reads the same end, with no gesture since, waits for that
+    /// read and gets its result; a later ask reads again.
     pub fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
         let (slot, first) = {
             let mut reading = lock(&self.hub.reading);
@@ -592,7 +592,7 @@ impl Inbox {
     }
 
     /// Reads `end`; when no text is found in an app whose tree is being built, reads again at
-    /// `retry_at` (by the hub's clock) until text is found, a newer end comes, or the app leaves
+    /// [`retry_at`] (by the hub's clock) until text is found, a newer end comes, or the app leaves
     /// the front; then the last read.
     fn read_warm(&self, end: SelectionEnd) -> Result<Option<Selected>> {
         let source = self.source();

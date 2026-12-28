@@ -6,9 +6,9 @@
 //!
 //! Invariants:
 //! - Words go only into Spanish-evident text: Spanish has a join table, so the evidence rule of
-//!   `prepare` holds for it (Spanish must beat each of its rivals alone: English, German, French,
-//!   Italian and Portuguese). A sentence without a number needs no evidence, so its short forms
-//!   are said; a sentence with a number that is not evident goes as written whole.
+//!   [`mod@crate::prepare`] holds for it (Spanish must beat each of its rivals alone: English,
+//!   German, French, Italian and Portuguese). A sentence without a number needs no evidence, so its
+//!   short forms are said; a sentence with a number that is not evident goes as written whole.
 //! - A number whose words depend on the gender of the noun after it (a group ending in 1 but not
 //!   11, "un / una"; a hundreds digit 2–9 below the millions, "doscientos / doscientas") stays as
 //!   written before an ordinary word and alone. It is said where the token fixes the gender: a
@@ -21,10 +21,11 @@
 //!   ("veintiuno por ciento", "uno a dos euros").
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Nine digits grouped like thousands ("912 345 678"), or with a word that may be a noun after
-//!   them, are a phone only after "+34" or a cue word (`PHONE_CUES`) among the three words before;
-//!   with a unit, a currency or a scale word after them they are an amount; else as written.
-//! - `H:MM` is a time only with a cue (`TIME_BEFORE`, `TIME_AFTER`, "de … a …") or a two-digit
-//!   hour, never with a ratio or score word (`RATIOS`) among the three words before it ("venció
+//!   them, are a phone only after "+34" or a cue word ([`PHONE_CUES`]) among the three words
+//!   before; with a unit, a currency or a scale word after them they are an amount; else as
+//!   written.
+//! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "de … a …") or a two-digit
+//!   hour, never with a ratio or score word ([`RATIOS`]) among the three words before it ("venció
 //!   por 21:15" stays).
 //!
 //! Words chosen: decimals "tres coma cinco" (1–2 decimals with no leading zero as a number, more
@@ -36,12 +37,12 @@
 //! month-name date's other parts as they are (only the day and the year after "de" are said),
 //! "1.º" / "3.º" before a word that may be a noun ("primer premio" or "primero también" cannot be
 //! told apart; "1.er" says "primer"), round millions before a word that may be a noun (not one of
-//! `not_nouns`: "1.000.000 personas", "1.000.000 PERSONAS"; "1.000.000 euros" is "un millón de
-//! euros", "1.000.000 y más" "un millón y más"), a glued sign-first amount before a scale word
-//! written out, in any case ("$5 mil", "€21 millones", "$5 MILLONES"; "€21 mill." is "veintiún
+//! [`Romance::not_nouns`]: "1.000.000 personas", "1.000.000 PERSONAS"; "1.000.000 euros" is "un
+//! millón de euros", "1.000.000 y más" "un millón y más"), a glued sign-first amount before a scale
+//! word written out, in any case ("$5 mil", "€21 millones", "$5 MILLONES"; "€21 mill." is "veintiún
 //! millones de euros"), a sign after a letter ("US$5"), spaced minutes after the hour mark ("a
 //! las 18 h 30"), the hour noun after the mark ("a las 21 h horas").
-//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
+//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
@@ -624,7 +625,6 @@ mod tests {
         );
     }
 
-    /// The known ceilings, as they are said.
     #[test]
     fn known_ceilings() {
         check(

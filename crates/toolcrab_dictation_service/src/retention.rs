@@ -21,7 +21,6 @@ pub enum AudioDays {
 impl AudioDays {
     pub const ALL: [Self; 4] = [Self::One, Self::Seven, Self::Thirty, Self::Forever];
 
-    /// The config word.
     pub fn as_config(self) -> &'static str {
         match self {
             Self::One => "1",
@@ -52,9 +51,8 @@ pub fn loses_audio(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
     dictation.audio == Audio::Kept && done_and_old(dictation, dictation.started_at, days, now)
 }
 
-/// Whether `dictation` is removed at `now`: it is Done, carries the prompt tag and was last
-/// pasted (`Dictation::pasted_at`, else started) `days` or more ago. A time in the future is
-/// never old.
+/// Whether `dictation` is removed at `now`: it is Done, carries the prompt tag and was last pasted
+/// ([`Dictation::pasted_at`], else started) `days` or more ago. A time in the future is never old.
 pub fn removed(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
     let since = dictation.pasted_at.unwrap_or(dictation.started_at);
     dictation.labels.iter().any(|id| id == PROMPT) && done_and_old(dictation, since, days, now)

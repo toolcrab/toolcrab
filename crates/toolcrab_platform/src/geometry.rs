@@ -1,9 +1,9 @@
-//! The one geometry model: a window of Toolcrab's own (popover, island, picker) is placed on
-//! one display, in that display's own coordinates (`LocalRect`: logical points, origin at the
-//! display's top-left corner, y down), and the display says its scale. Only the backend turns
-//! that into the OS's global coordinates (`Display::to_global`, `ScreenRect`): Wayland has no
-//! global coordinates and Windows scales each monitor on its own, so nothing outside the
-//! platform crate adds two displays' coordinates together.
+//! The one geometry model: a window of Toolcrab's own (popover, island, picker) is placed on one
+//! display, in that display's own coordinates ([`LocalRect`]: logical points, origin at the
+//! display's top-left corner, y down), and the display says its scale. Only the backend turns that
+//! into the OS's global coordinates ([`Display::to_global`], [`ScreenRect`]): Wayland has no global
+//! coordinates and Windows scales each monitor on its own, so nothing outside the platform crate
+//! adds two displays' coordinates together.
 
 use crate::ScreenRect;
 
@@ -20,7 +20,6 @@ pub struct LocalRect {
     pub height: f64,
 }
 
-/// One display.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Display {
     pub id: DisplayId,
@@ -59,7 +58,6 @@ impl Display {
         self.to_local(self.visible)
     }
 
-    /// The display's own size.
     pub fn size(&self) -> (f64, f64) {
         (self.frame.width, self.frame.height)
     }
@@ -71,8 +69,8 @@ pub fn display_under(rect: ScreenRect, displays: &[Display]) -> Option<&Display>
     display_holding(rect, displays).or(displays.first())
 }
 
-/// The display that holds the centre of `rect`, as `display_under` counts edges; `None` when
-/// it is off every display.
+/// The display that holds the centre of `rect`, as [`display_under`] counts edges; `None` when it
+/// is off every display.
 pub fn display_holding(rect: ScreenRect, displays: &[Display]) -> Option<&Display> {
     let centre = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
     displays
@@ -88,7 +86,6 @@ impl ScreenRect {
     }
 }
 
-/// Whether all four values of `rect` are finite.
 fn finite(rect: ScreenRect) -> bool {
     [rect.x, rect.y, rect.width, rect.height]
         .iter()
@@ -98,9 +95,9 @@ fn finite(rect: ScreenRect) -> bool {
 /// The tallest caret taken for one: a line of very large text.
 pub const MAX_CARET_HEIGHT: f64 = 400.0;
 
-/// Whether `rect`, as an app reports its text caret, can be one: finite, not negative, as tall
-/// as a line (above 0, at most `MAX_CARET_HEIGHT`) and not at the origin, where apps that do
-/// not know put an empty rect.
+/// Whether `rect`, as an app reports its text caret, can be one: finite, not negative, as tall as a
+/// line (above 0, at most [`MAX_CARET_HEIGHT`]) and not at the origin, where apps that do not know
+/// put an empty rect.
 pub fn caret_known(rect: ScreenRect) -> bool {
     finite(rect)
         && rect.width >= 0.0
@@ -128,13 +125,13 @@ pub struct Caret {
 /// the window stays by the text.
 pub const MAX_FIELD_HEIGHT: f64 = 160.0;
 
-/// The band a window `height` tall placed by `caret` in `visible` keeps clear of, `gap` away:
-/// the caret's own rect, or, when the field is usable and the window fits below or above it,
-/// a rect with the caret's left edge and width spanning the field and the caret from top to
-/// bottom, so the window covers no part of a one-line field. Usable: finite, wider and taller
-/// than 0, at most `MAX_FIELD_HEIGHT` tall, overlapping or touching the caret (which also puts
-/// it on the caret's display). Feed the result to `caret_side` and `near_caret` in place of
-/// the caret. A negative gap counts as zero.
+/// The band a window `height` tall placed by `caret` in `visible` keeps clear of, `gap` away: the
+/// caret's own rect, or, when the field is usable and the window fits below or above it, a rect
+/// with the caret's left edge and width spanning the field and the caret from top to bottom, so the
+/// window covers no part of a one-line field. Usable: finite, wider and taller than 0, at most
+/// [`MAX_FIELD_HEIGHT`] tall, overlapping or touching the caret (which also puts it on the caret's
+/// display). Feed the result to [`caret_side`] and [`near_caret`] in place of the caret. A negative
+/// gap counts as zero.
 pub fn caret_clearance(caret: Caret, visible: ScreenRect, height: f64, gap: f64) -> ScreenRect {
     let line = caret.caret;
     let Some(field) = caret.field.filter(|field| field_usable(*field, line)) else {
@@ -184,9 +181,9 @@ pub fn caret_side(caret: ScreenRect, visible: ScreenRect, height: f64, gap: f64)
     }
 }
 
-/// Where a window `height` tall goes by `caret` in `visible`, `gap` away from the caret's line:
-/// on `prefer` when it fits there, else as `caret_side` (the other side when it fits there, else
-/// the side with more room).
+/// Where a window `height` tall goes by `caret` in `visible`, `gap` away from the caret's line: on
+/// `prefer` when it fits there, else as [`caret_side`] (the other side when it fits there, else the
+/// side with more room).
 pub fn preferred_side(
     caret: ScreenRect,
     visible: ScreenRect,
@@ -236,22 +233,22 @@ pub fn near_caret(
     pushed_in(caret.x, y, (width, height), visible)
 }
 
-/// How far, in points, the edge of a selection a small window stands by may be from the
-/// pointer's y (`near_selection`): an app's rect for a selection across several blocks can reach
-/// far past the selected text.
+/// How far, in points, the edge of a selection a small window stands by may be from the pointer's y
+/// ([`near_selection`]): an app's rect for a selection across several blocks can reach far past the
+/// selected text.
 pub const SELECTION_REACH: f64 = 160.0;
 
-/// Whether a selection's edge at `edge` is within `SELECTION_REACH` of `pointer_y`.
+/// Whether a selection's edge at `edge` is within [`SELECTION_REACH`] of `pointer_y`.
 pub fn within_reach(edge: f64, pointer_y: f64) -> bool {
     (edge - pointer_y).abs() <= SELECTION_REACH
 }
 
-/// A `(width, height)` rect for a small window at a text selection (global points, y down),
-/// `gap` from what it sits by, inside `visible`, the visible area of the display holding
-/// `pointer` (where the selecting button went up), on `side` when it can (`Above` shown; `Below`
-/// swaps every "above" and "below"):
+/// A `(width, height)` rect for a small window at a text selection (global points, y down), `gap`
+/// from what it sits by, inside `visible`, the visible area of the display holding `pointer` (where
+/// the selecting button went up), on `side` when it can ([`CaretSide::Above`] shown;
+/// [`CaretSide::Below`] swaps every "above" and "below"):
 /// - above `selection` when its top edge is inside `visible`, within reach of `pointer`'s y
-///   (`within_reach`) and the window fits above it, else below it when its bottom edge is within
+///   ([`within_reach`]) and the window fits above it, else below it when its bottom edge is within
 ///   reach and the window fits there;
 /// - else (no `selection`, its top edge outside `visible`, no side within reach and with room)
 ///   above `pointer`, or below it without room above.

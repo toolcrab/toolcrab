@@ -1,5 +1,6 @@
-//! The launcher's `FeatureUi`: its section, its hotkey, the button that opens its window, the attention
-//! item of an app or a file that did not open or an action that failed, and its settings page.
+//! The launcher's [`FeatureUi`]: its section, its hotkey, the button that opens its window, the
+//! attention item of an app or a file that did not open or an action that failed, and its settings
+//! page.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -71,7 +72,7 @@ pub struct LauncherFeatureUi {
     file_search: Arc<FileSearch>,
 }
 
-/// Gives the file search the saved settings (at start and after every change).
+/// Gives the file search the saved settings.
 fn apply_folders(cx: &mut App) {
     let settings = host::section::<LauncherSettings>(cx, ID);
     if let Some(ui) = cx.try_global::<LauncherUi>() {
@@ -157,7 +158,7 @@ pub fn open_folder_access(cx: &App) {
     }
 }
 
-/// The height the section wants in the launcher window (`Presentation::Centre`) before its view
+/// The height the section wants in the launcher window ([`Presentation::Centre`]) before its view
 /// exists.
 pub fn centre_height(cx: &App) -> f32 {
     first_height(Presentation::Centre, cx)
@@ -172,7 +173,7 @@ fn first_height(presentation: Presentation, cx: &App) -> f32 {
 
 /// The launcher's item while what the user ran last from it failed: what it was and its title; the
 /// number brings a dismissed item back at the next failure. Only the text drawn for the user names
-/// a file: `attention.list`, which agents read, makes its own from the id and `Item::file`.
+/// a file: `attention.list`, which agents read, makes its own from the id and [`Item::file`].
 pub fn failed_items(failed: Option<(Ran, &str, u64)>) -> Vec<Item> {
     let Some((ran, title, number)) = failed else {
         return Vec::new();

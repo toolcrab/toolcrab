@@ -1,6 +1,6 @@
 //! Looks at files on a few threads of their own, never on gpui's shared background executor: a
 //! look on a dead network mount may never return, and each such hang must hold only one of these
-//! threads, never the workers the rest of the app (the IPC warm-ups among them) runs on.
+//! threads, never the workers the rest of the app runs on.
 
 use std::collections::HashMap;
 use std::fs::Metadata;

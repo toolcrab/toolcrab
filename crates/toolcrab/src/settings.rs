@@ -1,9 +1,9 @@
 //! The app's settings at runtime: loaded once at start, kept in a GPUI global, saved on change.
-//! Nothing is written until `finish_start`, once this process is the single instance. A config
+//! Nothing is written until [`finish_start`], once this process is the single instance. A config
 //! file that fails to load is then copied aside before anything is saved over it, and one whose
 //! content a migration changed is copied before the migrated file is saved; a file the steps only
-//! stamp with `config_version` is not written until the next save. A value that does not fit
-//! reads as its default alone and is logged once.
+//! stamp with `config_version` is not written until the next save. A value that does not fit reads
+//! as its default alone and is logged once.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -16,15 +16,15 @@ use toolcrab_ui::host::read_section;
 
 use crate::{backdrop, config_migrations, language, theme};
 
-/// Current settings plus where they are saved. `None` path: not before `finish_start`, or the
+/// Current settings plus where they are saved. `None` path: not before [`finish_start`], or the
 /// config location is unknown, or saving is held (`held`); changes apply but are not saved.
 struct AppSettings {
     settings: Settings,
     path: Option<PathBuf>,
-    /// Where the config file is from `init` on, whether or not changes are saved there.
+    /// Where the config file is from [`init`] on, whether or not changes are saved there.
     location: Option<PathBuf>,
-    /// The writes `finish_start` still has to make, with the config file's location; kept
-    /// after a migration whose copy could not be made, for `save_again`.
+    /// The writes [`finish_start`] still has to make, with the config file's location; kept after a
+    /// migration whose copy could not be made, for [`save_again`].
     start: Option<(PathBuf, Plan)>,
     /// The copy of a config file that failed to load, until the user has looked at it.
     broken_copy: Option<PathBuf>,
@@ -36,19 +36,19 @@ struct AppSettings {
     /// Whether the last write of the config file, or the copy a migration needs before it,
     /// failed: changes apply for this session only.
     failed: bool,
-    /// Saving waits for the user's word (`save_again`) since the start.
+    /// Saving waits for the user's word ([`save_again`]) since the start.
     held: Option<Hold>,
-    /// The user's last word to save found that no copy of the held file could be made, so
-    /// nothing was written (`not_copied`).
+    /// The user's last word to save found that no copy of the held file could be made, so nothing
+    /// was written ([`not_copied()`]).
     not_copied: bool,
-    /// The problems last logged per broken section (see `unlogged`).
+    /// The problems last logged per broken section (see [`unlogged`]).
     logged: RefCell<Logged>,
 }
 
 /// Section id → the problem lines last logged for it.
 type Logged = BTreeMap<String, Vec<String>>;
 
-/// What starting from the config file has still to write; the load half decides, `commit` writes.
+/// What starting from the config file has still to write; the load half decides, [`commit`] writes.
 #[derive(Debug, PartialEq)]
 struct Plan {
     /// False when the file failed to load, so the settings are defaults the user never chose.
@@ -60,7 +60,7 @@ struct Plan {
     /// The file needs one save with no copy and no notice (an invalid version dropped, new
     /// defaults).
     dirty: bool,
-    /// There was no file yet: a fresh install, which takes `features::fresh_defaults`.
+    /// There was no file yet: a fresh install, which takes [`crate::features::fresh_defaults`].
     fresh: bool,
 }
 
@@ -80,7 +80,7 @@ struct Hold {
     copied: bool,
 }
 
-/// What `commit` did.
+/// What [`commit`] did.
 #[derive(Debug, PartialEq)]
 struct Committed {
     /// Whether changes may be saved over the file.
@@ -133,12 +133,12 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
     }
 }
 
-/// Makes the writes of `plan`: a file that failed to load is copied aside (`toolcrab_core::
-/// keep_copy`) and not saved over until the user says so (`Held::Unreadable`), even with the
-/// copy. A file with problems is copied the same way, with no notice, and its readable values
-/// are used; without that copy it is held (`Held::Unfit`). A migrated file is copied to
-/// `<path>.v<version found>` and then saved; without that copy the migrated settings stay in
-/// memory only and the start counts as a failed write. Otherwise a `dirty` file is saved once,
+/// Makes the writes of `plan`: a file that failed to load is copied aside
+/// ([`toolcrab_core::keep_copy`]) and not saved over until the user says so ([`Held::Unreadable`]),
+/// even with the copy. A file with problems is copied the same way, with no notice, and its
+/// readable values are used; without that copy it is held ([`Held::Unfit`]). A migrated file is
+/// copied to `<path>.v<version found>` and then saved; without that copy the migrated settings stay
+/// in memory only and the start counts as a failed write. Otherwise a `dirty` file is saved once,
 /// and a file the steps only stamped is not written. At most one save.
 ///
 /// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
@@ -240,11 +240,10 @@ fn migrate_file(path: &Path, settings: &Settings, from: u32) -> (bool, Option<Pa
 
 impl Global for AppSettings {}
 
-/// Makes the app data folder the owner's only (`toolcrab_core::restrict_to_owner`), loads the
-/// config file, stores the settings as a global and applies the theme and the language. Writes
-/// no settings (only a missing themes folder is made): `finish_start` does, once this process
-/// is the single instance.
-/// Must run before the first window opens.
+/// Makes the app data folder the owner's only ([`toolcrab_platform::owner_only::make_owner_only`]),
+/// loads the config file, stores the settings as a global and applies the theme and the language.
+/// Writes no settings (only a missing themes folder is made): [`finish_start`] does, once this
+/// process is the single instance. Must run before the first window opens.
 ///
 /// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 pub fn init(cx: &mut App) {
@@ -295,7 +294,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// Stores the settings loaded from `path` (the config file's place, if known) and applies the
-/// theme; nothing is saved until `finish_start`.
+/// theme; nothing is saved until [`finish_start`].
 fn store(cx: &mut App, settings: Settings, path: Option<PathBuf>, plan: Plan, loaded: bool) {
     cx.set_global(AppSettings {
         settings,
@@ -313,7 +312,7 @@ fn store(cx: &mut App, settings: Settings, path: Option<PathBuf>, plan: Plan, lo
     theme::init(cx);
 }
 
-/// Makes the writes `init` held back (see `commit`) and lets later changes save. Call it once
+/// Makes the writes [`init`] held back (see [`commit`]) and lets later changes save. Call it once
 /// this process is the single instance, before the features start.
 pub fn finish_start(cx: &mut App) {
     let app_settings = cx.global_mut::<AppSettings>();
@@ -331,12 +330,12 @@ pub fn finish_start(cx: &mut App) {
     app_settings.held = committed.held;
 }
 
-/// Why saving is held since the start, until the user says to save (`save_again`).
+/// Why saving is held since the start, until the user says to save ([`save_again`]).
 pub fn held(cx: &App) -> Option<Held> {
     cx.global::<AppSettings>().held.map(|hold| hold.held)
 }
 
-/// The config file a held start could not copy when the user said to save (`save_again`): still
+/// The config file a held start could not copy when the user said to save ([`save_again`]): still
 /// held, nothing written; `None` once a copy is made, or before the user tried.
 pub fn not_copied(cx: &App) -> Option<PathBuf> {
     let app_settings = cx.global::<AppSettings>();
@@ -346,13 +345,13 @@ pub fn not_copied(cx: &App) -> Option<PathBuf> {
         .and(app_settings.location.clone())
 }
 
-/// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
+/// The copy kept of a config file that failed to load at start, until [`forget_broken_copy`].
 pub fn broken_copy(cx: &App) -> Option<PathBuf> {
     cx.global::<AppSettings>().broken_copy.clone()
 }
 
 /// The copy kept of a config file that a migration changed at start, until
-/// `forget_migrated_copy`.
+/// [`forget_migrated_copy`].
 pub fn migrated_copy(cx: &App) -> Option<PathBuf> {
     cx.global::<AppSettings>().migrated_copy.clone()
 }
@@ -384,12 +383,11 @@ pub fn config_path(cx: &App) -> Option<PathBuf> {
     cx.global::<AppSettings>().location.clone()
 }
 
-/// Whether the settings are stored, so `get` may be called.
+/// Whether the settings are stored, so [`get`] may be called.
 pub fn ready(cx: &App) -> bool {
     cx.has_global::<AppSettings>()
 }
 
-/// The current settings.
 pub fn get(cx: &App) -> &Settings {
     &cx.global::<AppSettings>().settings
 }
@@ -415,7 +413,7 @@ pub fn log_problems(cx: &App, id: &str, problems: Vec<String>) {
 }
 
 /// A section problem without the TOML error after its first ": ", which quotes the config's
-/// text: "invalid `key` in the [id] section of the config; using its default".
+/// text: "invalid `key` in the \[id\] section of the config; using its default".
 fn without_value(line: &str) -> String {
     let Some((head, _)) = line.split_once(": ") else {
         return line.to_string();
@@ -457,7 +455,7 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     }
 }
 
-/// Writes `settings` to `path` and keeps whether that failed (`saved`).
+/// Writes `settings` to `path` and keeps whether that failed ([`saved`]).
 fn write(cx: &mut App, settings: &Settings, path: &Path) -> bool {
     let written = save_logged(settings, path);
     cx.global_mut::<AppSettings>().failed = !written;
@@ -471,17 +469,17 @@ pub fn saved(cx: &App) -> bool {
     app_settings.path.is_some() && !app_settings.failed
 }
 
-/// Whether the last write of the config file failed, until one succeeds.
+/// Whether the last write of the config file, or the copy a migration needs before it, failed,
+/// until one succeeds.
 pub fn write_failed(cx: &App) -> bool {
     cx.global::<AppSettings>().failed
 }
 
-/// Writes the current settings again where they are saved (the user's "Try again", "Start
-/// fresh" or "Copy and save"); gives whether that worked. A held start is let go first, once
-/// the file is copied (`copy_before_release`); otherwise nothing is written and it stays held
-/// (`not_copied`). Letting go of a file that failed to load first fills in the values that
-/// apply in place of defaults the user never chose (`features::fill_unchosen`). A migration
-/// whose copy could not be made at start is tried again, copy first.
+/// Writes the current settings again where they are saved; gives whether that worked. A held start
+/// is let go first, once the file is copied; otherwise nothing is written and it stays held
+/// ([`not_copied()`]). Letting go of a file that failed to load first fills in the values that
+/// apply in place of defaults the user never chose ([`crate::features::fill_unchosen`]). A
+/// migration whose copy could not be made at start is tried again, copy first.
 pub fn save_again(cx: &mut App) -> bool {
     let app_settings = cx.global::<AppSettings>();
     if app_settings.failed && app_settings.start.is_some() {

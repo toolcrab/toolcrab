@@ -1,5 +1,5 @@
-//! Which processes use audio output, which app owns them, and volume taps on them. Portable
-//! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
+//! Which processes use audio output, which app owns them, and volume taps on them. Portable types
+//! and pure sample math only.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -16,7 +16,7 @@ pub struct AudioProcess {
     pub pid: crate::Pid,
     /// The app id the audio system reports (a bundle id on macOS), when the process has one.
     pub app_id: Option<crate::AppId>,
-    /// Short process name from the kernel, for a fallback label.
+    /// Short process name, for a fallback label.
     pub name: Option<String>,
     /// True while the process has an output stream running. That is not "audible": a browser
     /// keeps its stream running for a while in silence.
@@ -59,7 +59,7 @@ pub enum AudioSide {
     Input,
 }
 
-/// How an output device is connected; it picks the device's icon.
+/// How an output device is connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Transport {
     BuiltInSpeakers,
@@ -74,7 +74,7 @@ pub enum Transport {
     Other,
 }
 
-/// A device that can play sound (or, in `AudioSnapshot::inputs`, record it).
+/// A device that can play sound (or, in [`AudioSnapshot::inputs`], record it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputDevice {
     /// Stable across restarts and reconnects.
@@ -83,10 +83,10 @@ pub struct OutputDevice {
     pub transport: Transport,
 }
 
-/// A device as `one_bluetooth_headset` sees it.
+/// A device as [`one_bluetooth_headset`] sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceFacts {
-    /// `OutputDevice::uid`; empty when unknown.
+    /// [`OutputDevice::uid`]; empty when unknown.
     pub uid: String,
     pub transport: Transport,
     /// The uids of the devices the system names as parts of the same hardware (macOS: the
@@ -135,7 +135,7 @@ pub fn one_bluetooth_headset(input: &DeviceFacts, output: &DeviceFacts) -> bool 
     same_uid || related || (address.is_some() && address == bluetooth_address(&output.uid))
 }
 
-/// The unique id prefix of Toolcrab's own private aggregate devices (see the tap).
+/// The unique id prefix of Toolcrab's own private aggregate devices.
 pub const OWN_DEVICE_PREFIX: &str = "org.toolcrab.Toolcrab.";
 
 /// Whether a device belongs in the output list: it has output streams and is not ours.
@@ -151,8 +151,8 @@ pub struct AppInfo {
     pub name: String,
 }
 
-/// Each app of `apps` that has an `AppId` once (with its lowest pid), by name (ignoring case)
-/// then id.
+/// Each app of `apps` that has an [`crate::AppId`] once (with its lowest pid), by name (ignoring
+/// case) then id.
 pub fn unique_apps(apps: impl IntoIterator<Item = AppInfo>) -> Vec<AppInfo> {
     let mut unique: std::collections::HashMap<crate::AppId, AppInfo> =
         std::collections::HashMap::new();
@@ -178,18 +178,18 @@ pub trait AudioSource: Send {
     /// Every process that holds an audio connection right now.
     fn processes(&self) -> Result<Vec<AudioProcess>>;
 
-    /// Calls `on_update` with a snapshot at once, then after every change of the process list,
-    /// of a process's playing state or of the default output device. A burst of changes gives
-    /// one call. Calls come from one background thread. Dropping the returned value stops
-    /// watching.
+    /// Calls `on_update` with a snapshot at once, then after every change of the process list, of a
+    /// process's playing state, of the devices or of the default devices, their mute and their
+    /// volume. A burst of changes gives one call. Calls come from one background thread. Dropping
+    /// the returned value stops watching.
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>>;
 
     /// Starts a volume tap on the processes `pids` (an app and its helpers) towards the output
-    /// device `output` (a device UID; `TapError::NoOutputDevice` when it is not there). From
-    /// its first buffer on it plays at the whole of `level` and, where the tap plays an
-    /// equalizer (`Capability::AppEqualizer`), with the curve `equalizer`. While the tap exists
-    /// the processes are heard only through it. Dropping the tap ends it and their sound
-    /// returns to normal. Never call it on the main thread: it talks to the audio server.
+    /// device `output` (a device UID; [`TapError::NoOutputDevice`] when it is not there). From its
+    /// first buffer on it plays at the whole of `level` and, where the tap plays an equalizer
+    /// ([`crate::Capability::AppEqualizer`]), with the curve `equalizer`. While the tap exists the
+    /// processes are heard only through it. Dropping the tap ends it and their sound returns to
+    /// normal. Never call it on the main thread: it talks to the audio server.
     fn start_tap(
         &self,
         pids: &[crate::Pid],
@@ -212,60 +212,59 @@ pub trait AudioSource: Send {
         Vec::new()
     }
 
-    /// Makes the output device `uid` the system default (what the Sound settings do). The new
-    /// state arrives through `watch`. Not on the main thread.
+    /// Makes the output device `uid` the system default (what the Sound settings do). The new state
+    /// arrives through [`AudioSource::watch`]. Not on the main thread.
     fn set_default_output(&self, uid: &str) -> Result<()>;
 
-    /// Starts a passive tap that only measures the level of `pids`; their sound is not changed
-    /// (the tap is "unmuted" and nothing is played). The gain of its meter is unused. Same
-    /// threading rules as `start_tap`.
+    /// Starts a passive tap that only measures the level of `pids`; their sound is not changed. The
+    /// gain of its meter is unused. Same threading rules as [`AudioSource::start_tap`].
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError>;
 
-    /// Sets the system output mute of the default output device (what the mute key does).
-    /// Fails when there is no device or it has no mute control. The new state arrives through
-    /// `watch`. Quick, but it talks to the audio server, so not on the main thread.
+    /// Sets the system output mute of the default output device (what the mute key does). Fails
+    /// when there is no device or it has no mute control. The new state arrives through
+    /// [`AudioSource::watch`]. Quick, but it talks to the audio server, so not on the main thread.
     fn set_output_mute(&self, muted: bool) -> Result<()>;
 
     /// Mutes the default input device (the microphone), as its mute control does; the new state
-    /// arrives through `watch`. Fails without a device or a mute control. Not on the main thread.
+    /// arrives through [`AudioSource::watch`]. Fails without a device or a mute control. Not on the
+    /// main thread.
     fn set_input_mute(&self, muted: bool) -> Result<()>;
 
-    /// The left/right balance of the default output device: 0 is full left, 0.5 the centre,
-    /// 1 full right. `None` when there is no device or it has no settable balance (mono, many
-    /// HDMI and Bluetooth devices). Changes do not arrive through `watch`. Not on the main
+    /// The left/right balance of the default output device: 0 is full left, 0.5 the centre, 1 full
+    /// right. `None` when there is no device or it has no settable balance (mono, many HDMI and
+    /// Bluetooth devices). Changes do not arrive through [`AudioSource::watch`]. Not on the main
     /// thread.
     fn output_balance(&self) -> Result<Option<f32>>;
 
-    /// Sets the balance of the default output device (as `output_balance`); NaN is refused,
-    /// other values are clamped to 0..=1. Fails without a device or a settable balance. Not
-    /// on the main thread.
+    /// Sets the balance of the default output device (as [`AudioSource::output_balance`]); NaN is
+    /// refused, other values are clamped to 0..=1. Fails without a device or a settable balance.
+    /// Not on the main thread.
     fn set_output_balance(&self, balance: f32) -> Result<()>;
 
     /// Sets the volume (0 to 1, clamped; NaN refused) of the default device of `side`, as the
-    /// volume keys or the input level control do. The new state arrives through `watch`.
-    /// Fails without a device or a volume control. Not on the main thread.
+    /// volume keys or the input level control do. The new state arrives through
+    /// [`AudioSource::watch`]. Fails without a device or a volume control. Not on the main thread.
     fn set_volume(&self, side: AudioSide, volume: f32) -> Result<()>;
 
-    /// The volume of the default device of `side` in dB, as the device reports it. `None`
-    /// without a device, a volume control or a dB scale, and where the OS gives none. Read
-    /// again on each `watch` update; not on the main thread.
+    /// The volume of the default device of `side` in dB, as the device reports it. `None` without a
+    /// device, a volume control or a dB scale, and where the OS gives none. Read again on each
+    /// [`AudioSource::watch`] update; not on the main thread.
     fn volume_db(&self, _side: AudioSide) -> Option<f32> {
         None
     }
 
-    /// Makes the input device `uid` (one of `AudioSnapshot::inputs`) the system default. The
-    /// new state arrives through `watch`. Not on the main thread.
+    /// Makes the input device `uid` (one of [`AudioSnapshot::inputs`]) the system default. The new
+    /// state arrives through [`AudioSource::watch`]. Not on the main thread.
     fn set_default_input(&self, uid: &str) -> Result<()>;
 
-    /// Starts measuring the level of the default device of `side`: what the default output
-    /// plays, or what the default input hears. Only peaks reach the meter; no sample is kept
-    /// or forwarded (`want_samples` is never asked). It measures the device that is the
-    /// default now; a later change of the default needs a new one. Dropping it stops the
-    /// recording. Same threading rules as `start_tap`.
+    /// Starts measuring the level of the default device of `side`: what the default output plays,
+    /// or what the default input hears. Only peaks reach the meter; no sample is kept or forwarded
+    /// (never ask for them with [`TapMeter::want_samples`]). It measures the device that is the
+    /// default now; a later change of the default needs a new one. Dropping it stops the recording.
+    /// Same threading rules as [`AudioSource::start_tap`].
     fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError>;
 
-    /// The microphone permission (`crate::microphone`), read again to tell when a refused
-    /// microphone level may start.
+    /// The microphone permission ([`crate::microphone()`]).
     fn microphone(&self) -> crate::Permission {
         crate::microphone()
     }
@@ -282,7 +281,7 @@ pub trait VolumeTap: Send {
 pub enum TapError {
     /// None of the processes has an audio object any more.
     ProcessesGone,
-    /// There is no default output device.
+    /// The output device asked for is not there, or there is no default output device.
     NoOutputDevice,
     /// The audio server refused a step. The usual cause is a missing audio-capture permission.
     Refused { step: &'static str, status: i32 },
@@ -373,11 +372,11 @@ pub const SAMPLE_RING: usize = 4096;
 /// never waits or allocates.
 #[derive(Debug)]
 pub struct TapMeter {
-    /// The `TapGain` as one value (`TapGain::to_bits`); see `level`.
+    /// The [`TapGain`] as one value ([`TapGain::to_bits`]); see [`TapMeter::level()`].
     level: AtomicU64,
     peak_in: AtomicU32,
     peak_out: AtomicU32,
-    /// Like `peak_out`, read separately by the UI's level display.
+    /// Like `peak_out`, read separately; see [`TapMeter::take_display_peak`].
     peak_display: AtomicU32,
     /// Microseconds after `started` of the last audible buffer, plus one (0 = never).
     last_audible: AtomicU64,
@@ -388,27 +387,27 @@ pub struct TapMeter {
     samples_until: AtomicU64,
     /// Microseconds after `started` of the last kept buffer, plus one (0 = never).
     last_samples: AtomicU64,
-    /// Mono samples (f32 bits), written round at `written % SAMPLE_RING`.
+    /// Mono samples (f32 bits), written round at `written` % [`SAMPLE_RING`].
     ring: Box<[AtomicU32]>,
     /// How many samples were ever written to `ring`.
     written: AtomicU64,
-    /// 1 + the index in `BoostProblem::ALL` of why the boost is not in effect (0: none).
+    /// 1 + the index in [`BoostProblem::ALL`] of why the boost is not in effect (0: none).
     boost_problem: AtomicU8,
-    /// See `kept_device`.
+    /// See [`TapMeter::kept_device()`].
     kept_device: Mutex<Option<String>>,
-    /// The wanted equalizer curve, one `band_bits` per slot; see `equalizer`.
+    /// The wanted equalizer curve, one [`band_bits`] per slot; see [`TapMeter::equalizer`].
     eq_bands: [[AtomicU32; 4]; BANDS],
     /// Bumped after `eq_bands` change.
     eq_generation: AtomicU32,
-    /// See `TapCounters`.
+    /// See [`TapCounters`].
     hot: AtomicU64,
     limited: AtomicU64,
     gaps: AtomicU64,
     short: AtomicU64,
     starved: AtomicU64,
-    /// Frames of the current run of starved buffers (see `note_input`).
+    /// Frames of the current run of starved buffers (see [`TapMeter::note_input`]).
     starved_run: AtomicU64,
-    /// Raised when a run reached `STARVED_RUN`; see `take_starved_run`.
+    /// Raised when a run reached [`STARVED_RUN`]; see [`TapMeter::take_starved_run`].
     starved_flag: AtomicBool,
 }
 
@@ -418,17 +417,17 @@ pub struct TapMeter {
 pub struct TapCounters {
     /// Buffers whose input, as the app sent it, holds a sample above full scale.
     pub hot: u64,
-    /// Buffers the limiter lowered (`Mixdown::limited`).
+    /// Buffers the limiter lowered ([`Mixdown::limited`]).
     pub limited: u64,
     /// IO cycles that did not start where the previous one ended (a skipped or late cycle).
     pub gaps: u64,
     /// IO cycles whose input holds another number of frames than the output.
     pub short: u64,
-    /// Buffers whose input ends in exact zeros after sound (`BufferEnd::Starved`).
+    /// Buffers whose input ends in exact zeros after sound ([`BufferEnd::Starved`]).
     pub starved: u64,
 }
 
-/// How an input buffer ends (`buffer_end`).
+/// How an input buffer ends ([`buffer_end`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferEnd {
     /// Its last frame holds a sample that is not exactly 0.
@@ -467,8 +466,8 @@ pub struct TapLevels {
     pub output_peak: f32,
 }
 
-/// An equalizer slot for `TapMeter`'s atomics: the kind (0: unused), then the frequency, the
-/// gain and the width as f32 bits.
+/// An equalizer slot for [`TapMeter`]'s atomics: the kind (0: unused), then the frequency, the gain
+/// and the width as f32 bits.
 fn band_bits(band: Option<EqBand>) -> [u32; 4] {
     let Some(band) = band else {
         return [0; 4];
@@ -496,18 +495,18 @@ fn band_from_bits([kind, hz, db, q]: [u32; 4]) -> Option<EqBand> {
     })
 }
 
-/// How loud a tap plays its app: one state, written and read whole (`TapMeter::set_level`,
-/// `TapMeter::level`).
+/// How loud a tap plays its app: one state, written and read whole ([`TapMeter::set_level`],
+/// [`TapMeter::level()`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TapGain {
     /// The factor on the samples, never below 0.
     pub gain: f32,
     /// Whether the gain scales the volume the tapped streams (Linux) or sessions (Windows) had
-    /// before the tap (`relative_level`) instead of replacing it. A macOS tap always scales the
+    /// before the tap ([`relative_level`]) instead of replacing it. A macOS tap always scales the
     /// app's own sound, so there it changes nothing.
     pub relative: bool,
-    /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right), in steps of
-    /// 1 / `BALANCE_STEPS`.
+    /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right), in steps of 1 /
+    /// [`BALANCE_STEPS`].
     pub balance: f32,
 }
 
@@ -534,7 +533,7 @@ impl TapGain {
         from_left << 33 | u64::from(self.relative) << 32 | u64::from(self.gain.to_bits())
     }
 
-    /// With a gain never below 0 (`to_bits` limits the balance).
+    /// With a gain never below 0 ([`TapGain::to_bits`] limits the balance).
     fn limited(self) -> Self {
         Self {
             gain: self.gain.max(0.0),
@@ -542,7 +541,7 @@ impl TapGain {
         }
     }
 
-    /// The state in `bits` (`to_bits`).
+    /// The state in `bits` ([`TapGain::to_bits`]).
     fn from_bits(bits: u64) -> Self {
         let steps = (bits >> 33) as i32 - BALANCE_STEPS as i32;
         Self {
@@ -554,12 +553,13 @@ impl TapGain {
 }
 
 impl TapMeter {
-    /// A meter at `TapGain::centred(gain)`.
+    /// A meter at [`TapGain::centred`] of `gain`.
     pub fn new(gain: f32) -> Self {
         Self::at(TapGain::centred(gain))
     }
 
-    /// A meter whose first `level` is `level`, within the limits of `set_level`.
+    /// A meter whose first [`TapMeter::level()`] is `level`, within the limits of
+    /// [`TapMeter::set_level`].
     pub fn at(level: TapGain) -> Self {
         Self {
             level: AtomicU64::new(level.limited().to_bits()),
@@ -625,10 +625,10 @@ impl TapMeter {
         }
     }
 
-    /// Notes how the tap's input buffer `interleaved` ends (`buffer_end`; called on the audio
-    /// thread): a starved one is counted and lengthens the run, one with sound ends it, a
-    /// silent one changes nothing. A run of `STARVED_RUN` at the sample rate (48 kHz when
-    /// unknown) raises the flag `take_starved_run` reads and starts a new run.
+    /// Notes how the tap's input buffer `interleaved` ends ([`buffer_end`]; called on the audio
+    /// thread): a starved one is counted and lengthens the run, one with sound ends it, a silent
+    /// one changes nothing. A run of [`STARVED_RUN`] at the sample rate (48 kHz when unknown)
+    /// raises the flag [`TapMeter::take_starved_run`] reads and starts a new run.
     pub fn note_input(&self, interleaved: &[f32], channels: usize) {
         match buffer_end(interleaved, channels) {
             BufferEnd::Sound => self.starved_run.store(0, Ordering::Relaxed),
@@ -648,15 +648,15 @@ impl TapMeter {
         }
     }
 
-    /// True once a run of starved input buffers reached `STARVED_RUN` since the last call: the
+    /// True once a run of starved input buffers reached [`STARVED_RUN`] since the last call: the
     /// tap's stream is read ahead of where it is written, and a new tap heals it.
     pub fn take_starved_run(&self) -> bool {
         self.starved_flag.swap(false, Ordering::Acquire)
     }
 
-    /// The equalizer curve the audio thread should play and its generation, which moves
-    /// whenever it changes. A read racing `set_equalizer` may mix old and new values, each
-    /// within its range; the generation then differs on the next read.
+    /// The equalizer curve the audio thread should play and its generation, which moves whenever it
+    /// changes. A read racing [`TapMeter::set_equalizer`] may mix old and new values, each within
+    /// its range; the generation then differs on the next read.
     pub fn equalizer(&self) -> (u32, EqCurve) {
         let generation = self.eq_generation.load(Ordering::Acquire);
         let bands = std::array::from_fn(|slot| {
@@ -682,8 +682,8 @@ impl TapMeter {
         self.eq_generation.fetch_add(1, Ordering::Release);
     }
 
-    /// The output device (`OutputDevice::uid`) the tapped apps play on because they kept it
-    /// when the tap sent them to another one (`None`: they went, or the tap sends them nowhere).
+    /// The output device ([`OutputDevice::uid`]) the tapped apps play on because they kept it when
+    /// the tap sent them to another one (`None`: they went, or the tap sends them nowhere).
     pub fn kept_device(&self) -> Option<String> {
         self.kept_device
             .lock()
@@ -691,7 +691,7 @@ impl TapMeter {
             .clone()
     }
 
-    /// Sets what `kept_device` returns (the backend, once it saw where the apps play).
+    /// Sets what [`TapMeter::kept_device()`] returns.
     pub fn set_kept_device(&self, device: Option<String>) {
         *self
             .kept_device
@@ -700,14 +700,14 @@ impl TapMeter {
     }
 
     /// Why the gain above 1 or the equalizer is not applied (`None`: it is, neither is asked for,
-    /// or the backend reports failures as a `TapError` only).
+    /// or the backend reports failures as a [`TapError`] only).
     pub fn boost_problem(&self) -> Option<BoostProblem> {
         let code = self.boost_problem.load(Ordering::Relaxed) as usize;
         code.checked_sub(1)
             .and_then(|index| BoostProblem::ALL.get(index).copied())
     }
 
-    /// Sets what `boost_problem` returns (the backend, as the boost fails or recovers).
+    /// Sets what [`TapMeter::boost_problem()`] returns.
     pub fn set_boost_problem(&self, problem: Option<BoostProblem>) {
         let code = problem.map_or(0, |problem| {
             BoostProblem::ALL
@@ -739,16 +739,15 @@ impl TapMeter {
             .store(self.micros(until) + 1, Ordering::Relaxed);
     }
 
-    /// Until when `want_samples` last asked for samples (`None`: never).
+    /// Until when [`TapMeter::want_samples`] last asked for samples (`None`: never).
     pub fn samples_until(&self) -> Option<Instant> {
         let until = self.samples_until.load(Ordering::Relaxed);
         (until > 0).then(|| self.started + Duration::from_micros(until - 1))
     }
 
-    /// Keeps one buffer's samples (called on the audio thread): `interleaved` holds
-    /// `channels` channels per frame; each frame's mean × `gain` goes to the ring. Does
-    /// nothing unless `want_samples` asked for samples until after `now`. No allocation, no
-    /// lock: one relaxed store per frame and two counters.
+    /// Keeps one buffer's samples (called on the audio thread): `interleaved` holds `channels`
+    /// channels per frame; each frame's mean × `gain` goes to the ring. Does nothing unless
+    /// [`TapMeter::want_samples`] asked for samples until after `now`. No allocation, no lock.
     pub fn keep_samples(&self, interleaved: &[f32], channels: usize, gain: f32, now: Instant) {
         let now = self.micros(now);
         let until = self.samples_until.load(Ordering::Relaxed);
@@ -770,9 +769,9 @@ impl TapMeter {
         self.last_samples.store(now + 1, Ordering::Relaxed);
     }
 
-    /// Copies the latest `out.len()` (at most `SAMPLE_RING / 2`) kept samples into `out`,
-    /// oldest first, zeros where fewer were kept (and past `SAMPLE_RING / 2`). False (and `out` untouched) when nothing was
-    /// kept within `max_age` before `now`: the samples would be stale.
+    /// Copies the latest `out.len()` (at most [`SAMPLE_RING`] / 2) kept samples into `out`, oldest
+    /// first, zeros where fewer were kept (and past [`SAMPLE_RING`] / 2). False (and `out`
+    /// untouched) when nothing was kept within `max_age` before `now`: the samples would be stale.
     pub fn latest_samples(&self, out: &mut [f32], now: Instant, max_age: Duration) -> bool {
         let last = self.last_samples.load(Ordering::Relaxed);
         if last == 0
@@ -796,13 +795,13 @@ impl TapMeter {
         true
     }
 
-    /// The gain, the `relative` flag and the balance as one `set_level` wrote them. One atomic
-    /// load; who needs more than one of them takes them from the same read.
+    /// The gain, the [`TapGain::relative`] flag and the balance as one [`TapMeter::set_level`]
+    /// wrote them. Who needs more than one of them takes them from the same read.
     pub fn level(&self) -> TapGain {
         TapGain::from_bits(self.level.load(Ordering::Acquire))
     }
 
-    /// Sets all of `TapGain` at once: the gain, never below 0, the `relative` flag and the
+    /// Sets all of [`TapGain`] at once: the gain, never below 0, the `relative` flag and the
     /// balance, clamped to -1..=1 (NaN is the centre).
     pub fn set_level(&self, gain: f32, relative: bool, balance: f32) {
         let level = TapGain {
@@ -837,8 +836,8 @@ impl TapMeter {
         }
     }
 
-    /// The output peak since the previous call of this method, which resets it. Independent
-    /// of `take_levels`, so the level display and `audio list` do not steal each other's peaks.
+    /// The output peak since the previous call of this method, which resets it. Independent of
+    /// [`TapMeter::take_levels`].
     pub fn take_display_peak(&self) -> f32 {
         f32::from_bits(self.peak_display.swap(0, Ordering::Relaxed))
     }
@@ -943,9 +942,9 @@ impl ChannelGains {
     }
 }
 
-/// The amplitude factor a relative tap (`TapGain::relative`) leaves on a stream or session
-/// that had the factor `before`: `before × gain`, so the app's own volume stays in the result.
-/// NaN or below 0 in either is silence.
+/// The amplitude factor a relative tap ([`TapGain::relative`]) leaves on a stream or session that
+/// had the factor `before`: `before × gain`, so the app's own volume stays in the result. NaN or
+/// below 0 in either is silence.
 pub fn relative_level(before: f32, gain: f32) -> f32 {
     if before.is_nan() || gain.is_nan() {
         return 0.0;
@@ -975,17 +974,17 @@ pub fn rebased_before(before: f64, written: f64, observed: f64, factor: f64, nor
     (observed.max(0.0) / factor).min(before.max(norm))
 }
 
-/// How one IO cycle of a volume tap plays the tap's frames on the output device, whatever
-/// its layout (interleaved, one buffer per channel, or a mix). The device's channel 0 gets
-/// the input's left, channel 1 its right (a mono input feeds both), each × its
-/// `ChannelGains`; a mono device gets the mean of left and right; channels from 2 on (centre,
-/// surround) get silence, as macOS plays stereo on a surround device. `new` scales a buffer
-/// whose result would go above 1.0 by one factor to peak at 1.0, so boosting never clips and
-/// the balance between the sides stays; `limiter` replaces that with a factor carried from
-/// buffer to buffer and a ceiling.
+/// How one IO cycle of a volume tap plays the tap's frames on the output device, whatever its
+/// layout (interleaved, one buffer per channel, or a mix). The device's channel 0 gets the input's
+/// left, channel 1 its right (a mono input feeds both), each × its [`ChannelGains`]; a mono device
+/// gets the mean of left and right; channels from 2 on (centre, surround) get silence, as macOS
+/// plays stereo on a surround device. [`Mixdown::new`] scales a buffer whose result would go above
+/// 1.0 by one factor to peak at 1.0, so boosting never clips and the balance between the sides
+/// stays; [`Mixdown::limiter`] replaces that with a factor carried from buffer to buffer and a
+/// ceiling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mixdown {
-    /// The gains at the first frame (see `gliding`) and from frame `span` on.
+    /// The gains at the first frame (see [`Mixdown::gliding`]) and from frame `span` on.
     from: ChannelGains,
     gains: ChannelGains,
     span: usize,
@@ -993,22 +992,22 @@ pub struct Mixdown {
     mono_device: bool,
     /// Frames played: those both the input and the longest output buffer hold.
     frames: usize,
-    /// The limiter's factor at the first frame (see `limiter`) and from frame `scale_span` on.
+    /// The limiter's factor at the first frame (see [`Mixdown::limiter`]) and from frame
+    /// `scale_span` on.
     scale_from: f32,
     scale: f32,
     scale_span: usize,
     /// The largest absolute sample after the gains, before the limiter.
     loudest: f32,
-    /// What the limiter keeps the output within (see `limiter`; 1.0 before it).
+    /// What the limiter keeps the output within (see [`Mixdown::limiter`]; 1.0 before it).
     ceiling: f32,
     /// The input's peak over the frames played.
     pub peak_in: f32,
 }
 
 impl Mixdown {
-    /// `input` holds `in_channels` interleaved channels per frame (0 counts as 1); the device
-    /// has `device_channels` output channels in buffers of at most `out_frames` frames. Reads
-    /// the input once, for its peak and the limiter's factor.
+    /// `input` holds `in_channels` interleaved channels per frame (0 counts as 1); the device has
+    /// `device_channels` output channels in buffers of at most `out_frames` frames.
     pub fn new(
         input: &[f32],
         in_channels: usize,
@@ -1027,10 +1026,10 @@ impl Mixdown {
         )
     }
 
-    /// Like `new`, with the gains moving evenly from `from` to `gains` over the first `span`
-    /// frames played (over all of them when they are fewer; `gains` exactly at the last of
-    /// the span and after it), so a gain changed since the previous cycle is no step in the
-    /// sound. No allocation: the realtime audio thread can call it.
+    /// Like [`Mixdown::new`], with the gains moving evenly from `from` to `gains` over the first
+    /// `span` frames played (over all of them when they are fewer; `gains` exactly at the last of
+    /// the span and after it), so a gain changed since the previous cycle is no step in the sound.
+    /// No allocation: the realtime audio thread can call it.
     pub fn gliding(
         input: &[f32],
         in_channels: usize,
@@ -1069,16 +1068,15 @@ impl Mixdown {
         mix
     }
 
-    /// The limiter continuing from `previous`, its factor at the end of the previous buffer
-    /// (1.0 at the start; not a number in (0, 1]: 1.0), at `sample_rate` Hz (not a positive
-    /// number: 48 kHz). `filtered_peak`: the input's peak before an equalizer that filtered
-    /// it (`None`: the input is the app's own sound). It removes only what the gains and the
-    /// equalizer add: with the app's own sound at gains of at most 1 the samples pass as they
-    /// are, else the output stays within the larger of 1.0 and the app's own peak. It falls
-    /// to this buffer's need over the first `fade_frames` frames (a sample still above the
-    /// ceiling meanwhile is clipped to it) and rises back towards 1.0 by `LIMITER_RELEASE_DB`
-    /// per second over the whole buffer, so a steady loud sound gets a steady factor and the
-    /// factor never steps between buffers.
+    /// The limiter continuing from `previous`, its factor at the end of the previous buffer (1.0 at
+    /// the start; not a number in (0, 1]: 1.0), at `sample_rate` Hz (not a positive number: 48
+    /// kHz). `filtered_peak`: the input's peak before an equalizer that filtered it (`None`: the
+    /// input is the app's own sound). It removes only what the gains and the equalizer add: with
+    /// the app's own sound at gains of at most 1 the samples pass as they are, else the output
+    /// stays within the larger of 1.0 and the app's own peak. It falls to this buffer's need over
+    /// the first [`fade_frames`] frames (a sample still above the ceiling meanwhile is clipped to
+    /// it) and rises back towards 1.0 by [`LIMITER_RELEASE_DB`] per second over the whole buffer,
+    /// so a steady loud sound gets a steady factor and the factor never steps between buffers.
     pub fn limiter(mut self, previous: f32, sample_rate: f32, filtered_peak: Option<f32>) -> Self {
         let previous = if previous > 0.0 && previous <= 1.0 {
             previous
@@ -1114,7 +1112,7 @@ impl Mixdown {
         self
     }
 
-    /// The limiter's factor at the last frame, for the next buffer's `limiter`.
+    /// The limiter's factor at the last frame, for the next buffer's [`Mixdown::limiter`].
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -1187,16 +1185,16 @@ impl Mixdown {
     }
 }
 
-/// How fast the limiter's factor rises back towards 1.0 once the sound is quieter, in dB per
-/// second (`Mixdown::limiter`).
+/// How fast the limiter's factor rises back towards 1.0 once the sound is quieter, in dB per second
+/// ([`Mixdown::limiter`]).
 pub const LIMITER_RELEASE_DB: f32 = 3.0;
 
 /// How long a volume tap fades its sound in when it starts and out when it closes.
 pub const TAP_FADE: Duration = Duration::from_millis(3);
 
-/// The frames a `TAP_FADE` fade takes at `sample_rate` within a buffer of `frames`: at least
-/// 1, at most `frames` (a buffer shorter than the fade fades over all of it). A rate that is
-/// not a positive number fades over the whole buffer.
+/// The frames a [`TAP_FADE`] fade takes at `sample_rate` within a buffer of `frames`: at least 1,
+/// at most `frames` (a buffer shorter than the fade fades over all of it). A rate that is not a
+/// positive number fades over the whole buffer.
 pub fn fade_frames(sample_rate: f32, frames: usize) -> usize {
     let frames = frames.max(1);
     if !sample_rate.is_finite() || sample_rate <= 0.0 {

@@ -22,7 +22,7 @@ impl SeekTrack {
     /// The track, element `id`: a relative flex row centred on the cross axis, for the caller to
     /// size and fill. When `seekable`, a left mouse-down calls `on_x(x, width, window, cx)` with
     /// `x` from the track's left edge. A changed width draws the window again, so content that
-    /// depends on `width` follows.
+    /// depends on [`SeekTrack::width`] follows.
     pub fn element(
         &self,
         id: impl Into<ElementId>,

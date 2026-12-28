@@ -162,11 +162,9 @@ const DOCUMENTS: &[&str] = &[
 /// by what it leads to. An error when `path` is gone or a link leads nowhere. It blocks on a slow
 /// disk.
 ///
-/// Reads metadata only and downloads nothing. On macOS that is the item's `stat`, its Finder flags
-/// and the presence of its own "open with" (`getxattr`), for a folder also the `stat` of `Contents`
-/// and `Contents/PkgInfo`, and last macOS's own answer (`NSURLIsApplicationKey`), never asked for a
-/// cloud-only item. The one content read is macOS's own, of the few bytes of `PkgInfo` in a local
-/// document package (`.band`). What macOS does not tell counts as running.
+/// Reads metadata only and downloads nothing. The one exception is macOS itself, which may read
+/// the few bytes of `Contents/PkgInfo` in a local document package. What macOS does not tell
+/// counts as running.
 pub fn file_runs(path: &Path) -> io::Result<bool> {
     let own = std::fs::symlink_metadata(path)?;
     if !own.is_symlink() {
@@ -222,8 +220,8 @@ fn has_execute_bit(_: &std::fs::Metadata) -> bool {
 }
 
 /// The macOS rule for the item `name`. A folder name runs only as a package of a kind that holds a
-/// program; a document package (`.rtfd`) and a plain folder do not. `file_runs` also looks at the
-/// item itself.
+/// program; a document package (`.rtfd`) and a plain folder do not. [`file_runs()`] also looks at
+/// the item itself.
 pub fn macos_file_runs(name: &OsStr, folder: bool, execute_bit: bool) -> bool {
     let extension = extension(name);
     if folder {

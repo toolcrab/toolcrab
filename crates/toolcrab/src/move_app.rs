@@ -1,8 +1,7 @@
 //! "Move Toolcrab to Applications?": at the start, a release copy of the macOS app that runs
 //! outside `/Applications` and `~/Applications` (Downloads, a disk image, a translocated copy)
 //! offers once to move itself there. "Not now" is kept in `[update] move_declined` for that
-//! copy. What to do is decided by pure functions over probed facts (`offers`, `plan`); the
-//! move copies the bundle with `ditto`, checks the copy like an update, starts it and quits.
+//! copy. What to do is decided by pure functions over probed facts ([`offers`], [`plan`]).
 
 use std::path::{Path, PathBuf};
 
@@ -107,8 +106,8 @@ pub fn in_applications(place: &Path, home: &Path) -> bool {
     place.starts_with(SYSTEM_APPLICATIONS) || place.starts_with(home.join("Applications"))
 }
 
-/// Whether the start asks: a release copy (`reach` not `Off`) outside Applications whose key
-/// (`declined_key`) was not answered "Not now".
+/// Whether the start asks: a release copy (`reach` not [`Reach::Off`]) outside Applications whose
+/// key ([`declined_key`]) was not answered "Not now".
 pub fn offers(reach: Reach, facts: &Facts, declined: &str) -> bool {
     let outside = facts
         .place
@@ -161,7 +160,8 @@ pub enum MoveError {
     Unverified,
     /// Our app in the folder started running meanwhile.
     Running,
-    /// The copy could not take the place of the app in the folder; that one was kept.
+    /// The copy could not be put in place. An app that was in the folder is kept, under another
+    /// name when it could not be put back.
     Replace,
     /// The copy is in place but could not be started.
     Start,
@@ -233,7 +233,7 @@ pub fn carry_out(
 }
 
 /// At the start: asks once when this copy runs outside Applications. The facts are probed off
-/// the main thread (`codesign` runs for an app already in Applications).
+/// the main thread.
 pub fn offer_at_start(cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
@@ -307,7 +307,7 @@ pub fn at_target(
     }
 }
 
-/// Shows the question; "Move" carries out `plan`, "Not now" is remembered.
+/// Shows the question; "Move" carries out [`plan`], "Not now" is remembered.
 fn ask(facts: Facts, cx: &mut App) {
     let title = t!("move_app.title");
     let (move_label, not_now) = (t!("move_app.move"), t!("move_app.not_now"));

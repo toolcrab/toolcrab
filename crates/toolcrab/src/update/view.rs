@@ -1,5 +1,5 @@
-//! What the update shows to people: the About page's update panel and the attention items, as
-//! pure functions of the worker's `Status`, so every state is testable without a window.
+//! What the update shows to people: the About page's update panel and the attention items, as pure
+//! functions of the worker's [`Status`], so every state is testable without a window.
 
 use std::sync::Arc;
 
@@ -238,7 +238,7 @@ impl Progress {
     }
 }
 
-/// The key of the sentence for `failure` (`Server` takes `%{status}`).
+/// The key of the sentence for `failure` ([`Failure::Server`] takes `%{status}`).
 pub fn failure_key(failure: Failure) -> &'static str {
     match failure {
         Failure::Offline => key!("settings.about.failure.offline"),
@@ -266,10 +266,10 @@ pub fn page_key(reason: PageReason) -> &'static str {
     }
 }
 
-/// Whether the update in `state` shows `AGENTS_WARNING`: a version is offered, downloading or
-/// downloaded, `ends_servers` (installing it closes every running Toolcrab, the agents'
-/// `toolcrab mcp` servers too, and starts only the app again) and `agents_connected`, which is
-/// `None` while not known: then it warns.
+/// Whether the update in `state` shows [`AGENTS_WARNING`]: a version is offered, downloading or
+/// downloaded, `ends_servers` (installing it closes every running Toolcrab, the agents' `toolcrab
+/// mcp` servers too, and starts only the app again) and `agents_connected`, which is `None` while
+/// not known: then it warns.
 pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: Option<bool>) -> bool {
     ends_servers
         && agents_connected != Some(false)
@@ -282,11 +282,11 @@ pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: Option<
         )
 }
 
-/// The update's attention items for `status` on a `managed` copy: a new version (not put off),
-/// a downloaded one waiting for the restart (not put off), and a failure whose notice is newer
-/// than `seen`, the last notice the user saw. A failed timed check gives no notice, so no item.
-/// With `warns_agents` (the update shows `AGENTS_WARNING`), the ready update's item opens the
-/// About page, which shows the warning, instead of restarting at once.
+/// The update's attention items for `status` on a `managed` copy: a new version (not put off), a
+/// downloaded one waiting for the restart (not put off), and a failure whose notice is newer than
+/// `seen`, the last notice the user saw. A failed timed check gives no notice, so no item. With
+/// `warns_agents` (the update shows [`AGENTS_WARNING`]), the ready update's item opens the About
+/// page, which shows the warning, instead of restarting at once.
 pub fn attention_items(
     status: Option<&Status>,
     managed: bool,
@@ -313,9 +313,9 @@ pub fn attention_items(
     }]
 }
 
-/// The button of the update's item in `status`: the panel's own first action (Update, Restart,
-/// Try again: a failed check or install checks again); none where the panel only opens the page
-/// or where a restart must first show `AGENTS_WARNING` there.
+/// The button of the update's item in `status`: the panel's own first action (Update, Restart, Try
+/// again: a failed check or install checks again); none where the panel only opens the page or
+/// where a restart must first show [`AGENTS_WARNING`] there.
 fn item_action(status: &Status, failed: bool, warns_agents: bool) -> Option<attention::Action> {
     let (action, command) = match &status.state {
         State::DownloadFailed { .. } if failed && status.offer.is_some() => {

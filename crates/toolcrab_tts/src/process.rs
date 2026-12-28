@@ -1,28 +1,26 @@
-//! The engine that runs `toolcrab-tts` as a child process (the protocol is in the crate docs of
-//! `toolcrab_tts_helper`).
+//! The engine that runs `toolcrab-tts` as a child process (the protocol is in the crate docs of the
+//! helper).
 //!
-//! - **Load:** spawn the helper and wait for its `Ready` frame. EOF on stdout before it means the
-//!   load failed (the message is why the stream ended, the exit status and the helper's last
+//! - **Load:** spawn the helper and wait for its [`Frame::Ready`]. EOF on stdout before it means
+//!   the load failed (the message is why the stream ended, the exit status and the helper's last
 //!   stderr line); no `Ready` within the load timeout kills it. A `Ready` later is a broken stream.
 //! - **Privacy:** after `Ready` the helper's stderr is drained unread: the engine logs each
 //!   unit's sizes there, which tell the length of the text. So a death after the load is
 //!   reported with why the stream ended and the exit status alone, and a frame by its kind
 //!   alone: its request id counts the units spoken.
-//! - **Threads:** one drains stderr (until `Ready` into `log` at debug level, keeping the last
-//!   line); one reads frames from stdout into a channel and marks the helper dead on EOF or a bad
-//!   frame. `speak`
-//!   waits on the channel in short steps, so a blocked read never delays Stop during a request;
-//!   only the end of a helper already seen dead is awaited for up to `GRACE` in one wait.
-//! - **Stop:** the helper cannot abort a unit, so a set cancel flag makes `speak` give the unit
-//!   up and return `Cancelled` at once, the helper and its model kept. The next `speak` first
-//!   reads and drops the rest of that unit, up to its `End`, for at most the drain cap from when
-//!   it starts waiting (and the unit timeout from that unit's last frame).
-//! - **Death:** any break of the stream, a unit with no frame for the unit timeout (a hung
-//!   helper), a panic in `on_audio` and `Drop` kill and reap the helper. A drain that hits its
-//!   cap, sees the stream break or a frame out of turn does the same and returns `GivenUpDied`:
+//! - **Threads:** until `Ready` the helper's stderr goes to `log` at debug level. A blocked read
+//!   never delays Stop during a request; only the end of a helper already seen dead is awaited for
+//!   up to [`GRACE`] in one wait.
+//! - **Stop:** the helper cannot abort a unit, so a set cancel flag makes [`Engine::speak`] give
+//!   the unit up and return [`Error::Cancelled`] at once, the helper and its model kept. The next
+//!   `speak` first reads and drops the rest of that unit, up to its [`Frame::End`], for at most the
+//!   drain cap from when it starts waiting (and the unit timeout from that unit's last frame).
+//! - **Death:** any break of the stream, a unit with no frame for the unit timeout (a hung helper),
+//!   a panic in the audio callback and `Drop` kill and reap the helper. A drain that hits its cap,
+//!   sees the stream break or a frame out of turn does the same and returns [`Error::GivenUpDied`]:
 //!   the new unit was not sent, and a fresh load can speak it. A helper that died while idle is
-//!   reaped by `is_alive`, and the next `speak` reports its end. After that the `ProcessLoaded`
-//!   is dead for good: load again.
+//!   reaped by [`ProcessLoaded::is_alive`], and the next `speak` reports its end. After that the
+//!   [`ProcessLoaded`] is dead for good: load again.
 
 use std::io::{self, BufReader, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -36,16 +34,16 @@ use std::time::{Duration, Instant};
 use crate::engine::{Engine, Error, LoadOptions, Result, Unit};
 use crate::protocol::{Frame, request_line};
 
-/// How long `load` waits for the model by default.
+/// How long [`Engine::load`] waits for the model by default.
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long `speak` waits for the next frame of a unit by default. The helper sends a unit's
-/// audio only once it is synthesized: at most `MAX_DURATION_SECS` (30 s) of it, slower than real
-/// time on the CPU alone, so this leaves six times that.
+/// How long [`Engine::speak`] waits for the next frame of a unit by default. The helper sends a
+/// unit's audio only once it is synthesized: at most [`crate::engine::MAX_DURATION_SECS`] (30 s) of
+/// it, slower than real time on the CPU alone, so this leaves six times that.
 pub const UNIT_TIMEOUT: Duration = Duration::from_secs(180);
-/// How long `speak` waits for the rest of a unit given up on a cancel before it gives up on the
-/// helper; a reader waits on it after Stop.
+/// How long [`Engine::speak`] waits for the rest of a unit given up on a cancel before it gives up
+/// on the helper; a reader waits on it after Stop.
 pub const DRAIN_CAP: Duration = Duration::from_secs(5);
-/// How often `speak` looks at the cancel flag while it waits for a frame.
+/// How often [`Engine::speak`] looks at the cancel flag while it waits for a frame.
 const POLL: Duration = Duration::from_millis(10);
 /// How long a dying helper gets to exit on its own and finish its stderr before it is killed.
 const GRACE: Duration = Duration::from_millis(300);
@@ -60,10 +58,10 @@ pub(crate) const HELPER_ENV: &str = "TOOLCRAB_TTS_HELPER";
 /// The helper's file name, without the system's suffix for programs.
 const HELPER_NAME: &str = "toolcrab-tts";
 
-/// The `toolcrab-tts` program this app runs, as an absolute path: the path in `HELPER_ENV`
-/// when it is set and not empty, else the file beside the running program (with `.exe` on
-/// Windows); a relative one is taken from the working folder. `Error::HelperMissing` with that
-/// path when no file is there.
+/// The `toolcrab-tts` program this app runs, as an absolute path: the path in [`HELPER_ENV`] when
+/// it is set and not empty, else the file beside the running program (with `.exe` on Windows); a
+/// relative one is taken from the working folder. [`Error::HelperMissing`] with that path when no
+/// file is there.
 pub fn helper_path() -> Result<PathBuf> {
     let exe = std::env::current_exe().ok();
     find_helper(
@@ -75,8 +73,8 @@ pub fn helper_path() -> Result<PathBuf> {
     )
 }
 
-/// `helper_path` over `exe_dir` (the running program's folder, if known), the value of
-/// `HELPER_ENV`, the program `suffix`, the step that makes a path absolute and the test that a
+/// [`helper_path`] over `exe_dir` (the running program's folder, if known), the value of
+/// [`HELPER_ENV`], the program `suffix`, the step that makes a path absolute and the test that a
 /// file is there.
 ///
 /// Decision record: `docs/adr/0102-tts-helper-process.md`.
@@ -121,21 +119,21 @@ impl ProcessEngine {
         }
     }
 
-    /// `load` gives up and kills the helper after `timeout` without its `Ready` frame.
+    /// [`Engine::load`] gives up and kills the helper after `timeout` without its [`Frame::Ready`].
     pub fn with_load_timeout(mut self, timeout: Duration) -> Self {
         self.load_timeout = timeout;
         self
     }
 
-    /// `speak` kills the helper and fails after `timeout` without a frame of its unit, or of the
-    /// rest of a cancelled one.
+    /// [`Engine::speak`] kills the helper and fails after `timeout` without a frame of its unit, or
+    /// of the rest of a cancelled one.
     pub fn with_unit_timeout(mut self, timeout: Duration) -> Self {
         self.unit_timeout = timeout;
         self
     }
 
-    /// `speak` kills the helper and fails with `GivenUpDied` when the rest of a cancelled unit
-    /// has not ended within `cap` of when it starts waiting for it.
+    /// [`Engine::speak`] kills the helper and fails with [`Error::GivenUpDied`] when the rest of a
+    /// cancelled unit has not ended within `cap` of when it starts waiting for it.
     pub fn with_drain_cap(mut self, cap: Duration) -> Self {
         self.drain_cap = cap;
         self
@@ -152,7 +150,7 @@ struct Session {
     given_up: Option<GivenUp>,
 }
 
-/// A unit `speak` gave up on a cancel whose `End` is not read yet.
+/// A unit [`Engine::speak`] gave up on a cancel whose [`Frame::End`] is not read yet.
 #[derive(Clone, Copy)]
 struct GivenUp {
     id: u64,
@@ -259,10 +257,10 @@ pub struct ProcessLoaded {
     child: Mutex<Child>,
     pid: u32,
     session: Mutex<Session>,
-    /// The helper is gone or going: set by the stdout reader when the stream ends, by `is_alive`
-    /// once the process exited, and by every stop.
+    /// The helper is gone or going.
     dead: Arc<AtomicBool>,
-    /// The helper was stopped or its end was reported: `speak` answers `NotLoaded`.
+    /// The helper was stopped or its end was reported: [`Engine::speak`] answers
+    /// [`Error::NotLoaded`].
     ended: AtomicBool,
     tail: Arc<Tail>,
 }
@@ -277,7 +275,6 @@ impl std::fmt::Debug for ProcessLoaded {
 }
 
 impl ProcessLoaded {
-    /// The helper's process id.
     pub fn pid(&self) -> u32 {
         self.pid
     }
@@ -365,7 +362,7 @@ impl ProcessLoaded {
         })
     }
 
-    /// Speaks `unit` under the unit timeout and the drain cap of `times`.
+    /// Speaks `unit` under the unit timeout and the drain cap.
     ///
     /// Decision record: `docs/adr/0102-tts-helper-process.md`.
     fn speak(
@@ -446,9 +443,10 @@ impl ProcessLoaded {
         }
     }
 
-    /// Reads and drops the rest of the unit given up last, up to its `End` (an error `End` too),
-    /// for at most `cap` from now and `timeout` from its last frame. `Cancelled` leaves the rest
-    /// for the next call; any other failure ends the helper and is `GivenUpDied`.
+    /// Reads and drops the rest of the unit given up last, up to its [`Frame::End`] (an error `End`
+    /// too), for at most `cap` from now and `timeout` from its last frame. [`Error::Cancelled`]
+    /// leaves the rest for the next call; any other failure ends the helper and is
+    /// [`Error::GivenUpDied`].
     fn drain(
         &self,
         session: &mut Session,
@@ -476,9 +474,9 @@ impl ProcessLoaded {
         Ok(())
     }
 
-    /// The next frame from the helper, waited for in [`POLL`] steps: `Cancelled` once `cancel`
-    /// is set, the helper left as it is; no frame within `timeout` of `heard`, or by the instant
-    /// of `cap` (with its length), kills the helper, and so does the end of the stream.
+    /// The next frame from the helper, waited for in [`POLL`] steps: [`Error::Cancelled`] once
+    /// `cancel` is set, the helper left as it is; no frame within `timeout` of `heard`, or by the
+    /// instant of `cap` (with its length), kills the helper, and so does the end of the stream.
     fn next_frame(
         &self,
         frames: &Receiver<Event>,

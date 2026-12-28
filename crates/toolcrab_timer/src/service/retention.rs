@@ -16,7 +16,6 @@ pub enum KeepDone {
 impl KeepDone {
     pub const ALL: [Self; 4] = [Self::Hour, Self::Day, Self::Week, Self::Forever];
 
-    /// The config word.
     pub fn as_config(self) -> &'static str {
         match self {
             Self::Hour => "1h",
@@ -30,7 +29,7 @@ impl KeepDone {
         Self::ALL.into_iter().find(|keep| keep.as_config() == word)
     }
 
-    /// How long after its end a finished timer goes; `None` for `Forever`.
+    /// How long after its end a finished timer goes; `None` for [`Self::Forever`].
     pub fn duration(self) -> Option<Duration> {
         match self {
             Self::Hour => Some(HOUR),

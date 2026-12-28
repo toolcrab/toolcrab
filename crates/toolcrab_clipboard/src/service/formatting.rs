@@ -1,13 +1,13 @@
 //! Basic formatting of a text entry for display: bold, italic, underline, strikethrough, links
 //! and code, as style spans over the entry's PLAIN text. Pure, no GPUI.
 //!
-//! The spans come from the stored HTML through a small parser for a fixed tag set (no
-//! network, no WebKit). Colours, backgrounds, font families and sizes are never taken.
-//! The HTML's text is aligned with the plain text: whitespace (also non-breaking and
-//! zero-width) does not count, and up to `MAX_BULLET_SKIP` characters at the start of a plain
-//! line may be skipped (list bullets or numbers the copying app added). At the first character
-//! that does not match, alignment stops: the spans before it are kept (every styled character
-//! matched exactly), the rest stays plain.
+//! The spans come from the stored HTML through a small parser for a fixed tag set (no network, no
+//! WebKit). Colours, backgrounds, font families and sizes are never taken, except that a monospace
+//! family marks the text as code. The HTML's text is aligned with the plain text: whitespace (also
+//! non-breaking and zero-width) does not count, and up to [`MAX_BULLET_SKIP`] characters at the
+//! start of a plain line may be skipped (list bullets or numbers the copying app added). At the
+//! first character that does not match, alignment stops: the spans before it are kept (every styled
+//! character matched exactly), the rest stays plain.
 
 use std::ops::Range;
 
@@ -81,7 +81,7 @@ impl Change {
     }
 }
 
-/// Spans for `plain` from the stored `html` bytes (only the first `MAX_HTML_BYTES`).
+/// Spans for `plain` from the stored `html` bytes (only the first [`MAX_HTML_BYTES`]).
 pub fn spans_from_html(plain: &str, html: &[u8]) -> Vec<Span> {
     let html = String::from_utf8_lossy(&html[..html.len().min(MAX_HTML_BYTES)]);
     align(plain, &html_chars(&html))

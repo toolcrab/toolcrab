@@ -1,4 +1,4 @@
-//! The per-app audio commands: their names and specs, the answers of `handle`, and the
+//! The per-app audio commands: their names and specs, the answers of [`handle`], and the
 //! argument parsing of the equalizer and preset commands.
 
 use anyhow::{Result, bail};
@@ -49,7 +49,6 @@ const POINTS_SOURCE: &str = "An empty list saves a flat preset. Not with another
 const NOT_WRITTEN: &str =
     "`written` false = the change could not be saved to disk, so a restart may undo it.";
 
-/// The specs of every audio command.
 pub(crate) fn specs() -> Vec<CommandSpec> {
     let app = json!({ "type": "string", "description": "Bundle id or exact app name." });
     let saved = json!({ "type": "string", "description": "The name of one of the user's own presets (audio.presets), in any case. Only alone, without `preset`, `bands` and `points`." });
@@ -652,7 +651,7 @@ fn equalizer_choice(shared: &Shared, id: &str) -> Result<EqChoice, String> {
     })
 }
 
-/// Every preset id `audio.equalizer` takes: `EqChoice::ids` and `FOLLOW_ID`.
+/// Every preset id `audio.equalizer` takes: [`EqChoice::ids`] and [`FOLLOW_ID`].
 fn app_preset_ids() -> Vec<&'static str> {
     EqChoice::ids().into_iter().chain([FOLLOW_ID]).collect()
 }
@@ -697,7 +696,7 @@ fn points_param(whose: &str, with: &str) -> Value {
     })
 }
 
-/// Refused unless `band` is below `BANDS`.
+/// Refused unless `band` is below [`BANDS`].
 pub(crate) fn check_band(band: usize) -> Result<(), String> {
     if band < BANDS {
         Ok(())
@@ -706,7 +705,7 @@ pub(crate) fn check_band(band: usize) -> Result<(), String> {
     }
 }
 
-/// Exactly `BANDS` values as a curve.
+/// Exactly [`BANDS`] values as a curve.
 pub(crate) fn curve_of(bands: &[i64]) -> Result<[i64; BANDS], String> {
     bands.try_into().map_err(|_| {
         format!(
@@ -722,7 +721,7 @@ const POINT_KEYS: [&str; 4] = ["hz", "db", "q", "kind"];
 /// What an equalizer command asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum EqCommand {
-    /// The app follows the master again (`FOLLOW_ID`).
+    /// The app follows the master again ([`FOLLOW_ID`]).
     Follow,
     Choice(EqChoice),
     Curve([i64; BANDS]),
@@ -742,7 +741,7 @@ impl EqCommand {
         }
     }
 
-    /// Never `Follow`: `equalizer_change` refuses it for the master.
+    /// Never `Follow`: [`equalizer_change`] refuses it for the master.
     fn of_master(self, master: EqSetting) -> EqSetting {
         match self {
             Self::Follow => {
@@ -924,8 +923,8 @@ fn preset_error(error: PresetChangeError, name: &str, taken: &str) -> String {
     }
 }
 
-/// A `bands` argument (the equalizer commands and `audio.preset_save`): an array of integers or the numbers joined with commas,
-/// `BANDS` of them, each -12 to 12.
+/// A `bands` argument: an array of integers or the numbers joined with commas, [`BANDS`] of them,
+/// each -12 to 12.
 fn band_values(bands: &Value) -> Result<[i64; BANDS], String> {
     let wrong = || format!("`bands` must be {BANDS} whole numbers from -{MAX_DB} to {MAX_DB}");
     let values: Vec<i64> = match bands {
@@ -943,9 +942,8 @@ fn band_values(bands: &Value) -> Result<[i64; BANDS], String> {
     curve_of(&values).map_err(|_| wrong())
 }
 
-/// A `points` argument (the equalizer commands and `audio.preset_save`): an array of
-/// `{hz, db, q, kind}` or `hz:db[:q[:kind]]` joined with commas, at most `BANDS` of them and
-/// maybe none, each value in its range.
+/// A `points` argument: an array of `{hz, db, q, kind}` or `hz:db[:q[:kind]]` joined with commas,
+/// at most [`BANDS`] of them and maybe none, each value in its range.
 fn point_values(points: &Value) -> Result<EqPoints, String> {
     let bands: Vec<Result<EqBand, String>> = match points {
         Value::Array(items) => items.iter().map(strict_band_of_json).collect(),
@@ -971,7 +969,7 @@ fn point_values(points: &Value) -> Result<EqPoints, String> {
     })
 }
 
-/// `band_of_json`, refusing a key it would ignore.
+/// [`band_of_json`], refusing a key it would ignore.
 fn strict_band_of_json(value: &Value) -> Result<EqBand, String> {
     let keys = value.as_object().into_iter().flat_map(|point| point.keys());
     match keys
@@ -1024,7 +1022,8 @@ fn master_json(shared: &Shared, master: Option<EqSetting>) -> Value {
     })
 }
 
-/// `app_json` at the rate the app's equalizer runs at now, with the name of the preset it chose.
+/// [`app_json`] at the rate the app's equalizer runs at now, with the name of the preset it
+/// chose.
 fn row_json(
     shared: &Shared,
     app: &AudioApp,

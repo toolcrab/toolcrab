@@ -84,9 +84,7 @@ fn by_title(item: &Item) -> (String, &str) {
 }
 
 /// What titles are sorted by: the folded `title`, each run of ASCII digits in it by its number
-/// ("5" before "10"; "05" is the same as "5"). A digit run becomes a `0`, its length without
-/// leading zeros as one character, and its digits, so a run stays where a digit sorts and a
-/// longer number comes after a shorter one.
+/// ("5" before "10"; "05" is the same as "5"). A run stays where a digit sorts.
 fn title_order(title: &str) -> String {
     let folded = fold(title);
     let mut order = String::with_capacity(folded.len() + 2);

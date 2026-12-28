@@ -38,7 +38,7 @@ impl Store {
 
     /// The saved timers. A missing file gives none. A broken file (unreadable, not JSON,
     /// another version) is renamed to `timers.json.broken` (`.broken.1`, … when taken), and the
-    /// error says so; the caller starts empty.
+    /// error says so.
     pub fn load(&self) -> Result<Timers> {
         let timers = FILE.load(&self.path(), |file: TimersFile| Ok(file.timers))?;
         Ok(timers.unwrap_or_default())

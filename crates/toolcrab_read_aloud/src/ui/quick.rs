@@ -92,7 +92,7 @@ impl Action {
     }
 }
 
-/// The buttons of the strips, after dictation's (45). Pause and Stop are automatic-only: they
+/// The buttons of the strips, after dictation's. Pause and Stop are automatic-only: they
 /// show by themselves while a reading other than a sample runs and are never chosen.
 pub(crate) fn specs() -> Vec<QuickSpec> {
     Action::ALL
@@ -144,7 +144,7 @@ pub(crate) struct Shown {
 
 /// `action`'s button while the service last said `status` (`None`: no status yet, it starts),
 /// its texts in `locale`. A read stays possible while one runs: it replaces it. Without the
-/// voice model it opens the setup, as dictation's button does.
+/// voice model it opens the setup.
 pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Shown {
     let paused = status.is_some_and(|status| status.paused);
     let command = action.command_when(paused);
@@ -193,7 +193,7 @@ pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Sh
 }
 
 /// Read clipboard while the voice model can read, and Stop reading while its button shows
-/// (`automatic`). Read selection is none: the list that shows the actions holds the focus.
+/// ([`automatic`]). Read selection is none: the list that shows the actions holds the focus.
 pub(crate) fn actions(status: Option<&Status>) -> Vec<feature::Action> {
     let stops = !automatic(status).is_empty();
     [Action::ReadClipboard, Action::Stop]
@@ -234,7 +234,7 @@ pub(crate) fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
         .collect()
 }
 
-/// A click on a button as it is `shown`: opens the setup, or runs its command (`run`).
+/// A click on a button as it is `shown`: opens the setup, or runs its command ([`run`]).
 fn click(shown: &Shown, is_active: fn() -> bool, cx: &mut App) {
     if shown.sets_up {
         host::show_settings(ID, cx);
@@ -244,9 +244,9 @@ fn click(shown: &Shown, is_active: fn() -> bool, cx: &mut App) {
 }
 
 /// Runs command `name` as the user from a quick strip. The selection is read once the panels
-/// closed and the focus left Toolcrab (`is_active`, `after_focus_left`), so it is the app the
+/// closed and the focus left Toolcrab (`is_active`, [`after_focus_left`]), so it is the app the
 /// user was in that is asked; when Toolcrab keeps the focus it is refused as
-/// `ReadError::FocusStayed`.
+/// [`ReadError::FocusStayed`].
 fn run(name: &'static str, is_active: fn() -> bool, cx: &mut App) {
     let command = Command::new(name, json!({}));
     if name != READ_SELECTION {

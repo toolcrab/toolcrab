@@ -1,6 +1,8 @@
-//! Which of the chosen folders to walk, in which order, and what to tell the user about the
-//! others. No folder is listed here, so macOS shows no privacy dialog. The one listing outside of a
-//! walk is `Disk::is_refused`, for folders about which macOS has the user's answer already.
+//! Which of the chosen folders to walk, in which order, and what to tell the user about the others.
+//! No folder is listed here, so macOS shows no privacy dialog. The only listings outside of a walk
+//! are [`Disk::is_refused`](super::service::Disk::is_refused) and
+//! [`Disk::is_closed`](super::service::Disk::is_closed), for folders about which macOS has the
+//! user's answer already.
 
 use std::fs::Metadata;
 use std::io;
@@ -135,9 +137,9 @@ pub enum Look {
 }
 
 /// Looks at the chosen folder without listing it. Blocks for as long as the disk does not answer,
-/// for ever on a dead share: call it for each folder on a thread of its own, never on the UI
-/// thread and never waiting without a limit. On that thread call
-/// `toolcrab_platform::forbid_downloads_on_this_thread` first.
+/// for ever on a dead share: call it for each folder on a thread of its own, never on the UI thread
+/// and never waiting without a limit. On that thread call
+/// [`toolcrab_platform::forbid_downloads_on_this_thread`] first.
 pub fn look(chosen: &Path) -> Look {
     look_at(chosen).unwrap_or_else(|error| Look::Unusable(FolderState::of_error(&error)))
 }
@@ -209,7 +211,8 @@ pub fn mounts_below(mounts: &[PathBuf], real: &Path, path: &Path) -> Vec<PathBuf
 /// The answer to all chosen folders together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// One for each chosen folder, in the given order; `Waiting` for those in `roots`.
+    /// One for each chosen folder, in the given order; [`FolderState::Waiting`] for those in
+    /// `roots`.
     pub states: Vec<FolderState>,
     /// To walk one after another: local ones first, else in the given order.
     pub roots: Vec<Root>,

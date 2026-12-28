@@ -135,7 +135,8 @@ pub fn remembered(last: Option<&str>, players: &[Player]) -> Option<String> {
 }
 
 /// The player `key` goes to, with `last` the last active player (see the module docs):
-/// `NoPlayer` when there is none, `Failed` when every player says it cannot do it.
+/// [`MediaKeyError::NoPlayer`] when there is none, [`MediaKeyError::Failed`] when every player
+/// says it cannot do it.
 pub fn choose<'a>(
     players: &'a [Player],
     key: MediaKey,
@@ -212,7 +213,7 @@ pub fn media_player(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallEnd {
     Answered,
-    /// Sent, but not answered within `CALL_TIMEOUT`.
+    /// Sent, but not answered within [`CALL_TIMEOUT`].
     Unanswered,
     /// Not sent, or answered with an error: why.
     Failed(String),
@@ -236,8 +237,8 @@ pub fn calls_left(budget: Duration, elapsed: Duration) -> u32 {
     u32::try_from(left).unwrap_or(u32::MAX)
 }
 
-/// Sends `key` to the player `choose` picks, within `BUDGET`; a call that would end after it is
-/// not made, so a key never reaches a player after the caller was told it failed.
+/// Sends `key` to the player [`choose`] picks, within [`BUDGET`]; a call that would end after it
+/// is not made, so a key never reaches a player after the caller was told it failed.
 #[cfg(target_os = "linux")]
 pub(crate) fn send_media_key(key: MediaKey) -> Result<(), MediaKeyError> {
     super::tray::within(BUDGET + Duration::from_millis(100), move || {
@@ -251,7 +252,7 @@ fn late() -> MediaKeyError {
     MediaKeyError::Failed("the session bus did not answer in time".into())
 }
 
-/// The last active player's bus name (see `remembered`), for the whole process.
+/// The last active player's bus name (see [`remembered`]), for the whole process.
 #[cfg(target_os = "linux")]
 static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -353,7 +354,7 @@ fn send_on_bus(key: MediaKey, started: std::time::Instant) -> Result<(), MediaKe
 }
 
 /// Every player but `playerctld` with its pid, desktop entry, identity and status, within
-/// `LIST_BUDGET`; a player not read in time is listed with what was read.
+/// [`LIST_BUDGET`]; a player not read in time is listed with what was read.
 #[cfg(target_os = "linux")]
 pub(crate) fn media_players() -> Result<Vec<crate::MediaPlayer>, MediaKeyError> {
     super::tray::within(LIST_BUDGET + Duration::from_millis(100), || {

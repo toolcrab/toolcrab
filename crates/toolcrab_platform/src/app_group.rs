@@ -8,7 +8,6 @@ pub struct AppGroup {
     /// Same for every process of one app (on macOS the outermost `.app` bundle path, on Linux
     /// the desktop file id).
     pub key: String,
-    /// The app's name for a row label.
     pub name: String,
     /// Whether the executable is the app's own main executable, not a helper.
     pub is_main: bool,

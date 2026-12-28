@@ -9,9 +9,9 @@
 //! currency sign's (in German also a code's) amount (the sign glued; in German also after a
 //! space) before a scale word
 //! written out, in any case (`$5 million`, `€ 21 Millionen`, `$5 MILLONES`). Russian and Ukrainian share one grammar
-//! (`slavic`); English and German each have their own code ([`Latin`]); Spanish, French, Italian
-//! and Portuguese take their number words from CLDR rules (`rbnf`) through the shared rules of
-//! `romance`.
+//! ([`slavic`]); English and German each have their own code ([`Latin`]); Spanish, French, Italian
+//! and Portuguese take their number words from CLDR rules ([`rbnf`]) through the shared rules of
+//! [`romance`].
 
 mod de;
 mod en;
@@ -188,7 +188,7 @@ struct Latin {
     /// Nouns start with a capital, so a capital after a dot inside a sentence does not end it.
     capital_nouns: bool,
     /// The languages that a part with a number must each beat alone for the part to be evident
-    /// in this language ("rivals" in `prepare::evident`).
+    /// in this language ([`crate::prepare::evident`]).
     rivals: &'static [Language],
     /// Scale words after a number ("Mio."), like units.
     scales: &'static [Noun],
@@ -336,7 +336,7 @@ pub(super) fn sentence(sentence: &str, language: Language) -> String {
 }
 
 /// `out` with the first word of `since` it ends with, and a space, replaced by the form
-/// `slavic::since_before` gives before `words` ("С 2 мая" → "Со второго мая").
+/// [`slavic::since_before`] gives before `words` ("С 2 мая" → "Со второго мая").
 fn lengthen_since(numbers: &slavic::Numbers, out: &mut String, words: &str) {
     let (short, long) = (numbers.since[0], slavic::since_before(numbers, words));
     if long == short {
@@ -1096,7 +1096,8 @@ fn suffixed(lang: &Lang, t: &[Token], i: usize, end: usize, n: u64) -> Option<(S
 }
 
 /// `n` at `i..end` (`len` digits, 0 when grouped) as a year: before a year noun, bare (1100–2099)
-/// where the language says a year (English), or in ru / uk after a day and a month name.
+/// where the language says a year (English), or in ru / uk after a day and a month name or as the
+/// start of a range of years ("с 1990 до 2000 года").
 fn year(
     lang: &Lang,
     t: &[Token],
@@ -1227,7 +1228,7 @@ fn day_form(numbers: &slavic::Numbers, before: &str) -> Form {
     }
 }
 
-/// A ru / uk day before a month name, as an ordinal in the form `day_form` gives ("восьмого
+/// A ru / uk day before a month name, as an ordinal in the form [`day_form`] gives ("восьмого
 /// декабря", "по десятое мая"). Also the first day of a range: "5 мая – 10 июня", "5 – 10 мая",
 /// and, genitive, before "по" / "до" (after "с" also "на") and a day with its month ("с 5 по 10
 /// мая", "с 2 на 3 мая").

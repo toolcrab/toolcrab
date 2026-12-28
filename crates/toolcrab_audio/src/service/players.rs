@@ -14,13 +14,13 @@ use super::AppRow;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerFacts {
     pub player: MediaPlayer,
-    /// The app that owns the player's process (`toolcrab_platform::owning_app`).
+    /// The app that owns the player's process ([`toolcrab_platform::owning_app`]).
     pub owner: Option<AppInfo>,
-    /// The app group key of the player's process (`toolcrab_platform::app_group_of`).
+    /// The app group key of the player's process ([`toolcrab_platform::app_group_of`]).
     pub group: Option<String>,
 }
 
-/// The system's media players (a fake in tests). Called on the players thread only.
+/// The system's media players. Called on the players thread only.
 pub trait Players: Send + Sync {
     fn list(&self) -> Result<Vec<PlayerFacts>, String>;
     /// Sends `command` to the player `id` only.
@@ -54,7 +54,7 @@ impl Players for SystemPlayers {
 /// An app's player as its row shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Playback {
-    /// The player's id (`MediaPlayer::id`).
+    /// The player's id ([`MediaPlayer::id`]).
     pub player: String,
     pub status: PlaybackStatus,
     /// What the button shows: the player's status, or the row's running stream while the

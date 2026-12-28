@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use toolcrab_core::notice::{Activity, Notice};
 
-/// What `post` did with a notice.
+/// What [`Board::post`] did with a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Posted {
     /// It shows now (nothing, or another kind, showed before).
@@ -34,7 +34,7 @@ pub enum Posted {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item<'a> {
     Notice(&'a Notice),
-    /// Left to right, the highest priority last (see `Board::shown_activities`).
+    /// Left to right, the highest priority last (see [`Board::shown_activities`]).
     Activities(Vec<&'a Activity>),
 }
 
@@ -121,7 +121,7 @@ impl Board {
         self.in_ears = on;
     }
 
-    /// Drops the notice that shows (the island opened).
+    /// Drops the notice that shows.
     pub fn dismiss(&mut self) {
         self.notice = None;
     }
@@ -150,9 +150,8 @@ impl Board {
         activity.shown_attention().is_some() || (self.show_activities && (self.in_ears || !ears))
     }
 
-    /// The activities that show when no notice covers them (`shows`), from the one furthest
-    /// from the notch to the nearest: ascending priority, and among equals the one set first
-    /// last.
+    /// The activities that show when no notice covers them, from the one furthest from the notch to
+    /// the nearest: ascending priority, and among equals the one set first last.
     pub fn shown_activities(&self) -> Vec<&Activity> {
         let mut row: Vec<&Activity> = self
             .activities
@@ -173,8 +172,8 @@ impl Board {
         })
     }
 
-    /// What the closed island's item shows at `now`: `current`, or on a `strip`, which shows the
-    /// activities itself (`strip_activities`), only the notice.
+    /// What the closed island's item shows at `now`: [`Board::current`], or on a `strip`, which
+    /// shows the activities itself ([`Board::strip_activities`]), only the notice.
     pub fn ears(&self, now: Instant, strip: bool) -> Option<Item<'_>> {
         if strip {
             self.notice(now).map(Item::Notice)
@@ -183,8 +182,8 @@ impl Board {
         }
     }
 
-    /// The activities as a strip shows them (`shows`): those that just hold, in the order set,
-    /// and the part left of the highest one that runs out (the first set among equals).
+    /// The activities as a strip shows them: those that just hold, in the order set, and the part
+    /// left of the highest one that runs out (the first set among equals).
     pub fn strip_activities(&self) -> (Vec<&Activity>, Option<f32>) {
         let shown = || {
             self.activities

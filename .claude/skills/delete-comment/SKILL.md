@@ -86,10 +86,22 @@ the issues drafted, and what stays as `local` and why.
 
 ## A pass over doc comments (`docs`)
 
-Doc comments are not banned: rustdoc and the public crates need them. A `docs` pass only deletes
-the ones that fail: a `///` that restates the item's name or signature (`tautology`), one that
-describes behaviour the code no longer has (`stale`), one that excuses a shortcut (`excuse`), and
-it moves a design essay that is longer than the item's contract into an ADR (`decision`). A doc
-that states the contract of its item — units, defaults, thread, errors, sentinel values — stays,
-and so does the `//!` header of every file (`ARCHITECTURE.md`, section 14). The ratchet does not
-count doc lines; report the `doc` column of `--report` before and after.
+Doc comments are not banned. The rule and its reasons: `docs/adr/0109-doc-comments-state-the-contract.md`.
+A `docs` pass brings old docs to that rule: it deletes what restates the signature or tells how the
+body works, corrects what the code no longer does, turns a bare name of other code into a rustdoc
+link, and moves a reason longer than 3 lines into an ADR.
+
+1. Split the Rust files into shards of about 700 doc lines and at most 13,000 lines of code
+   (count doc lines with `grep -cE '^\s*//[/!]'`). A larger shard does not fit one agent.
+2. Start one subagent per shard, at most 9 at a time, each with `docs-brief.md` of this folder, its
+   file list and a ledger path. The agents edit disjoint files and never build.
+3. Prove that only doc lines changed: for each changed file, the lines that are not doc lines are
+   the same as in `HEAD`.
+4. Build the docs (the command is in `CLAUDE.md`, "Before a pull request") and fix the links that
+   fail. macOS builds only its own `cfg` code: CI checks the Linux and Windows docs.
+5. Ledger lines: `why` goes to an ADR (section 4 above), `mismatch` and `excuse` go to the fix
+   plan or an issue, `corrected` is read by a reviewer.
+
+The ratchet does not count doc lines. The measure of a `docs` pass is true docs and checked links,
+not fewer lines: the first full pass made the docs 0.7 % shorter and corrected 248 false statements
+(`docs/adr/0109-doc-comments-state-the-contract.md`).

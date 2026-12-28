@@ -1,18 +1,17 @@
 //! The app's main window, laid out like macOS System Settings: a sidebar of items with an icon
-//! and a name, and the chosen item on the right. Two modes: Tools lists Home (`home`) and the
+//! and a name, and the chosen item on the right. Two modes: Tools lists Home ([`home`]) and the
 //! sections of the running features (the popover's views at the window's width), Settings the
-//! settings pages (`settings_window`). The row pinned at the bottom of the sidebar switches
+//! settings pages ([`settings_window`]). The row pinned at the bottom of the sidebar switches
 //! the mode.
 //!
-//! The window uses nothing while nobody can see it (see `in_use`): Tools mode then draws a
+//! The window uses nothing while nobody can see it (see [`in_use`]): Tools mode then draws a
 //! pause notice instead of Home or the tool, so the views, which poll only while drawn, stop.
-//! Closing the window drops every view it made; only `Memory` stays.
+//! Closing the window drops every view it made; only [`Memory`] stays.
 //!
 //! The settings pages can only be drawn by gpui-component's `Settings`, which brings its own
-//! sidebar, so Settings mode is that element with the back row laid over the bottom of its
-//! sidebar; Tools mode is a gpui-component `Sidebar` with the same row as its footer. In both
-//! modes the app header (icon and name) is laid over the top of the sidebar, so it stays put
-//! when the mode changes.
+//! sidebar, so Settings mode is that element with the back row laid over the bottom of its sidebar.
+//! In both modes the app header (icon and name) is laid over the top of the sidebar, so it stays
+//! put when the mode changes.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -139,7 +138,7 @@ impl Nav {
     }
 
     /// `request` as the open window takes it: Settings without a page opens the page of the
-    /// tool in view (as the popover's footer does), else the page shown last.
+    /// tool in view, else the page shown last.
     fn in_view(&self, request: Request) -> Request {
         match request {
             Request::Settings(None) if self.mode == Mode::Tools => {
@@ -150,7 +149,7 @@ impl Nav {
     }
 
     /// The tool to show among `tools`: the chosen one while it is listed, else the first one
-    /// (Home in `tool_ids`), which then becomes the chosen one. `None` without tools (the
+    /// (Home in [`tool_ids`]), which then becomes the chosen one. `None` without tools (the
     /// choice stays for later).
     fn reselect(&mut self, tools: &[&'static str]) -> Option<&'static str> {
         let shown = self
@@ -230,7 +229,7 @@ pub fn show_settings(page: SettingsPage, cx: &mut App) {
     show(Request::Settings(Some(page)), cx);
 }
 
-/// Shows the window in Settings mode on the page of the tool in view (`Nav::in_view`), else on
+/// Shows the window in Settings mode on the page of the tool in view ([`Nav::in_view`]), else on
 /// the page shown last (General at first), opening it if needed.
 pub fn show_last_settings(cx: &mut App) {
     show(Request::Settings(None), cx);
@@ -310,14 +309,14 @@ fn close_overlays(cx: &mut App) {
     });
 }
 
-/// Redraws the open window (Home after its widgets changed); nothing when it is closed.
+/// Redraws the open window; nothing when it is closed.
 pub fn refresh(cx: &mut App) {
     if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned() {
         let _ = window.update(cx, |_, window, _| window.refresh());
     }
 }
 
-/// Shows an alert on the main window, or prints the message when it is closed.
+/// Shows an alert on the main window, or logs the message when it is closed.
 pub fn show_error(message: &str, detail: &str, cx: &mut App) {
     if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned()
         && window
@@ -778,7 +777,7 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
     }
 }
 
-/// Room at the top of a sidebar for `app_header` laid over it (a sidebar drops any padding it
+/// Room at the top of a sidebar for [`app_header`] laid over it (a sidebar drops any padding it
 /// is given).
 ///
 /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.

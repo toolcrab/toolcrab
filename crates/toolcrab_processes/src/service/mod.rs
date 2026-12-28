@@ -1,6 +1,5 @@
 //! The processes logic: a sampler thread that reads the current user's processes and listening
-//! ports only while someone watches (a lease the UI and the commands renew), and the safe stop.
-//! Must not import gpui.
+//! ports only while someone watches, and the safe stop. Must not import gpui.
 
 pub mod list;
 pub mod stop;
@@ -23,9 +22,9 @@ pub const EVERY: Duration = Duration::from_secs(2);
 pub const LEASE: Duration = Duration::from_secs(6);
 /// Between the two readings of a one-off sample (no lease running), for the CPU share.
 const ONE_OFF_GAP: Duration = Duration::from_millis(100);
-/// At most this many parents are followed for `Me::ancestors`.
+/// At most this many parents are followed for [`Me::ancestors`].
 const MAX_ANCESTORS: usize = 32;
-/// Why nothing is stopped while `Me::ancestors` cannot be read.
+/// Why nothing is stopped while [`Me::ancestors`] cannot be read.
 const PARENTS_UNKNOWN: &str =
     "the system did not tell whether it started Toolcrab; try again in a moment";
 
@@ -42,7 +41,7 @@ pub trait Source: Send + Sync {
     fn stop(&self, pid: Pid, mode: StopMode) -> Result<()>;
     /// This app's pid and user id.
     fn me(&self) -> (i32, u32);
-    /// The process names the session needs (`Me::protected`).
+    /// The process names the session needs ([`Me::protected`]).
     fn protected(&self) -> &'static [&'static str];
 }
 
@@ -124,7 +123,7 @@ pub struct Shared {
     lease: Arc<Lease>,
     source: Box<dyn Source>,
     warmup: Warmup,
-    /// `Me::ancestors`, once they were read.
+    /// [`Me::ancestors`], once they were read.
     ancestors: Mutex<Option<Vec<(i32, i64)>>>,
     on_change: Mutex<Option<OnChange>>,
 }
@@ -158,7 +157,7 @@ impl Shared {
         }
     }
 
-    /// Asks for samples for `LEASE` from now and wakes the sampler.
+    /// Asks for samples for [`LEASE`] from now and wakes the sampler.
     pub fn keep_sampling(&self) {
         self.lease.renew();
     }
@@ -176,8 +175,9 @@ impl Shared {
         lock(&self.state).snapshot.clone()
     }
 
-    /// Whether a command can answer with the stored snapshot instead of reading: the sampler
-    /// runs, or the snapshot is fresh (`lease::FRESH`) and has CPU shares when `cpu` wants them.
+    /// Whether a command can answer with the stored snapshot instead of reading: the sampler runs,
+    /// or the snapshot is fresh ([`toolcrab_core::lease::FRESH`]) and has CPU shares when `cpu`
+    /// wants them.
     pub fn is_ready(&self, cpu: bool) -> bool {
         let sampling = self.is_sampling();
         let state = lock(&self.state);
@@ -188,8 +188,8 @@ impl Shared {
                 }))
     }
 
-    /// The snapshot of the running sampler, or a fresh one read now on the caller's thread
-    /// (two readings `ONE_OFF_GAP` apart when `cpu` is wanted).
+    /// The snapshot of the running sampler, or a fresh one read now on the caller's thread (two
+    /// readings [`ONE_OFF_GAP`] apart when `cpu` is wanted).
     pub fn current(&self, cpu: bool) -> Snapshot {
         if self.is_sampling()
             && let Some(snapshot) = self.snapshot()
@@ -199,8 +199,8 @@ impl Shared {
         self.read_now(cpu)
     }
 
-    /// Like `current`, but also takes a snapshot fresh enough to answer a list (`is_ready`),
-    /// such as one `warm` read on a worker just before.
+    /// Like [`Shared::current`], but also takes a snapshot fresh enough to answer a list
+    /// ([`Shared::is_ready`]).
     pub fn recent(&self, cpu: bool) -> Snapshot {
         if self.is_ready(cpu)
             && let Some(snapshot) = self.snapshot()
@@ -375,8 +375,8 @@ impl Shared {
         Some(find(child.ppid).cloned())
     }
 
-    /// Why a row's Stop would be refused (the rows hold the current user's processes only).
-    /// `None` also while the parents cannot be read; `stop` refuses then.
+    /// Why a row's Stop would be refused (the rows hold the current user's processes only). `None`
+    /// also while the parents cannot be read; [`Stopper::stop`] refuses then.
     pub fn refusal(&self, pid: i32, started_us: i64, name: &str) -> Option<Reason> {
         let me = self.me();
         may_stop(
@@ -401,7 +401,6 @@ impl Shared {
         })
     }
 
-    /// The source's process for a pid of the model.
     fn process(&self, pid: i32) -> Option<ProcessSample> {
         self.source.process(Pid::try_from(pid).ok()?)
     }
@@ -410,7 +409,8 @@ impl Shared {
         self.source.working_dir(Pid::try_from(pid).ok()?)
     }
 
-    /// The sampler loop: sleeps without a lease; with one, reads every `EVERY`.
+    /// The sampler loop: sleeps without a lease; with one, reads every [`EVERY`], the second time
+    /// sooner.
     fn run(&self) {
         while self
             .lease

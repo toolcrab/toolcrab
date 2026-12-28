@@ -34,7 +34,7 @@ pub const TILE_MIN_WIDTH: f32 = 76.0;
 pub const TILE_HEIGHT: f32 = 84.0;
 /// The most lines of text under a tile's icon: its title, and a toggle's state.
 pub const TILE_TEXT_LINES: usize = 2;
-/// The height of a tile that has a row of its own (`Layout::List`).
+/// The height of a tile that has a row of its own ([`Layout::List`]).
 pub const LINE_HEIGHT: f32 = 44.0;
 /// The height of a file, which has a row of its own in both layouts: its name over its folder,
 /// and the outline.
@@ -67,9 +67,9 @@ pub const PHRASE_BUTTON_HEIGHT: f32 = 28.0;
 pub const OPEN_GUARD: Duration = Duration::from_millis(600);
 /// How long the selection stays on a file before its picture is asked for.
 pub const PICTURE_REST: Duration = Duration::from_millis(150);
-/// The letters and digits a text needs before `Filter::All` asks for files.
+/// The letters and digits a text needs before [`Filter::All`] asks for files.
 pub const MIN_LETTERS_IN_ALL: usize = 2;
-/// The letters and digits a text needs before `Filter::Files` asks for files.
+/// The letters and digits a text needs before [`Filter::Files`] asks for files.
 pub const MIN_LETTERS_IN_FILES: usize = 1;
 
 /// How the tiles stand.
@@ -163,19 +163,19 @@ pub enum FileHeading {
 /// What a tile stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TileKind {
-    /// The only kind whose key `Launcher::open` may get.
+    /// The only kind whose key [`crate::service::launcher::Launcher::open`] may get.
     App,
     Action(Action),
-    /// Never an `Item`, and so never in `Snapshot::items`.
+    /// Never an [`Item`], and so never in [`Snapshot::items`].
     File(Arc<FileRow>),
 }
 
-/// One tile. An app of `MostUsed` has a second one in `All`, so a tile is told apart by its
-/// group and key, never by its title.
+/// One tile. An app of [`Group::MostUsed`] has a second one in [`Group::All`], so a tile is told
+/// apart by its group and key, never by its title.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
     pub group: Group,
-    /// `Item::key`; for a file its exact path in a form of its own, not to be read back.
+    /// [`Item::key`]; for a file its exact path in a form of its own, not to be read back.
     pub key: String,
     pub title: String,
     pub kind: TileKind,
@@ -184,7 +184,7 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// The tile of `row` in `Group::Files` under `heading` with `score`, that for the text it is
+    /// The tile of `row` in [`Group::Files`] under `heading` with `score`, that for the text it is
     /// shown for.
     fn of_file(row: &FileRow, score: Score, heading: Option<FileHeading>) -> Self {
         // `Debug` keeps apart the names that are not valid Unicode.
@@ -261,11 +261,11 @@ impl Tile {
 #[derive(Debug, Default)]
 pub struct Guard {
     every: Option<Instant>,
-    /// By `Tile::key`, so a tile and its second one under another heading are held together.
+    /// By [`Tile::key`], so a tile and its second one under another heading are held together.
     tiles: Vec<(String, Instant)>,
     /// Like `tiles`, until the user changes the list. A key held again is in it twice.
     replaced: Vec<(String, Instant)>,
-    /// The `Tile::key`s whose opening has not ended.
+    /// The [`Tile::key`]s whose opening has not ended.
     pending: Vec<String>,
 }
 
@@ -283,7 +283,7 @@ impl Guard {
         self.replaced.extend(held);
     }
 
-    /// Ends what `hold_replaced` began: the user made a new list. What ran stays held.
+    /// Ends what [`Guard::hold_replaced`] began: the user made a new list. What ran stays held.
     pub fn release_replaced(&mut self) {
         self.replaced.clear();
     }
@@ -438,9 +438,9 @@ pub fn file_state(
 /// gives no file.
 #[derive(Debug, Clone, Default)]
 pub struct FileAnswer {
-    /// `FileSearch::results`.
+    /// [`crate::service::files::search::FileSearch::results`].
     pub results: Arc<FileResults>,
-    /// What `FileSearch::ask_phrase` returned last.
+    /// What [`crate::service::files::search::FileSearch::ask_phrase`] returned last.
     pub newest: u64,
     /// The periods the files are wanted by now.
     pub times: Times,
@@ -474,7 +474,8 @@ pub struct Asked {
     /// The field's text exactly as it is, to match apps and actions with.
     pub text: String,
     /// The text to match the names of files with: `text`, but the words left over when some were
-    /// left out (`Understood::leaves_out`). Those may be none. All of `text` when `is_whole`.
+    /// left out ([`super::understand::Understood::leaves_out`]). Those may be none. All of `text`
+    /// when `is_whole`.
     pub name: String,
     /// The range is one of `text`, as that of `time`.
     pub kind: Option<Found<FileKind>>,
@@ -732,10 +733,11 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
     files.map(tile).collect()
 }
 
-/// The tiles for `asked` by `usage` at `now` (`Launcher::unix_now`), group after group: the good
-/// matches of the whole text in rank order, the files of `answer`, the weak matches, but the files
-/// last when none of them matches well; for a blank field the most used and then every app, or
-/// every action in the order of `actions`, or the files of `answer` to go on with.
+/// The tiles for `asked` by `usage` at `now` ([`crate::service::launcher::Launcher::unix_now`]),
+/// group after group: the good matches of the whole text in rank order, the files of `answer`, the
+/// weak matches, but the files last when none of them matches well; for a blank field the most used
+/// and then every app, or every action in the order of `actions`, or the files of `answer` to go on
+/// with.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
@@ -1316,7 +1318,6 @@ pub fn row_icon(tile: &Tile, file: &FileRow) -> Lucide {
     }
 }
 
-/// The icon of `file`, by what its name and its entry tell.
 fn file_icon(file: &FileRow) -> Lucide {
     match file.kind {
         _ if file.is_folder => Lucide::Folder,
@@ -1325,7 +1326,6 @@ fn file_icon(file: &FileRow) -> Lucide {
     }
 }
 
-/// The icon of the files of `kind`.
 pub fn kind_icon(kind: FileKind) -> Lucide {
     match kind {
         FileKind::Folder => Lucide::Folder,
@@ -1461,10 +1461,10 @@ pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
         .is_some_and(|(before, now)| !now.is(before))
 }
 
-/// The `Tile::key`s to hold ([`Guard::hold_replaced`]) when the tiles `old` in `old_rows`,
-/// with the one at `selected` selected, become `new` in `new_rows` ([`rows`]) without the user's doing: of the tiles the
-/// user has not seen at their places, or saw there as a mass of files that is a plain file now or
-/// the other way round, as a click does another thing then, and of the one a
+/// The [`Tile::key`]s to hold ([`Guard::hold_replaced`]) when the tiles `old` in `old_rows`, with
+/// the one at `selected` selected, become `new` in `new_rows` ([`rows`]) without the user's doing:
+/// of the tiles the user has not seen at their places, or saw there as a mass of files that is a
+/// plain file now or the other way round, as a click does another thing then, and of the one a
 /// [`selection_replaced`] lands on. Not to be asked for a list the user made by typing or by a
 /// filter.
 pub fn keys_to_hold<'a>(
@@ -2620,7 +2620,7 @@ mod tests {
         "report", "report 1", "report 2", "report 3", "report 4", "report 5", "report 6",
     ];
 
-    /// Two good matches of "report", two files and four weak matches.
+    /// Three good matches of "report", two files and four weak matches.
     fn mixed() -> Vec<Tile> {
         let mut tiles = group(Group::Matches, &["a", "b", "c"]);
         tiles.extend(["x", "y"].map(|name| file_tile(&file(name, name))));
@@ -2941,7 +2941,6 @@ mod tests {
         }
     }
 
-    /// The titles of the files among `tiles`.
     fn file_titles(tiles: &[Tile]) -> Vec<&str> {
         let files = tiles.iter().filter(|tile| tile.is_file());
         files.map(|tile| tile.title.as_str()).collect()
