@@ -163,9 +163,10 @@ fn offered(cx: &App) -> Vec<PathBuf> {
 /// Takes the answer of the folder window; `None` when the user closed it. A first list also gets
 /// the folders that an opening would have chosen, as it takes that choice away. The search is
 /// turned on unless `launcher.files` is in the config.
+///
+/// Decision record: `docs/adr/0048-launcher-no-paths-in-log.md`.
 fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
     if answer.is_err() {
-        // Without the error, whose text comes from the system and may hold a path.
         log::warn!("the system could not open the window to choose a folder");
     }
     if let Some(ui) = cx.try_global::<LauncherUi>() {
@@ -176,7 +177,6 @@ fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
     let Some(picked) = with_added(&[], picked) else {
         return;
     };
-    // The setting may have changed while the window was open. Of an unread config nothing is known.
     let is_absent = |key| !host::config_unread(cx) && !host::settings(cx).has_key(ID, key);
     let (is_first, is_new_search) = (is_absent("folders"), is_absent("files"));
     let mut added = if is_first { offered(cx) } else { Vec::new() };
@@ -258,6 +258,8 @@ fn note(text: String, cx: &App) -> Div {
 }
 
 /// Folder `i` of the setting; `status` is `None` while it is not searched.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn line(
     i: usize,
     path: PathBuf,
@@ -324,7 +326,6 @@ fn line(
             .debug_selector(move || format!("launcher-folder-remove-{i}"))
             .flex_none()
             .on_click(move |event, _, cx| {
-                // On a double click the next folder is already here. 0 is a first click too.
                 if event.click_count() <= 1 {
                     remove(&path, cx);
                 }
@@ -574,7 +575,6 @@ pub(super) mod tests {
             others: &[&str],
             cx: &'a mut TestAppContext,
         ) -> (Self, &'a mut VisualTestContext) {
-            // The service works on threads of its own.
             cx.executor().allow_parking();
             let (disk, dir) = (FakeDisk::default(), TempDir::new(name));
             let files = Arc::new(Files::new(Box::new(disk.clone())));
@@ -672,7 +672,6 @@ pub(super) mod tests {
         rig.disk.set(|world| world.stuck_walks.clear());
         wait_states(&[Ready], cx);
         assert!(rig.woken.get() > before);
-        // Neither the page nor a setting that is applied took the service's one callback.
         turn(false, cx);
         wait_states(&[], cx);
         turn(true, cx);
@@ -808,7 +807,6 @@ pub(super) mod tests {
         }
         assert!(!shows("launcher-folder-stop-0", cx));
 
-        // As the main window does when the user comes back to it.
         rig.disk.set(|world| world.refused.clear());
         cx.update(|_, cx| crate::ui::contract::refresh_refused_folders(cx));
         let deadline = Instant::now() + PATIENCE;
@@ -894,7 +892,6 @@ pub(super) mod tests {
         cx.update(|_, cx| host::store("launcher.folders", json!(left), cx));
         turn(true, cx);
         wait_states(&[Ready, Ready, Ready, NotConnected], cx);
-        // `a`, then `a b`, then the first, then the one with a slash.
         for (at, known) in [(2, 4), (1, 3), (0, 2), (1, 1)] {
             let selector = [
                 "launcher-folder-remove-0",
@@ -934,7 +931,6 @@ pub(super) mod tests {
                 click_count,
                 ..Default::default()
             });
-            // The next folder is drawn in the place of the removed one.
             assert!(shows("launcher-folder-remove-0", cx), "{click_count}");
             let place = cx.debug_bounds("launcher-folder-remove-0").unwrap();
             assert!(place.contains(&position));
@@ -966,7 +962,6 @@ pub(super) mod tests {
             (&[], &["/a", "/a/", "/a"], Some(&["/a"])),
             (&["/a"], &["b", "./c", ""], None),
             (&[], &["b", "/c"], Some(&["/c"])),
-            // What the setting holds stays as it is.
             (&["/a", "/a/"], &["/b"], Some(&["/a", "/a/", "/b"])),
             (&["/a"], &[], None),
         ] {
@@ -988,7 +983,6 @@ pub(super) mod tests {
             for (rule, told) in SkipRule::all(os).iter().zip(&told) {
                 assert_eq!(skip_text(*rule), *told);
                 assert!(!told.contains("settings.launcher"), "{rule:?} has no text");
-                // An item that is itself found must not be told as left out.
                 assert_eq!(told.contains("inside"), rule.keeps_entry(), "{rule:?}");
             }
             let distinct: std::collections::HashSet<_> = told.iter().collect();
@@ -1041,7 +1035,6 @@ pub(super) mod tests {
         assert_eq!(stores(cx), 3, "nothing new");
         assert_eq!(rig.files.folders().len(), 2, "they are searched");
 
-        // A folder removed while the window is open stays removed.
         click(ADD, cx);
         click("launcher-folder-remove-0", cx);
         let third = rig.dir.join("c");
@@ -1053,7 +1046,6 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_folder_window_that_does_not_open_is_told_until_the_next_answer(cx: &mut TestAppContext) {
         let (rig, cx) = Rig::open("folders-picker", &[], &[], cx);
-        // The test platform can only answer with `Ok`.
         let fail = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| take_answer(Err(anyhow::anyhow!("no portal")), cx));
             cx.run_until_parked();
@@ -1128,7 +1120,6 @@ pub(super) mod tests {
         assert_eq!(stores(cx), 2);
         wait_states(&[Ready, Ready, Ready, Ready], cx);
 
-        // One of the offered folders itself.
         offered(&rig, &[], &OFFERED, cx);
         answer(Some(vec![three[1].clone()]), cx);
         assert_eq!(config(cx), (Some(true), three));
@@ -1156,7 +1147,6 @@ pub(super) mod tests {
         for (files, list, after) in [
             (None, vec![], true),
             (None, vec![old.clone()], true),
-            // Picked again.
             (None, vec![mine.clone()], true),
             (Some(true), vec![], true),
             (Some(false), vec![], false),

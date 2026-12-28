@@ -197,6 +197,7 @@ impl Element for ChainedScroll {
         None
     }
 
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,
@@ -220,8 +221,6 @@ impl Element for ChainedScroll {
             .restrict_scroll_to_axis()
             .track_scroll(&handle);
         let mut child = if self.scrollbar {
-            // Drawn inside the scrolling div, the bar would scroll with the rows and count as
-            // content, so a short padded list would scroll by its padding.
             let mut frame = div();
             *frame.style() = take_box(content.style());
             frame
@@ -291,7 +290,6 @@ mod tests {
     fn in_the_middle_both_directions_are_taken() {
         assert!(takes_wheel(-50.0, 100.0, 10.0));
         assert!(takes_wheel(-50.0, 100.0, -10.0));
-        // A delta larger than the room left still moves the area the rest of the way.
         assert!(takes_wheel(-50.0, 100.0, 500.0));
         assert!(takes_wheel(-50.0, 100.0, -500.0));
     }
@@ -473,7 +471,6 @@ mod tests {
     fn at_the_inner_top_an_upward_wheel_scrolls_the_page(cx: &mut TestAppContext) {
         for component in [false, true] {
             let (view, cx) = nested(cx, component);
-            // Over the page's top part: the page moves until the inner area is under (100, 20).
             while positions(cx, &view).1 > -60.0 {
                 wheel(cx, 20.0, -1.0);
             }
@@ -487,7 +484,6 @@ mod tests {
 
     #[gpui::test]
     fn a_short_padded_list_with_a_scrollbar_passes_the_first_wheel_on(cx: &mut TestAppContext) {
-        // 30 px of rows and 8 px of padding fit in 50 px.
         let (view, cx) = with_list(cx, false, Some(30.0));
         let max = cx.update(|_, cx| view.read(cx).inner.max_offset().y.as_f32());
         assert_eq!(max, 0.0);

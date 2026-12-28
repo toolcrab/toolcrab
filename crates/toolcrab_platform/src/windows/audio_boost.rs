@@ -295,6 +295,8 @@ pub(super) struct Link {
 impl Link {
     /// Starts capturing the process tree of `root`; until `play`, the capture only feeds
     /// `meter`'s samples, as captured. Waits until the capture runs.
+    ///
+    /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
     pub(super) fn start(root: u32, meter: Arc<TapMeter>) -> Result<Self, TapError> {
         let stop = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
@@ -318,7 +320,6 @@ impl Link {
             Ok(Ok(())) => Ok(link),
             Ok(Err(error)) => Err(error),
             Err(_) => {
-                // Not joined: the thread is still in its own `START_WAIT` and ends after it.
                 drop(link.thread.take());
                 Err(failed("start the boost in time", HRESULT(0)))
             }
@@ -575,6 +576,8 @@ fn frames_in(time: Duration) -> u32 {
 
 /// Plays (or, without `render`, only keeps the samples of) every captured packet that is
 /// waiting. An error ends the link (the app or the device went).
+///
+/// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
 fn pump(
     capture: &Capture,
     mut render: Option<&mut Render>,
@@ -613,7 +616,6 @@ fn pump(
         unsafe { capture.client.ReleaseBuffer(frames) }?;
         match render.as_deref_mut() {
             Some(render) => play(render, meter, block, captured)?,
-            // Captured after the session volume (the gain up to 100 %): no gain again.
             None => meter.keep_samples(block, CHANNELS, 1.0, Instant::now()),
         }
     }
@@ -623,6 +625,8 @@ fn pump(
 /// it as the playback has room for, gliding on from where the last block played left off
 /// (`ReplayGlide`); a block not played leaves the glide there. A hushed block is cut to silence
 /// at once.
+///
+/// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
 fn play(
     render: &mut Render,
     meter: &TapMeter,
@@ -638,9 +642,7 @@ fn play(
     let level = meter.level();
     let session = replay.session(captured);
     let fits = model::fits_session(session, peak, hushed);
-    // On the app's own sound, as `filter` hands it over.
     let gain = if fits {
-        // The block is heard after the frames already queued.
         let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
         let gain = model::heard_gain(level.gain, level.relative, render.level.own());
         replay.factor(gain, captured, mixed, peak) * session

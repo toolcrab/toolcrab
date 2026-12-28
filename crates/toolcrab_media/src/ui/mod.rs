@@ -201,6 +201,7 @@ pub fn widget_text(apps: &[&str]) -> String {
     }
 }
 
+/// Decision record: `docs/adr/0087-media-buttons-drawn-state.md`.
 fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
     let source = toolcrab_ui::playback::source(cx);
     cx.new(|cx| {
@@ -220,7 +221,6 @@ fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
                 cx,
             )
         });
-        // Not drawn yet: an item created while the strip hides it must not hold the lease.
         let drawn_at = source
             .as_ref()
             .and_then(|source| Instant::now().checked_sub(source.shown_within()))
@@ -326,8 +326,8 @@ impl MediaButtons {
 }
 
 impl Render for MediaButtons {
+    /// Decision record: `docs/adr/0087-media-buttons-drawn-state.md`.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Read at every draw, so coming back from System Settings shows the new state.
         let allowed = keys_allowed();
         self.drawn_at = Instant::now();
         self.hear_while_shown(cx);
@@ -335,7 +335,6 @@ impl Render for MediaButtons {
         if audio.is_some()
             && let Some(source) = &self.source
         {
-            // Renews the meters' lease while drawn, so `audible` is known for every open stream.
             source.keep_metering(cx);
         }
         let (play_icon, verb) = match shows_pause(audio, self.optimistic, Instant::now()) {
@@ -672,7 +671,6 @@ mod tests {
     fn a_click_guess_ends_when_the_new_signal_changes() {
         let at = Instant::now();
         let s = |secs: u64| at + Duration::from_secs(secs);
-        // Pause clicked while sounding: the guess shows Play until `plays` goes false too.
         let click = guess(false, true, at);
         assert_eq!(
             shows_pause(Some(plays(Some(at), s(2))), click, s(2)),
@@ -682,7 +680,6 @@ mod tests {
             shows_pause(Some(plays(Some(at), s(3))), click, s(3)),
             Some(false)
         );
-        // The pause did not take: sound goes on, and the guess times out.
         assert_eq!(
             shows_pause(Some(plays(Some(s(4)), s(5))), click, s(5)),
             Some(true)

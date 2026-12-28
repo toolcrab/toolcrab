@@ -83,7 +83,6 @@ pub fn merge_ports(sockets: &[ListeningPort]) -> Vec<(u16, i32, Vec<String>)> {
             if addresses.iter().any(|address| address == "*") {
                 addresses = vec!["*".into()];
             } else {
-                // IPv4 (no `:`) first.
                 addresses.sort_by_key(|address| address.contains(':'));
             }
             (port, pid, addresses)

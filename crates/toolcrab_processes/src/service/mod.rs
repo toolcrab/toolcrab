@@ -216,12 +216,11 @@ impl Shared {
             .run(|| !self.is_ready(cpu), || drop(self.read_now(cpu)));
     }
 
+    /// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
     fn read_now(&self, cpu: bool) -> Snapshot {
         if !cpu {
             return self.read();
         }
-        // The second reading measures against the first one itself: the sampler, waking without
-        // a lease, may clear the stored times in between.
         let (_, first) = self.read_after(CpuTimes::default());
         thread::sleep(ONE_OFF_GAP);
         self.read_after(first).0
@@ -413,14 +412,12 @@ impl Shared {
 
     /// The sampler loop: sleeps without a lease; with one, reads every `EVERY`.
     fn run(&self) {
-        // Without a lease the next sample starts fresh.
         while self
             .lease
             .wait_for_lease(|| lock(&self.state).cpu = CpuTimes::default())
         {
             let first = lock(&self.state).cpu.at.is_none();
             self.read();
-            // The first reading has no CPU share yet; the second follows soon.
             if !self
                 .lease
                 .pause(if first { ONE_OFF_GAP * 5 } else { EVERY })
@@ -765,7 +762,6 @@ pub(crate) mod tests {
         thread::sleep(Duration::from_millis(20));
         let second = shared.read();
         let cpu = second.processes[0].cpu_percent.unwrap();
-        // 50 ms of CPU in a little over 20 ms of wall time, at most a few hundred percent.
         assert!(cpu > 0.0 && cpu <= 250.0, "{cpu}");
     }
 
@@ -776,7 +772,6 @@ pub(crate) mod tests {
         {
             let mut processes = lock(&source.processes);
             processes.retain(|process| process.pid != Pid(12));
-            // pid 11 reused by another run.
             processes
                 .iter_mut()
                 .find(|process| process.pid == Pid(11))

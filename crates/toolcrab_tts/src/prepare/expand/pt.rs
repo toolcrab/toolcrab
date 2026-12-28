@@ -836,13 +836,10 @@ mod tests {
                 "9:30",
                 "a escala 1:50",
                 "venceu por 21:15",
-                // Spaced minutes before a unit, an hour above 23, the hour noun after a clock time.
                 "às 18 h 30 min",
                 "às 24 h 30",
                 "às 14:30 horas",
                 "às 9:00 hora",
-                // Spaced minutes the time rule does not take: as written up to the end of the
-                // whole number and its unit, as the glued shape; the hour noun after the mark.
                 "às 9 h 10,5 km",
                 "às 9 h 10:30",
                 "Aberto 18 h 30-19 h",
@@ -871,7 +868,6 @@ mod tests {
                 ("o 1.º prémio", "o primeiro prémio"),
                 ("10.ª", "décima"),
                 ("Chegou 2º.", "Chegou segundo."),
-                // Only "º" / "°" glued before "C", "F" or a unit is a degree sign.
                 ("5ª C", "quinta C"),
                 ("a 2ª F", "a segunda F"),
             ],
@@ -970,13 +966,10 @@ mod tests {
         check(
             Language::Pt,
             &[
-                // Brazilian CLDR data, also for European text ("dezasseis").
                 ("A Maria tem 16 anos.", "A Maria tem dezesseis anos."),
                 ("1.000.000.000 €", "um bilhão de euros"),
-                // "º" without a unit after it may be a degree.
                 ("Estão 5º lá fora.", "Estão quinto lá fora."),
                 ("25 º", "vinte e cinco º"),
-                // Nine digits with no cue among the three words before stay.
                 (
                     "Ligue-me para o 912 345 678 esta tarde.",
                     "Ligue-me para o 912 345 678 esta tarde.",
@@ -985,7 +978,6 @@ mod tests {
                 ("12,50 £", "doze vírgula cinquenta libras"),
                 ("R$ 1.500,00 mil", "R$ 1.500,00 mil"),
                 ("BR$ 20", "BR$ vinte"),
-                // Not a phone's shape: a bracketed number is a number.
                 ("(11) 98765-43210", "(onze) 98765-43210"),
                 ("(11) 987-4321", "(onze) 987-4321"),
                 ("(11) 98765-4321 5", "(onze) 98765-4321 cinco"),

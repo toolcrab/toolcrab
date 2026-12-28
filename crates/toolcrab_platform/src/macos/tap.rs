@@ -277,6 +277,7 @@ impl VolumeTap for MacVolumeTap {
 }
 
 impl Drop for MacVolumeTap {
+    /// Decision record: `docs/adr/0013-macos-core-audio.md`.
     fn drop(&mut self) {
         let Some(mut parts) = self.parts.take() else {
             return;
@@ -287,8 +288,6 @@ impl Drop for MacVolumeTap {
             glide.close();
         }
         parts.closing = Some(Instant::now());
-        // Waiting for the fade and the audio server stay off the caller's thread; if no thread
-        // can start, the closure and `parts` are dropped right here instead.
         let _ = std::thread::Builder::new()
             .name("tap close".into())
             .spawn(move || drop(parts));
@@ -535,6 +534,8 @@ fn refused(step: &'static str, status: i32) -> TapError {
 
 /// `output`: the device UID to play to; `None` for the current default (meters). A volume tap
 /// plays at `level` and with `equalizer` from its first buffer on.
+///
+/// Decision record: `docs/adr/0013-macos-core-audio.md`.
 pub(crate) fn start(
     pids: &[crate::Pid],
     level: TapGain,
@@ -630,8 +631,6 @@ pub(crate) fn start(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .follow(&meter, true);
-        // Started at another size, the aggregate would change the output device's IO size
-        // and with it every app's sound.
         if let Some(frames) = device_frames
             && let Err(error) =
                 write_value(parts.aggregate, kAudioDevicePropertyBufferFrameSize, frames)
@@ -1058,7 +1057,6 @@ mod tests {
 
     #[test]
     fn device_inputs_that_appear_after_start_are_skipped() {
-        // Started on a music profile (no inputs), then a call adds the microphone's buffer.
         let tap_count = tap_buffer_count(Some(0), Some(1));
         assert_eq!(tap_buffers(1, tap_count), 0..1);
         assert_eq!(tap_buffers(2, tap_count), 1..2, "not the microphone");
@@ -1068,7 +1066,6 @@ mod tests {
 
     #[test]
     fn device_inputs_that_go_after_start_leave_the_tap_found() {
-        // Started during a call (one input), then the music profile drops it.
         let tap_count = tap_buffer_count(Some(1), Some(2));
         assert_eq!(tap_buffers(2, tap_count), 1..2);
         assert_eq!(tap_buffers(1, tap_count), 0..1, "not silence");
@@ -1368,7 +1365,6 @@ mod tests {
 
     #[test]
     fn a_tap_fades_in_and_out_within_3_ms_and_glides_gain_changes_over_the_buffer() {
-        // 1 kHz: the 3 ms fade takes 3 frames of an 8-frame buffer.
         let mut app = [APP; 16];
         let mut input = List::new([&mut app], [2]);
         let meter = TapMeter::new(1.0);
@@ -1696,8 +1692,6 @@ mod tests {
     fn a_rate_read_before_a_change_cannot_overwrite_the_newer_rate() {
         let (meter, watch) = watched_meter();
         let start = Paused::new(&watch, 48_000.0);
-        // The device has switched to 96 kHz; its listener reads while the start is in its read
-        // (`Paused::new` returns only once the read began).
         let listener = Paused::new(&watch, 96_000.0);
         assert_eq!(start.finish(), Some((0.0, 48_000.0)));
         assert_eq!(listener.finish(), Some((48_000.0, 96_000.0)));
@@ -1833,7 +1827,6 @@ mod tests {
     fn a_meter_measures_the_app_not_the_device_microphone() {
         let (mut mic_left, mut mic_right, mut app, mut out) =
             ([MIC; 4], [MIC; 4], [APP; 8], [1.0f32; 8]);
-        // A non-interleaved microphone: one buffer per channel.
         let mut input = List::new([&mut mic_left, &mut mic_right, &mut app], [1, 1, 2]);
         let mut output = List::new([&mut out], [2]);
         let meter = TapMeter::new(1.0);

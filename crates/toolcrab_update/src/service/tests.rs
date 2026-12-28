@@ -1310,6 +1310,7 @@ fn a_cancel_at_the_last_progress_of_a_fresh_download_is_a_cancel() {
     }
 }
 
+/// Decision record: `docs/adr/0104-update-install-steps.md`.
 #[test]
 fn a_cancel_while_a_finished_file_is_checked_removes_it() {
     let step = toolcrab_fetch::PROGRESS_STEP;
@@ -1321,7 +1322,6 @@ fn a_cancel_while_a_finished_file_is_checked_removes_it() {
             let mut core = rig.core();
             core.request(Request::CheckNow);
             fs::create_dir_all(&dir).unwrap();
-            // An AppImage waiting from before is never taken over, only a whole `.part` is.
             let finished = match core.install {
                 Install::AppImage(_) => part_name(&name),
                 _ => name.clone(),
@@ -1678,11 +1678,11 @@ fn a_prepared_file_gone_or_altered_at_the_restart_is_not_started() {
     }
 }
 
+/// Decision record: `docs/adr/0100-tests-make-writes-fail.md`.
 #[test]
 fn a_rename_that_fails_is_install_failed_and_clears_pending() {
     let (rig, mut core) = ready_appimage(b"new appimage");
     let target = rig.appimage_path();
-    // A folder with something in it cannot be renamed over; its identity stays the recorded one.
     fs::remove_file(&target).unwrap();
     fs::create_dir(&target).unwrap();
     fs::write(target.join("inside"), b"x").unwrap();
@@ -2392,7 +2392,6 @@ fn the_restart_swaps_the_mac_app_and_opens_the_new_one() {
         "pending saved first"
     );
 
-    // The new version starts: the update took and the old app goes.
     drop(core);
     rig.running = v("1.1.0");
     let _core = rig.core();
@@ -2705,7 +2704,6 @@ fn the_last_request_made_while_the_mac_app_is_unpacked_wins() {
         ));
         let mut core = rig.core();
         core.request(Request::CheckNow);
-        // Ends by itself once no message is left.
         let (worker, thread) = rig.run(core, Install);
         reached.recv_timeout(SOON).expect("ditto runs");
         for &request in requests {

@@ -214,6 +214,8 @@ fn note(surface: Surface, under: Under, window: &Window, cx: &mut App) {
 
 /// An unseen child of a surface with corners of `radius` and a border of `border` that keeps the
 /// cut blur, or the glass, under it; `None` while neither follows surfaces.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub(super) fn follower(
     place: Place,
     radius: Pixels,
@@ -223,7 +225,6 @@ pub(super) fn follower(
     let under = if on(place, cx) {
         Under::Blur
     } else if super::now(cx).kind == Backdrop::Glass {
-        // The glass follows the app's theme, not the system's appearance.
         let dark = cx.theme().is_dark();
         Under::Glass { dark }
     } else {
@@ -342,7 +343,6 @@ mod tests {
     fn a_quadratic_curve_keeps_its_middle() {
         let step = quadratic((0.0, 0.0), (10.0, 10.0), (10.0, 0.0));
         let (x, y) = middle((0.0, 0.0), step);
-        // (from + 2 × control + to) / 4
         assert!((x - 7.5).abs() < 1e-9 && (y - 2.5).abs() < 1e-9, "{x} {y}");
     }
 
@@ -509,7 +509,6 @@ mod tests {
             })
         };
         assert!(has_glass(Backdrop::Glass, 60));
-        // The window itself stays clear: only the panes tell the two kinds apart.
         assert!(!has_glass(Backdrop::Transparent, 60));
     }
 

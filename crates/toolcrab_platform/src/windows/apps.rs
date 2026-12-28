@@ -298,7 +298,6 @@ fn long_path(path: String) -> String {
         if len < buffer.len() {
             return String::from_utf16_lossy(&buffer[..len]);
         }
-        // Too small: `len` is the size needed, its NUL included.
         buffer.resize(len, 0);
     }
     path

@@ -1096,8 +1096,8 @@ impl Worker {
 }
 
 impl Drop for Worker {
+    /// Decision record: `docs/adr/0104-update-install-steps.md`.
     fn drop(&mut self) {
-        // Never handled, so no queued cancel resets the flag.
         *lock(&self.shared.cancels) += 1;
         self.cancel.store(true, Ordering::SeqCst);
     }

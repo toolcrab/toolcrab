@@ -271,6 +271,8 @@ fn login_shell_program(os: Os, system: &dyn System) -> Option<PathBuf> {
 
 /// What the login shell exports for each of `names` (table constants), asked once; only
 /// absolute paths count. Empty on Windows, without a shell, or when it fails or times out.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 pub(super) fn login_shell_env(
     os: Os,
     system: &dyn System,
@@ -281,7 +283,6 @@ pub(super) fn login_shell_env(
     else {
         return Vec::new();
     };
-    // `printenv` sees only exported variables, as the agent started from the shell does.
     let script = names
         .iter()
         .map(|name| format!("printf '{ENV_MARK}%s=' {name}; printenv {name} || echo"))

@@ -73,10 +73,11 @@ pub fn app_runs() -> bool {
     APP_RUNS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Decision record: `docs/adr/0072-start-and-quit-order.md`.
+/// Decision record: `docs/adr/0075-windows-program-identity.md`.
 fn main() {
     crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Before any log or GUI set-up: Claude Code runs these on every status line and hook.
     if let Some(arg) = args.first().filter(|arg| claude_bridge::handles(arg)) {
         std::process::exit(claude_bridge::run(arg));
     }
@@ -98,17 +99,13 @@ fn main() {
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()
         .with_assets(toolcrab_ui::Assets)
-        // Closing the main window leaves the app running with its tray icon and island.
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             APP_RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
             toolcrab_ui::i18n::init();
-            // Names the app on its system notifications (else the program name). Not on Windows,
-            // where it would also set the process's AppUserModelID.
             #[cfg(target_os = "linux")]
             cx.set_app_identity(APP_ID, main_window::APP_NAME);
             gpui_component::init(cx);
-            // After gpui-component, so the features' key bindings win over the search field's.
             for ui in features::uis().iter() {
                 ui.init(cx);
             }
@@ -119,9 +116,6 @@ fn main() {
             main_window::init(cx);
             settings::init(cx);
             agent_log::init(cx);
-            // The socket goes first: it is how a second instance notices the first one, before
-            // it starts a second clipboard watcher. Commands are only handled once this
-            // callback returns, when the features below exist.
             let listening = ipc::start_when_free(
                 || ipc::start(cx),
                 std::time::Instant::now,
@@ -133,13 +127,11 @@ fn main() {
                     cli::Start::Window | cli::Start::AfterUpdate => {
                         ipc::second_start_exit(&error, ipc::raise_running)
                     }
-                    // A login start while Toolcrab runs (started by hand first) changes nothing.
                     cli::Start::Background => ipc::second_start_exit(&error, || Ok(())),
                 };
                 if let Some(message) = message {
                     log::error!("{message}");
                 }
-                // Nothing is started yet, so a plain exit is clean and gives scripts a status.
                 std::process::exit(code);
             }
             settings::finish_start(cx);

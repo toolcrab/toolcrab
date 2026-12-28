@@ -209,8 +209,6 @@ impl Downloads {
     ) {
         let total: u64 = files.iter().map(|file| file.bytes).sum();
         if let Some(download) = &mut self.current {
-            // The running thread may or may not have taken the cancel: if it did, `again`
-            // starts the next download when it reports.
             if download.id != id {
                 download.cancel.store(true, Ordering::Relaxed);
                 download.again = Some((id, total));
@@ -278,9 +276,10 @@ impl Downloads {
     }
 
     /// The `Report::Finished` of the download's thread; the model to download next, if any.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn finished(&mut self, result: Result<(), DownloadError>) -> Option<&'static str> {
         let ended = self.current.take()?;
-        // A read or a connect that hangs hears no cancel and ends with its own error later.
         let stopped = ended.cancel.load(Ordering::Relaxed) || ended.again.is_some();
         self.failure = None;
         match &result {

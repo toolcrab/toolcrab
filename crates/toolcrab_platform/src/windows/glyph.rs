@@ -139,7 +139,6 @@ mod tests {
 
     #[test]
     fn a_fractional_step_weights_the_pixels_it_cuts() {
-        // 3 → 2: each new pixel covers one and a half old ones.
         let source = [90, 0, 0, 90, 0, 0, 90, 0, 0];
         assert_eq!(resample(&source, 3, 2), vec![60, 0, 60, 0]);
         let full = [255; 9];

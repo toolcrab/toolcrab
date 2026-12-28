@@ -216,8 +216,9 @@ pub type AgentNames = Rc<dyn Fn(&str) -> Option<String>>;
 
 impl ClipboardModel {
     /// Creates the model and starts listening for history changes. Create it once per app.
+    ///
+    /// Decision record: `docs/adr/0062-main-thread-boundary.md`.
     pub fn new(handle: ClipboardHandle, cx: &mut App) -> Entity<Self> {
-        // The service calls back on its own thread; a channel brings the news to the UI thread.
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         handle.on_change(move || {
             let _ = sender.unbounded_send(());
@@ -797,6 +798,8 @@ impl ClearButton {
 }
 
 impl Render for ClearButton {
+    /// Decision record: `docs/adr/0054-clipboard-rows-and-cards.md`.
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.model.read(cx).can_clear();
         if !enabled {
@@ -818,13 +821,10 @@ impl Render for ClearButton {
         } else {
             t!("clipboard.section.clear_tooltip")
         };
-        // Both labels sit invisibly in one grid cell, so arming does not move the search field
-        // or slip the button out from under the pointer (which would disarm it).
         div()
             .id("clipboard-clear-hover")
             .flex_none()
             .grid()
-            // The tooltip takes the Button's only hover slot; the grid's bounds are the button's.
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered && this.arm.armed(Instant::now()) {
                     this.disarm(cx);
@@ -1085,6 +1085,8 @@ impl ClipboardSection {
 
     /// Makes the shown rows again from the model and the query, and fits the selection and the
     /// hovered row to them.
+    ///
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn refresh(&mut self, cx: &App) {
         let entries = &self.model.read(cx).entries;
         self.shown = shown_entries(entries, &self.query);
@@ -1094,7 +1096,6 @@ impl ClipboardSection {
             .map(|&index| entries[index].id.as_str())
             .collect();
         self.selected = self.selection.sync(&ids);
-        // A row that went away sends no leave; it must not come back shown.
         if let Some(hovered) = &self.hovered
             && !ids.contains(&hovered.as_str())
         {
@@ -1191,12 +1192,12 @@ impl ClipboardSection {
         }
     }
 
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.is_empty() {
             (self.close)(window, cx);
             return;
         }
-        // `set_value` emits no change event, so the query is reset here too.
         self.search
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.query.clear();
@@ -1230,6 +1231,8 @@ fn look_at_files<V: 'static>(
 
 /// Opens an entry's file in its default app, or shows several files in the file manager. On a
 /// thread of its own: the system may take seconds to answer.
+///
+/// Decision record: `docs/adr/0053-clipboard-log-privacy.md`.
 fn open_entry(target: &OpenTarget) {
     let target = target.clone();
     let started = std::thread::Builder::new()
@@ -1239,7 +1242,6 @@ fn open_entry(target: &OpenTarget) {
                 OpenTarget::Open(path) => toolcrab_platform::open_file(path),
                 OpenTarget::Reveal(paths) => toolcrab_platform::reveal_files(paths),
             };
-            // The error's text may hold a path.
             if result.is_err() {
                 log::error!("cannot open the entry");
             }
@@ -1422,6 +1424,8 @@ impl ClipboardSection {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0054-clipboard-rows-and-cards.md`.
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
@@ -1438,7 +1442,6 @@ impl ClipboardSection {
         let muted = theme.muted_foreground;
         let link = theme.link;
         let selected_bg = theme.accent;
-        // ⌘1 … ⌘9 copy the first nine visible rows.
         let number_hint =
             (index < 9).then(|| toolcrab_ui::i18n::primary_shortcut(&(index + 1).to_string()));
 
@@ -1586,16 +1589,12 @@ impl ClipboardSection {
             ));
             buttons
         });
-        // Row buttons are always there but quiet; they come forward on hover and selection.
-        // A pinned star stays fully visible so pins can be seen at a glance.
         let quiet = |group: SharedString, keep_visible: bool| {
             div()
                 .when(!keep_visible, |this| this.opacity(0.45))
                 .group_hover(group, |style| style.opacity(1.0))
         };
 
-        // On the info and the hint, not the row: GPUI's row tooltip would show beside a
-        // button's own tooltip, which gpui-component draws in a separate overlay.
         let row_tip = move |window: &mut Window, cx: &mut App| {
             Tooltip::new(toolcrab_ui::tooltip::text(row_tooltip(paste))).build(window, cx)
         };
@@ -1624,8 +1623,6 @@ impl ClipboardSection {
                     .whitespace_nowrap()
                     .child(age),
             );
-        // Rows past the ninth keep an invisible hint, so the hint, star and delete stay in
-        // columns on every row.
         let hint = div()
             .id(SharedString::from(format!("hint-{id}")))
             .flex_none()
@@ -1662,8 +1659,6 @@ impl ClipboardSection {
                 choose(&model, &copy, closes, choice, cx);
             })
             .child(info);
-        // A likely password trades pin, plain copy and "never save" for its own buttons; its
-        // delete keeps the last column and an empty slot keeps the star's.
         if let Some(mut buttons) = likely_buttons {
             let delete = buttons.pop();
             return line
@@ -1704,8 +1699,6 @@ impl ClipboardSection {
                 )
                 .disabled(missing)
                 .on_click(move |_, window, cx| {
-                    // Opening is not choosing: no copy. The popover closes, as the user goes
-                    // on in the opened app.
                     cx.stop_propagation();
                     open_entry(&target);
                     open_close(window, cx);
@@ -1723,7 +1716,6 @@ impl ClipboardSection {
                     pin_tooltip(pinned),
                 )
                 .on_click(move |_, _, cx| {
-                    // The row underneath copies on click; this button must not.
                     cx.stop_propagation();
                     pin(command(pin_command, &pin_id), cx);
                 }),
@@ -2014,7 +2006,6 @@ mod tests {
         ];
         assert_eq!(shown_entries(&entries, ""), [0, 1, 2, 3]);
         assert_eq!(shown_entries(&entries, "   "), [0, 1, 2, 3]);
-        // A likely password shows only while nothing is searched.
         assert_eq!(shown_entries(&entries, "apple"), [0, 3]);
         assert_eq!(shown_entries(&entries, "pie apple"), [0]);
         assert!(shown_entries(&entries, "cherry").is_empty());

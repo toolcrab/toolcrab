@@ -546,7 +546,6 @@ mod tests {
             phase: Phase::Confirm { force: true },
             ..StopFlow::ask(5, 9, "node")
         };
-        // The fake ends a process on SIGKILL; bring it back to see the timeout.
         flow.confirm(start, &stubborn);
         stubborn.alive.set(true);
         flow.tick(start + FORCE_AFTER, &stubborn);

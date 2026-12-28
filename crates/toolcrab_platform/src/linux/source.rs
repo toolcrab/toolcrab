@@ -46,6 +46,8 @@ pub struct Own<'a> {
 /// The app that made the copy `owner` (the owner when the read began) holds. `own.named` when
 /// the owner is Toolcrab; `None` when it names no app or changed before the answer was found.
 /// `resource_mask` is the setup's `resource_id_mask`: ids outside it name the X client.
+///
+/// Decision record: `docs/adr/0002-app-identity.md`.
 pub fn source_app(
     x: &impl SourceLookups,
     owner: u32,
@@ -62,7 +64,6 @@ pub fn source_app(
     let pid = window_pid(x, owner, resource_mask).or_else(|| x.client_pid(owner));
     let bridged = pid.is_none() || (compositor.is_some() && pid == compositor);
     let pid = if bridged {
-        // The bridge holds a Wayland app's copy: only a real X client in front can be named.
         x.active_window()
             .and_then(|active| x.wm_pid(active))
             .filter(|active| Some(*active) != compositor)?

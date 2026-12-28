@@ -164,6 +164,8 @@ pub fn classify(text: &str) -> Verdict {
 /// `MIN_RANDOM_CHARS` characters must belong to no word, date, sequence or keyboard run. In a text
 /// that is `unlike_a_name` the joiners and the short parts are random too, except small letters
 /// and digits (`v2`, `rs`), and more than `MIN_RANDOM_PERCENT` of the whole text is enough.
+///
+/// Decision record: `docs/adr/0068-secret-detection-rules.md`.
 fn is_random_word(text: &str) -> bool {
     let length = text.chars().count();
     if !(MIN_CHARS..=MAX_CHARS).contains(&length) || is_excluded(text) {
@@ -195,7 +197,6 @@ fn is_random_word(text: &str) -> bool {
             let piece: String = piece.iter().collect();
             random += unexplained(&zxcvbn::zxcvbn(&piece, &[]), |pattern| match pattern {
                 MatchPattern::BruteForce => true,
-                // Too short to trust: most groups of four digits read as some day, month and year.
                 MatchPattern::Date(_) => piece.len() < 6,
                 _ => false,
             });
@@ -260,6 +261,8 @@ fn before_retina_mark(word: &str) -> Option<&str> {
 
 /// A credential key, a separator and a value: the value is the last word on the line, or
 /// `is_value_before_more` tells it from prose like "password: click the link below".
+///
+/// Decision record: `docs/adr/0068-secret-detection-rules.md`.
 fn has_credential_assignment(line: &str) -> bool {
     // ASCII lowercase keeps byte offsets equal to the original line.
     let lower = line.to_ascii_lowercase();
@@ -267,7 +270,6 @@ fn has_credential_assignment(line: &str) -> bool {
     let trimmed = line.trim_end().trim_end_matches(is_mark);
     let last_space = trimmed.rfind(char::is_whitespace);
     CREDENTIAL_WORDS.iter().chain(&["key"]).any(|word| {
-        // Kept from match to match: a scan of the whole argument for each one is quadratic.
         let (mut scanned, mut argument_start, mut is_in_link) = (0, 0, false);
         lower.match_indices(word).any(|(start, _)| {
             let after_word = &line[start + word.len()..];
@@ -304,9 +306,7 @@ fn has_credential_assignment(line: &str) -> bool {
                 .trim_start_matches(is_mark);
             let is_last_word = !last.is_empty()
                 && last_space.is_none_or(|space| space < trimmed.len() - last.len());
-            // `url_credential` judges the rest of a link.
             let value = if is_in_link && is_last_word {
-                // Only `;` ends a value of `jdbc:sqlserver://host;user=sa;password=…`.
                 let is_after_semicolon = key_start(name).0.ends_with(';');
                 last.split(|c| c == ';' || (!is_after_semicolon && matches!(c, '&' | '#')))
                     .next()
@@ -351,7 +351,6 @@ fn is_empty_before_space(separator: &str, rest: &str, is_argument: bool) -> bool
 ///   or a comment or the next pair follows;
 /// - a word after `:`, when a comment follows.
 fn is_value_before_more(separator: &str, rest: &str) -> bool {
-    // `==`, and the `=>` of a function.
     if rest.starts_with(['=', '>']) {
         return false;
     }
@@ -361,7 +360,6 @@ fn is_value_before_more(separator: &str, rest: &str) -> bool {
     let start = rest.trim_start();
     let quoted = quoted_value(start);
     let (value, after) = quoted.unwrap_or_else(|| first_value(start));
-    // A template, a tag or a command: `${{ secrets.X }}`, `<your password>`, `$(cat file)`.
     let is_expression = value.contains(char::is_whitespace)
         && ["<", "{", "[", "`", "${", "$("]
             .iter()
@@ -519,7 +517,6 @@ fn call_or_member(text: &str) -> Option<&str> {
     let (code, after) = text.split_at(end);
     let is_name = |name: &str| !name.is_empty() && !name.contains(':');
     let is_code = match code.split_once('(') {
-        // `P(ass)word` is no call.
         Some((function, arguments)) => {
             depth == 0
                 && function
@@ -825,6 +822,7 @@ fn token_in_prose(word: &str) -> Option<TokenKind> {
     )
 }
 
+/// Decision record: `docs/adr/0068-secret-detection-rules.md`.
 fn known_token(text: &str) -> Option<TokenKind> {
     let alnum = |tail: &str| tail.chars().all(|c| c.is_ascii_alphanumeric());
     let word = |tail: &str| {
@@ -845,7 +843,6 @@ fn known_token(text: &str) -> Option<TokenKind> {
     {
         return Some(TokenKind::GitHub);
     }
-    // 20 characters, or a longer body with `.<version>.<checksum>` after it.
     if let Some(tail) = tail_of(&["glpat-"])
         && tail.find('.').unwrap_or(tail.len()) >= 20
         && tail.split('.').all(word)
@@ -872,7 +869,6 @@ fn known_token(text: &str) -> Option<TokenKind> {
     {
         return Some(TokenKind::Slack);
     }
-    // `xapp-1-…`; `xapp-gtk3-module` is a package.
     if let Some(tail) = tail_of(&["xapp-"])
         && tail.len() >= 10
         && tail.starts_with(|c: char| c.is_ascii_digit())

@@ -185,7 +185,6 @@ fn watch_loop(
                 remove_listener(object, address, client);
             }
         };
-    // The output device whose mute we listen to; it follows the default device.
     let mut mute_device: Option<AudioObjectID> = None;
     let mut mic_device: Option<AudioObjectID> = None;
     let mut volume_device: Option<AudioObjectID> = None;
@@ -525,7 +524,6 @@ fn read_process_objects() -> Result<Vec<AudioObjectID>> {
         )
     };
     check(status, "the process list")?;
-    // The list can shrink between the two calls.
     ids.truncate(size as usize / size_of::<AudioObjectID>());
     Ok(ids)
 }
@@ -647,7 +645,6 @@ mod tests {
     #[test]
     fn start_stop_start_keeps_waking_the_watcher() {
         let mut hal = FakeHal::default();
-        // The watcher passes over the same list after each start and stop.
         for _ in 0..3 {
             hal.sync(&[10]);
             assert!(hal.wakes_on_play(10));

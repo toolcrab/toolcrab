@@ -139,25 +139,21 @@ const WINDOWS: &[&str] = &[
 ];
 
 /// Types whose execute bit means nothing: some disks (exFAT, network shares) set it on every file.
+///
+/// Decision record: `docs/adr/0007-file-run-safety.md`.
 #[rustfmt::skip]
 const DOCUMENTS: &[&str] = &[
-    // Text and data
     "cfg", "conf", "css", "csv", "htm", "html", "ini", "json", "log", "markdown", "md", "rtf",
     "srt", "tex", "toml", "tsv", "txt", "vcf", "ics", "xml", "yaml", "yml",
-    // Source code that no OS here runs when it is opened
     "c", "cc", "cpp", "cs", "go", "h", "hpp", "java", "js", "jsx", "kt", "rs", "sql", "swift",
     "ts", "tsx",
-    // Office and books
     "doc", "docx", "epub", "key", "mobi", "numbers", "odp", "ods", "odt", "pages", "pdf", "ppt",
     "pptx", "ps", "xls", "xlsx",
-    // Pictures and design
     "ai", "arw", "avif", "bmp", "cr2", "cr3", "dng", "eps", "fig", "gif", "heic", "heif", "ico",
     "jpeg", "jpg", "jxl", "nef", "orf", "png", "psd", "raf", "raw", "rw2", "sketch", "svg", "tif",
     "tiff", "webp", "xcf",
-    // Sound and video
     "aac", "aif", "aiff", "avi", "flac", "m4a", "m4v", "mid", "mkv", "mov", "mp3", "mp4", "mpeg",
     "mpg", "mts", "oga", "ogg", "ogv", "opus", "wav", "webm", "wma", "wmv",
-    // Archives, disk images and fonts
     "7z", "bz2", "dmg", "gz", "iso", "otf", "rar", "tar", "tgz", "ttf", "woff", "woff2", "xz",
     "zip", "zst",
 ];
@@ -243,8 +239,9 @@ pub fn linux_file_runs(name: &OsStr, folder: bool, execute_bit: bool) -> bool {
 }
 
 /// The Windows rule for the item `name`; a folder never runs.
+///
+/// Decision record: `docs/adr/0007-file-run-safety.md`.
 pub fn windows_file_runs(name: &OsStr, folder: bool) -> bool {
-    // Win32 drops trailing dots and spaces, so `a.exe. ` opens `a.exe`.
     let name = name.to_string_lossy();
     let extension = extension(OsStr::new(name.trim_end_matches(['.', ' '])));
     !folder && listed(&extension, WINDOWS)

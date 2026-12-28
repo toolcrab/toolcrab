@@ -670,7 +670,6 @@ mod tests {
     fn a_real_tree_gives_paths_that_open() {
         let dir = TempDir::new("files-real-tree");
         std::fs::create_dir_all(dir.join("a/Notes.rtfd")).unwrap();
-        // A decomposed `й`: the index must not compose it.
         let file = dir.join("a/и\u{306}.txt");
         std::fs::write(&file, "12345").unwrap();
 

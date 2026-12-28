@@ -32,6 +32,8 @@ pub(crate) fn set_glass(
 }
 
 /// Lays the panes below `view`, beside it in its parent. The parent's other views stay.
+///
+/// Decision record: `docs/adr/0014-overlay-windows.md`.
 fn lay(view: &NSView, panes: &[GlassPane], dark: bool) -> Result<()> {
     let mtm = MainThreadMarker::new().context("windows are changed on the main thread")?;
     // SAFETY: a plain getter on a live view, on the main thread.
@@ -52,7 +54,6 @@ fn lay(view: &NSView, panes: &[GlassPane], dark: bool) -> Result<()> {
         glass.setFrame(frame(pane, size, flipped));
         glass.setAutoresizingMask(resizing(pane, size, flipped));
         glass.setCornerRadius(pane.radius);
-        // The clear style changes much in a window that is not active.
         glass.setStyle(NSGlassEffectViewStyle::Regular);
         // SAFETY: AppKit's constant strings, there since macOS 10.14.
         let name = unsafe {
@@ -98,7 +99,6 @@ fn resizing(pane: &GlassPane, parent: NSSize, flipped: bool) -> NSAutoresizingMa
     } else if flipped {
         NSAutoresizingMaskOptions::ViewNotSizable
     } else {
-        // The margin at the smallest y, here the one below the pane, takes the change.
         NSAutoresizingMaskOptions::ViewMinYMargin
     }
 }

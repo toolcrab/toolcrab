@@ -569,7 +569,6 @@ mod tests {
         for absent in Capability::ALL {
             let without = Capabilities::ALL.with(absent, Support::Absent);
             let session = Rc::new(Cell::new(without));
-            // What requires the absent one is not offered either.
             let lacks = |id: &str| {
                 Capability::ALL
                     .into_iter()
@@ -680,11 +679,7 @@ mod tests {
         assert_eq!(
             *log.borrow(),
             [
-                "a:start", // a on
-                "a:stop", "b:start", // a off, b on
-                "a:start", // both on
-                "a:stop",  // only b
-                "b:stop",  // none
+                "a:start", "a:stop", "b:start", "a:start", "a:stop", "b:stop",
             ]
         );
     }
@@ -705,13 +700,11 @@ mod tests {
     fn enabling_one_feature_reports_only_the_retried_failing_one_under_its_own_id() {
         let (mut registry, _, flags) = registry(&["audio", "timer", "color"]);
         flags[0].set(true);
-        // Launch: audio fails and stays enabled but stopped; timer is off.
         let errors = registry.sync(&|id| id != "timer");
         assert_eq!(
             errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             ["audio"]
         );
-        // The user turns timer on: audio is retried and fails again, timer runs.
         let errors = registry.sync(&|_| true);
         assert_eq!(
             errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -721,7 +714,6 @@ mod tests {
         assert!(registry.is_running("timer"));
         assert!(registry.is_running("color"));
         assert!(!registry.is_running("audio"));
-        // Turning timer off again also reports audio only, and stops timer.
         let errors = registry.sync(&|id| id != "timer");
         assert_eq!(
             errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -758,7 +750,6 @@ mod tests {
         assert_eq!(registry.sync(&|_| true).len(), 1);
         flags[0].set(false);
         assert!(registry.sync(&|_| true).is_empty());
-        // Now running: another sync must not start it a third time.
         registry.sync(&|_| true);
         assert_eq!(*log.borrow(), ["flaky:start", "flaky:start"]);
     }
@@ -939,7 +930,6 @@ mod tests {
             .iter()
             .map(|f| (f.id, f.name, f.description, f.running))
             .collect();
-        // The fakes keep the default name (the id) and an empty description.
         assert_eq!(
             summary,
             [

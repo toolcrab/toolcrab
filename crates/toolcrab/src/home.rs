@@ -185,6 +185,8 @@ impl HomeView {
     }
 
     /// The attention items, each a button to what it leads to; nothing without items.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn render_attention(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let current = attention::shown(cx);
         if current.count() == 0 {
@@ -194,7 +196,6 @@ impl HomeView {
             let item_clicked = item.clone();
             let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, _, cx| {
                 let item = item_clicked.clone();
-                // Deferred: opening a tool updates this window, which is busy with the click.
                 cx.defer(move |cx| attention::choose(item, choice, cx));
             });
             toolcrab_ui::attention::row("home-attention", index, item, on, cx)

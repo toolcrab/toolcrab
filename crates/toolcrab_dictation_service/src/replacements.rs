@@ -78,6 +78,8 @@ pub fn place(entries: &[Replacement], heard: &str) -> usize {
 
 /// Adds `heard → written` at the end, or gives the entry with that `heard` (ignoring case) the
 /// new pair in its place; the entry.
+///
+/// Decision record: `docs/adr/0082-dictation-user-lists.md`.
 pub fn add(
     entries: &mut Vec<Replacement>,
     heard: &str,
@@ -374,6 +376,8 @@ fn is_edge_mark(c: char) -> bool {
 /// whitespace-separated words that changed (case counts), 1 to `MAX_LEARNED_WORDS` words before
 /// and 0 to `MAX_LEARNED_WORDS` after, without the punctuation at its edges. `None` for no
 /// change, an insertion, longer runs or changes in more than one place.
+///
+/// Decision record: `docs/adr/0082-dictation-user-lists.md`.
 pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     let old: Vec<&str> = before.split_whitespace().collect();
     let new: Vec<&str> = after.split_whitespace().collect();
@@ -389,7 +393,6 @@ pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     if old.is_empty() || old.len() > MAX_LEARNED_WORDS || new.len() > MAX_LEARNED_WORDS {
         return None;
     }
-    // A word kept inside the run splits it into separate changes.
     if old.iter().any(|word| new.contains(word)) {
         return None;
     }

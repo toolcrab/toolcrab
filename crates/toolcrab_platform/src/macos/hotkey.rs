@@ -136,7 +136,6 @@ extern "C" fn on_hotkey(
     if status != 0 || pressed.signature != SIGNATURE || pressed.id != callback.id {
         return EVENT_NOT_HANDLED;
     }
-    // A panic must not unwind into Carbon.
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (callback.on_press)())).is_err() {
         log::error!("hotkey handler panicked");
     }

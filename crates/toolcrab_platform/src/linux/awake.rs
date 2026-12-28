@@ -263,8 +263,8 @@ mod bus {
         ))?)
     }
 
+    /// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
     fn by_portal(connection: Connection) -> Result<Inhibition> {
-        // Watched before the call: the portal sends its Response (0 when granted) right after it.
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(portal::DESKTOP)?

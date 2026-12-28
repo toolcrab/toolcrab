@@ -419,6 +419,8 @@ impl Hush {
     /// For the copy of the app with the processes `pids`. It starts silent while the app is one
     /// of `changed`, and until any of `others` with one of its processes (the copy it takes over
     /// from) is released, where that time is known.
+    ///
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
     pub fn new<'a>(
         pids: &[u32],
         changed: &ChangedApps,
@@ -431,7 +433,6 @@ impl Hush {
                 .into_iter()
                 .filter(|other| other.pids.iter().any(|pid| pids.contains(pid)))
                 .map(|other| other.until.load(Ordering::SeqCst))
-                // One held for a process this app does not have: `release` would not reach it.
                 .filter(|&until| until != u64::MAX)
                 .max()
                 .unwrap_or(0)
@@ -1042,7 +1043,6 @@ pub fn kept_device<'a>(
     kept: Option<&'a str>,
 ) -> Option<&'a str> {
     let sessions: Vec<(&str, bool)> = sessions.into_iter().collect();
-    // On `device`: any session, or one that plays.
     let on = |device: &str, playing_only: bool| {
         sessions.iter().any(|(endpoint, playing)| {
             (*playing || !playing_only) && endpoint.eq_ignore_ascii_case(device)
@@ -2003,7 +2003,6 @@ mod tests {
             plays_no_louder(&[(1_000, 0.25), (at, 1.0)], 1.0, 2_000);
             plays_no_louder(&[(1_000, 1.0), (at, 0.25)], 0.25, 2_000);
         }
-        // The gain moved while the app played: its session keeps the volume it started at.
         plays_no_louder(&[(1_000, 0.25)], 1.0, 2_000);
         plays_no_louder(&[(1_000, 1.0)], 0.25, 2_000);
     }
@@ -2012,7 +2011,6 @@ mod tests {
     fn an_app_ducked_while_idle_and_unducked_starts_without_a_burst() {
         let (full, ducked) = (0.64, 0.64 * 0.04);
         let idle = |gain| held_volume(gain, true, false).unwrap();
-        // The boost started under the duck, or the duck came and went while it waited.
         plays_no_louder(&[(1_000, idle(ducked)), (1_500, idle(full))], full, 2_000);
         plays_no_louder(
             &[
@@ -2269,7 +2267,6 @@ mod tests {
         assert!(!chat.hushes(&all.changed, 160));
         assert!(!game.hushes(&all.changed, 0));
 
-        // Process 11 changed and left the app: nothing would release its new copy.
         all.changed.mark(Some(11));
         all.take();
         assert!(!starting(&all, &[10]).hushes(&all.changed, 200));
@@ -2859,7 +2856,6 @@ mod tests {
                 assert!(near(factor(999, 999, 0.01), gain / before));
                 assert!(near(factor(0, u64::MAX, 0.01), gain / before));
                 assert!(near(factor(1_000, 1_000, 0.0008), gain / QUIET), "lowered");
-                // Until `from` a block may carry either volume; until `gone` the app may be heard.
                 for (captured, mixed) in [(799, 799), (799, 800), (999, 999), (1_000, 1_000)] {
                     let levels: &[f32] = if captured >= FROM {
                         &[QUIET]
@@ -2913,7 +2909,6 @@ mod tests {
         let near = |(own, heard): (f32, f32), (a, b): (f32, f32)| {
             assert!(close(own, a) && close(heard, b), "{own} / {heard}");
         };
-        // 30 % in the mixer at 100 % in Toolcrab, then ducked to a half.
         let direct = |peak, gain, relative, own, after_volume| {
             let level = TapGain {
                 gain,
@@ -2928,13 +2923,11 @@ mod tests {
         };
         near(direct(0.8, 1.0, true, 0.3, false), (0.24, 0.24));
         near(direct(0.8, 0.5, true, 0.3, false), (0.24, 0.12));
-        // The meter may read after the session's volume: the same levels.
         near(direct(0.24, 1.0, true, 0.3, true), (0.24, 0.24));
         near(direct(0.12, 0.5, true, 0.3, true), (0.24, 0.12));
         for (own, heard) in [(0.0, 0.0), (1.0, 0.8)] {
             near(direct(0.8, 1.0, true, own, false), (heard, heard));
         }
-        // A tap that sets the volume itself replaces the mixer's.
         for own in [0.0, 0.3, 1.0] {
             near(direct(0.8, 0.5, false, own, false), (0.8, 0.4));
             near(direct(0.8, 1.5, false, own, false), (0.8, 0.8));
@@ -3000,13 +2993,9 @@ mod tests {
         };
         let (copied, waits) = (true, false);
 
-        // The child's tap is older: the parent's copy goes first all the same.
         assert_eq!(order(&[(1, 20, waits), (2, 10, copied)], &[10, 20]), [2, 1]);
-        // The parent's tap is older.
         assert_eq!(order(&[(1, 10, copied), (2, 20, waits)], &[10, 20]), [1, 2]);
-        // The child's tap has no session yet: nothing is copied that should not be.
         assert_eq!(order(&[(1, 20, waits), (2, 10, copied)], &[10]), [1, 2]);
-        // Two parents of the one that starts, and only one of them copied.
         assert_eq!(
             order(
                 &[(1, 30, waits), (2, 20, copied), (3, 10, copied)],
@@ -3021,12 +3010,10 @@ mod tests {
             ),
             [3, 1, 2]
         );
-        // The lowest of three runs on its own; the one above it does not.
         assert_eq!(
             order(&[(1, 30, copied), (2, 20, copied)], &[20, 30]),
             [2, 1]
         );
-        // Unrelated apps, and a copy that would play Toolcrab itself.
         assert_eq!(order(&[(1, 40, waits), (2, 10, copied)], &[10, 40]), [1, 2]);
         assert_eq!(order(&[(1, 40, waits), (2, 90, copied)], &[40, 90]), [2, 1]);
         assert_eq!(order(&[], &[10, 20]), [0u64; 0]);
@@ -3412,7 +3399,6 @@ mod tests {
         let direct = session_write(&before, &stopped, false).expect("a write");
         assert_eq!(direct.volumes.volume, 0.3);
         assert!(!direct.lowered);
-        // The copy starts again: what the session waits at is what its blocks carry.
         let starting = Playing {
             boosted: true,
             resting: false,
@@ -3420,7 +3406,6 @@ mod tests {
         };
         let waiting = session_write(&before, &starting, false).expect("a write");
         assert_eq!(waiting.volumes.volume, direct.volumes.volume);
-        // The user moved the Windows mixer while the copy was stopped.
         let moved = Original {
             volume: 0.6,
             ..direct.volumes.clone()
@@ -3582,7 +3567,6 @@ mod tests {
                 let moved = original(volume, &[1.0, 0.8]);
                 let own = own_after(&had, &now, false, &moved);
                 assert_eq!(own, moved, "{now:?}");
-                // The next pass gives that back, and nothing moves by itself.
                 assert_eq!(session_write(&own, &now, false), None);
                 assert_eq!(own_after(&own, &now, false, &own), own);
             }
@@ -3635,7 +3619,6 @@ mod tests {
 
     #[test]
     fn a_tap_that_ends_gives_back_what_the_mixer_was_moved_to_just_before() {
-        // The write `end` makes from what `rebase` finds: the own volume, as nothing plays it.
         let had = original(0.6, &[]);
         let ducked = playing(0.5, true, 0.6, &EqCurve::flat());
         let paused = playing(1.5, false, 0.6, &EqCurve::flat());
@@ -3643,17 +3626,14 @@ mod tests {
         let ends_at = |now: &Playing, active: bool, observed: f32| {
             own_after(&had, now, active, &original(observed, &[])).volume
         };
-        // A relative tap wrote 0.3: moved to 0.4 is 0.8 without it.
         assert_eq!(ends_at(&ducked, true, 0.3), 0.6, "not moved");
         assert_eq!(ends_at(&ducked, true, 0.304), 0.6, "within half a percent");
         assert!((ends_at(&ducked, true, 0.306) - 0.612).abs() < 1e-6);
         assert!((ends_at(&ducked, true, 0.4) - 0.8).abs() < 1e-6);
-        // A boost that waits gave the app its own volume.
         assert_eq!(ends_at(&paused, false, 0.6), 0.6, "not moved");
         assert_eq!(ends_at(&paused, false, 0.604), 0.6, "within half a percent");
         assert_eq!(ends_at(&paused, false, 0.606), 0.606);
         assert_eq!(ends_at(&paused, false, 0.2), 0.2);
-        // Over a volume Toolcrab set in place of the app's own, the own one comes back.
         assert_eq!(ends_at(&paused, true, 0.2), 0.6, "it plays");
         assert_eq!(ends_at(&set, true, 0.2), 0.6);
         assert_eq!(ends_at(&set, false, 0.2), 0.6);
@@ -3721,7 +3701,6 @@ mod tests {
         for (gain, own) in [(1.5, 0.3), (1.01, 0.3), (4.0, 0.05), (1.5, 1.0)] {
             let had = original(own, &[]);
             let rested = left_at(&had, &resting(gain, own));
-            // The restart writes nothing louder: the copy tops up what the session is seen at.
             let starting = Playing {
                 boosted: true,
                 resting: false,
@@ -3730,7 +3709,6 @@ mod tests {
             assert_eq!(left_at(&had, &starting), rested);
             assert_eq!(rested, own);
             plays_no_louder(&[(0, QUIET), (1_000, rested)], gain, 12_000);
-            // The user moved the Windows mixer right before the app played.
             plays_no_louder(&[(0, rested), (1_980, 0.6), (1_995, rested)], gain, 2_000);
         }
     }
@@ -3870,7 +3848,6 @@ mod tests {
             ] {
                 assert!(still_lowered(written, near), "{share}: {near}");
             }
-            // Zero, just outside, and what a user or the app sets in between.
             for other in [0.0, low.next_down(), high.next_up(), 0.01, 0.5, 1.0] {
                 assert!(!still_lowered(written, other), "{share}: {other}");
             }
@@ -3879,7 +3856,6 @@ mod tests {
             }
         }
         assert!(!still_lowered(f32::NAN, QUIET));
-        // A session whose own volume is 0 is lowered to 0.
         assert!(still_lowered(0.0, 0.0));
         assert!(!still_lowered(0.0, f32::MIN_POSITIVE));
     }
@@ -3899,14 +3875,12 @@ mod tests {
         let at = |share: f32| (true, true, share, Some(QUIET * share));
         assert_eq!(quiet_after(&[]), None, "nothing plays");
         assert!(close(quiet_after(&[at(0.3)]).unwrap(), QUIET));
-        // Windows took a bit more than it was given on the loudest one.
         let loudest = (true, true, 0.5, Some(QUIET * 0.6));
         for sessions in [[at(0.3), loudest], [loudest, at(0.3)]] {
             assert!((quiet_after(&sessions).unwrap() - QUIET * 1.2).abs() < 1e-8);
         }
         let first = (true, true, 0.5, Some(QUIET * 0.5));
         assert_eq!(quiet_after(&[first, loudest]), Some(QUIET), "of two equals");
-        // The loudest one was moved since: no other one stands in for it.
         for moved in [0.0, 0.5, 1.0] {
             let moved = (true, true, 0.5, Some(moved));
             assert_eq!(quiet_after(&[at(0.3), moved]), None);
@@ -4083,12 +4057,10 @@ mod tests {
         let had = original(0.3, &[]);
         let mut ledger = Ledger::default();
         note(&mut ledger, "music", had.clone());
-        // Closed while lowered: the next session starts at that and needs the entry.
         ledger.forget_ended(&[("music".into(), false)], |_| false);
         let mut next_run = Ledger::decode(&ledger.encode());
         assert_eq!(next_run.get("music"), Some(&had));
         assert!(!note(&mut next_run, "music", original(QUIET, &[])));
-        // Closed at its own volume then: nothing is left to write over a newer one.
         assert!(next_run.forget_ended(&[("music".into(), true)], |_| false));
         let mut later = Ledger::decode(&next_run.encode());
         assert_eq!(later.get("music"), None);
@@ -4116,7 +4088,6 @@ mod tests {
         ledger.forget_ended(&ended(false), |id| id == "player");
         assert!(!ledger.forget_ended(&ended(true), |_| false), "one by one");
         assert!(ledger.get("player").is_some());
-        // The app runs again and its session ends with the volume back.
         note(&mut ledger, "player", original(QUIET, &[]));
         ledger.rewritten("player", true, true);
         assert!(ledger.forget_ended(&ended(true), |_| false));
@@ -4124,7 +4095,6 @@ mod tests {
 
     #[test]
     fn a_tap_that_takes_a_session_leaves_the_debt_until_a_volume_is_written() {
-        // #1 rests at 0.3, #2 closes while lowered, and a rebuilt tap takes #3 at 0.3.
         let taken = || {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[0.3, 0.3]);
@@ -4136,7 +4106,6 @@ mod tests {
         assert!(ledger.must_write("player"));
         assert_eq!(after_the_tap(&mut ledger, &[(true, true)], 0.3), 0.3);
         assert!(ledger.is_empty(), "the end of the tap wrote it");
-        // It closes by itself; only a write that reached Windows before lets the entry go.
         for (wrote, open) in [(true, true), (true, false), (false, true), (false, false)] {
             let mut ledger = taken();
             ledger.rewritten("music", true, true);
@@ -4150,7 +4119,6 @@ mod tests {
             );
             assert_eq!(listed(&ledger), (!paid).then_some(0.3));
         }
-        // Without a debt a tap that takes a session makes none.
         let mut ledger = Ledger::default();
         claimed(&mut ledger, &[0.3]);
         claimed(&mut ledger, &[0.3]);
@@ -4201,8 +4169,6 @@ mod tests {
     #[test]
     fn an_open_session_keeps_its_volume_when_a_sibling_closed_while_lowered() {
         let lowered = [original(QUIET, &[]), original(QUIET * 0.3, &[])];
-        // `noted`: what the sessions were left at was noted when the sibling closed; `rebuilt`:
-        // their volumes changed after it.
         for (noted, rebuilt) in [(true, true), (true, false), (false, true), (false, false)] {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[1.0, 0.3]);
@@ -4237,7 +4203,6 @@ mod tests {
                 own
             );
         }
-        // One of the two is still held by another tap: the entry stays for a crash of that one.
         let back = restored(&next, true, true);
         let ended = next.given_back("player", back);
         assert!(!next.forget_ended(&[ended], |_| true));
@@ -4250,9 +4215,7 @@ mod tests {
     fn an_app_whose_last_session_closed_while_lowered_is_given_its_volume_at_its_next_start() {
         for sessions in [
             &[(false, false)][..],
-            // The sibling that closed at its own volume before gives nothing back now.
             &[(false, false), (true, false)],
-            // Windows did not take the volume of one that is open.
             &[(false, true)],
             &[(true, true), (false, true)],
         ] {
@@ -4266,8 +4229,6 @@ mod tests {
             let next_run = Ledger::decode(&ledger.encode());
             assert_eq!(listed(&next_run), Some(0.3), "{sessions:?}");
         }
-        // It closed lowered while its sibling rested at its own volume; that one closed too, or
-        // Windows did not take its volume.
         for (own, open) in [(true, false), (false, true), (false, false)] {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[0.3, 0.3]);
@@ -4279,7 +4240,6 @@ mod tests {
             let given = ledger.give_back("player", Some(&original(QUIET, &[])));
             assert_eq!(given.unwrap().volume, 0.3, "own: {own}, open: {open}");
         }
-        // One instance that is open is simply done, and an app that is not listed has no debt.
         let mut ledger = Ledger::default();
         claimed(&mut ledger, &[0.3]);
         assert_eq!(after_the_tap(&mut ledger, &[(true, true)], 0.3), 0.3);
@@ -4291,7 +4251,6 @@ mod tests {
 
     #[test]
     fn a_debt_is_settled_only_by_a_volume_that_reached_windows() {
-        // #1 pauses at its own volume; #2 closes while lowered, so Windows last had that.
         let owed = || {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[0.3, 0.3]);
@@ -4405,14 +4364,11 @@ mod tests {
         ];
         let ended = [("player".to_string(), true)];
         let held = |instance: &str| instance == "player#1";
-        // The pids of the live taps; the instances given their volume; whether the entry waits.
         for (tapped, given, waits) in [
             (&[][..], &["player#3", "player#4"][..], false),
             (&[3], &["player#4"], true),
             (&[3, 4], &[], true),
-            // The one with this pid is held already.
             (&[1], &["player#3", "player#4"], false),
-            // Another app's, of which nothing ended.
             (&[5], &["player#3", "player#4"], false),
         ] {
             let (give_back, awaited) = never_held(open, &ended, held, |pid| tapped.contains(&pid));
@@ -4426,7 +4382,6 @@ mod tests {
     #[test]
     fn a_session_the_tap_never_took_gets_its_volume_before_the_entry_goes() {
         for debt in [true, false] {
-            // What Windows does with the volume of the session that was never held.
             for taken in [true, false] {
                 let mut ledger = Ledger::default();
                 claimed(&mut ledger, &[1.0, 0.3]);
@@ -4435,7 +4390,6 @@ mod tests {
                 }
                 let back = restored(&ledger, true, true);
                 let mut ended = vec![ledger.given_back("player", back)];
-                // The first one settled the debt, and the entry still tells the volume.
                 let given = ledger.give_back("player", Some(&original(QUIET, &[])));
                 assert_eq!(given, Some(original(0.3, &[])));
                 let back = restored(&ledger, taken, true);
@@ -4450,8 +4404,6 @@ mod tests {
 
     #[test]
     fn a_debt_paid_later_in_the_same_pass_stays_paid() {
-        // The (own, open) of each session of an app in the order its tap ends; whether the entry
-        // is done with then.
         let (gone_lowered, gone_own) = ((false, false), (true, false));
         let (given, refused) = ((true, true), (false, true));
         for (sessions, done) in [
@@ -4462,7 +4414,6 @@ mod tests {
             (&[gone_lowered, given, gone_lowered], false),
             (&[gone_lowered, gone_own], false),
             (&[gone_own], true),
-            // One that is open at another volume needs its entry, whatever a sibling was given.
             (&[refused, given], false),
             (&[gone_lowered, refused, given], false),
         ] {
@@ -4533,8 +4484,6 @@ mod tests {
 
     #[test]
     fn a_new_session_a_live_tap_takes_next_is_not_raised_before() {
-        // The one the tap held closes at its own volume or lowered; Windows opens the next one
-        // at what it was last given.
         for (own, opened) in [(true, 1.0), (false, QUIET), (false, 0.0)] {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[1.0]);
@@ -4543,7 +4492,6 @@ mod tests {
             assert_eq!(listed(&ledger), Some(1.0), "own: {own}");
             assert_eq!(ledger.must_write("player"), !own);
             assert_eq!(claimed(&mut ledger, &[opened]), [1.0], "own: {own}");
-            // The tap ends.
             let back = restored(&ledger, true, true);
             assert_eq!(
                 back.unwrap().wrote,
@@ -4557,7 +4505,6 @@ mod tests {
 
     #[test]
     fn a_new_session_no_live_tap_takes_is_raised_at_once() {
-        // Another app's tap is live, or the app's own has just ended.
         for tapped in [&[8][..], &[]] {
             for own in [true, false] {
                 let mut ledger = Ledger::default();
@@ -4587,14 +4534,12 @@ mod tests {
 
     #[test]
     fn a_session_no_tap_took_has_its_volume_before_the_last_held_one_is_forgotten() {
-        // #1 closes at its own volume or lowered; #3 opened at the volume #1 was lowered to.
         for own in [true, false] {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[0.3]);
             let volume = looked(&mut ledger, &[own], false, Some(QUIET), true);
             assert_eq!(volume, Some(0.3), "own: {own}");
             assert!(ledger.is_empty(), "own: {own}");
-            // The rebuilt tap takes it at that, so that is what it gives back.
             assert_eq!(claimed(&mut ledger, &[0.3]), [0.3]);
 
             let mut ledger = Ledger::default();
@@ -4603,7 +4548,6 @@ mod tests {
             assert_eq!(volume, Some(QUIET), "Windows did not take it");
             assert_eq!(claimed(&mut ledger, &[QUIET]), [0.3], "own: {own}");
         }
-        // The ordinary close: nothing else is open.
         for (closed, done) in [
             (&[true][..], true),
             (&[true, true], true),
@@ -4631,7 +4575,6 @@ mod tests {
 
     #[test]
     fn a_sibling_that_expired_before_the_tap_ends_is_known_when_the_open_one_is_written() {
-        // #1 rests at 1.0; #2 had 0.3 and expired with its own volume or lowered, or did not.
         for (expired, forced) in [(None, false), (Some(true), false), (Some(false), true)] {
             let mut ledger = Ledger::default();
             claimed(&mut ledger, &[1.0, 0.3]);
@@ -4643,7 +4586,6 @@ mod tests {
             assert_eq!(volume, 1.0, "never the sibling's: {expired:?}");
             assert!(ledger.is_empty(), "{expired:?}");
         }
-        // It expires only as the tap gives the volumes back, just before the open one is written.
         let mut ledger = Ledger::default();
         claimed(&mut ledger, &[1.0, 0.3]);
         let volume = after_the_tap(&mut ledger, &[(false, false), (true, true)], 1.0);
@@ -4693,7 +4635,6 @@ mod tests {
     fn a_session_that_opens_later_has_the_listed_volume() {
         let mut ledger = Ledger::default();
         assert_eq!(claimed(&mut ledger, &[0.3]), [0.3]);
-        // Windows starts the next instance at the volume the first one was lowered to.
         assert_eq!(claimed(&mut ledger, &[QUIET]), [0.3]);
         assert_eq!(claimed(&mut ledger, &[QUIET, 1.0]), [0.3, 0.3]);
         assert_eq!(listed(&ledger), Some(0.3));
@@ -4745,25 +4686,21 @@ mod tests {
             let found = original(found, &[]);
             ledger.give_back("player", Some(&found)).unwrap().volume
         };
-        // At its own volume, lowered by a gain, and lowered for a boost.
         for left in [0.3, 0.25, QUIET] {
             let ledger = after_a_crash(original(0.3, &[]), &[original(left, &[])]);
             assert_eq!(given(&ledger, left), 0.3, "{left}: as Toolcrab left it");
             assert_eq!(given(&ledger, 0.8), 0.8, "{left}: the user's");
             assert_eq!(given(&ledger, 0.05), 0.05, "{left}: the user's, quieter");
         }
-        // 0 and 0.005 are half a percent apart; the next number is the user's.
         let ledger = after_a_crash(original(0.3, &[]), &[original(0.0, &[])]);
         assert_eq!(given(&ledger, 0.005), 0.3);
         let beside = f32::next_up(0.005);
         assert_eq!(given(&ledger, beside), beside);
-        // Two sessions of one app: what either was left at is not the user's.
         let left = [original(QUIET, &[]), original(0.6, &[])];
         let ledger = after_a_crash(original(0.3, &[]), &left);
         assert_eq!(given(&ledger, QUIET), 0.3);
         assert_eq!(given(&ledger, 0.6), 0.3);
         assert_eq!(given(&ledger, 0.5), 0.5);
-        // Not running, or not readable: the entry waits as it is.
         assert_eq!(
             ledger.give_back("player", None),
             Some(original(0.3, &[])),
@@ -4801,7 +4738,6 @@ mod tests {
         for session in &left {
             assert_eq!(given(session.volume, &session.channels), own);
         }
-        // Half a percent off is still Toolcrab's; the next number is the user's.
         assert_eq!(given(0.2, &[0.005, 0.8]), own);
         let beside = [f32::next_up(0.005), 0.8];
         assert_eq!(given(0.2, &beside), original(0.3, &beside));
@@ -4849,7 +4785,6 @@ mod tests {
         assert!(!ledger.unnote("player"), "written once for a whole fade");
         assert_eq!(given(&ledger), own);
 
-        // A session whose volume is not known, a changed original, an entry that is gone.
         ledger.note("player", [Some(&own)]);
         assert!(ledger.note("player", [Some(&own), None]));
         assert_eq!(given(&ledger), own);

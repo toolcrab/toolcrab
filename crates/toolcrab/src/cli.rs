@@ -86,7 +86,6 @@ pub fn run(args: &[String]) -> i32 {
     };
     let specs = fetch_specs(&endpoint);
     if let Some(topic) = help_topic(args) {
-        // Help works without the app; it then explains how to get the command list.
         return print_help(&topic, specs.as_deref().ok());
     }
     let specs = match specs {
@@ -419,8 +418,6 @@ fn command_name<'a>(
     }
     let known = |name: &str| specs.iter().any(|spec| spec.name == name);
     let set = format!("{first}.set");
-    // Only an on / off switch (`set` whose first positional value is a boolean) takes the
-    // short form; `audio set` (an app and a volume) does not.
     let switch = specs
         .iter()
         .find(|spec| spec.name == set)
@@ -437,7 +434,6 @@ fn command_name<'a>(
             if !known(&name) && switch {
                 return Ok((set, &args[1..]));
             }
-            // `toolcrab audio output <device>` means `audio.set_output`.
             let setter = format!("{first}.set_{word}");
             if !known(&name) && known(&setter) {
                 return Ok((setter, &args[2..]));
@@ -445,7 +441,6 @@ fn command_name<'a>(
             Ok((name, &args[2..]))
         }
         _ if switch => Ok((set, &args[1..])),
-        // A feature with a `status` (or else `list`) command shows it when no command is named.
         _ if known(&format!("{first}.status")) => Ok((format!("{first}.status"), &args[1..])),
         _ if known(&format!("{first}.list")) => Ok((format!("{first}.list"), &args[1..])),
         _ => Err(format!(
@@ -1919,7 +1914,6 @@ mod tests {
 
     #[test]
     fn the_version_flags_exit_ok_without_the_app() {
-        // Any path that reaches the app ends with the usage or the not-running code.
         assert_eq!(run(&args(&["--version"])), EXIT_OK);
         assert_eq!(run(&args(&["-V"])), EXIT_OK);
     }

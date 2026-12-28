@@ -421,7 +421,6 @@ mod tests {
             "at the release, no settle"
         );
         assert_eq!(gesture.due(ms(1_091)), None, "taken");
-        // The first click of a double click is a click; the second ends a selection.
         gesture.feed(down(10.0, 10.0), ms(1_200));
         gesture.feed(Up { at: (10.0, 10.0) }, ms(1_250));
         assert_eq!(released(gesture.due(ms(9_000))), end_at(10.0, 10.0));
@@ -493,7 +492,6 @@ mod tests {
 
     #[test]
     fn the_gap_of_a_double_click_runs_from_press_to_press() {
-        // A long first press uses up the double-click time.
         assert_eq!(
             ends(&[
                 (down(0.0, 0.0), 0),
@@ -516,7 +514,6 @@ mod tests {
             let expected = if index > 0 { end_at(30.0, 30.0) } else { CLICK };
             assert_eq!(due, expected, "click {}", index + 1);
         }
-        // A fourth press long after starts again from a single click.
         gesture.feed(down(point.0, point.1), ms(5_000));
         gesture.feed(Up { at: point }, ms(5_050));
         assert_eq!(released(gesture.due(ms(10_000))), CLICK);
@@ -664,7 +661,6 @@ mod tests {
         gesture.feed(Up { at: (360.0, 0.0) }, ms(170));
         assert_eq!(gesture.due(ms(249)), None);
         assert_eq!(released(gesture.due(ms(250))), end_at(360.0, 0.0));
-        // A plain click right after a selection cancels its read: the click deselected it.
         gesture.feed(down(0.0, 0.0), ms(1_000));
         gesture.feed(Up { at: (40.0, 0.0) }, ms(1_100));
         gesture.feed(down(500.0, 500.0), ms(1_120));
@@ -722,7 +718,6 @@ mod tests {
         events.send((Up { at: (1.0, 0.0) }, start)).unwrap();
         let click = reported.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(released(Some(click)), CLICK, "a click is reported too");
-        // A cancelled end and a waiting one are never reported; far-off times keep them waiting.
         let later = Instant::now() + Duration::from_secs(60);
         events.send((down(0.0, 0.0), later)).unwrap();
         events.send((Up { at: (12.0, 0.0) }, later)).unwrap();
@@ -896,7 +891,6 @@ mod tests {
 
     #[test]
     fn a_window_with_a_title_bar_the_size_of_its_display_is_not_full_screen_and_keeps_both_rules() {
-        // Maximised where no taskbar takes room (it hides itself, or a second display has none).
         let titled = window(1, 0.0, 0.0, 1024.0, 768.0);
         let redrawn = window(1, 0.0, 0.0, 1024.0, 767.0);
         assert_eq!(
@@ -1040,7 +1034,6 @@ mod tests {
             end_at(30.0, 0.0),
             "the app's drag only"
         );
-        // Right after an own press, a press in the app counts again, a click included.
         events.send((down(5.0, 5.0), start)).unwrap();
         events.send((Up { at: (5.0, 5.0) }, start)).unwrap();
         let click = reported.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1057,7 +1050,6 @@ mod tests {
         let (seen, ours_saw) = std::sync::mpsc::channel();
         let scales = std::sync::Mutex::new(vec![1.0, 1.5, 2.0].into_iter());
         let pumping = std::thread::spawn(move || {
-            // Each press reads the next scale; a read between press and release would show.
             let scale = || scales.lock().unwrap().next().unwrap_or(1.0);
             let ours = move |at: (f64, f64)| {
                 seen.send(at).unwrap();
@@ -1110,7 +1102,6 @@ mod tests {
         let counter = asked.clone();
         let pumping = std::thread::spawn(move || {
             let windows = move || {
-                // Each second answer is the window dragged 30 points to the right.
                 let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 vec![window(7, (n % 2) as f64 * 30.0, 0.0, 300.0, 200.0)]
             };

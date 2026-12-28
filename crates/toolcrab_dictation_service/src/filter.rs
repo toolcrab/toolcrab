@@ -94,10 +94,10 @@ fn words(query: &str) -> Vec<String> {
 
 /// About `SNIPPET_CHARS` characters of `text` around the first place a word of `query` occurs
 /// (the start when none does), with `…` where it is cut.
+///
+/// Decision record: `docs/adr/0086-lowercase-search-offsets.md`.
 pub fn snippet(text: &str, query: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
-    // Each byte of the lower-case text points back at the character it came from: lower case
-    // may change the length of a character.
     let mut lower = String::new();
     let mut origin = Vec::new();
     for (i, c) in chars.iter().enumerate() {
@@ -405,7 +405,6 @@ mod tests {
         let cut = snippet(&emoji, "MATCH");
         assert!(cut.contains("🦀 match 🦀"), "{cut}");
         assert_eq!(cut.chars().count(), SNIPPET_CHARS + 2);
-        // `İ` turns into two characters in lower case.
         let turkish = format!("{}İstanbul end", "x".repeat(100));
         let cut = snippet(&turkish, "end");
         assert!(cut.ends_with("end"), "{cut}");

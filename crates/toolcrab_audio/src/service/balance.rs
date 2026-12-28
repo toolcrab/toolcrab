@@ -43,7 +43,6 @@ mod tests {
         assert_eq!(balance_from_platform(1.0), 100);
         assert_eq!(balance_from_platform(0.35), -30);
         assert_eq!(balance_from_platform(0.75), 50);
-        // One step is 0.005; a value between two steps rounds to the nearer one.
         assert_eq!(balance_from_platform(0.502), 0);
         assert_eq!(balance_from_platform(0.506), 1);
         assert_eq!(balance_from_platform(0.494), -1);

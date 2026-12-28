@@ -324,7 +324,6 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     let size = status.map_or(0, |status| status.set.bytes());
     let mut view = model_block::model_view(&state, size, MODEL_DOWNLOAD, MODEL_CANCEL);
     if !runs {
-        // The files may well be there: nothing has looked yet.
         view.text = t!("settings.read_aloud.model_checking");
         view.alert = None;
         view.fraction = None;

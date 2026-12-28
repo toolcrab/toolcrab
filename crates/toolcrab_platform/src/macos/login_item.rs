@@ -63,9 +63,10 @@ pub(crate) fn remove() -> Result<()> {
 /// (the build that wrote it, which Login Items names). The program
 /// is the executable itself, not `open -a`: a start while Toolcrab runs then meets its
 /// single-instance check, which exits quietly, instead of a reopen that opens the window.
+///
+/// Decision record: `docs/adr/0015-running-program-path.md`.
 fn render(command: &LoginCommand, label: &str, bundle: &str) -> Result<String> {
     let program = command.program_text()?;
-    // Gatekeeper runs an app from Downloads in a temporary copy that is gone after a restart.
     if program.contains("/AppTranslocation/") {
         bail!("Toolcrab runs from a temporary copy; move it to the Applications folder first");
     }

@@ -35,9 +35,11 @@ mod settings;
 pub mod store;
 mod system;
 pub mod tags;
-// Only the tests of this crate use all of it.
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "only the tests of this crate use all of it")
+)]
 pub mod testing;
 pub mod voice;
 pub mod worker;
@@ -1122,10 +1124,10 @@ impl DictationHandle {
     /// Deletes the file of text model `kind`, the chosen one too, after taking it out of memory
     /// (waits for an answer that runs); `false` when it was not there. Refused while it
     /// downloads, and as `TextOff` while the Text module is off.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn text_model_delete(&self, kind: ModelKind) -> Result<bool, Error> {
-        // Here, not on the controller: the wait for a running answer would freeze it.
         let deleted = self.text.delete(kind).map_err(Error::from);
-        // A controller that just shut down does not undo the deletion.
         let _ = self.call(Call::TextLook);
         deleted
     }
@@ -1939,8 +1941,9 @@ impl Controller {
 
     /// Reads the saved dictations, recovers the interrupted ones, runs retention and queues
     /// what waits for the model.
+    ///
+    /// Decision record: `docs/adr/0082-dictation-user-lists.md`.
     fn load(&mut self) {
-        // Left by a probe the app did not end.
         self.remove_probe_audio();
         self.remembered = self.store.load_state().unwrap_or_else(|error| {
             log::warn!("dictation state starts empty: {error:#}");
@@ -1959,7 +1962,6 @@ impl Controller {
             log::warn!("dictation replacements start empty: {error:#}");
             Default::default()
         });
-        // A file edited by hand keeps only the pairs `add` takes.
         for e in saved.replacements {
             let _ = replacements::add(&mut self.replacements, &e.heard, &e.written);
         }
@@ -1976,10 +1978,8 @@ impl Controller {
             log::warn!("the voice phrases start empty: {error:#}");
             Vec::new()
         });
-        // A file edited by hand keeps only the phrases `add` takes.
         for p in phrases {
             match voice::add(&mut self.voice_phrases, &[], p.command, &p.phrase) {
-                // Already says this command (built in meanwhile, or saved twice): nothing is lost.
                 Ok(_) | Err(PhraseError::Twice) => {}
                 Err(error) => log::warn!(
                     "the saved voice phrase \"{}\" of {} is skipped: {error:?}",
@@ -2036,7 +2036,6 @@ impl Controller {
                 Decision::Skip => {}
             }
         }
-        // Ids no tag has are dropped from the file at its next write.
         for d in &mut self.list {
             self.stale.extend(tags::prune(&self.tags, d));
         }
@@ -2086,11 +2085,11 @@ impl Controller {
         Ok(())
     }
 
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn handle(&mut self, msg: Msg) {
         self.dirty = true;
         match msg {
             Msg::Call(call) => self.call(call),
-            // Wakes the loop for `live_job` as soon as the new audio can be read.
             Msg::Rec {
                 event: RecEvent::Flushed,
                 ..
@@ -2117,6 +2116,9 @@ impl Controller {
 
     /// Runs `call`, publishes the snapshot, then answers: a caller sees its change in
     /// `snapshot` as soon as the call returns.
+    ///
+    /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     fn call(&mut self, call: Call) {
         let answer = match call {
             Call::Start(reply) => answer(reply, self.start()),
@@ -2216,8 +2218,6 @@ impl Controller {
             Call::ReviewClose(id, text, reply) => {
                 let mut result = self.in_review(&id, true);
                 if result.is_ok() {
-                    // A text that may not be saved (empty, still transcribing) is dropped; one
-                    // whose save failed keeps the review open (`review_edit`).
                     match self.review_edit(&id, text.as_deref()) {
                         Err(error @ Error::Failed(_)) => result = Err(error),
                         Err(error) => {
@@ -2236,7 +2236,6 @@ impl Controller {
                         Ok(())
                     });
                     self.not_saved(&result);
-                    // Also when the write failed: a full disk must not hold the panel open.
                     self.list[i].quiet = Some(Quiet::ReviewClosed);
                 }
                 if closed {
@@ -2324,7 +2323,6 @@ impl Controller {
                 let downloading = self.downloads.running();
                 let result =
                     model_files::delete(&self.models, &id, self.settings.model().id, downloading);
-                // a failed delete may already have removed the file before its .part
                 self.refresh_model();
                 answer(reply, result)
             }
@@ -2406,13 +2404,13 @@ impl Controller {
         }
     }
 
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn start(&mut self) -> Result<String, Error> {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
         self.note_close();
         let now = self.clock.now_ms();
-        // Toolcrab is no app to paste into; macOS names it as the front app, Windows does not.
         let in_toolcrab = self.outlet.toolcrab_active();
         let app = self.outlet.frontmost().filter(|_| !in_toolcrab);
         let mut tries = 0;
@@ -2659,6 +2657,9 @@ impl Controller {
     }
 
     /// Stops the recording to end `with`, or `quiet`ly (`Handle::stop_quietly`).
+    ///
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
+    /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
     fn end_with(&mut self, with: StopWith, quiet: bool) -> Result<String, Error> {
         let in_toolcrab = self.recording.as_ref().is_some_and(|r| r.in_toolcrab);
         let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
@@ -2670,20 +2671,16 @@ impl Controller {
         let waiting = self.waiting();
         let model = self.settings.model().id;
         let current = self.current.as_ref().filter(|c| c.id == id);
-        // The stop decodes what the draft would have shown; it must not wait for it.
         current.inspect(|c| c.abort_draft());
         let live = current.is_some();
         let mut continued = false;
         let mut after = with.ending.after(self.settings.after_stop());
         self.step(&id, |d| {
             continued = d.continued.is_some();
-            // Where a continuation was recorded from says nothing about where its text goes.
             after = review::ending(after, in_toolcrab && !continued);
             d.stop(duration_ms, waiting)?;
-            // A continuation is delivered as its own stop says, not as the first one did.
             d.stopped_by = Some(with.pinned(after));
             d.quiet = quiet.then_some(Quiet::Stopped);
-            // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
                 d.take(model)?;
             }
@@ -2698,7 +2695,6 @@ impl Controller {
             }
             self.note_stopped(&id, continued || waiting.is_some());
         } else if !continued && after.with_panel(self.outlet.panel_offered()) == AfterStop::Review {
-            // A continuation stays in its review whatever the setting says now.
             self.open_review(&id, ReviewState::Open, false);
         }
         self.dispatch();
@@ -2828,20 +2824,18 @@ impl Controller {
         result
     }
 
+    /// Decision record: `docs/adr/0077-dictation-errors-and-phrase-probe.md`.
     fn probe_open(&mut self) -> Result<Recorder, Error> {
-        // The job of a cancelled probe may still run; it blocks nothing.
         let decoding = self.current.as_ref().is_some_and(|c| c.id != PROBE);
         if self.recording.is_some() || decoding {
             return Err(Error::Busy);
         }
-        // Before the queue: without the model nothing in it runs.
         if self.model != ModelState::Ready {
             return Err(Error::NoModel);
         }
         if !self.queue.is_empty() {
             return Err(Error::Busy);
         }
-        // The microphone would hear a voice; voices that start later are not refused.
         self.arbiter.hush();
         self.silenced();
         let capture = self.open_mic()?;
@@ -3196,7 +3190,6 @@ impl Controller {
         let seq = self.play_seq;
         let from = u32::try_from(from_ms * u64::from(SAMPLE_RATE) / 1000).unwrap_or(u32::MAX);
         let (speaker, tx) = (&self.speaker, self.tx.clone());
-        // The playback before stops here, as any other voice does.
         let taken = self.arbiter.take(Voice::Replay, || {
             let output = speaker.open().map_err(|error| match error {
                 OutputError::NoDevice => SpeakerProblem::NoDevice,
@@ -3693,6 +3686,8 @@ impl Controller {
     }
 
     /// `finals` and `draft` as in `Job`.
+    ///
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn send_job(
         &mut self,
         d: &Dictation,
@@ -3735,7 +3730,6 @@ impl Controller {
         if let Some(worker) = &self.worker {
             worker.send(job);
         }
-        // A cut (`Recording::cut_at`) is final up to `to`, but the recording goes on.
         let ended = last && self.recording.as_ref().is_none_or(|r| r.id != d.id);
         self.current = Some(Current {
             id: d.id.clone(),
@@ -3748,13 +3742,14 @@ impl Controller {
 
     /// Gives the worker, when it is free, the next queued dictation; without the model, has the
     /// queued ones wait for it instead (`rewait` queues them again).
+    ///
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn dispatch(&mut self) {
         if self.current.is_some() {
             return;
         }
         let waiting = self.waiting();
         if waiting.is_some() {
-            // Only those stopped during a live job, which has ended: `rewait` took out the rest.
             for id in std::mem::take(&mut self.queue) {
                 if let Err(error) = self.step(&id, |d| d.wait(waiting)) {
                     log::error!("dictation {id}: {error}");
@@ -3852,6 +3847,8 @@ impl Controller {
 
     /// The draft of recording `id` up to `to`, made in `took_ms`; `None`: ended for final
     /// chunks, which neither paces nor counts (`Drafts::took`).
+    ///
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn drafted(&mut self, id: &str, to: u32, draft: Option<Draft>, took_ms: u64) {
         let model = self.settings.model().id;
         let drafts_wanted = self.drafts_wanted();
@@ -3876,12 +3873,9 @@ impl Controller {
             .as_deref()
             .and_then(|t| command(t, on, own, commands));
         let now = said_now(said, draft.silence).filter(|_| recording.drafts.is_last_ask(to));
-        // Not yet paused long enough: the same speech is drafted again.
         if said.is_none() || now.is_some() {
             recording.drafts.decoded(draft.speech_to);
         }
-        // The final chunk stays what does the command and the text: a Stop ends the recording,
-        // whose last job then decodes it; any other command closes its chunk at `to`.
         match now.map(|does| does.stops().ok_or(())) {
             Some(Ok(with)) => {
                 let phrase = said.map(|said| said.phrase.to_owned()).unwrap_or_default();
@@ -3894,7 +3888,6 @@ impl Controller {
             Some(Err(())) => recording.cut_at = Some(to),
             None => {}
         }
-        // A draft that is only a command shows nothing.
         if said.is_some_and(|said| said.before.is_empty()) {
             recording.preview.clear();
             return;
@@ -3905,6 +3898,7 @@ impl Controller {
         }
     }
 
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     fn report(&mut self, report: Report) {
         if report.id() == PROBE {
             self.probe_report(report);
@@ -3917,7 +3911,6 @@ impl Controller {
                 .is_none_or(|c| c.id != id || c.abort.load(Ordering::Relaxed))
         };
         match report {
-            // From a job given up (a cancelled continuation may already record again).
             Report::Chunk { id, .. } | Report::Consumed { id, .. } if aborted(&id) => {}
             Report::Chunk { id, chunk } => {
                 if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
@@ -3946,7 +3939,6 @@ impl Controller {
             } => {
                 if let Some(current) = self.take_current(&id) {
                     if let Some(lang) = carry.hint.take() {
-                        // One hint a dictation: a dismissed one does not come back with its rest.
                         carry.listen = false;
                         self.hinted(lang);
                     }
@@ -4057,7 +4049,6 @@ impl Controller {
     /// Adds a final chunk of words to `id`, replaced (`replacements::apply`).
     fn words(&mut self, id: &str, mut chunk: ChunkText) -> Result<(), Error> {
         chunk.text = self.matcher.apply(&chunk.text);
-        // A chunk whose words are all removed leaves only its audio decoded.
         if chunk.text.trim().is_empty() {
             let end = chunk.span.end;
             self.step(id, |d| d.advance(end))
@@ -4074,6 +4065,7 @@ impl Controller {
         current.filter(|current| !current.abort.load(Ordering::Relaxed))
     }
 
+    /// Decision record: `docs/adr/0077-dictation-errors-and-phrase-probe.md`.
     fn failed(&mut self, id: &str, error: String, failure: Failure) {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.end_review();
@@ -4081,7 +4073,6 @@ impl Controller {
         let why = error.clone();
         if self.step(id, |d| d.fail(why)).is_ok() {
             self.trouble(id, Why::Decode(failure));
-            // No error tone: the attention item marks the island for this failure.
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED));
             self.glances.notice(notice.detail(error));
         }
@@ -4404,6 +4395,7 @@ impl Controller {
         }
     }
 
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn shutdown(&mut self) {
         if let Some(current) = &self.current {
             current.abort();
@@ -4413,7 +4405,6 @@ impl Controller {
         self.end_recording();
         self.probe_cancel();
         self.stop_playback();
-        // No timer runs after this: a pasted copy goes back early rather than never.
         if self.put_back_at.is_some() {
             self.put_back();
         } else {

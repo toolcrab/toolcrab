@@ -98,6 +98,8 @@ impl Form {
     }
 
     /// Follows the service's list; shows a pair just added once it is in.
+    ///
+    /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
     fn sync(&mut self, cx: &App) {
         let Some(ui) = cx.try_global::<DictationUi>() else {
             return;
@@ -115,7 +117,6 @@ impl Form {
         if let Some(heard) = &self.reveal {
             let at = replacements::place(list, heard);
             if at < list.len() {
-                // An unboxed list has no scrolling to do, and no size yet to reveal by.
                 if list.len() > MINE_UNBOXED {
                     self.rows.reveal(at);
                 }
@@ -257,6 +258,8 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
 }
 
 /// A box of lines that scrolls by itself past `LIST_MAX_HEIGHT`, so the page keeps its height.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
 fn bounded(rows: &Rows<String>, cx: &App) -> AnyElement {
     let count = rows.len();
     let lines = count as f32 * (LINE + LINE_GAP) - LINE_GAP;
@@ -269,7 +272,6 @@ fn bounded(rows: &Rows<String>, cx: &App) -> AnyElement {
         .py(px(BOX_PADDING))
         .child(
             rows.list(move |i, _, cx| {
-                // The padding is the rows': the scrollbar keeps to the box's edge.
                 div()
                     .px_2()
                     .when(i + 1 < count, |this| this.pb(px(LINE_GAP)))

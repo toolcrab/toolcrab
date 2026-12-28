@@ -36,6 +36,7 @@ pub struct AskedAside {
 }
 
 impl AskedAside {
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     pub fn new(inner: impl CallMode + 'static) -> Self {
         let known = Arc::new(Mutex::new(Known::default()));
         let (rings, inbox) = mpsc::sync_channel::<()>(1);
@@ -47,7 +48,6 @@ impl AskedAside {
                     let input = lock(&answers).asked.clone();
                     let on = inner.on(input.as_deref());
                     let mut known = lock(&answers);
-                    // A newer ask came meanwhile; its ring waits, so it is checked next.
                     if known.asked != input {
                         continue;
                     }
@@ -171,7 +171,6 @@ mod tests {
             assert!(!rig.aside.on(Some("mic")), "the check still stalls");
         }
         rig.go.send(()).unwrap();
-        // The asks made meanwhile wait as one: the check is asked once more.
         assert_eq!(rig.next_ask().as_deref(), Some("mic"));
         assert_eq!(rig.wakes(), 1);
         assert!(rig.aside.on(Some("mic")));
@@ -189,7 +188,6 @@ mod tests {
         let rig = Rig::new(true);
         assert!(!rig.aside.on(Some("mic")));
         assert_eq!(rig.next_ask().as_deref(), Some("mic"));
-        // The ring of the first of these waits; the others find the bell full.
         assert!(!rig.aside.on(Some("mic")));
         assert!(!rig.aside.on(None));
         assert!(!rig.aside.on(Some("other mic")));

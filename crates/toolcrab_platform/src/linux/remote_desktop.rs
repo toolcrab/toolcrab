@@ -172,14 +172,14 @@ pub enum PasteKeys {
 /// groups have no fixed column and are not read). The active group is unknown, so keysyms only
 /// when every group has `v`; else the code of `v` in the first group that has it, `V_FALLBACK`
 /// when none has (apps fall back to the Latin group for shortcuts).
+///
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub fn paste_keys_for(min_keycode: u8, per_keycode: u8, keysyms: &[u32]) -> PasteKeys {
     let per_keycode = usize::from(per_keycode);
     if per_keycode == 0 {
         return PasteKeys::Keycode(V_FALLBACK);
     }
     let rows = || keysyms.chunks(per_keycode);
-    // A one-group mapping leaves columns 2–3 empty or repeats group 1 there: an empty second
-    // group is no group, and a repeated one has `v` exactly when the first has.
     let second_exists = rows().any(|row| group(row, 1).any(|keysym| keysym != 0));
     let groups = if second_exists { 2 } else { 1 };
     let v_rows: Vec<Option<usize>> = (0..groups)
@@ -751,7 +751,6 @@ mod tests {
         let path = token_path(&dir);
         let mut store = TokenStore::new(path.clone());
         assert!(store.apply(TokenChange::Store("spent".into())));
-        // A folder in the temporary file's place makes the next write fail.
         let blocker = path.with_file_name("restore-token.tmp");
         std::fs::create_dir(&blocker).unwrap();
         assert!(store.apply(TokenChange::Store("next".into())));

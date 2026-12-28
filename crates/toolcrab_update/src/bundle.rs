@@ -128,6 +128,8 @@ fn ran(tools: &dyn Tools, program: &str, args: &[OsString]) -> bool {
 
 /// Unpacks the release zip `zip` into the empty folder `into` and drops the quarantine mark
 /// from what came out; the new bundle's path.
+///
+/// Decision record: `docs/adr/0104-update-install-steps.md`.
 pub fn unpack(tools: &dyn Tools, zip: &Path, into: &Path) -> Result<PathBuf, Refusal> {
     let mut args = with_path(&["-x", "-k"], zip);
     args.push(into.as_os_str().to_owned());
@@ -138,8 +140,6 @@ pub fn unpack(tools: &dyn Tools, zip: &Path, into: &Path) -> Result<PathBuf, Ref
     if !is_real_dir(&app) {
         return Err(Refusal::NoApp);
     }
-    // Our download carries no quarantine mark, but a mark inside the zip would make macOS ask
-    // "downloaded from the Internet" at the restart.
     drop_quarantine(tools, &app);
     Ok(app)
 }

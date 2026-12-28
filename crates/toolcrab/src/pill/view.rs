@@ -202,6 +202,8 @@ fn more_rows<'a>(
 /// by its "…" square. Then, with any `toggles`, a divider and the ⚡ button, a square while
 /// `quick` is not one of them, else as wide as ⚡ and `quick`'s icon; then a divider and a
 /// square Close. A menu is as wide as its header and its widest row, measured the same way.
+///
+/// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 pub fn layout(
     buttons: Vec<PillButton>,
     toggles: Vec<QuickAction>,
@@ -218,7 +220,6 @@ pub fn layout(
             let width = if squared(&button) {
                 metrics.button
             } else {
-                // A point more than measured: a fraction short would cut the title.
                 2.0 * metrics.pad
                     + metrics.icon
                     + metrics.icon_gap
@@ -303,8 +304,6 @@ pub fn layout(
     let close: SharedString = i18n::text_in(locale, key!("menus.window.close"), &[]).into();
     let header = i18n::text_in(locale, key!("pill.quick_header"), &[]);
     let more = i18n::text_in(locale, key!("pill.more"), &[]);
-    // A menu's width: its header's or its widest row's, a row `content` and a title wide; a
-    // point more than measured, as for a title.
     let menu_width = |header: &str, content: f64, titles: Vec<&str>| {
         let widest = titles
             .into_iter()
@@ -550,6 +549,8 @@ impl PillView {
     /// The quick menu: its header, then a row per quick action that can run, the one that is
     /// on checked; a click on a row switches the quick action (`Clicks::toggle`) and closes
     /// the menu.
+    ///
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn quick_menu(&self, cx: &App) -> gpui::Div {
         let metrics = self.metrics;
         let icon = |icon: Lucide| Icon::from(icon).size(px(metrics.icon as f32)).flex_none();
@@ -570,7 +571,6 @@ impl PillView {
             .accessibility_label(row.name.clone())
             .selected(checked)
             .child(
-                // The button centres its content; filling it, the row starts at its left.
                 h_flex()
                     .w_full()
                     .gap(px(metrics.icon_gap as f32))
@@ -779,7 +779,6 @@ impl Render for PillView {
         }
         let metrics = self.metrics;
         let theme = cx.theme();
-        // The tooltip of the part at `at`: the dividers have none.
         let tip_at = |at: usize| {
             let before = self.parts[..at]
                 .iter()
@@ -1117,14 +1116,13 @@ impl PillSink for WindowSink {
         };
         let opened = self.menu.and_then(|kind| Opened::at(kind, &placed));
         view.update(cx, |view, cx| view.relay(layout, opened, cx));
-        // No tooltip while a menu is open; they come back against the row once it closes.
         let body = opened.is_none().then_some((placed.row, self.away));
         self.tips.set_body(body, cx);
         self.popup.show(placed.frame, view.into(), "pill", cx);
     }
 
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn countdown(&mut self, countdown: Countdown, cx: &mut App) {
-        // The time runs once the pointer left the pill, which GPUI may not tell its window.
         if countdown.running.is_some() {
             self.tips.hide(cx);
         }
@@ -1524,7 +1522,6 @@ mod tests {
     ) {
         use toolcrab_text::ui_contract::{summarize, translate};
         let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
-        // `action` declares Read aloud's title, tooltip, icon and rank.
         let read = action(read_given::ID, &ready, &runs);
         let translate = SelectionAction {
             title_key: translate::TITLE_KEY,
@@ -1691,7 +1688,6 @@ mod tests {
                         })
                         .collect();
                     assert_eq!(dividers, apart, "{ids:?}");
-                    // Beside the parts but the dividers, their gaps and the border.
                     let drawn: Vec<f64> = laid
                         .parts
                         .iter()
@@ -1705,7 +1701,6 @@ mod tests {
                         + (drawn.len() + 1) as f64 * metrics.gap
                         + 2.0 * BORDER;
                     let own = laid.size.0 - bare;
-                    // The close divider, then one per change of service.
                     let expected = (apart.len() + 1) as f64 * (DIVIDER + metrics.gap);
                     assert!((own - expected).abs() < 1.0, "{ids:?}: {own} {expected}");
                 }
@@ -1941,7 +1936,6 @@ mod tests {
         ] {
             click_on(window, selector);
             assert_eq!(selected_quick_action(window), then, "{selector}");
-            // As the pill does at the menu's `Msg::Menu`, here with the menu left open.
             window.update(|_, cx| {
                 let (laid, opened) = quick_laid(true, &ready, &runs, cx);
                 pill.update(cx, |view, cx| view.relay(laid, opened, cx));
@@ -2523,7 +2517,6 @@ mod tests {
             let header = window.debug_bounds("pill-menu-header").expect("drawn");
             let padded = inner - px(metrics.pad as f32);
             assert!(header.right() <= padded, "{locale}: the header cut");
-            // The row's first element, its icon, starts under the header's text.
             let first = header.left() + px((metrics.icon + metrics.icon_gap) as f32);
             for id in [translate::ID, summarize::ID] {
                 let title: &'static str = format!("pill-menu-title-{id}").leak();
@@ -2605,8 +2598,6 @@ mod tests {
                 let bounds = window.debug_bounds(title).expect("drawn");
                 assert!(bounds.right() <= right, "{locale}: {title} cut");
             }
-            // The row's first element, its icon, starts under the header's text, so the names
-            // start in one column; Copy's check stands at the row's end, right of its name.
             let header = window.debug_bounds("pill-menu-header").expect("drawn");
             let first = header.left() + px((metrics.icon + metrics.icon_gap) as f32);
             let lefts = ["pill-menu-title-copy", "pill-menu-title-read_aloud"]
@@ -2735,7 +2726,6 @@ mod tests {
     ) {
         let (size, grown) = row_and_grown(cx);
         for menus in [CaretSide::Above, CaretSide::Below] {
-            // Against its edge: the gap to it, and the left edge and the size.
             let against = |(frame, row, _): (Bounds<Pixels>, Bounds<Pixels>, _)| {
                 let gap = match menus {
                     CaretSide::Above => frame.bottom() - row.bottom(),
@@ -3001,7 +2991,6 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::settings::store_for_test(cx, Settings::default());
-            // The ids of the view's buttons, and whether its Paste is enabled.
             let ids = |view: &PillView| -> (Vec<&'static str>, bool) {
                 let ids = view.buttons.iter().map(|laid| laid.button.id()).collect();
                 (ids, view.buttons[1].button.enabled())

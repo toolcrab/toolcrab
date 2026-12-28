@@ -87,6 +87,8 @@ impl LauncherSection {
     /// until the user asks for a section, and one by hover for the next opening, as this one ends
     /// when the pointer leaves. To be called before [`Self::choose_for_user`], which
     /// ends the wait for the user.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn restore_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_for_user = self.awaits_user && !opener::shown_by_agent(window, cx);
         if !is_for_user
@@ -104,7 +106,6 @@ impl LauncherSection {
         self.filter = filter;
         self.refused_seen = None;
         self.replace_text(query, window, cx);
-        // For the island, which read this section's height before.
         window.request_animation_frame();
     }
 }

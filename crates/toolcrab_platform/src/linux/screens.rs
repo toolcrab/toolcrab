@@ -501,8 +501,6 @@ mod tests {
 
     #[test]
     fn the_top_bar_is_the_part_of_the_primary_above_its_work_area() {
-        // The measured session: 1280 × 800, `_NET_WORKAREA` 67,32 1213×768 (a 32-pixel top
-        // panel and a 67-pixel dock on the left).
         let monitors = [monitor(1, rect(0, 0, 1280, 800), (339, 212), true)];
         let displays = displays_from(&monitors, Some(rect(67, 32, 1213, 768)), 1.0);
         let top = top_from(&displays).unwrap();
@@ -517,8 +515,6 @@ mod tests {
 
     #[test]
     fn the_top_bar_of_a_primary_away_from_the_origin_is_its_own() {
-        // The primary on the right of another monitor, lower by 100 pixels; the work area
-        // covers both, its top (32) on the left monitor only matters there.
         let monitors = [
             monitor(1, rect(0, 0, 1920, 1080), (508, 286), false),
             monitor(2, rect(1920, 100, 1280, 800), (339, 212), true),
@@ -560,7 +556,6 @@ mod tests {
     #[test]
     fn the_centre_is_the_middle_of_the_work_area_span_a_side_dock_moves() {
         let monitors = [monitor(1, rect(0, 0, 1280, 800), (339, 212), true)];
-        // The measured session: a 67-pixel dock on the left; GNOME's clock sits 33.5 right.
         let left = centre(&monitors, Some(rect(67, 32, 1213, 768)), 1.0);
         assert_eq!(left, Some(673.5));
         let right = centre(&monitors, Some(rect(0, 32, 1213, 768)), 1.0);
@@ -598,7 +593,6 @@ mod tests {
 
     #[test]
     fn the_centre_of_a_primary_away_from_the_origin_uses_its_own_part_of_the_work_area() {
-        // One work area for the whole X screen, the dock on the left monitor only.
         let monitors = [
             monitor(1, rect(0, 0, 1920, 1080), (508, 286), false),
             monitor(2, rect(1920, 100, 1280, 800), (339, 212), true),
@@ -677,7 +671,6 @@ mod tests {
 
     #[test]
     fn a_fractional_zone_grows_to_the_pixels_it_touches() {
-        // 10.3 .. 20.5 points at 1.25: 12.875 .. 25.625 pixels → 12 .. 26.
         assert_eq!(
             input_rect(zone(10.3, 10.3, 10.2, 10.2), 100, 100, 1.25),
             Some(rect(12, 12, 14, 14))

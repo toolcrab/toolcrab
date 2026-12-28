@@ -294,6 +294,8 @@ fn with_unit(r: &Romance, lang: &Lang, words: String, unit: &Noun, one: bool) ->
 }
 
 /// `value` in words, of a noun of `gender` when the token fixes it, then `scale` and `unit`.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn amount(
     r: &Romance,
     lang: &Lang,
@@ -341,13 +343,11 @@ fn amount(
                 |part| Some(phrase(&[r.cents_with, &cardinal(r.code, part, None)?])),
             )
         }
-        // Money with more than two decimals may be a group mark of another country ("12,505 €").
         Value::Decimal(_, digits)
             if unit.is_some_and(|unit| unit.cents.is_some()) && digits.len() > 2 =>
         {
             None
         }
-        // A masculine noun takes the bare number's words ("uno coma cinco metros").
         Value::Decimal(n, digits)
             if !(r.gendered)(n) || matches!(gender, Some(Gender::M | Gender::N)) =>
         {
@@ -816,6 +816,8 @@ fn year_shape(r: &Romance, t: &[Token], i: usize, paired: bool) -> bool {
 /// a link and a second number; 4 digits of [`Romance::written_years`] with a year's shape and no
 /// unit or scale word after them, as written; a day before its month; else the amount with the
 /// scale and the unit after it. A unit or scale word written out fixes the gender and stays.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn amount_at(
     r: &Romance,
     lang: &Lang,
@@ -837,7 +839,6 @@ fn amount_at(
             .filter(|&k| is(t.get(k), Kind::Num))
             .is_some_and(|k| counted_at(r, lang, t, super::run(t, k).end));
         let year_like = year_shape(r, t, i, true) && units.is_none() && scales.is_none();
-        // Digits are safe whether or not a noun makes it a count ("dal 2026 lavoro").
         if year_like && r.written_years.contains(&n) {
             return Some(written(t, i, end));
         }
@@ -889,6 +890,8 @@ fn amount_at(
 /// follows (an amount); as written when neither the country code nor a cue is there and it is
 /// grouped like thousands or a word that may be a noun follows. As written when two numbers or
 /// more with only spaces between have no phone's shape. `None` when no number is at `at`.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Option<Said> {
     if !is(t.get(at), Kind::Num) {
         return None;
@@ -928,7 +931,6 @@ fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Optio
         return Some(written(t, at, end));
     }
     if !valid {
-        // Numbers with only spaces between are a phone of another shape or a list.
         let numbers = t[at..end]
             .iter()
             .filter(|token| token.kind == Kind::Num)

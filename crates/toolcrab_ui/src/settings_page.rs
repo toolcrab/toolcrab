@@ -858,7 +858,6 @@ mod tests {
     ) {
         let choices = [250, 500, 750, 1000, 1200];
         let seconds = |ms: i64| format!("{} s", ms as f64 / 1000.0);
-        // The values offered and the label the dropdown shows for the value in use.
         let offered = |current: i64| {
             let Control::Dropdown {
                 options,

@@ -550,11 +550,12 @@ fn labeled(label: String, control: impl IntoElement, cx: &App) -> Div {
 
 /// The open command form, `new` or of the command being edited: its name, what it does and,
 /// for a new one, its first phrase; Cancel and Save at the edge, each refusal under its field.
+///
+/// Decision record: `docs/adr/0083-gpui-component-workarounds.md`.
 fn command_form(form: &Entity<Form>, new: bool, mic: Mic, cx: &App) -> Div {
     let locale = toolcrab_ui::i18n::locale();
     let state = form.read(cx);
     let fields = state.fields(cx);
-    // The handlers stand on the buttons: `ButtonGroup::on_click` hears the mouse only.
     let kinds = [
         (
             Kind::Insert,
@@ -745,6 +746,8 @@ fn line(name: impl IntoElement, phrases: Vec<AnyElement>, edge: Vec<AnyElement>)
 }
 
 /// The row's control for the languages `chosen`; it follows the service's lists.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
 pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElement {
     let form = window.use_keyed_state("dictation-voice-phrases", cx, Form::new);
     form.update(cx, |form, cx| form.follow_language(window, cx));
@@ -773,7 +776,6 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
     for (i, row) in builtin.into_iter().enumerate() {
         let command = row.command;
         let last = row.builtin.len().saturating_sub(1);
-        // One item per phrase, so the line breaks between phrases; one too long wraps itself.
         let mut phrases: Vec<AnyElement> = row
             .builtin
             .into_iter()
@@ -995,7 +997,6 @@ mod tests {
         fn click(&mut self, button: &'static str) {
             let at = self.cx.debug_bounds(button).expect("drawn").center();
             self.cx.simulate_click(at, Modifiers::default());
-            // Off the button, so it is not drawn as hovered.
             self.cx
                 .simulate_mouse_move(point(px(0.0), px(0.0)), None, Modifiers::default());
             self.draw();

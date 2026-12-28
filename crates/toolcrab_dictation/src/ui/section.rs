@@ -769,6 +769,8 @@ impl DictationSection {
     }
 
     /// The button, the meter while recording, and the lines under them.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn top(&self, steps: &[Step], cx: &mut Context<Self>) -> gpui::Div {
         let model = self.model.read(cx);
         let state = main_button(model.phase, model.model.is_some(), steps);
@@ -825,7 +827,6 @@ impl DictationSection {
         {
             block = block.child(small(blocker_text(blocker), theme.warning));
         } else if let Some(paused_for) = paused.then(|| self.shared.paused_for()).flatten() {
-            // In the hint's place, so the section keeps its height.
             block = block.child(small(panel::paused_text(paused_for), theme.warning));
         } else {
             let settings = dictation_settings(cx);
@@ -1022,6 +1023,8 @@ impl DictationSection {
     /// (`expandable`) opens it: `text` is then its whole text (`logic::full_text`), wrapped and
     /// scrolling past `logic::OPEN_TEXT_MAX_HEIGHT`, with a chevron before the time saying so,
     /// and `open` holds its editor (in place of the text, when editing) and its controls.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
@@ -1138,8 +1141,6 @@ impl DictationSection {
                 view.click_text(&id, cx)
             })
         };
-        // An open row's controls and time line go under the buttons on the right, across the
-        // whole row, so the player and the learned lines get its full width.
         let (meta_inside, meta_below) = if open {
             (None, Some(meta))
         } else {
@@ -1226,6 +1227,8 @@ impl DictationSection {
     /// The open row of `d`: its editor while editing, and under it the player (or the line that
     /// its audio is gone) with Edit nearest the edge, or Cancel and Save while editing, then the
     /// editor's refusal and the speaker's problem. A click in them does not close the row.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn open_parts(
         &self,
         d: &Dictation,
@@ -1323,8 +1326,6 @@ impl DictationSection {
                     .text_color(theme.muted_foreground)
                     .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
                     .child(logic::play_time(at_ms, duration_ms));
-                // No `min_w_0`: the player never shrinks under Play, the shortest bar and the
-                // time, so the buttons wrap to a line of their own instead of covering the time.
                 h_flex()
                     .flex_1()
                     .gap_1()

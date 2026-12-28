@@ -612,7 +612,6 @@ mod tests {
                 ("dalle 9 alle 1", "dalle nove alle 1"),
             ],
         );
-        // Hour 1 and a lone 1 before the hour noun: Italian elides them ("all'una", "un'ora").
         as_written(
             Language::It,
             &[
@@ -679,7 +678,6 @@ mod tests {
                 "01° piano",
                 "11ª",
                 "-3°",
-                // "°" is a degree sign, never an ordinal mark.
                 "al 3° piano",
                 "Il 1° maggio",
                 "1° Maggio",
@@ -691,7 +689,6 @@ mod tests {
                 "Abito al 3.° piano.",
                 "3.°",
                 "5.°C",
-                // A glued "º" before "C" or a unit is a degree sign too.
                 "5º C",
                 "5º km",
             ],
@@ -799,23 +796,17 @@ mod tests {
         check(
             Language::It,
             &[
-                // No elision: "l'otto".
                 ("il 08/12/2026", "il otto dicembre 2026"),
-                // Gender only for a lone 1: "mille e una notte".
                 ("1.001 notti", "milleuno notti"),
-                // A written-out "mila" after the number is not joined to it ("ventunmila").
                 ("21 mila", "ventuno mila"),
-                // A run of digits with no spaces is a number, also when it is a phone.
                 (
                     "3456789012",
                     "tre miliardi quattrocentocinquantasei milioni settecentottantanovemiladodici",
                 ),
-                // A range of years is no year: said as numbers.
                 (
                     "1990-1995",
                     "millenovecentonovanta a millenovecentonovantacinque",
                 ),
-                // A count of a month name.
                 ("41 maggio", "quarantuno maggio"),
             ],
         );
@@ -954,9 +945,6 @@ mod tests {
                 ("alle 14:30 ore", "alle quattordici e trenta ore"),
             ],
         );
-        // No minutes after the hour mark in Italian: hour, mark and minutes stay as written, up
-        // to the end of the whole number and its unit, with or without a cue; so does the hour
-        // noun written out after the mark.
         as_written(
             Language::It,
             &[

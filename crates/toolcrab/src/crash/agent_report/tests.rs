@@ -165,7 +165,6 @@ fn details_at_the_cap_stay_whole_one_over_end_with_the_marker() {
 
 #[test]
 fn multi_byte_text_is_cut_between_characters() {
-    // "я" is two bytes, six once encoded; "🦀" four and twelve.
     for (letter, width) in [("я", 6), ("🦀", 12)] {
         let details = letter.repeat(DETAILS_MAX);
         let what = field(&details_of(&text(letter, &details), ""), WHAT).unwrap();

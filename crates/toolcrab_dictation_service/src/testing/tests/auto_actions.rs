@@ -320,6 +320,7 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
     }
 }
 
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
 #[test]
 fn a_send_preview_hidden_even_once_never_sends_by_itself() {
     let settings = previewed(AfterStop::PasteAndSend, &CHAIN);
@@ -345,7 +346,6 @@ fn a_send_preview_hidden_even_once_never_sends_by_itself() {
     );
     case.handle.shutdown();
 
-    // The real order: the service enters `Sending`, the panel's "hidden" comes after.
     for (name, after) in [
         ("auto-hidden-at-once", 0),
         ("auto-hidden-midway", SEND_PREVIEW_MS - 1),
@@ -517,7 +517,6 @@ fn closing_the_review_cancels_the_chain_and_pastes_nothing() {
         for after in PASTE_MODES {
             let name = format!("auto-close-{after:?}-{cancel_first}");
             let case = waiting(&name, with(after, &CHAIN));
-            // The panel's close sends a cancel first (`close_commands`); a command may not.
             if cancel_first {
                 assert!(case.handle.action_cancel().unwrap());
             }

@@ -106,10 +106,11 @@ fn check_label(hours: u32) -> SharedString {
 }
 
 /// What applies a stored change of `[homebrew] key`.
+///
+/// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
 fn live_for(key: &str) -> Option<fn(&mut App)> {
     let nothing: fn(&mut App) = |_| {};
     match key {
-        // Every window is redrawn after a change, which applies the attention switch.
         "attention" => Some(nothing),
         "check_every_hours" => Some(apply),
         _ => None,

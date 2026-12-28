@@ -394,6 +394,8 @@ fn engine_failed(error: Error) -> Reason {
 
 /// Starts the service: publishes `Reason::Starting` at once, then looks for the helper and the
 /// files on a thread of its own.
+///
+/// Decision record: `docs/adr/0105-voice-model-files.md`.
 pub fn start<E: Engine + 'static>(
     deps: Deps<E>,
     keep: Keep,
@@ -464,7 +466,6 @@ pub fn start<E: Engine + 'static>(
                     Reason::EngineFailed(format!("the voice model's holder did not start: {error}"))
                 })
             });
-            // A deletion or a download of a stopped service may still change the files.
             let Some(claim) = Claim::take(&model.dir, &model.stopped) else {
                 return;
             };
@@ -607,6 +608,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// Downloads the set after all when a look at the disk finds a file gone since the last
     /// look (deleted by hand); on a thread of its own. Publishes once it has looked.
+    ///
+    /// Decision record: `docs/adr/0105-voice-model-files.md`.
     fn look_again(&self) {
         let Some(me) = self.me.upgrade() else { return };
         let spawned = std::thread::Builder::new()
@@ -614,7 +617,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .spawn(move || {
                 let present = me.on_disk();
                 let mut inner = lock(&me.inner);
-                // Only a gone file corrects the cache: a deletion since the look knows better.
                 if !present && inner.present && !inner.deleting && inner.helper.is_some() {
                     log::info!("read aloud: a voice model file is gone; downloading it again");
                     inner.present = false;
@@ -713,9 +715,9 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         self.changed(&inner);
     }
 
+    /// Decision record: `docs/adr/0105-voice-model-files.md`.
     fn delete(&self) -> Result<(), String> {
         let mut inner = lock(&self.inner);
-        // The start thread's look at the disk would overwrite what the deletion finds.
         if inner.helper.is_none() {
             return Err(STARTING.into());
         }
@@ -747,6 +749,7 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         }
     }
 
+    /// Decision record: `docs/adr/0105-voice-model-files.md`.
     fn stop(&self) {
         let (helper, reading) = {
             let mut inner = lock(&self.inner);
@@ -755,8 +758,6 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
             (inner.helper.take(), Self::halt_reading(&mut inner))
         };
         silence(reading);
-        // The unload stops the helper process and waits for it to exit. A deletion may hold the
-        // holder too, so the unload is here and not left to the last drop.
         if let Some(Ok(holder)) = helper {
             let counted = Dropping::count();
             let dropped = std::thread::Builder::new()

@@ -640,7 +640,6 @@ mod tests {
                 AfterStop::PasteAndSend,
                 ReviewHotkey::PasteAndSend,
             ),
-            // A word of one key only is unknown to the other.
             ("review", AfterStop::Review, ReviewHotkey::Paste),
             (
                 "new_dictation",

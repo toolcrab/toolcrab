@@ -468,7 +468,6 @@ mod tests {
 
     #[test]
     fn a_shared_budget_refuses_a_load_beside_a_busy_model_and_takes_an_idle_one() {
-        // Two files of 4 bytes and a limit of 6: one fits, two do not.
         let budget = Arc::new(kit::Budget::new(6));
         let (busy, starts, pass) = gated_in("budget-busy", Keep::WhileRunning, Some(&budget));
         let busy = Arc::new(busy);

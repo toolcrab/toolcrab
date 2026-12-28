@@ -175,7 +175,6 @@ mod tests {
             curve: SavedCurve::Bands([db; BANDS]),
         };
         let plays = |saved: SavedEq| EqSetting::default().with_choice(saved);
-        // Goes back through: 2, then 1, then the preset 1 that held.
         let start = || {
             let mut master = Master::default();
             master.set(plays(bands(1, 3)));

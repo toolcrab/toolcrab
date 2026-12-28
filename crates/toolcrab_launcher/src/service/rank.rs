@@ -247,7 +247,6 @@ mod tests {
                 "写真2",
                 "写真10",
             ],
-            // Digits of other scripts are letters here.
             &["A 9", "A 10", "A ٣"],
             &["a!", "a5", "a10", "ab"],
             &["Run 18446744073709551616", "Run 99999999999999999999"],

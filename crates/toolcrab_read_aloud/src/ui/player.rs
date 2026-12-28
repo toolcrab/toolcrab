@@ -185,7 +185,6 @@ impl Stay {
             if !running.texts.is_empty() {
                 self.last = Some((number, running.clone()));
             } else if self.last.as_ref().is_some_and(|(of, _)| *of != number) {
-                // A new reading before its text: an earlier one's never shows as its end.
                 self.last = None;
             }
             return Some(running);
@@ -515,12 +514,13 @@ impl DerefMut for Escape {
 
 /// Makes the Escape watch of `open` (`toolcrab_platform::watch_escape`; a fake in tests)
 /// global, unheld; a press while it is held runs Close.
+///
+/// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 fn install_escape(open: OpenEscape, cx: &mut App) {
     let hold = EscapeHold::new(
         move |press| open(press),
         "Escape cannot close the read aloud player",
         |cx| {
-            // A press queued before the window hid is dropped.
             if cx.global::<Escape>().held.is_some() {
                 run(Click::Close, cx);
             }
@@ -573,6 +573,8 @@ fn place(cx: &mut App) {
 
 /// Claims the place as `place` does, holds Escape while the window is to show, times an ended
 /// bar out while the pointer is away, and gives what the window is to be.
+///
+/// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 fn settle(cx: &mut App) -> Wanted<bool> {
     let (running, number) = (shown(cx), running_number(cx));
     let up = cx
@@ -591,7 +593,6 @@ fn settle(cx: &mut App) -> Wanted<bool> {
     };
     cx.global_mut::<Escape>().set(wanted.visible);
     let stay = &mut cx.global_mut::<Player>().stay;
-    // A hidden window tells no leave, and its speed menu went with it unclosed.
     stay.hovered &= wanted.visible;
     stay.menu_open &= wanted.visible;
     time_out(cx);
@@ -644,6 +645,8 @@ impl PlayerView {
 
     /// The text area: every paragraph, the unit `spoken` marked, and a click on a unit going to
     /// it. When the mark moved, the area scrolls to it once its text is laid out.
+    ///
+    /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn text_area(&mut self, bar: &Bar, cx: &App) -> impl IntoElement + use<> {
         if !Arc::ptr_eq(&self.texts, &bar.texts) {
             self.texts = bar.texts.clone();
@@ -690,7 +693,6 @@ impl PlayerView {
                         .text_size(px(HEADING_SIZE))
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(text),
-                    // The text is its own column, so its wrapped lines start after the marker.
                     BlockKind::ListItem => div().flex().items_start().children([
                         div()
                             .flex_none()
@@ -703,7 +705,6 @@ impl PlayerView {
                 }
             })
             .collect::<Vec<_>>();
-        // Runs after the paragraphs are laid out in this frame; the offset is set on the next.
         let follow = follow.map(|(paragraph, range)| {
             let scroll = self.scroll.clone();
             canvas(
@@ -784,7 +785,6 @@ impl Render for PlayerView {
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(text)
         };
-        // Paused, nothing is awaited: the line says so without the spinner and its status role.
         let spinning = bar.preparing && !bar.paused;
         let preparing = bar.preparing.then(|| {
             let line =
@@ -831,7 +831,6 @@ impl Render for PlayerView {
                 .into()))
             });
         let filled = theme.progress_bar;
-        // As `Progress` rounds its line: a pill, square when the theme has no radius.
         let radius = if theme.radius == px(0.) {
             px(0.)
         } else {

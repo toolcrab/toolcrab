@@ -937,7 +937,6 @@ mod tests {
         let (a, b) = (a.inbox(), b.inbox());
         let first = std::thread::spawn(move || a.read(end).unwrap());
         assert!(wait(|| fake.reads() == 1));
-        // An equal end, as every end is on X11.
         assert!(fake.gesture(SelectionGesture::Selected(end)));
         let second = std::thread::spawn(move || b.read(end).unwrap());
         assert!(wait(|| fake.reads() == 2), "the later ask reads itself");

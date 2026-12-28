@@ -619,9 +619,9 @@ pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Show
 
 /// The byte ranges in `text` where a word of `query` occurs, ignoring case; sorted, with
 /// overlapping or touching ones merged.
+///
+/// Decision record: `docs/adr/0086-lowercase-search-offsets.md`.
 pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
-    // Each byte of the lower-case text points back at the bytes of the character it came
-    // from: lower case may change the length of a character.
     let mut lower = String::new();
     let mut origin: Vec<Range<usize>> = Vec::new();
     for (at, c) in text.char_indices() {
@@ -2198,7 +2198,7 @@ mod tests {
         let mut d = dictation::start(&[], "20261126T093000-0001".into(), 0, None).unwrap();
         d.state = state;
         d.text = text.into();
-        d.started_at = 1_795_685_400_000; // 2026-11-26 09:30:00 UTC
+        d.started_at = 1_795_685_400_000;
         d.duration_ms = 12_500;
         d
     }
@@ -3409,7 +3409,6 @@ mod tests {
             row_kinds(&three, |_| Day::Yesterday),
             [D(Day::Yesterday), R(0), R(1), R(2)]
         );
-        // Listed rows 0-1 today, 2 yesterday, 3-4 on an older date.
         let day_of = |row: &Shown| match row.index {
             0 | 1 => Day::Today,
             2 => Day::Yesterday,
@@ -3429,14 +3428,11 @@ mod tests {
                 R(4)
             ]
         );
-        // A search that keeps rows 1 and 4 keeps only their days' headers; `Row` counts shown
-        // rows, not listed ones.
         let searched = at_day(&[1, 4]);
         assert_eq!(
             row_kinds(&searched, day_of),
             [D(Day::Today), R(0), D(date(3)), R(1)]
         );
-        // The last row of a day and the first of the next: two headers.
         let boundary = at_day(&[1, 2]);
         assert_eq!(
             row_kinds(&boundary, day_of),
@@ -3476,7 +3472,6 @@ mod tests {
     fn a_listing_maps_rows_to_items_past_the_headers() {
         let (listed, tags) = listed_fixture();
         let (listed, tags) = (Rc::new(listed), Rc::new(tags));
-        // e and d today, the rest yesterday.
         let day_of = |d: &Dictation| {
             if ["e", "d"].contains(&d.id.as_str()) {
                 Day::Today
@@ -4014,7 +4009,6 @@ mod tests {
                 panel_actions::refreshed(changed.stamp(), &unchanged),
                 "an undo back to the original"
             );
-            // The editor shows the action's text; the user saves it as it is.
             let shown = after.text.trim();
             assert_eq!(
                 replacement_offer(before.text.trim(), shown, &[]),

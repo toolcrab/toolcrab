@@ -563,6 +563,7 @@ impl Pill {
         }
     }
 
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn handle(&mut self, msg: Msg, cx: &mut App) {
         match msg {
             Msg::Found { run, candidate } if run == self.run => self.found(candidate, cx),
@@ -576,7 +577,6 @@ impl Pill {
             Msg::Pointer(PointerEvent::Down { at, .. }) => {
                 self.pointer = Some(at);
                 self.close_with(Event::Pressed(at), cx);
-                // A press beside an open menu, inside the pill, closes the menu alone.
                 if let Some(ShownAt {
                     placed:
                         Placed {
@@ -601,13 +601,11 @@ impl Pill {
             Msg::AppSwitched => self.close_with(Event::AppSwitched, cx),
             Msg::KeyDown => self.close_with(Event::KeyDown, cx),
             Msg::Tick => {
-                // An early tick closes nothing; the next `schedule` arms a new one.
                 self.tick = None;
                 self.close_with(Event::Tick, cx);
             }
             Msg::Clicked => self.close_with(Event::Clicked, cx),
             Msg::Dismissed => self.close_with(Event::Dismissed, cx),
-            // Deferred: the need is read from the global, lent out to this call.
             Msg::NeedChanged => cx.defer(self.platform.need_changed),
         }
         self.schedule(cx);
@@ -1085,6 +1083,7 @@ mod tests {
         LIVE_WATCHES.with(Cell::get)
     }
 
+    /// Decision record: `docs/adr/0073-tests-on-every-system.md`.
     fn platform(board: OpenBoard) -> Platform {
         Platform {
             bounds: |_| None,
@@ -1108,7 +1107,6 @@ mod tests {
                 _keys: Some(FakeWatch::boxed()),
             },
             calm: Duration::ZERO,
-            // The test drives the worker's steps itself: the test scheduler allows one thread.
             worker: |_, _, _, _| Ok(()),
             board,
             need_changed: |cx| cx.default_global::<NeedTold>().0 += 1,
@@ -2693,7 +2691,6 @@ mod tests {
         );
         assert_eq!(rig.writes.written(), [("app words".into(), false, false)]);
 
-        // The clipboard's watcher records the pill's copy.
         rig.history.lock().unwrap().push("app words".into());
         let (_, candidate) = rig.gesture(cx);
         assert_eq!(rig.selection.presses(), 2);

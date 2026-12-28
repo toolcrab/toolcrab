@@ -683,7 +683,6 @@ pub(crate) mod tests {
 
     #[test]
     fn huge_times_from_a_damaged_file_neither_panic_nor_remove_a_timer() {
-        // Past year 30828 on Windows, still representable on Unix: either way no panic.
         let far = at(3000 * 365 * 86_400);
         for ms in [u64::MAX, u64::MAX - 1, u64::MAX / 2] {
             let mut timers = Timers::default();

@@ -25,8 +25,9 @@ const WAIT: Duration = Duration::from_secs(5);
 /// A PNG preview of `path` that fits in `width` × `height` points at `scale` pixels per point.
 /// Blocks while Quick Look works (it answers on its own queue): never call it on the main
 /// thread.
+///
+/// Decision record: `docs/adr/0004-background-thread-setup.md`.
 pub(crate) fn file_thumbnail(path: &Path, width: f64, height: f64, scale: f64) -> Result<Vec<u8>> {
-    // The caller's thread may live long and have no pool of its own.
     autoreleasepool(|_| {
         crate::thumbnail_with(
             path,
@@ -117,7 +118,6 @@ mod tests {
         let text = dir.join("note.txt");
         std::fs::write(&text, "hello\nworld\n").unwrap();
         let png = dir.join("dot.png");
-        // A 1×1 red PNG.
         std::fs::write(
             &png,
             [
@@ -132,7 +132,6 @@ mod tests {
         for file in [&text, &png] {
             match file_thumbnail(file, 64.0, 64.0, 2.0) {
                 Ok(bytes) => assert!(is_png(&bytes), "{}", file.display()),
-                // A test process may have no thumbnail service and no icons: say so, not fail.
                 Err(error) => eprintln!("skipped {}: {error:#}", file.display()),
             }
         }

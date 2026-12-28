@@ -335,9 +335,7 @@ impl Render for MonitorSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = self.model.read(cx).handle().clone();
         let shared = handle.shared();
-        // Drawn means watched: keep the sampler going.
         shared.keep_sampling();
-        // The real width, measured at paint; a change draws the layout again next frame.
         let width = self.width.clone();
         let measure = canvas(
             move |bounds, window, _| {

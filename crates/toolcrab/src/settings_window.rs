@@ -122,6 +122,8 @@ impl Page {
 /// and the features' pages by rank, and About last. `read_aloud_ready`: whether Read aloud's
 /// selection action is ready, for the Selection page; known only with a running app, so what is
 /// decided without one passes false.
+///
+/// Decision record: `docs/adr/0073-tests-on-every-system.md`.
 fn pages(uis: &UiRegistry, read_aloud_ready: bool) -> Vec<Page> {
     let mut ranked: Vec<PageSpec> = uis.pages();
     ranked.push(app_pages::island_page());
@@ -145,8 +147,6 @@ fn pages(uis: &UiRegistry, read_aloud_ready: bool) -> Vec<Page> {
         },
     ];
     pages.extend(ranked.into_iter().map(Page::declared));
-    // Tests draw the page of an install that updates itself, so the golden files agree on
-    // every system and build.
     let reach = if cfg!(test) {
         crate::update::Reach::InPlace
     } else {

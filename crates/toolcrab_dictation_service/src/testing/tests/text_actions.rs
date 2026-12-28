@@ -340,7 +340,6 @@ fn runs_that_cannot_start_are_refused_and_start_nothing() {
     let rig = rig("action-refusals");
     let failed = "20261120T000000-0002";
     saved(&rig.store(), ID, State::Done, None);
-    // Without its audio it is found Failed.
     saved(&rig.store(), failed, State::Pending, None);
     let handle = rig.start();
     let snapshot = handle.snapshot();

@@ -412,7 +412,6 @@ mod tests {
         let (before, last) = (states[0], states[3]);
         let ms = Duration::from_millis;
         assert!(takes_over(before, None, false), "nothing was set here");
-        // The service's states in any order, also the newest first.
         for order in [[0, 1, 2, 3], [3, 0, 2, 1], [2, 3, 1, 0]] {
             for (step, index) in order.into_iter().enumerate() {
                 let ago = ms(step as u64 * 100);
@@ -469,7 +468,6 @@ mod tests {
                 );
             }
         }
-        // Own points that play are the graph's, whatever was asked for.
         let playing = own(EqSetting::default().with_points(two_points()));
         let step = chip_step(custom, EqMode::Sliders, &playing, two_points());
         assert_eq!(step, EqStep::Stay);
@@ -487,7 +485,6 @@ mod tests {
         };
         let with_points = own(EqSetting::default().with_points(two_points()));
         for (chip, shown, before, wanted) in [
-            // From the sliders to a preset of points, and on to another chip.
             (
                 desk,
                 own(plays(ROCK)),
@@ -512,7 +509,6 @@ mod tests {
                 view(Sliders, Some(rock)),
                 view(Sliders, Some(rock)),
             ),
-            // No graph is needed: nothing to come back from.
             (
                 night,
                 own(plays(ROCK)),
@@ -525,7 +521,6 @@ mod tests {
                 view(Sliders, None),
                 view(Sliders, None),
             ),
-            // From the graph, own points asked for it.
             (night, with_points, view(Sliders, None), view(Points, None)),
             (
                 desk,

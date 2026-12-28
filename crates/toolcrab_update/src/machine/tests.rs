@@ -337,7 +337,6 @@ fn every_other_event_is_ignored() {
 #[test]
 fn the_list_covers_every_state_and_event() {
     let listed = transitions();
-    // `Installing` is the end: the program quits.
     let ends = |state: &State| matches!(state, State::Installing { .. });
     for state in states().into_iter().filter(|state| !ends(state)) {
         assert!(

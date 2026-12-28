@@ -435,10 +435,11 @@ impl UiRegistry {
     }
 
     /// Runs `action` as the user, from a section shown in `from`, and tells `done`.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     pub fn run(&self, action: Action, from: Presentation, done: Done, cx: &mut App) {
         let command = match action.run {
             Run::Command(command) => command,
-            // Deferred: the main window cannot be updated from its own click.
             Run::ShowTool(id) => {
                 return cx.defer(move |cx| {
                     host::show_tool(id, cx);

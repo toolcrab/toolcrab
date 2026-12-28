@@ -334,7 +334,6 @@ pub(crate) fn listen(endpoint: &Endpoint) -> Result<Listener> {
         let in_time = Instant::now() < deadline;
         match connect_once(&listener.name, &listener.user) {
             Ok(_) => return Err(AlreadyRunning.into()),
-            // The holder quit in between: the name is free now.
             Err(error) if error.kind() == io::ErrorKind::NotFound && in_time => {}
             Err(error) if is(&error, ERROR_PIPE_BUSY) && in_time => {
                 thread::sleep(Duration::from_millis(100));

@@ -525,9 +525,10 @@ impl PopupWindow {
 
     /// Closes the window if it is up. It may be called from the popup's own handlers: the window
     /// goes away at the end of the current update.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     pub fn close(&mut self, cx: &mut App) {
         if let Some(open) = self.open.take() {
-            // GPUI holds a window out of reach while it handles that window's event.
             cx.defer(move |cx| remove(open.window, cx));
         }
     }
@@ -542,6 +543,9 @@ impl PopupWindow {
 
 /// Opens a panel window showing `view` at `frame`, with the shell around the view, placed as
 /// `put` says; a window that cannot be placed is closed again.
+///
+/// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 fn open_window(
     frame: ScreenRect,
     view: AnyView,
@@ -557,7 +561,6 @@ fn open_window(
         titlebar: None,
         kind: WindowKind::PopUp,
         focus: false,
-        // macOS shows it when it is placed (`set_panel_frame`), not at the first frame's spot.
         show: !cfg!(target_os = "macos"),
         is_movable: false,
         is_resizable: false,
@@ -571,7 +574,6 @@ fn open_window(
     });
     let window = cx.open_window(options, |window, cx| {
         crate::glass::follow(crate::glass::Place::Shaped, window, cx);
-        // The root's default, the theme background, would fill the window's clear corners too.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);
             Root::new(shell.clone(), window, cx).bg(gpui::transparent_black())
@@ -613,6 +615,8 @@ fn remove(window: WindowHandle<Root>, cx: &mut App) {
 /// Places `window` at `frame`, in front of the other panels when `raised`
 /// (`toolcrab_platform::set_tip_frame`), its last picture `held` until it is drawn again, and
 /// lays it out for its new size.
+///
+/// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
 fn put(
     window: WindowHandle<Root>,
     frame: ScreenRect,
@@ -627,9 +631,6 @@ fn put(
             } else {
                 toolcrab_platform::set_panel_frame(window, frame, held)?;
             }
-            // Windows reports the new size synchronously, while this update holds the app, so
-            // GPUI's resize handler cannot run and would keep laying out the old size. macOS
-            // places the window on the next turn, and GPUI's handler then runs.
             #[cfg(not(target_os = "macos"))]
             window.bounds_changed(cx);
             #[cfg(target_os = "macos")]
@@ -640,11 +641,12 @@ fn put(
 }
 
 /// Reads the app in front every `FRONT_POLL` and hands it to `on_front`, until the task is dropped.
+///
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn watch_front(cx: &mut App, on_front: impl Fn(Option<AppId>, &mut App) + 'static) -> Task<()> {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(FRONT_POLL).await;
-            // Off the main thread: on X11 this asks the X server.
             let front = cx
                 .background_executor()
                 .spawn(async { toolcrab_platform::frontmost_app() })
@@ -656,13 +658,14 @@ pub fn watch_front(cx: &mut App, on_front: impl Fn(Option<AppId>, &mut App) + 's
 
 /// Reads the caret once and hands its anchor for a panel up to `height` tall (`caret_anchor`)
 /// to `done`; dropping the task drops the read.
+///
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn read_caret(
     height: f64,
     cx: &mut App,
     done: impl FnOnce(Option<Anchor>, &mut App) + 'static,
 ) -> Task<()> {
     cx.spawn(async move |cx| {
-        // Off the main thread: it asks the focused app, which may be slow.
         let caret = cx
             .background_executor()
             .spawn(async { toolcrab_platform::caret() })
@@ -760,7 +763,6 @@ mod tests {
             Some(Anchor::Caret { visible, .. }) => visible,
             other => panic!("{other:?}"),
         };
-        // The caret's centre decides: 1279 + 2 / 2 is the second display's left edge.
         assert_eq!(visible_of(rect(1279.0, 300.0, 2.0, 18.0)), desk[1].visible);
         assert_eq!(visible_of(rect(1278.0, 300.0, 2.0, 18.0)), desk[0].visible);
         assert_eq!(
@@ -907,7 +909,6 @@ mod tests {
             display(2, rect(-1920.0, -280.0, 1920.0, 1080.0)),
         ];
         let lines = Some(rect(-900.0, 300.0, 400.0, 36.0));
-        // On the primary the selection would count as none and the frame be pushed to x 0.
         assert_eq!(
             selection_frame(
                 lines,
@@ -1031,11 +1032,11 @@ mod tests {
         }
     }
 
+    /// Decision record: `docs/adr/0073-tests-on-every-system.md`.
     #[gpui::test]
     fn a_show_that_cannot_place_the_popup_leaves_no_window_logs_once_and_claims_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
-        // The test platform's windows have no native handle, so placing one fails.
         let mut popup = PopupWindow::default();
         cx.update(|cx| {
             claim(Occupant::Dictation, Some(Firmness::Holds), cx);
@@ -1083,7 +1084,6 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| {
-            // The test platform's windows have no native handle, so placing one fails.
             assert_eq!(slot(cx).frame(), None, "not placed: no frame");
             let at = frame(Anchor::BottomCentre(visible), (200.0, 100.0));
             let view: AnyView = cx.new(|_| Blank).into();
@@ -1121,7 +1121,6 @@ mod tests {
                 .expect("opened")
             };
             let (first, other) = (open(), open());
-            // The test platform cannot place a window: put as `place` puts one.
             slot(cx).open = Some((first, 1, at));
             record_shown(first, at, cx);
             assert_eq!(shown_panel_frame(cx), Some(at));

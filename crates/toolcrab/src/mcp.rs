@@ -163,6 +163,8 @@ pub const BUG_HINT: &str = "If this looks like a Toolcrab bug, ask the user whet
 
 /// The text an agent gets for an error answer of the app (`code` as in the IPC protocol):
 /// the app's message, plus the next step where the message does not say it.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn agent_error(code: &str, message: &str) -> String {
     let message = message.trim_end_matches('.');
     match code {
@@ -171,7 +173,6 @@ pub fn agent_error(code: &str, message: &str) -> String {
             "{message}. The running Toolcrab app does not have this tool; it may be an older \
              version. Ask the user to update or restart Toolcrab."
         ),
-        // The message says whether the command ran, so a retry could do it twice.
         "unavailable" => format!(
             "{message}. If it keeps happening, ask the user to check the Toolcrab app.\n{BUG_HINT}"
         ),
@@ -322,6 +323,8 @@ const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only t
 /// (under 1500 characters), for the tools of `mode`. The first 512 characters stand alone: what the
 /// app does with the modules that are on (`modules`: id, name and on / off) and how to start.
 /// `capabilities` are this session's: a feature this OS lacks is not named.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn instructions(
     modules: &[(&str, &str, bool)],
     capabilities: &Capabilities,
@@ -333,7 +336,6 @@ pub fn instructions(
         .filter_map(|(id, _, _)| module_phrase(id))
         .collect();
     let clipboard_on = modules.iter().any(|(id, _, on)| *id == "clipboard" && *on);
-    // Not in "It covers": the first 512 characters have no room left.
     let copy_on_select = if clipboard_on
         && capabilities.offers(Some(toolcrab_platform::Capability::SelectionCopy))
     {
@@ -459,7 +461,6 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
     };
     let method = object.get("method").and_then(Value::as_str);
     let id = match object.get("id") {
-        // A notification never gets an answer, not even an error.
         None => return None,
         Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
         Some(_) => {
@@ -471,7 +472,6 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
         }
     };
     if method.is_none() && (object.contains_key("result") || object.contains_key("error")) {
-        // A response from the client; this server sends no requests, so there is nothing to do.
         return None;
     }
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -731,7 +731,6 @@ fn effect_annotations(title: &str, effect: Effect, open_world: bool) -> Value {
 fn input_schema(spec: &CommandSpec) -> Value {
     let mut schema = spec.params.clone();
     if let Some(schema) = schema.as_object_mut() {
-        // Hints for the CLI, the annotations and the agent log; not for the agent.
         schema.remove("x-positional");
         schema.remove("x-open-world");
         schema.remove("x-private-flag");
@@ -769,6 +768,8 @@ fn tools(specs: &[CommandSpec], version: &str) -> Vec<Value> {
 }
 
 /// The tool list of [`Mode::Compact`] for protocol `version`.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 fn compact_tools(version: &str) -> Vec<Value> {
     let run_schema = |example: &str| {
         json!({
@@ -787,7 +788,6 @@ fn compact_tools(version: &str) -> Vec<Value> {
             "additionalProperties": false,
         })
     };
-    // The run tools are open-world: the Homebrew reads may download its index.
     vec![
         tool(
             LIST_COMMANDS,
@@ -913,6 +913,8 @@ fn call_line(
 
 /// A `tools/call` of a tool of `mode`. `Err` is a protocol-level problem with the params
 /// (including an unknown tool); command failures come back as `Ok` results with `isError: true`.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 fn call(
     params: &Value,
     specs: &[CommandSpec],
@@ -929,7 +931,6 @@ fn call(
     };
     if mode == Mode::Compact {
         return match name {
-            // JSON without whitespace: the list is long and read by a model, not a person.
             LIST_COMMANDS => Ok(list_commands(&arguments, specs)
                 .map_or_else(tool_error, |list| tool_success(list, false))),
             RUN_READONLY | RUN_CHANGE | RUN_ACTION => {
@@ -2861,8 +2862,6 @@ mod tests {
                 "{text}"
             );
         }
-        // The app's timeout messages say whether the command ran; the suffix must not
-        // contradict "it may still complete" with a blind "try again".
         for message in [
             "toolcrab did not finish the command in time; it is still running and may complete, \
              so check its result before sending it again",
@@ -2994,7 +2993,6 @@ mod tests {
     fn the_tool_list_of_every_version_stays_byte_for_byte() {
         let newest = listed(SUPPORTED_VERSIONS[0]);
         crate::snapshot::check("mcp_tools.jsonl", &crate::snapshot::lines(&newest));
-        // An older version drops only the trailing keys it does not know yet.
         for version in &SUPPORTED_VERSIONS[1..] {
             let want: Vec<String> = newest
                 .iter()
@@ -3088,7 +3086,6 @@ mod tests {
                 assert_eq!(tool["inputSchema"]["type"], "object");
             }
             if annotated {
-                // (readOnly, destructive, idempotent, openWorld)
                 let hints = |at: usize| {
                     let a = &tools[at]["annotations"];
                     assert_eq!(a.as_object().unwrap().len(), 5, "{version} {at}");
@@ -3336,7 +3333,6 @@ mod tests {
 
     #[test]
     fn each_run_tool_takes_its_classes_and_a_refusal_names_the_right_tool() {
-        // (command as called, its name, class, the narrowest tool)
         let cases = [
             (
                 "clipboard.list",
@@ -3457,8 +3453,6 @@ mod tests {
 
     #[test]
     fn an_app_refusal_is_the_same_through_every_tool_that_sends_the_command() {
-        // The app guards (agent allowed, privacy switches, clipboard reads): the tool choice
-        // must not change what is sent nor what comes back.
         let refusal = agent_error(
             "failed",
             "Refused: agents may not change privacy settings. Ask the user to allow it in Settings",
@@ -4039,6 +4033,7 @@ mod tests {
         assert_eq!(error_of(paged), (json!(3), INVALID_PARAMS));
     }
 
+    /// Decision record: `docs/adr/0051-agent-facing-commands.md`.
     #[test]
     fn legacy_requests_answer_as_before_around_modern_ones() {
         let specs = specs();
@@ -4086,7 +4081,6 @@ mod tests {
             called.unwrap()["result"],
             json!({ "content": [{ "type": "text", "text": "{\n  \"result\": []\n}" }], "isError": false })
         );
-        // Without a claim, `server/discover` is a legacy request; modern clients fall back on it.
         let probe = request(json!(6), "server/discover", json!({}));
         assert_eq!(error_of(answer(probe)), (json!(6), METHOD_NOT_FOUND));
     }

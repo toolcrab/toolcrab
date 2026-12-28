@@ -845,10 +845,11 @@ impl Shared {
 }
 
 /// Runs while it exists; dropping it stops the thread, waits for it and empties `Shared`.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 pub struct ClipboardService {
     shared: Arc<Shared>,
     store: Store,
-    // Dropping the sender wakes the thread at once, so stop never waits a poll interval.
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -957,14 +958,14 @@ impl ClipboardService {
     /// not read and kept aside (`history.json.unread*`) go too, with their notice. A whole
     /// history moved aside is never deleted, and the kept files stay unless the history saved.
     /// Returns how many entries went. Inside `as_agent`, held instead, and the kept files stay.
+    ///
+    /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
     pub fn clear(&self, all: bool) -> Result<usize> {
         if let Some(agent) = acting_agent() {
             return self.hold_taken(agent, |history| history.take_cleared(all));
         }
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
         if removed.is_none() && self.store.has_unread() {
-            // The load may have failed to resave `history.json`, which then still holds the
-            // unread entries: they would come back without their kept copy.
             save(
                 &self.shared,
                 &self.store,
@@ -1045,8 +1046,8 @@ impl ClipboardService {
 }
 
 impl Drop for ClipboardService {
+    /// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
     fn drop(&mut self) {
-        // A selection copy holds `own_write` across its write: it wrote already or never will.
         {
             let _own = lock(&self.shared.own_write);
             self.shared.live.store(false, Ordering::SeqCst);
@@ -1107,10 +1108,11 @@ struct Worker {
 }
 
 impl Worker {
+    /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
+    /// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
     fn run(self, start_count: i64, poll_interval: Duration, stopped: mpsc::Receiver<()>) {
         let loaded = self.store.load();
         {
-            // Under the history lock, so no change sees the loaded history unsaveable.
             let mut history = lock(&self.shared.history);
             let damage = match loaded {
                 Ok(Loaded {
@@ -1143,7 +1145,6 @@ impl Worker {
                     })
                 }
             };
-            // A file that could not be moved or copied aside stays, never saved over.
             let can_save = damage.as_ref().is_none_or(|damage| {
                 damage.kept != self.store.history_path() || !self.store.has_history_file()
             });
@@ -1170,17 +1171,12 @@ impl Worker {
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
             }
             self.sweep();
-            // Before the count: a copy this poll sees was made with this app or the last one
-            // in front.
             let front = self.pasteboard.frontmost_app();
             let previous_front = std::mem::replace(&mut last_front, front.clone());
-            // Compare for inequality: the count also goes down when the pasteboard server
-            // restarts.
             let count = self.pasteboard.change_count();
             if count == last_count {
                 continue;
             }
-            // Seen again once the copier is done, as its own write or as the user's copy.
             if self.shared.press_awaited(self.shared.now()) {
                 continue;
             }
@@ -1236,6 +1232,9 @@ impl Worker {
     /// `fronts`: the app in front at this poll and at the one before. A copy that names its
     /// app is that app's alone; otherwise the strictest rule of both apps applies and the
     /// entry is named after the first.
+    ///
+    /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
+    /// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
     fn record(
         &self,
         own: bool,
@@ -1263,7 +1262,6 @@ impl Worker {
             Some(declared) => (Some(declared), None),
             None => (front, previous_front),
         };
-        // Toolcrab's own write names no source: the frontmost app did not copy it.
         let (source_app, other_app) = if own {
             (None, None)
         } else {
@@ -1281,8 +1279,6 @@ impl Worker {
             }
             return Ok(None);
         }
-        // An image or files copy is stored without its app: the frontmost app is no reliable
-        // author of those (a screenshot over Slack is not Slack's).
         let source_app = source_app.filter(|_| kind.is_text());
         if let (Some(file), PasteboardContent::Image(png)) = (kind.image_file(), &content) {
             self.store.write_image(file, png)?;
@@ -1303,8 +1299,6 @@ impl Worker {
         };
         let mut history = lock(&self.shared.history);
         if holds && !history.is_kept(&kind) {
-            // The user is told "not saved": an earlier plain copy of it goes too. Not on
-            // Toolcrab's own write, which is the user choosing that entry.
             if !own && let Some(orphans) = history.remove_unmarked_same(&kind) {
                 match save(&self.shared, &self.store, &history, orphans) {
                     Ok(()) => log::info!("clipboard: an earlier copy of a held password removed"),
@@ -1728,8 +1722,6 @@ mod tests {
         let service = start(&pasteboard, &dir);
         pasteboard.copy_text("a");
         wait_for(&service, |e| e.len() == 1);
-        // Same count, different content: a real pasteboard never does this, so it proves the
-        // service only reads on a count change.
         pasteboard.0.lock().unwrap().1 = content(PasteboardContent::Text("b".into()));
         settle(&pasteboard);
         assert_eq!(texts(&service.entries()), ["a"]);
@@ -1975,7 +1967,6 @@ mod tests {
         let after = wait_for(&second, |e| e.len() == 2);
         assert_eq!(after, before);
         settle(&pasteboard);
-        // The text still on the pasteboard at restart is not recorded again.
         assert_eq!(second.entries(), before);
     }
 
@@ -2071,7 +2062,6 @@ mod tests {
                 let name = format!("{name} all={all}");
                 let dir = test_dir(&format!("svc-damage-clear-{name}"));
                 fs::write(dir.join("history.json"), content).unwrap();
-                // A whole copy an older version made stays through every clear.
                 let older = dir.join("history.json.broken.7");
                 fs::write(&older, br#"{"version":1,"entries":[]}"#).unwrap();
                 let pasteboard = FakePasteboard::new();
@@ -2113,7 +2103,6 @@ mod tests {
         let file = serde_json::json!({"version": 1, "entries":
             [good("pin", true), {"id": "bad"}, good("plain", false)]});
         fs::write(dir.join("history.json"), serde_json::to_vec(&file).unwrap()).unwrap();
-        // An older unread copy, from a damaged load before this one.
         let older = dir.join("history.json.unread.1");
         fs::write(&older, br#"{"version":1,"entries":[7]}"#).unwrap();
         let broken = dir.join("history.json.broken");
@@ -2140,7 +2129,6 @@ mod tests {
             serde_json::json!({"id": id, "kind": {"type": "text", "text": id},
                 "created_at": 1, "pinned": pinned, "source_app": null})
         };
-        // With only pins listed nothing is removed, so the clear has to save by itself.
         for (name, entries, all) in [
             ("pins-only", vec![good("pin", true)], false),
             (
@@ -2964,7 +2952,6 @@ mod tests {
         let (dir, _pasteboard, _shared, service) = never_save_setup("svc-agent-stop");
         let b = service.entries()[0].id.clone();
         as_agent("claude", || service.delete(&b)).unwrap();
-        // A second service on the same folder loads what a start after a crash would.
         let restarted = Arc::<Shared>::default();
         let next = start_with(&FakePasteboard::new(), &dir, &restarted);
         wait_for(&next, |e| e.len() == 3);
@@ -3297,14 +3284,12 @@ mod tests {
             let mut kept = saved_entry("k", "k", 1, false, None);
             kept["rich"] = serde_json::json!({ "rtf": "k.rtf" });
             write_history(&dir, &[kept, pinned]);
-            // Not the store's own names, so never touched; a temp of the other folder's kind too.
             for name in ["p.html", "k.rtf", "notes.txt", "notes.txt.tmp", "x.png.tmp"] {
                 fs::write(dir.join("rich").join(name), b"x").unwrap();
             }
             for name in ["readme", "x.rtf.tmp", ".tmp"] {
                 fs::write(dir.join("images").join(name), b"x").unwrap();
             }
-            // The leftovers: unnamed payloads and the temp files of cut-off writes.
             for i in 0..orphans {
                 for name in [format!("gone{i}.html"), format!("gone{i}.rtf.tmp")] {
                     fs::write(dir.join("rich").join(name), b"x").unwrap();
@@ -3866,7 +3851,6 @@ mod tests {
         let before = probe.reads.load(Ordering::SeqCst);
         probe.busy.store(u32::MAX, Ordering::SeqCst);
         probe.pasteboard.copy_text("never readable");
-        // Each settle spans at least one poll: more than enough for every retry.
         for _ in 0..BUSY_RETRIES + 3 {
             settle(&probe.pasteboard);
         }
@@ -4370,7 +4354,6 @@ mod tests {
             let pasteboard = FakePasteboard::new();
             let (shared, notices) = noticed(super::tests::mode(mode));
             let service = start_with(&pasteboard, &dir, &shared);
-            // The concealed text, the concealed put-back or the clearing, in turn.
             for read in [
                 PasteboardRead::Concealed,
                 PasteboardRead::Concealed,

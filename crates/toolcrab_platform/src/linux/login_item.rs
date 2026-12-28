@@ -346,7 +346,7 @@ X-GNOME-Autostart-enabled=true
         );
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn the_config_home_defaults_to_dot_config_in_home() {

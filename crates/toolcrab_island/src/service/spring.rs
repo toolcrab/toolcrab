@@ -33,7 +33,6 @@ impl Spring {
                 * ((b * damped - zeta * omega * a) * cos - (a * damped + zeta * omega * b) * sin);
             (position, speed)
         } else {
-            // Critically damped (over-damped values are treated the same: no bounce).
             let b = velocity + omega * offset;
             let decay = (-omega * t).exp();
             let position = to + (offset + b * t) * decay;

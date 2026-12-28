@@ -235,6 +235,8 @@ impl Rules {
 /// it, a `>` substitution and room after the base value; a `>` substitution in a rule whose base
 /// value is no multiple needs a range with no multiple; `>>>` needs a rule before it, one without
 /// brackets; a plural needs a quotient below 2^31.
+///
+/// Decision record: `docs/adr/0092-rbnf-refuses-where-icu-differs.md`.
 fn check(rules: &[Rule]) -> Result<(), String> {
     let bracket = |rule: &Rule| rule.body.iter().any(|p| matches!(p, Part::Optional(..)));
     for (i, rule) in rules.iter().enumerate() {
@@ -255,7 +257,6 @@ fn check(rules: &[Rule]) -> Result<(), String> {
         if previous && bracket(&rules[i - 1]) {
             return Err(format!("{}: >>> into […]", rule.base));
         }
-        // ICU picks the plural form of the quotient cut to 32 bits.
         let plural = all(&rule.body).iter().any(|p| matches!(p, Part::Plural(_)));
         if plural && end / rule.divisor > i32::MAX as u64 {
             return Err(format!("{}: plural of a quotient beyond 2^31", rule.base));
@@ -287,13 +288,14 @@ fn subs(parts: &[Part]) -> Vec<(Take, Use)> {
 }
 
 /// One line `base[/radix]: body;` of rule set `set`; `names` are all rule set names with their `%`.
+///
+/// Decision record: `docs/adr/0092-rbnf-refuses-where-icu-differs.md`.
 fn rule(line: &str, set: usize, names: &[&str]) -> Result<Rule, String> {
     let (head, body) = line.split_once(':').ok_or("no colon")?;
     let body = body
         .strip_suffix(';')
         .ok_or("no closing semicolon")?
         .trim_start_matches(|c: char| c.is_ascii_whitespace());
-    // ICU skips Pattern_White_Space here, a set Rust's ASCII trim covers only part of.
     if body.starts_with(|c: char| c.is_whitespace() || matches!(c, '\u{200E}' | '\u{200F}')) {
         return Err("after the colon only space, tab, form feed or line breaks".into());
     }
@@ -314,7 +316,6 @@ fn rule(line: &str, set: usize, names: &[&str]) -> Result<Rule, String> {
     while let Some(next) = divisor.checked_mul(radix).filter(|&next| next <= base) {
         divisor = next;
     }
-    // ICU finds the exponent in floating point, which goes wrong for other base values this large.
     if base >= 10u64.pow(15) && (base != divisor || base > 10u64.pow(18)) {
         return Err("a base value from 10^15 on that is no power of the radix up to 10^18".into());
     }
@@ -880,7 +881,6 @@ mod tests {
             state
         };
         for _ in 0..20_000 {
-            // Every magnitude alike: a random number shifted right by a random amount.
             let n = next() >> (next() % 64);
             for (code, set) in all_sets() {
                 let words = spell(code, set, n);

@@ -240,6 +240,7 @@ const SEASON: &str = "План на сезон\n1. Вскопать грядки
 /// A quote, the cells of a table and a paragraph.
 const NOTES_END: &str = "Терпение растит больше, чем удобрение.\nСвёкла\nМай\nКонец заметок.";
 
+/// Decision record: `docs/adr/0020-web-selection-text.md`.
 fn cases() -> Vec<Case> {
     let case = |name, from, to, back, expected: &str| Case {
         name,
@@ -442,7 +443,6 @@ fn cases() -> Vec<Case> {
             false,
             "щики и капельный",
         ),
-        // Chrome gives "к", all of it before the word, as the selection after three drawn hyphens.
         case(
             "a word shorter than the drawn hyphens before it",
             "и капель",
@@ -450,7 +450,6 @@ fn cases() -> Vec<Case> {
             false,
             "и",
         ),
-        // Chrome gives "‐ки ": what is left past the part before it is a space.
         case(
             "starting with a space after drawn hyphens",
             " и к",
@@ -471,7 +470,6 @@ fn cases() -> Vec<Case> {
                 ),
             ),
         ),
-        // From the end of a paragraph with drawn hyphens into the next block.
         Case {
             after: true,
             kinds: &[Heading],

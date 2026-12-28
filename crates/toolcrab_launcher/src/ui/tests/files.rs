@@ -288,7 +288,6 @@ impl FileRig {
     #[track_caller]
     fn list_reports(&mut self) {
         self.rig.window.simulate_input("report");
-        // The files of an earlier answer show at once; tiles that the new one moves are held.
         self.wait("the files", |rig| {
             let is_newest = rig.view(|view| view.answer.results.generation == view.answer.newest);
             is_newest && rig.titles().len() == ALL.len()
@@ -443,7 +442,6 @@ fn while_the_answer_is_owed_old_files_stay_and_nothing_says_no_match(cx: &mut Te
     rig.rig.click_chip(Filter::Files);
     rig.rig.window.simulate_input("report");
     rig.wait_titles(&REPORTS);
-    // From now on no answer comes; that of the stop is not for this section.
     rig.search.stop();
     rig.rig.window.simulate_input(" tw");
     assert_eq!(rig.titles(), [REPORTS[1]]);
@@ -536,7 +534,6 @@ fn the_lines_and_the_placeholder_follow_the_settings(cx: &mut TestAppContext) {
     assert!(has_card(&mut rig.rig));
     rig.set(true, &[&docs]);
     rig.wait_titles(&REPORTS);
-    // The files may be listed just before the section takes the end of the first reading.
     rig.wait("the end of the reading", |rig| rig.rig.line().is_none());
     assert!(!has_card(&mut rig.rig));
     rig.set(true, &[]);
@@ -558,7 +555,6 @@ fn a_folder_that_was_away_between_two_looks_shows_its_files_again(cx: &mut TestA
     let docs = rig.dir.join("docs");
     rig.rig.click_chip(Filter::Files);
     rig.settle();
-    // The model looks at the end of this reading, so it looks again only after `UPDATE_GAP`.
     rig.files.refresh();
     rig.settle_disk();
     rig.rig.window.run_until_parked();
@@ -609,7 +605,6 @@ fn each_folder_is_searched_as_soon_as_its_first_reading_ends(cx: &mut TestAppCon
         rig.settle();
     };
     let reading = Some(StateLine::ReadingFolders);
-    // Long after the date of the files: none of them is offered while the text is blank.
     rig.set_days(0);
     rig.disk
         .set(|world| world.stuck_walks = vec!["middle", "large"]);
@@ -639,7 +634,6 @@ fn each_folder_is_searched_as_soon_as_its_first_reading_ends(cx: &mut TestAppCon
         rig.view(|view| view.answer.results.generation == view.answer.newest)
     });
     assert_eq!(rig.rig.line(), reading);
-    // The last folder goes while it is read, so its reading ends without a file.
     std::fs::remove_dir_all(&folders[2]).unwrap();
     rig.disk.set(|world| world.stuck_walks.clear());
     wait_states(&mut rig, [Ready, Ready, NotConnected]);
@@ -946,7 +940,6 @@ fn a_click_on_refresh_reads_once_and_the_new_file_shows(cx: &mut TestAppContext)
 fn a_refresh_shows_at_once_and_a_late_second_one_starts_nothing(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-stale", &FEW_APPS, true, false, cx);
     rig.list_under_files();
-    // The model has just looked, so it looks again only after `UPDATE_GAP`.
     rig.refresh_folders();
     rig.wait("the end", |rig| !rig.looks_reading());
     rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
@@ -974,7 +967,6 @@ fn enter_and_space_on_refresh_read_once_and_open_nothing(cx: &mut TestAppContext
     rig.rig.keys("down");
     assert_eq!(rig.selected(), REPORTS[1]);
     let mut walks = rig.walks();
-    // The clear button of the field is no tab stop; the four chips are.
     rig.rig.keys("tab tab tab tab tab");
     for key in ["enter", "space"] {
         rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
@@ -995,7 +987,6 @@ fn enter_and_space_on_refresh_read_once_and_open_nothing(cx: &mut TestAppContext
     assert!(rig.rig.launched().is_empty() && rig.rig.ran().is_empty());
     assert_eq!(rig.rig.filter(), Filter::Files);
     assert_eq!(rig.titles(), REPORTS);
-    // The focus is still on the button: the chip before it is one step back.
     rig.rig.keys("shift-tab shift-tab enter");
     assert_eq!(rig.rig.filter(), Filter::Actions);
 }
@@ -1058,7 +1049,6 @@ fn a_reading_that_ended_before_it_was_seen_shows_the_new_file_too(cx: &mut TestA
     rig.settle();
     rig.make_newest("Report new.txt");
     rig.refresh_folders();
-    // The model takes nothing meanwhile.
     let files = rig.files.clone();
     wait_for("the folder is read again", || {
         let read = &files.folders()[0];
@@ -1079,7 +1069,6 @@ fn a_section_that_is_not_drawn_asks_nothing_when_a_reading_ends(cx: &mut TestApp
             cx.notify();
         });
         rig.settle();
-        // Being drawn anew reads the quick folder again, and the section asks for what that found.
         rig.settle_disk();
         rig.settle();
         let (newest, before) = (rig.newest(), readings(&mut rig));
@@ -1178,7 +1167,6 @@ fn a_file_that_a_quiet_reading_finds_is_listed_without_another_key(cx: &mut Test
 
 #[gpui::test]
 fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppContext) {
-    // The opening of the second window reads no slow folder, so it brings no index of its own.
     let mut rig = FileRig::open_slow("launcher-files-overtaken", cx);
     rig.make_newest("contract.pdf");
     rig.refresh_folders();
@@ -1207,7 +1195,6 @@ fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppCont
     rig.wait("both answers", |rig| all(rig).iter().all(|view| view.1));
     let newest = all(&mut rig).map(|view| view.0).into_iter().max().unwrap();
 
-    // Both ask at the new index, the later one before the earlier one is answered.
     search_tests::hold_answer(&rig.search, newest + 1);
     rig.make_newest("contract new.pdf");
     rig.make_newest("Report new.txt");
@@ -1216,7 +1203,6 @@ fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppCont
         all(rig).iter().all(|view| view.0 > newest)
     });
     search_tests::release(&rig.search);
-    // The later one is answered, and before the model tells so the overtaken one is drawn.
     let search = rig.search.clone();
     wait_for("the later answer", || {
         search.results().generation == newest + 2
@@ -1241,8 +1227,6 @@ fn two_drawn_sections_with_other_texts_both_get_their_files(cx: &mut TestAppCont
     contracts.sort();
     assert_eq!(reports, ["Report new.txt", REPORTS[0], REPORTS[1]]);
     assert_eq!(contracts, ["contract new.pdf", "contract.pdf"]);
-    // One request of each for the index, and one more of the overtaken one, which nobody overtakes:
-    // the other section holds its answer by then.
     assert_eq!(first_asked.max(other_asked), newest + 3);
     for _ in 0..3 {
         rig.rig.window.update(|_, cx| cx.refresh_windows());
@@ -1302,7 +1286,6 @@ fn no_match_is_said_only_after_one_fresh_look_in_each_opening(cx: &mut TestAppCo
     let mut rig = FileRig::open_slow("launcher-files-look", cx);
     let no_match = Some(StateLine::NoMatch(Filter::Files));
     for opening in ["the first opening", "the next one"] {
-        // Else the opening itself looks for the text that is still there.
         rig.rig.keys("backspace backspace backspace backspace");
         rig.rig.reopen();
         rig.rig.click_chip(Filter::Files);
@@ -1331,7 +1314,6 @@ fn no_match_is_said_only_after_one_fresh_look_in_each_opening(cx: &mut TestAppCo
         assert_eq!(rig.walks(), walks + 1, "{opening}: no second look");
     }
 
-    // A section that stays open.
     rig.rig.advance(LOOK_GAP + Duration::from_secs(1));
     rig.settle();
     let walks = rig.walks();
@@ -1417,7 +1399,6 @@ fn a_click_and_enter_open_the_file_like_an_app(cx: &mut TestAppContext) {
             ("", panels)
         );
         rig.list_reports();
-        // The one opened before may go first now.
         while rig.selected() != REPORTS[0] {
             rig.rig.keys("down");
         }
@@ -1480,7 +1461,6 @@ fn a_file_that_did_not_open_stays_and_is_told_until_one_opens(cx: &mut TestAppCo
     assert_eq!(rig.failure(), Some((Ran::File, REPORTS[0].into(), 1)));
     assert_eq!(rig.titles(), ALL);
     rig.wait("the release", |rig| !rig.holds(REPORTS[0]));
-    // Shown in its folder instead: a success too.
     rig.answer(|world| {
         world.file_refusal = None;
         world.file_runs = Some(Ok(true));
@@ -1704,7 +1684,6 @@ fn only_a_file_that_is_still_in_the_cloud_has_the_mark(cx: &mut TestAppContext) 
     let mut rig = FileRig::open("launcher-files-cloud", &FEW_APPS, true, false, cx);
     rig.list_reports();
     assert_eq!(rig.drawn(REPORTS[0], "-cloud"), None);
-    // No file of a test can be in the cloud, so only the tile says so.
     let view = rig.rig.view.clone();
     view.update(&mut rig.rig.window, |view, cx| {
         let tile = view.tiles.iter_mut().find(|tile| tile.title == REPORTS[0]);
@@ -1782,7 +1761,6 @@ fn on_the_next_day_the_open_list_asks_once_and_moves_its_files(cx: &mut TestAppC
 #[gpui::test]
 fn a_heading_of_files_keeps_its_height_and_its_number_in_every_language(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-heading", &FEW_APPS, true, false, cx);
-    // The files are of October 2096.
     rig.list_after_days(100);
     let october = Period::Month {
         month: 10,
@@ -2197,7 +2175,6 @@ fn a_click_on_a_bar_lists_its_time_alone_and_on_the_chosen_one_all(cx: &mut Test
     assert_eq!(rig.is_drawn_chosen(bars[0].period), Some(false), "it stays");
     assert_eq!((rig.bounds(year), rig.strip()), (place, room));
 
-    // From one time to another.
     rig.click_drawn(bar_id(bars[0].period, ""));
     assert_eq!(rig.only(), Some(bars[0].period));
     rig.wait("the other time", |rig| {
@@ -2252,7 +2229,6 @@ fn a_time_without_a_row_has_its_bar_and_its_files_behind_it(cx: &mut TestAppCont
 fn tab_reaches_the_bars_and_enter_and_space_do_what_a_click_does(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-keys", &FEW_APPS, true, false, cx);
     rig.list_two_times();
-    // Past the chips, the refresh button and the first bar; the headings come later.
     let to_year = &"tab ".repeat(Filter::ALL.len() + 3);
     let focused = |rig: &mut FileRig| {
         let view = rig.rig.view.clone();
@@ -2280,7 +2256,6 @@ fn tab_reaches_the_bars_and_enter_and_space_do_what_a_click_does(cx: &mut TestAp
     }
     assert!(rig.called(FileCall::Look).is_empty(), "no file opened");
 
-    // A bar with the keyboard that goes with a new day loses no key.
     rig.rig.keys(to_year);
     assert!(!rig.rig.field_focused());
     let newest_bar = rig.bars()[0].period;
@@ -2318,7 +2293,6 @@ fn many_bars_stay_in_one_line_and_the_last_one_is_reached(cx: &mut TestAppContex
     rig.wait("the last time", |rig| rig.is_answered(Some(last)));
     assert!(is_inside(&mut rig, last), "the chosen one stays in view");
 
-    // The user scrolls the chosen bar away: it does not come back by itself.
     let scroll = |rig: &mut FileRig, y: f32| {
         let position = room.center();
         let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(y)));
@@ -2332,7 +2306,6 @@ fn many_bars_stay_in_one_line_and_the_last_one_is_reached(cx: &mut TestAppContex
     scroll(&mut rig, 5000.0);
     assert!(is_inside(&mut rig, first) && !is_inside(&mut rig, last));
 
-    // A time chosen by its heading.
     rig.click_drawn(BACK);
     rig.wait("all times", |rig| rig.is_answered(None));
     let view = rig.rig.view.clone();
@@ -2409,7 +2382,6 @@ fn the_keyboard_that_leaves_the_strip_moves_no_bar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_chosen_bar_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-moved", &FEW_APPS, true, false, cx);
-    // 20 August 2100, and the days before it: one in each time down to February but yesterday.
     let now = NOW + 160 * DAY;
     for days in [0, 3, 15, 40, 70, 100, 130, 160, 190] {
         rig.make_newer(&format!("Report {days}.txt"), now - days * DAY);
@@ -2454,7 +2426,6 @@ fn a_chosen_bar_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
     assert_eq!(periods(&mut rig), bars);
     assert!(rig.is_in_strip(Period::Today) && !rig.is_in_strip(february));
 
-    // Past the chips, the refresh button and the chip of the time.
     rig.rig.keys(&"tab ".repeat(Filter::ALL.len() + 3));
     rig.redraw();
     assert_eq!(rig.view(|view| view.focused_bar), Some(Period::Today));
@@ -2468,7 +2439,6 @@ fn a_chosen_bar_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_bar_with_the_keyboard_that_an_answer_moves_comes_into_view(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-strip-pushed", &FEW_APPS, true, false, cx);
-    // 20 August 2100, with files of the days before it but none of today or yesterday.
     let now = NOW + 160 * DAY;
     for days in [3, 15, 40, 70, 100, 130, 160, 190] {
         rig.make_newer(&format!("Report {days}.txt"), now - days * DAY);
@@ -2485,7 +2455,6 @@ fn a_bar_with_the_keyboard_that_an_answer_moves_comes_into_view(cx: &mut TestApp
     assert!(0 < in_view && in_view < bars.len());
     let last = bars[in_view - 1];
 
-    // Past the chips and the refresh button.
     let to_last = "tab ".repeat(Filter::ALL.len() + 1 + in_view);
     rig.rig.keys(&to_last);
     rig.redraw();
@@ -2507,7 +2476,6 @@ fn no_name_under_a_bar_is_cut_in_any_language(cx: &mut TestAppContext) {
     rig.list_two_times();
     let december = |year| Period::Month { month: 12, year };
     let day_of_new = day_of(4_100_000_000);
-    // Days after the one of `NEW`.
     let days = [
         (0, Period::Today),
         (1, Period::Yesterday),
@@ -2566,7 +2534,6 @@ fn every_bar_has_one_width_in_the_middle_of_its_button(cx: &mut TestAppContext) 
         rig.rig
             .window
             .update(|_, cx| cx.set_global(ShownLocale(code)));
-        // Past 7 days, a month and a month with its year, each beside a year.
         for days in [3, 23, 100] {
             rig.set_noon(day_of_new + days);
             rig.redraw();
@@ -2667,7 +2634,6 @@ fn until_the_answer_comes_the_last_one_stands_in_both_ways(cx: &mut TestAppConte
         (rig.titles(), rig.number()),
         (REPORTS.map(String::from).to_vec(), Some(2))
     );
-    // The late answer is for one time, and all are wanted.
     rig.hold_back(None, back);
     assert_eq!(rig.file_rows(), all);
     assert_eq!(rig.titles().len(), 3);
@@ -2682,7 +2648,6 @@ fn until_the_answer_comes_the_last_one_stands_in_both_ways(cx: &mut TestAppConte
         (REPORTS.map(String::from).to_vec(), Some(2))
     );
     assert_eq!(rig.rig.window.debug_bounds(BACK), None);
-    // The late answer is for all times, and one is wanted.
     rig.hold_back(Some(OF_2096), narrow);
     assert_eq!(rig.file_rows(), rows_of_2096());
     rig.hold_back(None, back);
@@ -2745,13 +2710,11 @@ fn a_new_day_leads_back_to_all_times_and_asks_once(cx: &mut TestAppContext) {
     rig.set_days(1258);
     rig.redraw();
     assert_eq!((rig.newest(), rig.only()), (newest + 1, None));
-    // The answer may be there already.
     assert!(rig.titles().ends_with(&REPORTS.map(String::from)));
     rig.wait_all_times();
     rig.redraw();
     assert_eq!(rig.newest(), newest + 1, "asked once");
 
-    // A click on a heading drawn the day before.
     rig.set_days(1259);
     let view = rig.rig.view.clone();
     rig.rig.window.update(|window, cx| {
@@ -3200,7 +3163,6 @@ fn under_all_the_wheel_over_the_strip_moves_the_list_or_the_bars(cx: &mut TestAp
     let mut before = rig.bounds(bar).expect("drawn").origin;
     let pixels = |x: f32, y: f32| gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y)));
     let lines = |y| gpui::ScrollDelta::Lines(gpui::point(0.0, y));
-    // Up at the top of the list moves nothing, also no bar.
     for (delta, moves_list, moves_bars) in [
         (pixels(-90.0, 0.0), false, true),
         (pixels(0.0, 20.0), false, false),
@@ -3315,7 +3277,6 @@ fn files_that_match_weakly_under_all_ask_for_no_fresh_look(cx: &mut TestAppConte
 fn enter_and_space_on_a_heading_do_what_a_click_does(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-narrow-keys", &FEW_APPS, true, false, cx);
     rig.list_two_times();
-    // "Best match" is no stop.
     let to_heading = &rig.tabs_to_heading();
     for key in ["enter", "space"] {
         rig.rig.keys(to_heading);
@@ -3360,7 +3321,6 @@ fn a_heading_with_the_keyboard_that_leaves_the_view_or_the_list_loses_no_key(
     assert_eq!(rig.selected(), last, "every key came");
     assert!(!rig.rig.field_focused());
 
-    // On this day all the headings are other ones.
     rig.set_days(1257 + 800);
     rig.redraw();
     let december = Period::Month {
@@ -3553,7 +3513,6 @@ fn a_mass_of_files_keeps_its_height_and_its_number_in_every_language(cx: &mut Te
             let row = rig.drawn(&best, "").expect("drawn");
             assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)), "{at}");
             if width < 100.0 {
-                // The icon and the button leave no room for text.
                 continue;
             }
             let text = rig.drawn(&best, "-text").expect("drawn");
@@ -3603,7 +3562,6 @@ impl FileRig {
             };
             view.answer.times.period(file.span)
         });
-        // The best match stands under no heading of time that could be clicked.
         let view = self.rig.view.clone();
         self.rig.window.update(|window, cx| {
             view.update(cx, |view, cx| view.show_only(Some(time), window, cx));
@@ -3745,7 +3703,6 @@ fn enter_and_a_click_on_a_file_of_a_spread_mass_open_it(cx: &mut TestAppContext)
     rig.assert_no_mass("the opening clears the text");
     rig.wait("the end", |rig| !rig.is_opening());
 
-    // A file that was opened has a row of its own.
     rig.wait("the use", |rig| {
         // The thread of the file may hand the use over only now.
         rig.rig.work();
@@ -4036,7 +3993,6 @@ impl FileRig {
                     moment: (now - ago) as i64,
                 }
             });
-            // No answer of the search takes their place.
             view.newest_recent += 1;
             view.answer.recent = Arc::new(RecentFiles {
                 generation: view.newest_recent,
@@ -4125,7 +4081,6 @@ fn the_files_to_go_on_with_keep_their_heights_in_every_language(cx: &mut TestApp
                 let row = rig.drawn(file, "").expect("drawn");
                 assert_eq!(row.size, size(px(width), px(logic::FILE_HEIGHT)), "{at}");
                 if width < 100.0 {
-                    // The icon and the button leave no room for text.
                     continue;
                 }
                 let text = rig.drawn(file, "-text").expect("drawn");
@@ -4386,7 +4341,6 @@ fn the_files_to_go_on_with_follow_a_reading_that_shows_nothing(cx: &mut TestAppC
     rig.redraw();
     assert_eq!(rig.asked_recent(), asked + 1, "asked once");
 
-    // The folder has as many files as before.
     std::fs::remove_file(rig.dir.join("docs/Newer.txt")).unwrap();
     rig.make_offered("Other.txt");
     rig.read_quietly();
@@ -4457,7 +4411,6 @@ fn only_the_newest_answer_changes_the_files_to_go_on_with(cx: &mut TestAppContex
     rig.list_offered();
     let view = rig.rig.view.clone();
     view.update(&mut rig.rig.window, |view, _| view.newest_recent += 1);
-    // The answer has another file less, but it is now that to an older request.
     rig.search.forget(&rig.dir.join("docs").join(REPORTS[0]));
     rig.settle();
     assert_eq!(rig.titles(), REPORTS);
@@ -4483,10 +4436,8 @@ fn the_answer_to_another_section_changes_the_files_to_go_on_with_too(cx: &mut Te
 #[gpui::test]
 fn the_control_of_continue_turns_the_setting_off_and_the_files_go_at_once(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-offer-hide", &FEW_APPS, true, false, cx);
-    // It draws no window again.
     let host = folders::tests::storing_host();
     rig.rig.window.update(|_, cx| cx.set_global(host));
-    // The four chips and the refresh button come first.
     let to_control = "tab tab tab tab tab tab";
     for key in [None, Some("enter"), Some("space")] {
         rig.offer(true);
@@ -5217,7 +5168,6 @@ fn the_pane_takes_neither_the_keyboard_nor_a_click(cx: &mut TestAppContext) {
     rig.rig.keys(&format!("{to_heading}enter"));
     rig.wait("one time", |rig| rig.is_answered(Some(OF_2096)));
 
-    // Nothing is listed, so past the chips and the refresh button only the pane could stop it.
     rig.type_held_back("reportless");
     rig.let_through();
     rig.pane();
@@ -5562,7 +5512,6 @@ fn a_file_that_changed_gets_a_new_picture_and_one_that_did_not_keeps_it(cx: &mut
     assert_eq!((rig.selected(), rig.selected_size()), (NEW.into(), Some(4)));
     rig.pass(logic::PICTURE_REST);
     assert!(rig.bounds(PANE_ICON).is_some());
-    // Looked at before the new one comes: the bytes of the test are the same, and so is their id.
     assert_eq!(rig.kept(&first), (false, false));
     rig.answer(|_| ());
     let second = rig.wait_picture(NEW);
@@ -5678,7 +5627,6 @@ fn the_row_of_a_file_found_in_the_cloud_has_the_mark_while_selected(cx: &mut Tes
     assert_eq!(rows(&mut rig), before);
 }
 
-// Elsewhere the error has another meaning.
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_file_of_a_folder_in_the_cloud_is_marked_and_not_dragged(cx: &mut TestAppContext) {
@@ -5972,7 +5920,6 @@ fn escape_leads_from_the_time_of_the_text_to_all_files_and_a_blank_field(cx: &mu
 #[gpui::test]
 fn no_answer_to_a_phrase_moves_the_list(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_kinds("launcher-asked-shift", cx);
-    // The first request of the section, so no earlier one told it the day.
     rig.search_held_back("files from yesterday", Some(Period::Yesterday));
     assert!(rig.titles().is_empty() && rig.bars().is_empty());
     let room = rig.strip();
@@ -6029,7 +5976,6 @@ impl FileRig {
     fn understood(&mut self) -> Vec<(String, bool)> {
         let chips = self.view(|view| view.understood_chips("en"));
         let row = self.bounds(UNDERSTOOD).expect("the row");
-        // The refresh button may have gone on in a row of its own.
         let filters = self.bounds("launcher-refresh").expect("drawn");
         assert_eq!(row.top(), filters.bottom() + px(tokens::GAP));
         assert_eq!(self.strip().top(), row.bottom() + px(tokens::GAP));
@@ -6346,7 +6292,6 @@ fn tab_reaches_the_chips_of_what_was_understood_and_enter_and_space_press_them(
     cx: &mut TestAppContext,
 ) {
     let mut rig = FileRig::open_kinds("launcher-literal-keys", cx);
-    // Listed and not held at the press, so that the key could open it.
     let named = "Report yesterday.pdf";
     rig.make_newer(named, NOW - DAY - 2);
     rig.read_new_files();
@@ -6675,7 +6620,6 @@ fn a_chip_does_nothing_while_an_input_method_composes(cx: &mut TestAppContext) {
     compose(&mut rig, "s");
     let before = ("pdf reports".into(), "pdf report".into());
     assert_eq!(press(&mut rig), before);
-    // Given up, a composition holds no press back.
     compose(&mut rig, "");
     let after = "\"pdf\" report".to_string();
     assert_eq!(press(&mut rig), (after.clone(), after));
@@ -6821,7 +6765,6 @@ fn a_bar_narrows_a_stretch_of_time_and_each_way_back_leads_to_it(cx: &mut TestAp
 fn a_time_of_days_shows_its_dates_and_a_bar_narrows_it(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_stretches("launcher-stretch-days", cx);
     let today = rig.view(|view| view.answer.times.today());
-    // Day 0 was a Thursday.
     let weekday = [
         "thursday",
         "friday",
@@ -6863,7 +6806,6 @@ fn on_a_new_day_a_stretch_of_time_moves_and_is_asked_for_once(cx: &mut TestAppCo
     let mut rig = FileRig::open_kinds("launcher-stretch-day", cx);
     let (oldest, talk) = ("Oldest.txt", "Talk.pptx");
     rig.make_newer(oldest, NOW - 7 * DAY);
-    // Tomorrow counts as today, so it is in the week from the day before its own.
     rig.make_newer(talk, NOW + 3 * DAY);
     rig.read_new_files();
     rig.type_stretch(WEEK);
@@ -6892,7 +6834,6 @@ fn on_a_new_day_a_stretch_of_time_moves_and_is_asked_for_once(cx: &mut TestAppCo
 #[gpui::test]
 fn no_file_of_another_stretch_of_time_stands_in(cx: &mut TestAppContext) {
     let mut rig = FileRig::open_stretches("launcher-stretch-late", cx);
-    // The same kind and no name in all of them: only the time differs.
     for (text, only) in [
         ("pdf from march", None),
         ("pdf from yesterday", Some(Period::Yesterday)),
@@ -6975,7 +6916,6 @@ fn the_way_back_from_a_mass_leads_to_the_stretch_of_time_it_was_chosen_in(cx: &m
     ];
     assert_eq!(bars, counts);
 
-    // Its row is below the others, and out of view.
     rig.select(&best);
     rig.spread(&best);
     assert!(rig.titles().iter().all(|title| title.starts_with("Shot ")));
@@ -7039,7 +6979,6 @@ fn a_file_named_like_a_phrase_about_a_time_is_found(cx: &mut TestAppContext) {
         assert!(rig.has_best(), "{filter:?}");
     }
 
-    // The time that still runs is asked for as a stretch.
     rig.make_newer("March invoice.txt", 1);
     rig.read_new_files();
     rig.type_anew("march invoice.txt", None);
@@ -7075,7 +7014,6 @@ fn a_phrase_with_a_file_is_not_taken_for_a_name(cx: &mut TestAppContext) {
     assert_eq!(rig.titles(), ["Old budget.txt"]);
     assert_eq!(rig.filled(), [true]);
 
-    // Another time chosen by the user is a part of the phrase, not of the name.
     rig.rig.keys("escape");
     rig.wait("all times", |rig| rig.is_answered(None));
     assert_eq!(rig.titles().len(), 3);
@@ -7093,7 +7031,6 @@ fn a_file_for_the_phrase_that_comes_later_ends_the_search_by_name(cx: &mut TestA
     assert!(rig.is_answered(Some(DECEMBER)) && !rig.is_whole());
     assert_eq!(rig.filled(), [true]);
 
-    // It turns out to be gone.
     let gone = rig.dir.join("docs").join("Old budget.txt");
     rig.search.forget(&gone);
     rig.wait_titles(&[DECEMBER_BUDGET]);
@@ -7134,7 +7071,6 @@ fn files_found_by_the_name_do_not_cancel_the_second_look(cx: &mut TestAppContext
     rig.set_days(1257);
     rig.pass_some_time();
     let walks = rig.walks();
-    // Saved after the last reading.
     rig.make_newer(new, 1);
     rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
     rig.type_anew("invoice december", None);
@@ -7188,7 +7124,6 @@ fn no_second_look_for_a_time_or_a_mass_chosen_among_files_found_by_the_name(
 ) {
     let mut rig = FileRig::open_named_like_phrases("launcher-whole-look-chosen", cx);
     rig.type_anew("december budget", None);
-    // As if no look was made yet.
     let wants = |rig: &mut FileRig, only, mass| {
         let view = rig.rig.view.clone();
         view.update(&mut rig.rig.window, |view, _| {
@@ -7293,7 +7228,6 @@ fn bars_escape_and_chips_work_on_files_found_by_the_name(cx: &mut TestAppContext
     );
     assert_eq!((rig.is_whole(), rig.filled()), (true, vec![false]));
 
-    // A new index leaves the choice.
     let newest = rig.newest();
     rig.read_new_files();
     rig.wait("yesterday again", |rig| {

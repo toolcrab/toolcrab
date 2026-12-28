@@ -264,9 +264,9 @@ impl System for RealSystem {
         fs::metadata(path).ok()?.modified().ok()
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
         let mut command = std::process::Command::new(shell);
-        // No input: a start-up file that asks a question gets end of file instead of waiting.
         command
             .args(["-lic", script])
             .stdin(std::process::Stdio::null());
@@ -303,7 +303,6 @@ impl System for RealSystem {
             .args(args)
             .current_dir(dir)
             .stdin(std::process::Stdio::null());
-        // A non-Unicode `PATH` is left as it is.
         if let Some(inherited) = std::env::var_os("PATH").unwrap_or_default().to_str() {
             let known = detect::known_dirs(Os::CURRENT, self);
             command.env("PATH", run_path(Os::CURRENT, program, &known, inherited));

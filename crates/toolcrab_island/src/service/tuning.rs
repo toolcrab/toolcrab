@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-// Closed shape.
 /// Bottom corner radius of the closed shape on a notch (the notch's own rounding).
 pub const CLOSED_RADIUS: f32 = 10.0;
 /// The small concave "ears" where the closed shape meets the top edge.
@@ -32,8 +31,6 @@ pub const STRIP_THICKNESS_CHOICES: [i64; 4] = [2, 3, 4, 5];
 pub const STRIP_MARK_WIDTH: f32 = 24.0;
 pub const STRIP_MARK_GAP: f32 = 4.0;
 
-// Closed-island notices and activities: they widen the closed shape into "ears" beside the
-// notch (icon and text left, detail or meter right), or show inline in the capsule.
 pub const GLYPH_SIZE: f32 = 14.0;
 /// Between the icons, between the icon and the text, and between the text and the detail in a
 /// capsule.
@@ -57,11 +54,9 @@ pub const MAX_CAPSULE_WIDTH: f32 = 320.0;
 pub const EARS_RESPONSE: f32 = 0.35;
 pub const EARS_DAMPING: f32 = 0.8;
 
-// Peek (hover affordance).
 pub const PEEK_EXTRA_WIDTH: f32 = 16.0;
 pub const PEEK_EXTRA_HEIGHT: f32 = 6.0;
 
-// Expanded shape.
 pub const EXPANDED_WIDTH: f32 = 452.0;
 /// Bounds for the width a section may ask for.
 pub const MIN_EXPANDED_WIDTH: f32 = 292.0;
@@ -78,13 +73,11 @@ pub const MAX_EXPANDED_HEIGHT: f32 = 586.0;
 /// Room around the expanded size inside the fixed window, so a spring overshoot is not cut.
 pub const OVERSHOOT_ROOM: f32 = 24.0;
 
-// Pointer.
 /// The pointer counts as on the closed shape this close to it.
 pub const HOVER_MARGIN: f32 = 4.0;
 /// The pointer counts as on the expanded shape this close to it (tolerance before closing).
 pub const CLOSE_MARGIN: f32 = 12.0;
 
-// Delays.
 /// Hovering this long shows the peek.
 pub const PEEK_DELAY: Duration = Duration::from_millis(120);
 /// Hovering this long in total opens the island (`open_delay_ms`, kept between the bounds),
@@ -123,7 +116,6 @@ pub fn clamp_open_delay(ms: i64) -> Duration {
     Duration::from_millis(ms.clamp(MIN_OPEN_DELAY_MS, MAX_OPEN_DELAY_MS) as u64)
 }
 
-// Motion.
 /// Expand: a spring with a small overshoot.
 pub const EXPAND_RESPONSE: f32 = 0.4;
 pub const EXPAND_DAMPING: f32 = 0.78;

@@ -241,9 +241,9 @@ fn failed_check_text(error: &service::CheckError, state: &State) -> String {
     )
 }
 
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 fn refresh_value(shared: &Shared) -> Result<Value> {
     if shared.state().brew == Brew::Missing {
-        // A refresh looks for brew again (it may have been installed since).
         shared.refresh();
         return Ok(poll());
     }

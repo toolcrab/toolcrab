@@ -448,7 +448,6 @@ fn command_spec(name: &str, cx: &App) -> Option<CommandSpec> {
 
 fn record(row: Row, act: Act, now: Instant, cx: &mut App) {
     let run = cx.default_global::<AgentLog>().add(row, act, now);
-    // With the island off nothing is connected and the notifier drops the notice.
     if let Some(notices) = cx.try_global::<island::Notices>() {
         notices.0.notice(notice(&run));
     }
@@ -900,7 +899,6 @@ mod tests {
         assert_eq!((late.changed, late.refused), (0, 1));
         let same = next_run(Some(first), start, Act::Changed);
         assert_eq!(same.changed, 2, "at the same instant");
-        // The window slides: each call keeps the run open for another window.
         let mut run = first;
         for step in 1..=5u32 {
             run = next_run(Some(run), at(RUN_WINDOW / 2 * step), Act::Changed);
@@ -1642,7 +1640,7 @@ mod tests {
         let mut bytes = text.into_bytes();
         bytes.extend_from_slice(b"\xff\xfe\n");
         bytes.extend_from_slice(format!("{}\n", encode(&file_row(4))).as_bytes());
-        bytes.extend_from_slice(b"{\"at\":5,\"agent\""); // a line cut off by a crash
+        bytes.extend_from_slice(b"{\"at\":5,\"agent\"");
         std::fs::write(&path, bytes).unwrap();
         let (rows, lines, torn) = load(&path).unwrap();
         assert_eq!(
@@ -2065,8 +2063,6 @@ refused: blocked"#;
             let row = summary(&spec.name, &args, Some(&spec), spec.log_args(), &registry());
             let act = notice_of(Act::of(Some(&spec), Outcome::Ok));
             lines.push(format!("{}: {act} | {row}", spec.name));
-            // A refused call may carry what the schema would refuse: words outside it, any
-            // shape, unknown keys.
             let mut odd: serde_json::Map<String, Value> = spec
                 .properties()
                 .keys()

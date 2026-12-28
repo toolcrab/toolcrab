@@ -704,7 +704,6 @@ fn merge(a: &Item, b: &Item, speed: f64) -> Option<Item> {
     if a.language != b.language {
         return None;
     }
-    // Japanese and Chinese put no space between sentences.
     let space = match b.text.chars().next() {
         Some(c) if wide(c) || "「『（".contains(c) => "",
         _ => " ",
@@ -834,7 +833,6 @@ pub(crate) mod tests {
 
     #[test]
     fn grouping_and_left_over() {
-        // Each "Раз." becomes "Раз — это фраза.", too long to be short.
         let long = |text: &str| text.replace('.', " — это фраза.");
         let cases: [(&str, &[&str]); 6] = [
             ("Раз.", &["Раз."]),
@@ -845,7 +843,6 @@ pub(crate) mod tests {
                 "Раз. Два. Три. Четыре. Пять.",
                 &["Раз.", "Два. Три.", "Четыре. Пять."],
             ),
-            // Only the first sentence of the whole text stands alone.
             ("Раз.\n\nДва. Три. Четыре.", &["Раз.", "Два. Три. Четыре."]),
         ];
         for (text, expected) in cases {
@@ -867,29 +864,22 @@ pub(crate) mod tests {
             "Это третья длинная фраза.",
         );
         let cases: [(String, &[&str]); 9] = [
-            // The first sentence of the text, joined to the next: one piece, no pause inside.
             (
                 "Привет! Вот так звучит мой голос.".into(),
                 &["Привет! Вот так звучит мой голос."],
             ),
-            // The last of a paragraph joins the one before, the first of the text too.
             (format!("{a} Конец."), &["Это первая длинная фраза. Конец."]),
-            // In the middle: to the next one, then paired as any other.
             (
                 format!("{a} {b} Да. {c}"),
                 &[a, "Это вторая длинная фраза. Да. Это третья длинная фраза."],
             ),
-            // Two in a row join each other and the next.
             (
                 format!("{a} Да. Нет. {b}"),
                 &[a, "Да. Нет. Это вторая длинная фраза."],
             ),
-            // All short: one piece.
             ("Да. Нет. Ага.".into(), &["Да. Нет. Ага."]),
-            // A heading and a paragraph of one sentence stay alone.
             (format!("Привет!\n\n{a}"), &["Привет!", a]),
             (format!("{a}\n\nДа.\n\n{b}"), &[a, "Да.", b]),
-            // 12 length units is short, 13 is not.
             (
                 format!("Ну и что же? {a}"),
                 &["Ну и что же? Это первая длинная фраза."],
@@ -899,7 +889,6 @@ pub(crate) mod tests {
         for (text, expected) in cases {
             assert_eq!(texts(&prepared(&text, &RU)), expected, "{text}");
         }
-        // Wide letters count three units each: two are short, five are not.
         let pieces = prepared("はい。これは長い文です。", &JA);
         assert_eq!(texts(&pieces), ["はい。これは長い文です。"]);
         let pieces = prepared("そうですね。これは長い文です。", &JA);
@@ -919,7 +908,6 @@ pub(crate) mod tests {
                     "Потом все ушли домой.",
                 ],
             ),
-            // One sentence; a spaced dash, a colon.
             (
                 "After a long week of careful testing, the team finally shipped the new version.",
                 &[
@@ -941,12 +929,10 @@ pub(crate) mod tests {
                     "the cart, the checkout and the emails for buyers.",
                 ],
             ),
-            // No clause mark; a hyphen inside a word is none.
             (
                 "Утром кто-то из нас проверил новую сборку и почти все функции заработали.",
                 &["Утром кто-то из нас проверил новую сборку и почти все функции заработали."],
             ),
-            // Too early (an introductory word, two words), then the next mark that fits.
             (
                 "Да, мы проверили новую сборку и все функции заработали без ошибки.",
                 &["Да, мы проверили новую сборку и все функции заработали без ошибки."],
@@ -962,7 +948,6 @@ pub(crate) mod tests {
                     "деревня медленно проснулась и наполнилась голосами.",
                 ],
             ),
-            // Three words before the mark at least, twelve at most, six after it at least.
             (
                 "Утром мы проверили, и почти все функции заработали без ошибки.",
                 &[
@@ -987,7 +972,6 @@ pub(crate) mod tests {
                 "Утром мы проверили новую сборку, и всё сразу заработало хорошо.",
                 &["Утром мы проверили новую сборку, и всё сразу заработало хорошо."],
             ),
-            // Inside quotes or brackets, and between numbers.
             (
                 "Он сказал «мы придём завтра, если будет хорошая погода» и ушёл домой без лишних слов.",
                 &[
@@ -1016,7 +1000,6 @@ pub(crate) mod tests {
                     "Мы ждали десять, двадцать или даже тридцать гостей на этом большом празднике в субботу.",
                 ],
             ),
-            // Only the first sentence of the text: not one after a heading.
             (
                 "Привет!\n\nУтром мы проверили новую сборку, и почти все функции заработали без ошибки.",
                 &[
@@ -1095,14 +1078,12 @@ pub(crate) mod tests {
                     "a big step forward for the whole team.",
                 ],
             ),
-            // Inside German quotes and a Spanish inverted exclamation: no cut.
             whole(
                 "Er sagte „wir kommen morgen, wenn das Wetter gut ist“ und ging ohne viele Worte nach Hause.",
             ),
             whole(
                 "¡Qué bien salió todo ayer en la oficina, cuando llegó el nuevo jefe del equipo!",
             ),
-            // Past the closing German quote, a mark cuts again.
             (
                 "Er sagte „wir kommen“ am Abend, und alle gingen dann sehr zufrieden nach Hause.",
                 vec![
@@ -1110,7 +1091,6 @@ pub(crate) mod tests {
                     "und alle gingen dann sehr zufrieden nach Hause.",
                 ],
             ),
-            // Five words after the mark: no cut; six: cut.
             whole("We checked the new build carefully, and every feature worked fine."),
             (
                 "We checked the new build carefully, and every single feature worked fine.",
@@ -1137,7 +1117,6 @@ pub(crate) mod tests {
                 "Второй абзац.",
             ]
         );
-        // Each covers its own words of the input; the rest of the sentence ends the paragraph.
         assert_eq!(
             &text[pieces[0].source.clone()],
             "Утром мы проверили новую сборку,"
@@ -1148,9 +1127,7 @@ pub(crate) mod tests {
         );
         let ends: Vec<bool> = pieces.iter().map(|piece| piece.paragraph_end).collect();
         assert_eq!(ends, [false, true, true]);
-        // A clause pause in the first piece's budget, no sentence end.
         assert!((pieces[0].duration.unwrap() - budget(12.0, 0.0, 1.0, 1.0)).abs() < 1e-9);
-        // Japanese and Chinese are never cut there; neither is text written as is.
         let pieces = prepared("そうですね、これは長い文ですが、まだ続きます。", &JA);
         assert_eq!(pieces.len(), 1);
         let as_written = PrepareOptions {
@@ -1167,22 +1144,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_short_sentence_stays_alone_when_a_join_is_over_a_limit() {
-        // 500 characters: at the limit alone, over it with "Да." before it.
         let long = format!("{}.", words("встр", 100));
         assert_eq!(long.chars().count(), MAX_TEXT_CHARS);
         let pieces = prepared(&format!("Да. {long}"), &RU);
         assert_eq!(texts(&pieces), ["Да.", long.as_str()]);
-        // It joins the one before instead.
         let pieces = prepared(&format!("Вот начало текста. Да. {long}"), &RU);
         assert_eq!(texts(&pieces), ["Вот начало текста. Да.", long.as_str()]);
-        // Neither fits: alone.
         let pieces = prepared(&format!("{long} Да. {long}"), &RU);
         assert_eq!(texts(&pieces), [long.as_str(), "Да.", long.as_str()]);
     }
 
     #[test]
     fn languages_do_not_share_a_piece() {
-        // A short sentence does not join one in another language either.
         let pieces = prepared("Раз. Два. Hello there. Три.", &RU);
         assert_eq!(texts(&pieces), ["Раз. Два.", "Hello there.", "Три."]);
         let languages: Vec<Language> = pieces.iter().map(|piece| piece.language).collect();
@@ -1248,7 +1221,6 @@ pub(crate) mod tests {
                 .all(|piece| piece.language == Language::Ru)
         );
 
-        // No clause mark: cut between words, at the last that fits.
         let text = format!("Вот начало текста. {}", sentence(200));
         let pieces = prepared(&text, &RU);
         assert!(pieces.len() > 2);
@@ -1295,7 +1267,6 @@ pub(crate) mod tests {
 
     #[test]
     fn no_piece_of_marks_only() {
-        // 499 characters: with the tail the sentence is over the limit, cut at the last space.
         let long = words("встр", 100);
         for tail in ["—", "👍"] {
             let pieces = prepared(&format!("Вот начало текста. {long} {tail}"), &RU);
@@ -1305,7 +1276,6 @@ pub(crate) mod tests {
                 "{tail}"
             );
         }
-        // A tail that fits joins the part before it.
         let pieces = prepared(
             &format!("Вот начало текста. Слово, 👍 {}", "ж".repeat(600)),
             &RU,
@@ -1513,14 +1483,12 @@ pub(crate) mod tests {
 
     #[test]
     fn long_japanese_is_cut() {
-        // No mark: 100 kana per piece (3 units each), cut between characters.
         let long = format!("{}。", "あ".repeat(250));
         let pieces = prepared(&long, &JA);
         let lengths: Vec<usize> = pieces.iter().map(|p| p.text.chars().count()).collect();
         assert_eq!(lengths, [100, 100, 51]);
         assert_eq!(texts(&pieces).concat(), long);
 
-        // Cut after the last 、 that fits.
         let clause = "これは長い文の一部です、";
         let text = format!("これが始めの文です。{}終わり。", clause.repeat(20));
         let pieces = prepared(&text, &JA);
@@ -1534,7 +1502,6 @@ pub(crate) mod tests {
             &text["これが始めの文です。".len()..]
         );
 
-        // Quoted speech is one sentence: cut after `。」`, never inside the quote.
         let quote = "彼は「はい。」と言った";
         let text = format!("これが始めの文です。{}。", quote.repeat(80));
         let pieces = prepared(&text, &JA);
@@ -1550,7 +1517,6 @@ pub(crate) mod tests {
             texts(&pieces[1..]).concat(),
             &text["これが始めの文です。".len()..]
         );
-        // An end mark beats a later clause mark; `？` and `』` count too.
         for unit in ["「ああ。」いい、", "『ああ？』いい、", "（ああ！）いい、"]
         {
             let text = format!("これが始めの文です。{}", unit.repeat(60));
@@ -1566,7 +1532,6 @@ pub(crate) mod tests {
             );
         }
 
-        // Digits weigh like kana: 100 per piece.
         let digits = prepared(&format!("番号{}。", "７".repeat(300)), &JA);
         assert!(digits.iter().all(|p| p.text.chars().count() <= 100));
     }
@@ -1583,7 +1548,6 @@ pub(crate) mod tests {
                 (Language::De, None)
             );
         }
-        // Polish is not one of ours: as written.
         let pl = "Sklep został otwarty w 2019 roku i szybko stał się popularny w okolicy.";
         let pieces = prepared(pl, &RU);
         assert_eq!(texts(&pieces), [pl]);
@@ -1596,9 +1560,7 @@ pub(crate) mod tests {
     #[test]
     fn german_paragraph_in_words() {
         let text = "Der Termin ist um 14:30 Uhr im dritten Stock. Bitte überweisen Sie 25,50 € für 1 Person. Der Kurs dauert 6–10 Wochen und ist 120 km entfernt, in der Goethestraße 12 in Berlin.";
-        // The detector cannot call the short middle sentence German: as written.
         let said = "Der Termin ist um 14:30 Uhr im dritten Stock. Bitte überweisen Sie 25,50 € für 1 Person. Der Kurs dauert sechs bis zehn Wochen und ist hundertzwanzig Kilometer entfernt, in der Goethestraße zwölf in Berlin.";
-        // Joined at dots with parts the detector cannot call German: as written.
         let joined = "Der Termin ist am 8. Dezember um 14:30 Uhr im 3. Stock. Bitte überweisen Sie bis zum 15. Januar 25,50 €, d. h. den Betrag für 1 Person.";
         for default in [Language::De, Language::Ru, Language::En] {
             let options = PrepareOptions {
@@ -1681,6 +1643,7 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
     #[test]
     fn sentences_go_on_only_where_a_join_table_says() {
         use Language::{De, En, Other, Ru};
@@ -1734,7 +1697,6 @@ pub(crate) mod tests {
                 De,
                 &[("Вариант b.", Ru), ("Потом другой.", Ru)],
             ),
-            // A dot before a word that is never a noun ends a German sentence.
             (
                 "Der Umsatz stieg auf 5 Mio. Im Vorjahr waren es 4 Mio. Das ist ein gutes Ergebnis.",
                 De,
@@ -1780,7 +1742,6 @@ pub(crate) mod tests {
                 De,
                 &[("Ab 1. Juli ist alles anders.", Other)],
             ),
-            // After a short form that closes a clause, a capital starts a sentence.
             (
                 "Wir kaufen Obst usw. Gemüse gibt es auch im Laden.",
                 De,
@@ -1805,7 +1766,6 @@ pub(crate) mod tests {
                     ("Viele fahren trotzdem schneller.", De),
                 ],
             ),
-            // With a Ru default the tail alone is En: not joined, and "1." stays as written.
             (
                 "Ab 1. Juli ist alles anders.",
                 Ru,
@@ -1827,8 +1787,6 @@ pub(crate) mod tests {
                 .collect();
             assert_eq!(sentences_of(text, default), expected, "{text:?}");
         }
-        // One sentence with every default: De, or Other (as written) when the joined text or a
-        // part with a number is not surely German.
         for (text, language) in [
             ("Wir kommen am 8. Dezember 2026 in Berlin an.", Other),
             ("Zu meinem 18. Geburtstag kamen alle meine Freunde.", De),
@@ -1851,7 +1809,6 @@ pub(crate) mod tests {
                 );
             }
         }
-        // A short German part alone is En with a default that is not Latin: no join.
         for (text, de, ru) in [
             (
                 "Der Umsatz lag bei 5 Mio. Euro im letzten Jahr.",
@@ -2235,7 +2192,6 @@ pub(crate) mod tests {
                 assert_eq!(prepared(english, &options)[0].language, Other);
             }
         }
-        // The detector rates this English sentence German over En at 0.43.
         let turn = "Turn left after 200 meters.";
         let said = "Turn left after zweihundert meters.";
         for default in [De, Ru, En] {
@@ -2364,7 +2320,6 @@ pub(crate) mod tests {
                 ("Luego volvimos a casa.".to_owned(), Es),
             ]
         );
-        // "tel" is in both tables: the table whose language the joined text is in keeps it.
         let german = "Sie erreichen unser Büro jederzeit unter der Tel. 030 1234567 am Vormittag.";
         let spanish = "Llame a nuestra oficina al tel. 912 345 678 por la mañana.";
         for default in [De, Es] {
@@ -2546,7 +2501,6 @@ pub(crate) mod tests {
             spoken("La 2.ª edición reunió a 15.000 asistentes.", Es),
             "La segunda edición reunió a quince mil asistentes."
         );
-        // Greek "μ" and "Ω" typed for micro and ohm are units, not another script.
         assert_eq!(
             spoken(
                 "La dosis diaria recomendada es de 50 μg para los adultos.",
@@ -2561,7 +2515,6 @@ pub(crate) mod tests {
             ),
             "La resistencia del circuito es de cinco Ω y la corriente es baja."
         );
-        // Known limit: a part that mixes Cyrillic and German gets German words.
         let text = "Купил 3 кг яблок и т. д. Ich kaufte 3 kg Äpfel und 2 Liter Milch.";
         for default in [Ru, En, Es] {
             assert_eq!(
@@ -2770,7 +2723,6 @@ pub(crate) mod tests {
                 assert_eq!(spoken(text, default), said, "{default:?}");
             }
         }
-        // Title Case leaves too few words without its names; alone and after a Spanish sentence.
         let spanish = [
             "cuarenta", "mil", "setenta", "nueve", "ochenta", "cinco", "tres", "quince",
         ];
@@ -2907,8 +2859,6 @@ pub(crate) mod tests {
                     ("Euro, mehr unter Tel. 030 123456.", Other),
                 ],
             ),
-            // German joins at "h.", Spanish at "Sr.": only the Spanish join is kept; the short
-            // first part is not Spanish-evident.
             (
                 "El viaje dura 12 h. Luego nos recoge el Sr. García en la estación.",
                 Es,
@@ -2946,8 +2896,6 @@ pub(crate) mod tests {
                     ("Cuesta aprox. 20 euros.", Other),
                 ],
             ),
-            // The detector reads the German start as Spanish, so no German join is kept; the
-            // Spanish join is unsure and reads as one sentence as written.
             (
                 "Rufen Sie uns unter Tel. 030 1234567 an. Llame al tel. 912 345 678 y pregunte \
                  por el Sr. García.",
@@ -2960,7 +2908,6 @@ pub(crate) mod tests {
                     ),
                 ],
             ),
-            // Both tables join at "Tel." and the joined text is neither language: as written.
             (
                 "Hotline Tel. 030 1234567.",
                 De,
@@ -3028,8 +2975,6 @@ pub(crate) mod tests {
         ] {
             assert_eq!(spoken(text, default), said, "{text:?} {default:?}");
         }
-        // With a Spanish default the detector calls no part of this German text German: its
-        // Spanish joins are not kept, and the text goes as written.
         assert_eq!(
             sentences_of(cases[2].0, Es),
             [
@@ -3041,8 +2986,6 @@ pub(crate) mod tests {
             sentences_of(cases[3].0, Es),
             [(cases[3].0.to_owned(), Other)]
         );
-        // With the German table present, the dot after "h." joins Spanish text into one sentence
-        // that goes as written; the Spanish table alone cuts it.
         let text = "Son 2 h. Vale 5 euros.";
         assert_eq!(sentences_of(text, Es), [(text.to_owned(), Other)]);
         assert_eq!(spoken(text, Es), text);
@@ -3079,7 +3022,6 @@ pub(crate) mod tests {
             assert!(piece.text.chars().count() <= PASS_UNITS, "{piece:?}");
         }
         assert_eq!(texts(&pieces[1..]).join(" "), sentence);
-        // Two sentences that fit alone but not together stay apart.
         let half = format!("{}.", ["Der Laden hat heute geöffnet"; 6].join(" und "));
         let pieces = prepared(&format!("Here the text starts. {half} {half}"), &DE);
         assert_eq!(texts(&pieces)[1..], [half.as_str(), half.as_str()]);
@@ -3147,7 +3089,6 @@ pub(crate) mod tests {
                     );
                     let leaked = rest.split_whitespace().find(|word| WORDS.contains(word));
                     assert_eq!(leaked, None, "{default:?} {text}");
-                    // "15 %": "quinze" and "cento" are French and Italian words, the phrase is not.
                     assert!(!rest.contains("por cento"), "{default:?} {text}");
                 }
             }

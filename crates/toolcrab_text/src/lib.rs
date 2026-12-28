@@ -157,6 +157,7 @@ impl Feature for TextFeature {
         ]
     }
 
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     fn handle(&mut self, command: Command) -> Result<Value> {
         let text = self.service.status();
         match command.name.as_str() {
@@ -180,7 +181,6 @@ impl Feature for TextFeature {
                 if downloading {
                     bail!(DOWNLOADING);
                 }
-                // The deletion waits for an answer that runs; `handle` runs on the main thread.
                 let service = self.service.clone();
                 std::thread::Builder::new()
                     .name("toolcrab-text-model-delete".into())
@@ -401,10 +401,10 @@ mod tests {
         registry.sync(&|_| false);
     }
 
+    /// Decision record: `docs/adr/0100-tests-make-writes-fail.md`.
     #[test]
     fn a_failed_deletion_shows_in_the_status() {
         let rig = rig("delete-failed");
-        // A folder where the file goes: its removal fails.
         std::fs::create_dir_all(rig.file(E2B)).unwrap();
         let mut registry = rig.registry();
         assert_eq!(

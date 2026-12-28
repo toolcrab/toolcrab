@@ -100,7 +100,7 @@ mod tests {
         }
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn the_data_home_is_xdg_data_home_only_when_it_is_an_absolute_path() {

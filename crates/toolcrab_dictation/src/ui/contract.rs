@@ -837,6 +837,8 @@ fn days_label(days: AudioDays) -> String {
 /// session's, or all of them for the golden file; `memory`: the machine's in bytes as the
 /// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
 /// model can run, `Absent` for the golden file. The text actions follow the delivery.
+///
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -846,7 +848,6 @@ fn page_groups(
 ) -> Vec<Group> {
     let panel = capabilities.offers(Some(Capability::OverlayWindows));
     let mut current = host::read_section::<DictationSettings>(settings, ID).0;
-    // Without the panel a saved Review delivers as Paste: the page shows what happens.
     current.after_stop = current.after_stop().with_panel(panel).as_config().into();
     let fallback_options = std::iter::once((
         SharedString::from(AUTO),
@@ -892,7 +893,6 @@ fn page_groups(
         current.hotkey.clone()
     };
     let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current.hotkey.clone());
-    // Sending is an Enter after the paste keys: not offered where they are not.
     let sends = capabilities.offers(Some(Capability::SyntheticPaste));
     let after_options = AfterStop::ALL
         .into_iter()
@@ -1390,7 +1390,6 @@ mod tests {
             sent.extend(press_command(press, "d", Some("typed")));
             sent.extend(press_command(press, "d", Some(" ")));
         }
-        // The rows that build their arguments where they dispatch, as they build them.
         let phrase = crate::service::voice::Command::ALL[0].key();
         let inline = [
             (MODEL_DELETE, json!({ "id": "small-q5" })),
@@ -1709,6 +1708,7 @@ mod tests {
         );
     }
 
+    /// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
     #[test]
     fn paste_and_send_is_offered_only_with_the_paste_keys_and_declared_everywhere() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
@@ -1758,7 +1758,6 @@ mod tests {
                 .iter()
                 .map(|option| option[0].as_str().unwrap())
                 .collect();
-            // Not the machine's capabilities: the golden file is the same on every system.
             assert_eq!(values, ["paste", "paste_and_send", "review"]);
         }
     }
@@ -1843,6 +1842,7 @@ mod tests {
         );
     }
 
+    /// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
     #[test]
     fn the_review_hotkey_row_shows_only_in_review_and_is_declared_everywhere() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
@@ -1904,7 +1904,6 @@ mod tests {
             .iter()
             .map(|option| option[0].as_str().unwrap())
             .collect();
-        // Not the machine's capabilities: the golden file is the same on every system.
         assert_eq!(values, ["paste", "paste_and_send", "new_dictation"]);
         let rows = |capabilities: &Capabilities| {
             page.offered(&settings_with(AfterStop::Review), capabilities)

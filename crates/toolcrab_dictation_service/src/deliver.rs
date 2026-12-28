@@ -168,8 +168,6 @@ mod tests {
                 }
             }
         }
-        // 2 × 3 × 2 × 2 × 2 × 2 × 3 × 3 rows; only "Hi." from a known app, still in front,
-        // with every switch on and Toolcrab in the back pastes: 2 apps.
         assert_eq!(counts.iter().sum::<usize>(), 864);
         assert_eq!(counts[Delivery::CopyAndPaste as usize], 2);
         assert_eq!(counts[Delivery::Copy as usize], 2 * 2 * 2 * 9 - 2);

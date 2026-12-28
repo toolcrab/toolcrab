@@ -213,11 +213,11 @@ impl AudioSource for PulseAudioSource {
         })
     }
 
+    /// Decision record: `docs/adr/0008-linux-audio-streams.md`.
     fn set_volume(&self, side: crate::AudioSide, volume: f32) -> Result<()> {
         if volume.is_nan() {
             bail!("the volume is not a number");
         }
-        // Linear in the raw volume, as the snapshot reads it and the system mixers show it.
         let raw =
             (f64::from(volume.clamp(0.0, 1.0)) * f64::from(server::VOLUME_NORM)).round() as u32;
         let lists = self.reader.lists()?;
@@ -363,6 +363,7 @@ impl Drop for ServerWatch {
     }
 }
 
+/// Decision record: `docs/adr/0008-linux-audio-streams.md`.
 fn subscribe_loop(
     server: &dyn Server,
     notify: &Sender<()>,
@@ -384,13 +385,11 @@ fn subscribe_loop(
                 }
                 *stop = Some(subscription.stop);
             }
-            // Changes between the last read and this subscription would be missed otherwise.
             taps.wake();
             if notify.send(()).is_err() {
                 return;
             }
             for facility in subscription.events {
-                // A change can be a move off a tap's output (a new default, another mixer).
                 if facility == Facility::SinkInput {
                     taps.wake();
                 }
@@ -1234,7 +1233,6 @@ mod tests {
         streams[0] = on(80, 53, 42, FL_FR, &volumes(&set[0]));
         streams[1].channels[0].volume = volume;
         fake.answer("streams", Answer::Streams(streams));
-        // Counted after the new answer: each of these reads sees it.
         let reads = || fake.reads_on("streams", "toolcrab-audio-tap");
         let before = reads();
         assert!(fake.send(Facility::SinkInput));
@@ -1366,7 +1364,6 @@ mod tests {
         wait_for(|| !lock(&fake.feeds).contains_key(&81));
         drop(tap);
         let given = fake.setters().len();
-        // The app's next stream, of another process, starts where the server kept 81.
         fake.answer(
             "streams",
             Answer::Streams(vec![

@@ -33,6 +33,8 @@ impl LauncherSection {
 
     /// Follows the speech model and measures the line at the section's width. Holds the tiles when
     /// it moves them without the user's doing.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let redraw = move |cx: &mut gpui::App| {
@@ -51,7 +53,6 @@ impl LauncherSection {
             if !is_by_user && !self.tiles.is_empty() {
                 self.guard.hold_every(cx.background_executor().now());
             }
-            // For the island, which read this section's height before.
             window.request_animation_frame();
         }
     }

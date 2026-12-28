@@ -659,7 +659,6 @@ fn a_shorter_keep_reaches_the_holder() {
     let holder = rig.model.holder().unwrap();
     assert!(holder.state().loaded.is_some());
     rig.model.set_keep(Keep::AtOnce);
-    // The unloading thread may hold the turn and unload, so the change can land just after.
     until("an idle model to go at once", || {
         holder.state().loaded.is_none()
     });

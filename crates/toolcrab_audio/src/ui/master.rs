@@ -271,6 +271,7 @@ impl MixerSection {
         Some(with_processed_bar(button, id, processed, cx))
     }
 
+    /// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
     fn master_row(
         &self,
         side: AudioSide,
@@ -323,7 +324,6 @@ impl MixerSection {
             .text_size(px(tokens::TEXT_SMALL))
             .text_color(theme.muted_foreground)
             .children(volume.map(|volume| percent_text(device_percent(volume))));
-        // Under the app rows' dB, so the percents end in the same column.
         let db = div()
             .w(px(DB_WIDTH))
             .flex_none()
@@ -348,8 +348,6 @@ impl MixerSection {
             .child(lead)
             .child(slider)
             .child(percent)
-            // Under the app rows' buttons, so the sliders end in the same column; the equalizer
-            // button under theirs (after the reset and balance places).
             .map(|this| match layout {
                 RowLayout::Wide => this.child(db).child(
                     h_flex()
@@ -360,7 +358,6 @@ impl MixerSection {
                             this.child(blank()).child(blank()).child(button)
                         }),
                 ),
-                // The microphone row keeps the place, so both sliders end in one column.
                 RowLayout::Narrow => {
                     this.when(equalizer_offered, |this| {
                         this.child(equalizer.map_or_else(
@@ -449,6 +446,8 @@ fn buttons_width() -> f32 {
 /// The input picker is shown only where the input can be chosen (`InputChoice`, see
 /// `logic::master_rows`). With the name it fills the width of its parent, which must be a
 /// block (`div()`) of definite width, and cuts a long name with an ellipsis.
+///
+/// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
 pub(super) fn device_picker(
     model: &Entity<AudioModel>,
     id: &'static str,
@@ -485,8 +484,6 @@ pub(super) fn device_picker(
         .small()
         .tab_stop(choosable)
         .tooltip(toolcrab_ui::tooltip::text(tooltip))
-        // The menu's trigger container sizes to the whole name and cannot be told to shrink, so the
-        // picker fills a block parent instead; a child (not `label`) keeps the name left-aligned.
         .when(with_name, |this| {
             this.accessibility_label(name.clone())
                 .child(div().flex_1().min_w_0().truncate().child(name))

@@ -510,6 +510,8 @@ fn check(
 
 /// Adds `phrase` for `command` at the end of `own`, or why it is refused (also when one of
 /// `commands` says it); the entry.
+///
+/// Decision record: `docs/adr/0082-dictation-user-lists.md`.
 pub fn add(
     own: &mut Vec<UserPhrase>,
     commands: &[OwnCommand],
@@ -1076,7 +1078,6 @@ mod tests {
                 assert_eq!(first, l.command, "two commands: {key}");
                 assert!(long_enough(&key), "a single short word: {key}");
             }
-            // Endings follow a language's commands: and_paste, then and_send.
             let index = if l.ending {
                 let paste = l.command == Command::StopAndPaste;
                 Command::ALL.len() + usize::from(!paste)

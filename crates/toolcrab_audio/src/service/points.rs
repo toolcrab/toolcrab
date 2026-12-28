@@ -413,7 +413,6 @@ pub(crate) mod tests {
             "`db` must be -12 to 12",
             "`q` must be 0.3 to 6 for `kind` `peak`",
         ];
-        // Around the largest f32 (3.4028e38) and, in text, the largest f64 (1.7977e308).
         for number in [
             "1e30", "3.4e38", "3.5e38", "1e39", "1.7e308", "1.8e308", "1e999",
         ] {
@@ -566,7 +565,6 @@ pub(crate) mod tests {
         assert!(EqPoints::default().is_empty());
         for slot in [0, 4, BANDS - 1] {
             let mut points = EqPoints::default();
-            // At 0 dB: a point that changes nothing is still one.
             points.0[slot] = EqPoint::new(peak(100.0, 0.0, 1.0));
             assert!(!points.is_empty(), "slot {slot}");
         }

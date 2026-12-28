@@ -202,6 +202,7 @@ pub const LINUX: OsWords = OsWords {
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
 };
 
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub const WINDOWS: OsWords = OsWords {
     name: "Windows",
     computer: "os.computer.pc",
@@ -216,7 +217,6 @@ pub const WINDOWS: OsWords = OsWords {
         ("open", &["ctrl+alt+shift+t"]),
         ("island", &["ctrl+alt+shift+i"]),
         ("clipboard", &["ctrl+alt+shift+v"]),
-        // Not Alt twice: a lone Alt tap opens the menu bar.
         (
             "dictation",
             &["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"],

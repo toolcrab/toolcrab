@@ -92,6 +92,8 @@ pub fn tap_input(key: u16, up: bool) -> Option<TapInput> {
 
 /// The virtual keys any of which is down while `key` (as `tap_input` names it) is down; none
 /// for Fn.
+///
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub fn tap_key_codes((key, side): TapKey) -> &'static [u16] {
     match (key, side) {
         (ModifierKey::Shift, None) => &[VK_SHIFT],
@@ -106,7 +108,6 @@ pub fn tap_key_codes((key, side): TapKey) -> &'static [u16] {
         (ModifierKey::Command, None) => &[VK_LWIN, VK_RWIN],
         (ModifierKey::Command, Some(KeySide::Left)) => &[VK_LWIN],
         (ModifierKey::Command, Some(KeySide::Right)) => &[VK_RWIN],
-        // Handled by the keyboard itself: Windows never reports it.
         (ModifierKey::Fn, _) => &[],
     }
 }
@@ -216,9 +217,9 @@ fn released_then(held: impl Fn(u16) -> bool, keys: &[KeyStroke]) -> Vec<KeyStrok
 
 /// Whether the app of `own_pid` still has the focus, given the process of the foreground window
 /// (`None`: no foreground window).
+///
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub fn focus_is_ours(foreground_pid: Option<u32>, own_pid: u32) -> bool {
-    // No foreground window is the hand-off after the popover hides: a paste now would reach no
-    // one, so wait for the next app (the caller's wait is bounded).
     foreground_pid.is_none_or(|pid| pid == own_pid)
 }
 
@@ -506,7 +507,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let strokes = paste_strokes(|key| {
             asked.borrow_mut().push(key);
-            matches!(key, 0x10 | 0x12) // VK_SHIFT, VK_MENU: not sided
+            matches!(key, 0x10 | 0x12)
         });
         assert_eq!(*asked.borrow(), HELD_MODIFIERS, "the sided keys only");
         assert_eq!(keys(&strokes), PASTE);

@@ -299,14 +299,11 @@ mod tests {
 
     #[test]
     fn a_child_process_stream_finds_the_player_of_its_app() {
-        // The stream comes from a helper (301); the player runs in the main process (300),
-        // which the row stands for.
         let rows = [row(300, &[301], Some("firefox"), "Firefox")];
         assert_eq!(
             ids(&rows, &[player("firefox.instance_1_42", Some(300), Paused)]),
             [Some("firefox.instance_1_42".into())]
         );
-        // The player's process is another helper of the same app.
         let helper = owned_by(player("chromium.instance7", Some(305), Playing), 300, None);
         assert_eq!(ids(&rows, &[helper]), [Some("chromium.instance7".into())]);
     }
@@ -314,7 +311,6 @@ mod tests {
     #[test]
     fn a_sandboxed_player_is_found_by_its_app_id_or_group() {
         let rows = [row(400, &[401], Some("org.mozilla.firefox"), "Firefox")];
-        // The bus sees a proxy process; its owner is the same Flatpak app.
         let proxied = owned_by(
             player("firefox.instance_1_9", Some(999), Playing),
             998,
@@ -393,7 +389,6 @@ mod tests {
 
     #[test]
     fn a_player_goes_to_one_row_and_a_process_match_beats_a_name_match() {
-        // Two VLC processes: each its own row, each its own player, whatever the order.
         let rows = [
             row(10, &[10], Some("vlc"), "VLC"),
             row(20, &[20], Some("vlc"), "VLC"),
@@ -406,7 +401,6 @@ mod tests {
             ids(&rows, &players),
             [Some("vlc.instance10".into()), Some("vlc.instance20".into())]
         );
-        // One player, named like both rows, but running in the second.
         assert_eq!(
             ids(&rows, &players[..1]),
             [None, Some("vlc.instance20".into())]

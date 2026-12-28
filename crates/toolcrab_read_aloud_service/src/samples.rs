@@ -55,6 +55,7 @@ fn streams(ogg: &[u8]) -> Result<Vec<&[u8]>, String> {
         .collect())
 }
 
+/// Decision record: `docs/adr/0098-speech-player-sound.md`.
 fn decode_stream(ogg: &[u8]) -> Result<Vec<i16>, String> {
     let fail = |error: lewton::VorbisError| format!("the sample does not decode: {error}");
     let mut reader = OggStreamReader::new(Cursor::new(ogg)).map_err(fail)?;
@@ -66,7 +67,6 @@ fn decode_stream(ogg: &[u8]) -> Result<Vec<i16>, String> {
     while let Some(channels) = reader.read_dec_packet().map_err(fail)? {
         unit.extend(channels.into_iter().next().unwrap_or_default());
     }
-    // The last page's granule position is the stream's length: it ends the last block's padding.
     if let Some(end) = reader.get_last_absgp() {
         unit.truncate(usize::try_from(end).unwrap_or(usize::MAX));
     }

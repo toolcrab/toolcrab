@@ -167,7 +167,6 @@ impl<C> Link<C> {
             }
             let conn = connect()?;
             retried = true;
-            // Another call may have connected meanwhile; then that connection is used.
             lock(&self.control).get_or_insert(conn);
         }
     }
@@ -274,8 +273,8 @@ impl Server for NativeServer {
         })
     }
 
+    /// Decision record: `docs/adr/0008-linux-audio-streams.md`.
     fn record(&self, what: Recorded) -> Result<Recording> {
-        // Monitors go by name, which pipewire-pulse maps to the sink's monitor explicitly.
         let (source, direct) = match what {
             Recorded::Stream(index) => {
                 let monitor = self

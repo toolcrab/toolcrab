@@ -148,7 +148,6 @@ fn units(text: &str) -> Result<u64, DurationError> {
 /// What the user typed to start a timer: the duration, then an optional label (`25 tea`).
 pub fn parse_start(text: &str) -> Result<(Duration, Option<String>), DurationError> {
     let text = text.trim();
-    // The longest start of the text that reads as a duration; the rest is the label.
     let words: Vec<&str> = text.split_whitespace().collect();
     for split in (1..=words.len()).rev() {
         if let Ok(duration) = parse_duration(&words[..split].join(" ")) {

@@ -211,7 +211,6 @@ fn a_failed_paste_leaves_the_text_on_the_clipboard() {
     assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     assert_eq!(rig.outlet.board.held(), Some((text("w1."), false)));
 
-    // The next paste does not put back the content of the failed one.
     delivered(&rig, &h, 2);
     h.tick(&rig, PASTE_DELAY_MS);
     h.tick(&rig, RESTORE_DELAY_MS);
@@ -803,7 +802,6 @@ fn a_paste_dropped_or_unanswered_is_not_a_prompt_sends_no_enter_and_stays_copied
             h.tick(&rig, 1);
         }
         wait_for("the failure", || rig.glances.notices() == [PASTE_FAILED]);
-        // A late answer for keys no longer awaited changes nothing.
         if case == "unanswered" {
             assert!(rig.outlet.answer(Ok(())));
         }

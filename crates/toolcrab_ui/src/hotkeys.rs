@@ -501,14 +501,17 @@ fn refused(cx: &App, owner: &str) -> Option<String> {
 /// Makes `owner`'s row listen: each key press of the app goes to it (no key binding, no text
 /// field gets it), and a double tap of a modifier's left or right key anywhere, until a valid
 /// combination is stored in `setting`, Escape, a click elsewhere or `end_with_row`.
+///
+/// Decision record: `docs/adr/0058-hotkey-registration.md`.
 fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &mut App) {
-    // A registered combination never reaches the window, so the app's keys are off meanwhile.
     unregister(cx);
     let taps = watch_taps(owner, setting, cx);
     listen_with(owner, setting, taps, window, cx);
 }
 
 /// `listen` once the app's keys are off, with the double taps' watch `taps`.
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 fn listen_with(
     owner: &'static str,
     setting: &'static str,
@@ -520,7 +523,6 @@ fn listen_with(
     let intercept = cx.intercept_keystrokes(move |event, _, cx| {
         cx.stop_propagation();
         let recorded = recorded(&event.keystroke, &crate::i18n::words());
-        // Taking it may drop this interceptor, which must not happen while it runs.
         cx.defer(move |cx| take(owner, setting, recorded, cx));
     });
     let recorder = cx.default_global::<Recorder>();
@@ -655,11 +657,11 @@ fn stop(cx: &mut App) {
 }
 
 /// Ends listening and stores `text` in `setting`, whose `live` registers the keys again.
+/// When the store is refused, it registers them itself.
 fn save(setting: &'static str, text: String, cx: &mut App) {
     cx.set_global(Recorder::default());
     host::store(setting, Value::from(text), cx);
     if !cx.has_global::<Registered>() {
-        // The store was refused (logged), so nothing registered the keys.
         rebind(cx);
     }
     cx.refresh_windows();
@@ -2048,7 +2050,6 @@ mod tests {
             );
             assert_eq!(rebinds, 1, "registered again after the store");
             assert!(!window.update(|_, cx| recording(cx)));
-            // The row drawn without listening drops its tie; that ends nothing more.
             window.run_until_parked();
             assert_eq!(calls(window).1, 1);
         }

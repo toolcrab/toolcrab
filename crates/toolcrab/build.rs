@@ -9,6 +9,7 @@ fn main() {
     }
 }
 
+/// Decision record: `docs/adr/0075-windows-program-identity.md`.
 #[cfg(target_os = "windows")]
 fn embed_windows_resources() {
     use std::path::PathBuf;
@@ -22,7 +23,6 @@ fn embed_windows_resources() {
         icon_dir.join("toolcrab.ico").display()
     );
 
-    // The version resource takes four numbers, so a pre-release part stays in ProductVersion only.
     let numbers = [
         env!("CARGO_PKG_VERSION_MAJOR"),
         env!("CARGO_PKG_VERSION_MINOR"),

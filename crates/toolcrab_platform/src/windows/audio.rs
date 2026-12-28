@@ -194,8 +194,9 @@ pub(crate) fn source() -> Result<Box<dyn AudioSource>> {
 
 /// Starts the worker when an earlier run left changed app volumes, so they are given back
 /// without anything asking for the sound.
+///
+/// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
 pub(crate) fn give_back_at_start() {
-    // Off the caller's thread: starting COM and the device list takes a moment.
     let _ = thread::Builder::new()
         .name("toolcrab-audio-start".into())
         .spawn(|| {
@@ -225,8 +226,7 @@ pub(crate) fn current_mute(side: AudioSide) -> Option<bool> {
         .flatten()
 }
 
-// Undocumented (Windows 7 and later; as EarTrumpet and SoundSwitch use it): the class and the
-// interface ids, and the vtable order after `IUnknown`.
+/// Decision record: `docs/adr/0027-windows-undocumented-audio-policy.md`.
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 const POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
 /// GetMixFormat, GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, GetProcessingPeriod,
@@ -360,9 +360,9 @@ fn set_default_endpoint(id: &str) -> Result<Vec<i32>, PolicyCheck> {
         .collect())
 }
 
-// Undocumented (Windows 10 1803 and later; as EarTrumpet uses it): an app's own output device,
-// which Windows keeps per exe path across runs.
 /// The runtime class whose activation factory is the interface.
+///
+/// Decision record: `docs/adr/0027-windows-undocumented-audio-policy.md`.
 const APP_POLICY_CLASS: &str = "Windows.Media.Internal.AudioPolicyConfig";
 /// The interface id of Windows 10 21H2 and later.
 const APP_POLICY_21H2: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
@@ -607,7 +607,6 @@ fn ask_or_undo<T: Send + 'static>(
     undo: impl FnOnce(&mut State, T) + Send + 'static,
 ) -> Result<T> {
     let (reply, answer) = mpsc::channel();
-    // Set by the first of: the worker handing the answer over, the caller giving up.
     let settled = Arc::new(AtomicBool::new(false));
     let worker_settled = settled.clone();
     worker()?
@@ -624,7 +623,6 @@ fn ask_or_undo<T: Send + 'static>(
         .map_err(|_| anyhow!("the audio thread has ended"))?;
     match answer.recv_timeout(ANSWER_TIMEOUT) {
         Ok(result) => result,
-        // The worker settled first: its answer is on the way.
         Err(_) if settled.swap(true, Ordering::SeqCst) => answer
             .recv()
             .map_err(|_| anyhow!("the audio thread has ended"))?,
@@ -651,15 +649,14 @@ fn ask_tap(
     }))
 }
 
+/// Decision record: `docs/adr/0023-windows-audio-hush.md`.
 fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
     state.refresh();
-    // The first and the last notification of the burst not handled yet.
     let mut burst: Option<(Instant, Instant)> = None;
     let mut next_poll = Instant::now() + POLL;
     let mut next_tick = Instant::now();
     loop {
         state.give_back_due_routes(Instant::now());
-        // A listed session is given back when its app plays again, also with no tap running.
         let watched =
             !state.watchers.is_empty() || !state.holds.is_empty() || !state.ledger.is_empty();
         let ticking = !state.holds.is_empty() || !state.levels.is_empty();
@@ -689,7 +686,6 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
             Ok(Message::Job(job)) => job(&mut state),
             Ok(Message::Changed) => {
                 let now = Instant::now();
-                // A hush keeps its app's copy silent until the next refresh.
                 let prompt = PROMPT.swap(false, Ordering::SeqCst);
                 let tapped = NEW_TAPPED.swap(false, Ordering::SeqCst);
                 if tapped
@@ -749,6 +745,7 @@ struct Session {
 }
 
 impl Session {
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
     fn new(
         control: IAudioSessionControl,
         endpoint: &str,
@@ -763,7 +760,6 @@ impl Session {
             )
         };
         let simple = control.cast::<ISimpleAudioVolume>().ok()?;
-        // A boosted app's new session hushes when it starts playing, before the worker holds it.
         let boosted = Arc::new(AtomicBool::new(audio_boost::is_boosted(pid)));
         let callback: IAudioSessionEvents = SessionEvents {
             events: events.clone(),
@@ -1280,6 +1276,8 @@ impl State {
     /// the last session of an app that a tap holds is gone, the app's open ones that no tap took
     /// yet get their volume (`give_back_never_held`) before its entry goes; it stays for those a
     /// live tap takes next.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn read_sessions(&mut self) -> Result<()> {
         let mut found = BTreeMap::new();
         let mut endpoints = BTreeMap::new();
@@ -1305,7 +1303,6 @@ impl State {
                     Endpoint { manager, callback }
                 }
             };
-            // The list also starts the notifications of new sessions.
             // SAFETY: a live session manager.
             if let Ok(list) = unsafe { endpoint.manager.GetSessionEnumerator() } {
                 // SAFETY: a live enumerator; each index is below its count.
@@ -1541,6 +1538,8 @@ impl State {
     }
 
     /// Gives every listed session no tap holds what it had (`Ledger::give_back`), and forgets it.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn give_back_left_over(&mut self) {
         let held: BTreeSet<&str> = self
             .claims
@@ -1554,7 +1553,6 @@ impl State {
             }
             let give_back = |session: &Session| {
                 let volumes = self.ledger.give_back(&id, session.read().as_ref());
-                // An equal one is written too: Windows may last have been given a lowered one.
                 volumes.is_some_and(|volumes| session.restore(&volumes, true).settles())
             };
             let found: Vec<&Session> = self
@@ -1761,6 +1759,10 @@ impl State {
     /// running boost follows a new curve by itself); `force` writes the volumes even when they
     /// did not change (one may have been changed from outside). An app that plays nothing has no
     /// boost (`streams_run`) and waits at the volume it has without one, above 100 % at its own.
+    ///
+    /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn apply(&mut self, id: u64, now: Instant, force: bool) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1769,7 +1771,6 @@ impl State {
             return;
         }
         if self.held(id).next().is_none() {
-            // Its sessions are gone, or a newer tap holds them.
             if let Some(hold) = self.holds.get_mut(&id) {
                 hold.boost = None;
                 hold.applied = None;
@@ -1790,7 +1791,6 @@ impl State {
             .boost
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
-        // As far as known without a plan; a dead boost is always due.
         let (boosted, resting) = sessions::boost_state(
             hold.wants_boost(self.can_boost),
             streams_run,
@@ -1817,8 +1817,6 @@ impl State {
         };
         let (want, resting) =
             sessions::boost_state(hold.wants_boost(self.can_boost), streams_run, true);
-        // The sessions or the processes changed since the boost started: it may no longer
-        // capture what it should, or play where it should.
         let replan = match &hold.boost {
             Some(boost) if force && want && !dead => {
                 Some(self.boost_plan(id, now).map(|plan| plan != boost.plan))
@@ -1854,7 +1852,6 @@ impl State {
                     now,
                 );
             }
-            // Silences the copy first, then the session gets its own volume back.
             if let Some(boost) = hold.boost.take()
                 && !(dead || refused || moved)
             {
@@ -1864,7 +1861,6 @@ impl State {
         }
         if starting {
             self.publish_pids();
-            // The capture can take a while: until then no session waits louder than its gain.
             let waiting = Playing {
                 gain,
                 balance,
@@ -1877,7 +1873,6 @@ impl State {
                 .held(id)
                 .map(|(_, claim)| {
                     let mut write = sessions::session_write(&claim.original, &waiting, false)?;
-                    // The app is still heard itself, so its channels keep the balance.
                     write.volumes.channels.clear();
                     Some(write)
                 })
@@ -1894,7 +1889,6 @@ impl State {
                 .collect();
             self.unnote(&changing);
             for ((session, claim), write) in self.held(id).zip(writes) {
-                // A volume from elsewhere hushes from here on, until it is observed.
                 session.boosted.store(true, Ordering::SeqCst);
                 if let Some(write) = write {
                     session.write(&claim.original, Some(write), relative, false, false);
@@ -1924,7 +1918,6 @@ impl State {
             }
         }
         if starting {
-            // The user may have moved the Windows mixer while the capture started.
             own = self.take_own(id);
         }
         let ready = self
@@ -2246,6 +2239,9 @@ impl State {
     /// Starts a volume tap (`volume`), which plays `equalizer`, or a passive meter on `pids`; a
     /// tap whose `output` is not the default output sends its apps there. A volume tap plays at
     /// `level` from its first pass on.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
@@ -2299,7 +2295,6 @@ impl State {
         self.publish_pids();
         if volume {
             match output.filter(|output| self.sends_away(output)) {
-                // Read again, so the boost starts from where the apps play after the move.
                 Some(output) if self.route(id, output) => {
                     let _ = self.read_sessions();
                 }
@@ -2311,7 +2306,6 @@ impl State {
             self.claim(id);
             self.apply(id, Instant::now(), true);
         } else {
-            // The app that changed may be another one: its copy catches up too.
             self.reapply();
         }
         self.caught_up();
@@ -2321,18 +2315,18 @@ impl State {
     /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
     /// they had or were set to from outside, as do those of its apps that no tap took yet
     /// (`give_back_never_held`), and its routes are released (`release_routes`).
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
+    /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
-        // A change in the Windows mixer may not be handled yet.
         self.rebase(id);
         let Some(hold) = self.holds.remove(&id) else {
             return;
         };
-        // The copy goes silent before the sessions come back up.
         drop(hold);
         self.publish_pids();
         if self.claims.values().any(|claim| claim.owner == id) {
-            // One that expired unnoticed is owed its volume before the open ones are written.
             let _ = self.read_sessions();
         }
         let mine: Vec<String> = self
@@ -2346,7 +2340,6 @@ impl State {
             let Some(claim) = self.claims.get(&instance) else {
                 continue;
             };
-            // A session that is gone keeps its entry, for when the app plays again.
             let must_write = self.ledger.must_write(&claim.identifier);
             let restored = self.sessions.get(&instance).map(|session| {
                 session.boosted.store(false, Ordering::SeqCst);
@@ -2359,7 +2352,6 @@ impl State {
             }
         }
         if !ended.is_empty() {
-            // Another session of the app may have opened since the last look.
             let _ = self.read_sessions();
         }
         let (given, awaited) = self.give_back_never_held(&ended);
@@ -2432,6 +2424,8 @@ impl State {
     /// one line in the log. When the answers point at the interface itself
     /// (`audio_model::route_outcome`), the per-app device choice is withdrawn for the run, so its
     /// buttons disappear; the tap goes on where the apps play.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn route(&mut self, id: u64, output: &str) -> bool {
         let Some(hold) = self.holds.get(&id) else {
             return false;
@@ -2460,7 +2454,6 @@ impl State {
                     pids.iter().map(|&pid| policy.get(pid)).collect();
                 match reads.iter().find_map(|read| read.as_ref().ok()) {
                     Some(had) => {
-                        // Listed before the change, so a crash leaves it for the next start.
                         noted = self.ledger.note_route(&exe, had.clone());
                         if noted {
                             self.save_ledger();
@@ -2517,6 +2510,8 @@ impl State {
     /// Names on hold `id`'s meter the device its apps play on while none plays on the one it
     /// sent them to (`session_model::kept_device`), and pushes the snapshot when that changes.
     /// The route stays.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn judge_route(&mut self, id: u64, now: Instant) {
         let judge = |state: &Self| {
             let hold = state.holds.get(&id)?;
@@ -2539,7 +2534,6 @@ impl State {
             return;
         };
         if kept.is_some() {
-            // The sessions on the chosen device may not be read yet.
             self.refresh();
             match judge(self) {
                 Some(fresh) => kept = fresh,
@@ -3037,6 +3031,8 @@ fn ours(context: *const GUID) -> bool {
 /// One session's changes (state, volume from elsewhere, end): they wake the worker. On a
 /// session a boost holds, a volume from elsewhere or the start of playing also hushes its
 /// app's copy, and a change of state has the worker read the sessions at once.
+///
+/// Decision record: `docs/adr/0023-windows-audio-hush.md`.
 #[::windows::core::implement(IAudioSessionEvents)]
 struct SessionEvents {
     events: mpsc::Sender<Message>,

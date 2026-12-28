@@ -66,7 +66,6 @@ impl Feature for MediaFeature {
     }
 
     fn description(&self) -> &'static str {
-        // The per-OS text of the UI's locale (`features.media.description`).
         if toolcrab_ui::i18n::words().texts == toolcrab_platform::os_words::MACOS.texts {
             "macOS does not let apps read track details. Toolcrab can send play / pause, next \
              and previous like the media keys."

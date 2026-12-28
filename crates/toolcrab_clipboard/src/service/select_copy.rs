@@ -188,6 +188,7 @@ pub fn offered_editability(focus: CopyFocus) -> Editability {
 }
 
 /// `decide`'s first checks, on the app alone: the app's `[selection] apps` rule when they pass.
+/// An unknown app fails closed on every system: the strictest clipboard rule applies.
 fn app_gate(
     switches: SelectSwitches,
     select_rules: &SelectAppRules,
@@ -204,7 +205,6 @@ fn app_gate(
     if rule == Some(SelectAppRule::Off) {
         return Err(Skip::AppOff);
     }
-    // Not knowing the app fails closed, as for a copy whose app the system cannot tell.
     if apps::rule_for_copy(clip_rules, &[app], false) == Some(AppRule::Never) {
         return Err(Skip::ClipboardNever);
     }

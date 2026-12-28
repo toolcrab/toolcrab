@@ -342,7 +342,6 @@ impl GraphView {
 
     /// The left button goes down on the width slider.
     fn hold_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The release of an earlier press may have been lost.
         self.release_unheard(cx);
         window.focus(&self.width_focus, cx);
         self.held = self.selected().zip(self.plot).map(|(slot, plot)| Held {
@@ -353,6 +352,7 @@ impl GraphView {
         });
     }
 
+    /// Decision record: `docs/adr/0038-audio-width-slider.md`.
     fn on_width(
         &mut self,
         state: &Entity<SliderState>,
@@ -361,10 +361,8 @@ impl GraphView {
         cx: &mut Context<Self>,
     ) {
         let SliderEvent::Change(value) = event else {
-            // A finger's lift; the mouse's was heard already.
             return self.release(cx);
         };
-        // A finger sends no press of its own.
         if !self.dragging() && !self.disabled && window.last_input_was_touch() {
             self.hold_width(window, cx);
         }
@@ -385,9 +383,7 @@ impl GraphView {
                 }
             }
             Some(_) => {}
-            // The library's own drag outlives one that `release` ended early.
             None if cx.has_active_drag() => {}
-            // A step of assistive technology on the slider itself: as an arrow key.
             None => {
                 let band = self.selected().and_then(|slot| self.curve.bands[slot]);
                 if let Some(band) = band {
@@ -435,6 +431,8 @@ impl GraphView {
 
     /// Delete or Backspace goes down on the point in `slot`: one press removes one point, however
     /// long the key is held.
+    ///
+    /// Decision record: `docs/adr/0032-audio-held-keys.md`.
     fn remove_key(
         &mut self,
         slot: usize,
@@ -444,7 +442,6 @@ impl GraphView {
     ) {
         let now = cx.background_executor().now();
         let last = self.remove_down_at.replace(now);
-        // gpui never sets `is_held` for these keys on macOS, nor for any key on X11.
         let repeats = is_held || last.is_some_and(|last| now.duration_since(last) < REPEAT_GAP);
         if !repeats {
             self.remove(slot, window, cx);
@@ -489,7 +486,6 @@ impl GraphView {
         if self.disabled {
             return false;
         }
-        // The release of an earlier press may have been lost.
         self.release_unheard(cx);
         let grab = graph::hit(&self.curve, plot, at, self.selected);
         let first_empty = std::mem::replace(&mut self.pressed_empty, grab.is_none());
@@ -521,11 +517,11 @@ impl GraphView {
 
     /// The mouse moves to `at` while it holds something; the graph's plot is `plot` now. A point
     /// stays where it is until the mouse has moved more than `DRAG_THRESHOLD` from its press.
+    ///
+    /// Decision record: `docs/adr/0038-audio-width-slider.md`.
     fn drag_to(&mut self, plot: &Plot, at: (f32, f32), cx: &mut Context<Self>) {
         let Some(held) = &mut self.held else { return };
         let Grip::Point { grab, pressed } = &mut held.grip else {
-            // The library reads the width from the slider's box, which is as wide as the graph:
-            // elsewhere, the same mouse would mean another width.
             if (plot.left, plot.width) != (held.plot.left, held.plot.width) {
                 self.release(cx);
             }
@@ -616,7 +612,6 @@ impl GraphView {
         let assisted = |way| {
             let view = cx.weak_entity();
             move |_: Option<&_>, _: &mut Window, cx: &mut App| {
-                // Fails only when the graph is gone.
                 let _ = view.update(cx, |view, cx| view.step(slot, way, false, cx));
             }
         };
@@ -680,6 +675,8 @@ impl GraphView {
     }
 
     /// The choice of the selected point's kind; any point may be of any kind.
+    ///
+    /// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
     fn kind_buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected();
         let current = selected.and_then(|slot| Some(self.curve.bands[slot]?.kind));
@@ -690,7 +687,6 @@ impl GraphView {
             let button = Button::new(id)
                 .debug_selector(move || id.into())
                 .label(kind_label(kind))
-                // Only outline buttons draw a border; the same one keeps the row still.
                 .border_1()
                 .selected(on)
                 .toggled(on)
@@ -717,6 +713,8 @@ impl GraphView {
 
     /// The width slider of the selected point: the library's slider in a box that takes the focus
     /// and the keys, which the slider itself does not.
+    ///
+    /// Decision record: `docs/adr/0038-audio-width-slider.md`.
     fn width_slider(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.selected();
         let enabled = selected.is_some() && !self.disabled;
@@ -732,7 +730,6 @@ impl GraphView {
             .h_full()
             .flex_1()
             .min_w_0()
-            // Half a thumb overhangs each end.
             .px_2()
             .rounded(cx.theme().radius)
             .role(Role::Slider)
@@ -743,7 +740,6 @@ impl GraphView {
             .aria_numeric_value_step(f64::from(WIDTH_STEP * PERCENT))
             .aria_orientation(Orientation::Horizontal)
             .child(
-                // The library's slider has a node of its own; this box is the named one.
                 div()
                     .id("eq-width-pointer")
                     .role(Role::Group)
@@ -765,7 +761,6 @@ impl GraphView {
         let assisted = |wider| {
             let view = cx.weak_entity();
             move |_: Option<&_>, _: &mut Window, cx: &mut App| {
-                // Fails only when the graph is gone.
                 let _ = view.update(cx, |view, cx| view.step_width(wider, false, cx));
             }
         };
@@ -793,7 +788,6 @@ impl GraphView {
         let values = self
             .selected()
             .and_then(|slot| point_name(&self.curve, slot));
-        // The longest hint is wider than the narrowest popover in body text.
         let size = match values {
             Some(_) => tokens::TEXT_BODY,
             None => tokens::TEXT_SMALL,
@@ -810,6 +804,8 @@ impl GraphView {
 
     /// The lines under the graph, `CONTROL_LINES` of them; on each, the controls that are always
     /// there come first.
+    ///
+    /// Decision record: `docs/adr/0032-audio-held-keys.md`.
     fn controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let line = || h_flex().h(px(BALANCE_ROW_HEIGHT)).flex_none().gap_1();
         v_flex()
@@ -831,7 +827,6 @@ impl GraphView {
             )
             .child(
                 line()
-                    // Enter held on a point repeats here; its release must not press a button.
                     .capture_key_down(|event, window, _| {
                         if event.is_held {
                             window.prevent_default();
@@ -912,8 +907,6 @@ impl Render for GraphView {
         let gone = |(focus, band): (&FocusHandle, &Option<EqBand>)| {
             band.is_none() && focus.is_focused(window)
         };
-        // The owner took the focused point or the focused control's point away, e.g. after a
-        // failed change.
         let control_gone = self.selected().is_none() && self.point_control_focused(window);
         if !self.disabled && (control_gone || self.focus.iter().zip(&self.curve.bands).any(gone)) {
             window.focus(&self.add_focus, cx);
@@ -1002,7 +995,6 @@ fn listen(view: Entity<GraphView>, plot: Plot, hitbox: Hitbox, window: &mut Wind
         if phase.capture() && drag.read(cx).dragging() {
             drag.update(cx, |view, cx| match event.pressed_button {
                 Some(_) => view.drag_to(&plot, at(event.position), cx),
-                // The button went up where the window did not hear it.
                 None => view.release_unheard(cx),
             });
         }
@@ -1139,7 +1131,6 @@ fn paint_handles(
 /// The slots in use, the one drawn on top last: by frequency, then the selected one.
 fn drawing_order(curve: &EqCurve, selected: Option<usize>) -> Vec<usize> {
     let mut order = graph::by_frequency(curve);
-    // Stable: the others keep their order.
     order.sort_by_key(|&slot| selected == Some(slot));
     order
 }
@@ -1516,7 +1507,6 @@ pub(super) mod tests {
             (-2.25, 0.0),
             (0.0, 2.25),
             (0.0, -2.25),
-            // Neither axis alone is over it.
             (1.5, 1.5),
             (-1.5, -1.5),
         ] {
@@ -1546,7 +1536,6 @@ pub(super) mod tests {
         assert_ne!(last, curve());
         assert_eq!(shown.events(), [GraphEvent::Dragged(last)]);
 
-        // The next press has a threshold of its own.
         shown.up(near, MouseButton::Left);
         shown.down(near, MouseButton::Left);
         shown.events();
@@ -1559,7 +1548,6 @@ pub(super) mod tests {
     fn a_drag_reports_each_curve_and_the_release_the_last_one_once(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
         let (x, y) = handle(&curve(), LOW);
-        // Off the centre: the offset must be kept.
         let start = (x + 5.0, y - 3.0);
         shown.down(start, MouseButton::Left);
         shown.events();
@@ -1649,7 +1637,6 @@ pub(super) mod tests {
             slot: LOW,
             offset: (0.0, 0.0),
         };
-        // Under the view, right of it, and out of the window.
         let outside = [
             (start.0, TOP + GRAPH_HEIGHT + 200.0),
             (LEFT + WIDTH + 200.0, start.1),
@@ -1797,7 +1784,6 @@ pub(super) mod tests {
 
     impl Shown<'_> {
         fn end_unheard(&mut self, way: Unheard) {
-            // An empty place, which takes no other point.
             let empty = (plot().x(1000.0), plot().y(12.0));
             match way {
                 Unheard::Background => self.cx.deactivate_window(),
@@ -1825,7 +1811,6 @@ pub(super) mod tests {
         let mut shown = Shown::new(cx);
         let start = low_press();
         for way in [Unheard::Background, Unheard::Move, Unheard::Press] {
-            // What came during the drag: nothing, a curve before its last change, its own echo.
             for came in ["nothing", "older", "echo"] {
                 shown.start(curve());
                 shown.down(start, MouseButton::Left);
@@ -1917,7 +1902,6 @@ pub(super) mod tests {
             shown.drag(at);
             let last = shown.curve();
             assert_ne!(last, curve());
-            // The service keeps the width rounded.
             let echo = EqPoints::from_curve(&last).curve();
             assert_ne!(echo, last);
             match came {
@@ -1976,14 +1960,12 @@ pub(super) mod tests {
         shown.tab(true);
         assert!(shown.add_focused(), "then the buttons");
         assert_eq!(shown.selected(), Some(HIGH), "still, for the buttons");
-        // "Remove point", the kinds and the width.
         for _ in 0..2 + KINDS.len() {
             shown.tab(true);
             assert!(!shown.add_focused() && shown.focused().is_none());
         }
         shown.tab(true);
         assert_eq!(shown.focused(), Some(9), "round again");
-        // Over the width, the kinds, the two buttons and the last point.
         for _ in 0..KINDS.len() + 5 {
             shown.tab(false);
         }
@@ -2052,7 +2034,6 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_press_gives_its_point_the_focus(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
-        // Two handles that overlap: the press on the selected one takes it, whichever is on top.
         let mut close = curve();
         close.bands[HIGH] = peak(210.0, 3.0);
         shown.set(|graph, cx| graph.set_curve(close, cx));
@@ -2144,7 +2125,6 @@ pub(super) mod tests {
         assert_eq!(keys(&mut shown), 2, "the mixer has the focus");
         assert_eq!(shown.curve(), curve());
 
-        // At the limit too, where the point does not move.
         let mut start = EqCurve::default();
         start.bands[LOW] = peak(21.0, 0.0);
         shown.set(|graph, cx| graph.set_curve(start, cx));
@@ -2298,7 +2278,6 @@ pub(super) mod tests {
             let ring = 2.0 * RING_RADIUS * scale;
             assert_eq!(ring.fract(), 0.0, "{scale}: the ring is {ring} px wide");
         }
-        // The ring's edge and the handle's leave a gap between them.
         const { assert!(RING_RADIUS - HANDLE_RADIUS > STROKE) };
     }
 
@@ -2395,7 +2374,6 @@ pub(super) mod tests {
         assert_eq!(shown.curve(), full, "no eleventh point");
         let last = *graph::by_frequency(&full).last().expect("points");
         shown.focus(last);
-        // The focus selects the point after its frame is drawn.
         shown.cx.update(|window, cx| window.draw(cx).clear(cx));
         shown.tab(true);
         assert!(shown.focused().is_none() && !shown.add_focused(), "off");
@@ -2413,7 +2391,6 @@ pub(super) mod tests {
     #[gpui::test]
     fn remove_point_hands_over_to_the_neighbour(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
-        // By frequency: slots 0, 1, 2.
         for (slot, wanted) in [(0, 1), (1, 2), (2, 1)] {
             let before = filled(3);
             shown.start(before);
@@ -2444,7 +2421,6 @@ pub(super) mod tests {
     #[gpui::test]
     fn without_a_selected_point_there_is_nothing_to_remove(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
-        // Off, it is no Tab stop: from the point above, over "Add point", round to the first.
         shown.focus(HIGH);
         shown.set(|graph, cx| graph.set_selected(None, cx));
         shown.tab(true);
@@ -2477,7 +2453,6 @@ pub(super) mod tests {
         });
         let shown = Rc::new(RefCell::new(None));
         let graph = shown.clone();
-        // Only a window with the library's root shows a button's tooltip.
         let (_, cx) = cx.add_window_view(move |window, cx| {
             let view = cx.new(|cx| GraphView::new(curve(), window, cx));
             *graph.borrow_mut() = Some(view.clone());
@@ -2523,7 +2498,6 @@ pub(super) mod tests {
         assert_eq!(shown.curve(), curve(), "on a point");
         assert_eq!(shown.events(), [GraphEvent::Selected(Some(HIGH))]);
 
-        // On the scale and on the frequency labels.
         shown.double_click((LEFT + 5.0, empty.1));
         shown.double_click((empty.0, TOP + PLOT_HEIGHT + 5.0));
         assert_eq!(shown.curve(), curve());
@@ -2567,7 +2541,6 @@ pub(super) mod tests {
             assert_eq!(shown.curve(), EqCurve::default());
         }
 
-        // The mouse holds a point.
         shown.start(curve());
         let at = handle(&curve(), LOW);
         shown.down(at, MouseButton::Left);
@@ -2575,14 +2548,12 @@ pub(super) mod tests {
         assert_eq!(shown.curve(), curve());
         shown.up(at, MouseButton::Left);
 
-        // Keys that are others with a modifier.
         shown.focus(LOW);
         for key in ["shift-delete", "alt-backspace"] {
             shown.press_key(key);
             assert_eq!(shown.curve(), curve(), "{key}");
         }
 
-        // On a button beside points, and outside the graph.
         let add = shown
             .graph
             .read_with(shown.cx, |graph, _| graph.add_focus.clone());
@@ -2655,7 +2626,6 @@ pub(super) mod tests {
         shown.draw();
         shown.key_down("delete", false);
         let one = graph::remove(&filled(3), 0);
-        // Another key's release is not this one's.
         shown.lift_key("shift");
         shown.wait(REPEAT_GAP - Duration::from_millis(1));
         shown.key_down("delete", false);
@@ -2733,11 +2703,9 @@ pub(super) mod tests {
     #[gpui::test]
     fn any_point_takes_any_kind_and_the_others_stay(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
-        // The only point, then the first, a middle and the last one by frequency.
         for (count, slot) in [(1, 0), (3, 0), (3, 1), (3, 2)] {
             shown.start(filled(count));
             shown.select(Some(slot));
-            // From a peak to each shelf, from one shelf to the other and back to a peak.
             for (id, kind) in [
                 ("eq-kind-low-shelf", BandKind::LowShelf),
                 ("eq-kind-high-shelf", BandKind::HighShelf),
@@ -2768,7 +2736,6 @@ pub(super) mod tests {
         let to = (handle(&before, HIGH).0 + 40.0, from.1);
         shown.down(from, MouseButton::Left);
         shown.drag(to);
-        // Nor does a press under a drag change it.
         shown.set(|graph, cx| graph.set_kind(LOW, BandKind::Peak, cx));
         shown.up(to, MouseButton::Left);
         let after = shown.curve();
@@ -2804,7 +2771,6 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_keyboard_sets_the_kind_and_stays_on_its_button(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
-        // The last point by frequency, then "Add point", "Remove point" and the kinds.
         shown.focus(HIGH);
         for _ in 0..4 {
             shown.tab(true);
@@ -2844,7 +2810,6 @@ pub(super) mod tests {
         let mut shown = Shown::new(cx);
         let mut curve = curve();
         curve.bands[2] = peak(900.0, 1.0);
-        // As a shelf it would turn into a peak if Enter pressed the button it goes to.
         let curve = graph::set_kind(&curve, HIGH, BandKind::HighShelf);
         for slot in [LOW, 2, HIGH] {
             shown.start(curve);
@@ -2854,7 +2819,6 @@ pub(super) mod tests {
             assert!(shown.kind_focused(), "slot {slot}");
             assert_eq!(shown.selected(), Some(slot));
             assert_eq!(shown.curve(), curve, "nothing pressed");
-            // From each control but "Add point", also backwards to "Remove point".
             for (stops, forward) in [(0, true), (1, true), (2, true), (3, true), (1, false)] {
                 for _ in 0..stops {
                     shown.tab(forward);
@@ -2892,7 +2856,6 @@ pub(super) mod tests {
         assert!(shown.kind_focused());
         assert_eq!(shown.curve(), curve);
 
-        // Pressed there, a long press still counts once.
         for is_held in [false, true, true] {
             down(&mut shown, is_held);
         }
@@ -2916,7 +2879,6 @@ pub(super) mod tests {
         assert_eq!((shown.selected(), shown.curve()), (None, curve()));
         assert_eq!(shown.events(), []);
 
-        // "Add point" belongs to no point, with one selected or without.
         let add = shown
             .graph
             .read_with(shown.cx, |graph, _| graph.add_focus.clone());
@@ -2929,14 +2891,12 @@ pub(super) mod tests {
             assert!(shown.add_focused());
         }
 
-        // On a point Escape goes to the surroundings as before.
         shown.focus(LOW);
         shown.draw();
         shown.press_key("escape");
         assert_eq!(shown.escapes(), 3);
         assert_eq!(shown.focused(), Some(LOW));
 
-        // The mouse holds the point.
         let at = handle(&curve(), LOW);
         shown.down(at, MouseButton::Left);
         shown.press_key("enter");
@@ -2945,7 +2905,6 @@ pub(super) mod tests {
         shown.press_key("enter");
         assert!(shown.kind_focused());
 
-        // The mouse holds the point while the focus is on a control.
         let kind = shown
             .graph
             .read_with(shown.cx, |graph, _| graph.kind_focus[0].clone());
@@ -2957,7 +2916,6 @@ pub(super) mod tests {
         assert!(shown.kind_focused());
         shown.up(at, MouseButton::Left);
 
-        // Something else is dragged, e.g. a strip: Escape is for that drag.
         let under = shown.cx.debug_bounds("under").expect("the mark").center();
         let under = (f32::from(under.x), f32::from(under.y));
         shown.down(under, MouseButton::Left);
@@ -2994,7 +2952,6 @@ pub(super) mod tests {
 
     #[test]
     fn a_kinds_button_tells_its_point() {
-        // By frequency the low one is the first.
         for (slot, number) in [(LOW, "1"), (HIGH, "2")] {
             for kind in KINDS {
                 let name = kind_name(&curve(), slot, kind).expect("a point");
@@ -3073,7 +3030,6 @@ pub(super) mod tests {
             assert_eq!(shown.events(), [GraphEvent::Dragged(last)], "{kind:?}");
             // The first move only starts the drag.
             shown.drag((from.0 - 5.0, from.1));
-            // The middle and, beyond both ends of the track, the ends.
             for (at, share) in [(0.5, 0.5), (-0.3, 0.0), (1.3, 1.0), (0.25, 0.25)] {
                 let to = shown.width_at(at);
                 shown.drag(to);
@@ -3086,7 +3042,6 @@ pub(super) mod tests {
                 assert!(events.iter().all(|e| matches!(e, GraphEvent::Dragged(_))));
                 last = now;
             }
-            // Nothing from outside or from the keys gets under the hand.
             shown.set(|graph, cx| graph.set_curve(other_curve(), cx));
             shown.cx.simulate_keystrokes("right");
             assert_eq!(shown.curve(), last);
@@ -3129,7 +3084,6 @@ pub(super) mod tests {
             assert!((shown.slider() - share).abs() < 1e-3, "{selected:?}");
         }
         assert_eq!(shown.events(), [], "showing is no change");
-        // Narrower than any shelf: the steepest one.
         shown.select(Some(LOW));
         shown.click("eq-kind-low-shelf");
         shown.draw();
@@ -3140,7 +3094,6 @@ pub(super) mod tests {
     fn arrows_step_the_focused_width_and_stop_at_its_ends(cx: &mut TestAppContext) {
         let mut shown = Shown::new(cx);
         shown.start(graph::set_width(&curve(), HIGH, 0.5));
-        // The last point by frequency, two buttons, the kinds, the width.
         shown.focus(HIGH);
         for _ in 0..KINDS.len() + 3 {
             shown.tab(true);
@@ -3217,7 +3170,6 @@ pub(super) mod tests {
             if disabled {
                 shown.set(|graph, cx| graph.set_disabled(true, cx));
                 assert_eq!(shown.events(), [GraphEvent::DragEnded(last)]);
-                // A change the slider sent before it was drawn disabled.
                 let slider = shown.width_state();
                 slider.update(shown.cx, |_, cx| cx.emit(SliderEvent::Change(90.0.into())));
                 assert!(!shown.dragging());
@@ -3279,7 +3231,6 @@ pub(super) mod tests {
         shown.draw();
         let narrowest = graph::set_width(&curve(), LOW, 0.0);
         let (graph, slider) = (shown.graph.clone(), shown.width_state());
-        // In one frame: the slider still shows 1 % and steps to the 0 % the point has already.
         shown.cx.update(|window, cx| {
             graph.update(cx, |graph, cx| graph.set_curve(narrowest, cx));
             slider.update(cx, |slider, cx| slider.step_thumb(false, -1.0, window, cx));
@@ -3362,7 +3313,6 @@ pub(super) mod tests {
                 assert!(shown.has_focus(&focus), "{id}: {what}");
             }
 
-            // While the graph is off nothing takes the focus; it moves once the graph is on.
             shown.set(|graph, cx| graph.set_disabled(true, cx));
             shown.start(EqCurve::default());
             shown.draw();
@@ -3613,7 +3563,6 @@ pub(super) mod tests {
     #[test]
     fn every_translation_of_the_line_fits_the_narrowest_popover() {
         use toolcrab_ui::i18n::{LANGUAGES, text_in};
-        // The longest values may reach into the empty padding beside them, not past the panel.
         let room = toolcrab_platform::sizes::MACOS_PANEL_WIDTH
             - tokens::PANEL_PADDING
             - crate::ui::logic::ROW_PADDING;

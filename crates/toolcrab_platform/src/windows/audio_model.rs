@@ -527,7 +527,6 @@ mod tests {
             transport(Some(DIGITAL_AUDIO_DISPLAY_DEVICE)),
             Transport::Display
         );
-        // Remote network device, line level, microphone, digital passthrough, S/PDIF, unknown.
         for other in [0, 2, 4, 7, 8, 10, 11, u32::MAX] {
             assert_eq!(transport(Some(other)), Transport::Other, "{other}");
         }
@@ -650,7 +649,6 @@ mod tests {
             "{right:?}"
         );
         assert!(close(balance(&right).unwrap(), 0.75));
-        // A side made silent comes back at the louder side's mean level.
         let back = with_balance(&left, 0.5).unwrap();
         assert!(
             all_close(&back, &[0.8, 0.7, 0.5, 0.3, 0.6, 0.7]),

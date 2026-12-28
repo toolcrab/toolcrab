@@ -140,6 +140,8 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
 /// `<path>.v<version found>` and then saved; without that copy the migrated settings stay in
 /// memory only and the start counts as a failed write. Otherwise a `dirty` file is saved once,
 /// and a file the steps only stamped is not written. At most one save.
+///
+/// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
     if !plan.loaded {
         let broken_copy = match toolcrab_core::keep_copy(path) {
@@ -159,7 +161,6 @@ fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
         return Committed::held(held, broken_copy);
     }
     if plan.problems {
-        // The next save writes the file again without the hand-written text.
         match toolcrab_core::keep_copy(path) {
             Ok(copy) => log::warn!(
                 "the config file has values that do not fit; it was copied to {}",
@@ -244,6 +245,8 @@ impl Global for AppSettings {}
 /// no settings (only a missing themes folder is made): `finish_start` does, once this process
 /// is the single instance.
 /// Must run before the first window opens.
+///
+/// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 pub fn init(cx: &mut App) {
     let path = match toolcrab_platform::app_dirs() {
         Ok(dirs) => {
@@ -277,7 +280,6 @@ pub fn init(cx: &mut App) {
         crate::features::fresh_defaults(&mut settings);
     }
     let loaded = path.is_some() && plan.loaded;
-    // A record change alone goes with the next save.
     if loaded
         && crate::settings_commands::offer_new_defaults(
             &mut settings,
@@ -447,7 +449,6 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let settings = app_settings.settings.clone();
     let path = app_settings.path.clone();
 
-    // Re-theming redraws every window, so only a theme change does it.
     if settings.theme != theme_before {
         theme::apply(cx);
     }
@@ -1487,7 +1488,6 @@ count = \"x\"
                 }
                 _ => (Mode::Light, Mode::Dark),
             };
-            // The system switched while no window was open: the theme still shows the old look.
             window.update(|_, cx| Theme::change(other, None, cx));
             let _follow = window.update(crate::theme::follow_system);
             assert_eq!(shown(window).0, system_mode);

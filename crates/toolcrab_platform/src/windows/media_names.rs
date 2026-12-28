@@ -360,7 +360,6 @@ mod tests {
         let answer_by = start + KEY_SLACK + MIN_CALL_WAIT;
         let deadline = call_deadline(start, answer_by).expect("just enough to start");
         assert_eq!(running_wait(start, deadline), MIN_CALL_WAIT);
-        // Starting took longer than the floor's margin: the call is still waited for.
         let started = start + ms(30);
         assert_eq!(call_deadline(started, answer_by), None, "the floor is gone");
         assert_eq!(running_wait(started, deadline), MIN_CALL_WAIT - ms(30));

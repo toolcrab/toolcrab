@@ -234,7 +234,6 @@ fn a_stop_may_call_back_into_the_arbiter_and_drop_its_own_floor() {
     a.on_stop = Some(Box::new(move || {
         let state = format!("a sees {:?} {}", back.sounding(), back.recording());
         seen.lock().unwrap().push(state);
-        // A player whose stop reports its end: the holder drops the old floor.
         drop(mine.lock().unwrap().take());
     }));
     *own.lock().unwrap() = Some(arbiter.take(Replay, || Ok::<_, ()>(a)).unwrap());

@@ -1157,7 +1157,6 @@ mod tests {
                         .into_iter()
                         .flatten()
                     {
-                        // A terminal's own "copy on select" may be named, not a copy of ours.
                         let text = text.text().to_lowercase();
                         assert!(!text.contains("copied"), "{readiness:?}: {text}");
                         assert!(!text.contains("to the clipboard"), "{readiness:?}: {text}");

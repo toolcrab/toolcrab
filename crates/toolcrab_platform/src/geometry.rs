@@ -771,7 +771,6 @@ mod tests {
 
     #[test]
     fn below_the_field_exactly_fits_and_one_point_short_goes_above_it() {
-        // Room below: 924 - (field bottom + 8); the panel is 40 tall.
         let fits = rect(280.0, 840.0, 600.0, 36.0);
         assert_eq!(
             clear_of(rect(300.0, 849.0, 2.0, 18.0), Some(fits), SCREEN),
@@ -789,12 +788,10 @@ mod tests {
     fn above_the_field_exactly_fits_and_without_room_either_side_the_caret_line_rule_holds() {
         let low = rect(0.0, 0.0, 1000.0, 200.0);
         let caret = rect(10.0, 100.0, 2.0, 18.0);
-        // Field 48..168: 40 above it after the gap, 24 below.
         assert_eq!(
             clear_of(caret, Some(rect(0.0, 48.0, 500.0, 120.0)), low),
             rect(10.0, 0.0, 400.0, 40.0)
         );
-        // Field 47..167: 39 above, 25 below: neither fits.
         assert_eq!(
             clear_of(caret, Some(rect(0.0, 47.0, 500.0, 120.0)), low),
             clear_of(caret, None, low),

@@ -408,7 +408,6 @@ fn a_seek_back_out_of_the_units_kept_while_the_last_one_ends_reads_on_from_it() 
     assert_eq!(control(&rig, Control::Resume), Ok(()));
     assert!(!player_paused(&rig));
     {
-        // Neither the feeder nor the controls reach the player until it finished.
         let _floor = lock(&job.floor);
         assert_eq!(control(&rig, Control::Seek(1)), Ok(()));
         rig.sounds.hold.store(false, Ordering::SeqCst);
@@ -500,7 +499,6 @@ fn a_seek_before_the_text_is_prepared_or_after_it_is_gone_is_refused_as_nothing_
         control(&rig, Control::Seek(6)),
         Err(ControlError::NoSuchUnit)
     );
-    // The texts go before the reading lets go of the job.
     silence(job_of(&rig).halt());
     assert_eq!(
         control(&rig, Control::Seek(0)),

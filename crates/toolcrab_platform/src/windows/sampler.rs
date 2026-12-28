@@ -120,13 +120,14 @@ impl GpuQuery {
     }
 
     /// The busiest engine since the collect before; `None` when no engine gives a value.
+    ///
+    /// Decision record: `docs/adr/0021-windows-api-answers.md`.
     fn percent(&self) -> Option<f64> {
         // SAFETY: the query is open while `self` lives.
         if unsafe { PdhCollectQueryData(*self.query) } != ERROR_SUCCESS.0 {
             return None;
         }
         let mut items: Vec<PDH_FMT_COUNTERVALUE_ITEM_W> = Vec::new();
-        // Instances that appear between the size call and the read ask for a larger buffer.
         for _ in 0..3 {
             let mut size = (items.len() * size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) as u32;
             let mut count = 0u32;

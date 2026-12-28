@@ -243,6 +243,8 @@ impl AgentsModel {
 }
 
 /// Connects or disconnects the detected agent. Blocking.
+/// After a disconnect, removing the Claude Code bridge is best effort: the agent is already
+/// disconnected and the tab shows what is left.
 fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> {
     match action {
         Action::Connect | Action::Update => {
@@ -253,7 +255,6 @@ fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> 
             if detection.id == AgentId::ClaudeCode
                 && let Ok(dirs) = toolcrab_platform::app_dirs()
             {
-                // Best effort: the agent is already disconnected; the tab shows what is left.
                 let saved = dirs.data.join(status_bridge::SAVED_FILE);
                 let _ =
                     status_bridge::remove(Os::CURRENT, &RealSystem, &saved, connect::Owner::Any);

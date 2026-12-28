@@ -787,14 +787,11 @@ mod tests {
     #[test]
     fn mixed_offers_put_files_then_the_image_then_text() {
         let read = |kinds: &[&str]| read_as(kinds.iter().copied(), &KINDS);
-        // Nautilus: files, their names as text and the icon.
         assert_eq!(
             read(&[UTF8_STRING, PNG, GNOME_FILES, URI_LIST]),
             ReadAs::Files
         );
-        // A browser's "Copy Image" with its HTML.
         assert_eq!(read(&[HTML, UTF8_STRING, PNG]), ReadAs::Image);
-        // A rich text copy as measured: text, formatting and the meta targets.
         assert_eq!(
             read(&[
                 TARGETS,
@@ -1351,7 +1348,6 @@ mod tests {
             last.update(&strings(&RESTORE), &read);
             assert_eq!(last, LastRead::Concealed, "restore {restore}");
         }
-        // No owner, or an owner that answers no data target: still concealed.
         for empty in [&[][..], &[TARGETS, "TIMESTAMP"][..]] {
             last.update(&strings(empty), &PasteboardRead::Empty);
             assert_eq!(last, LastRead::Concealed, "{empty:?}");

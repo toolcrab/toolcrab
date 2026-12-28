@@ -98,15 +98,15 @@ actions!(
 );
 
 /// Registers the section's key bindings. Call once, after `gpui_component::init`.
+///
+/// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
 pub fn init(cx: &mut App) {
-    // For the field too: it binds these keys itself, and the deepest context wins.
     for context in [CONTEXT, "LauncherSection > Input"] {
         cx.bind_keys([
             KeyBinding::new("left", SelectLeft, Some(context)),
             KeyBinding::new("right", SelectRight, Some(context)),
             KeyBinding::new("up", SelectUp, Some(context)),
             KeyBinding::new("down", SelectDown, Some(context)),
-            // An action cannot tell a held key; the section's `on_key_down` opens the tile.
             KeyBinding::new("enter", NoAction {}, Some(context)),
             KeyBinding::new("escape", Dismiss, Some(context)),
         ]);
@@ -260,10 +260,10 @@ impl LauncherModel {
     }
 
     /// Takes the folders' states and the index from the service; true when one changed or a reading
-    /// or a look ended.
+    /// or a look ended. A folder that went, came back and was read since the last look shows no
+    /// reading.
     fn take_folders(&mut self) -> bool {
         use crate::service::files::roots::FolderState::{Reading, Waiting};
-        // Of one moment: with the end of a reading or a look its index is seen too.
         let seen = self.files.seen();
         let (now, index) = (seen.folders, seen.index);
         let has_looked = self.is_looking_again && !seen.is_looking_again;
@@ -273,7 +273,6 @@ impl LauncherModel {
         let is_reading = now
             .iter()
             .any(|status| matches!(status.state, Waiting | Reading));
-        // A folder that went, came back and was read since the last look shows no reading.
         let is_anew = self.folders.iter().any(|old| {
             now.iter()
                 .any(|status| status.chosen == old.chosen && status.added != old.added)
@@ -435,7 +434,6 @@ impl LauncherModel {
     fn open(&mut self, key: &str, title: String, cx: &mut Context<Self>) {
         let opening = self.launcher.open(key);
         cx.spawn(async move |model, cx| {
-            // Cancelled: the feature was turned off.
             let Ok(result) = opening.await else { return };
             let _ = model.update(cx, |model, cx| {
                 if let Some(failed) = logic::fails(&result) {
@@ -634,6 +632,7 @@ pub struct LauncherSection {
 }
 
 impl LauncherSection {
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     fn new(
         model: Entity<LauncherModel>,
         close: CloseSection,
@@ -646,7 +645,6 @@ impl LauncherSection {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let mut subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
-                // An icon that came changes no tile.
                 let snapshot = model.read(cx).launcher.snapshot();
                 if !Arc::ptr_eq(&snapshot, &this.snapshot) {
                     this.follow_list(cx);
@@ -655,7 +653,6 @@ impl LauncherSection {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-                // Only the user's change comes here: `set_value` emits none.
                 if matches!(event, InputEvent::Change) {
                     this.end_phrase(cx);
                     let query = search.read(cx).value().to_string();
@@ -663,7 +660,6 @@ impl LauncherSection {
                 }
             }),
         ];
-        // The user may come back from the system's settings.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.model.read(cx).refresh_refused_folders();
@@ -797,6 +793,8 @@ impl LauncherSection {
     /// either while an input method composes text in the field: that is typing too, but the field
     /// emits no change until the text is committed. The new tiles are held: an Enter pressed now may
     /// be meant for those before.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     fn take_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(result) = self.phrase.take(cx) else {
             return;
@@ -812,7 +810,6 @@ impl LauncherSection {
             }
             Err(reason) => self.phrase_reason = Some(reason),
         }
-        // For the island, which read this section's height before.
         window.request_animation_frame();
     }
 
@@ -824,8 +821,9 @@ impl LauncherSection {
     }
 
     /// Puts `text` in the field and searches for it.
+    ///
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        // `set_value` emits no change event.
         self.search
             .update(cx, |search, cx| search.set_value(text, window, cx));
         let query = self.search.read(cx).value().to_string();
@@ -886,7 +884,6 @@ impl LauncherSection {
             self.awaits_first_file = !self.answer.is_for(&self.asked.name);
             let is_free = self.rows.wheel_moves() == self.wheel_moves;
             if self.select_first_file() && is_free && self.show_first_file() {
-                // The apps above the files keep their rows but not their places on the screen.
                 self.guard.hold_every(cx.background_executor().now());
             }
         }
@@ -990,16 +987,15 @@ impl LauncherSection {
         )
     }
 
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     fn lay_out(&mut self) {
         let asked = &self.asked;
         let files = match self.file_state {
-            // A file that is not found may be in a folder that is still read.
             FileState::Ready if self.has_first_reading => FileState::Reading,
             state => state,
         };
         let head = logic::files_head(&self.tiles, &self.answer, asked, self.file_state);
         let state = logic::state_line(&self.snapshot, files, asked, &self.tiles, &head);
-        // The line would else show until the section is drawn, which asks for the look.
         let is_looking_again = self.is_looking_again || self.wants_look();
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
         let bare_at = logic::bare_head_place(&self.tiles, &self.answer, asked);
@@ -1017,7 +1013,6 @@ impl LauncherSection {
 
     /// Lists what `query`, the new text of the field, asks for.
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
-        // The user goes on with another search.
         self.model.update(cx, |model, _| model.kept_search = None);
         self.query = query;
         self.read_field(cx);
@@ -1043,11 +1038,11 @@ impl LauncherSection {
         }
     }
 
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.is_empty() {
             return;
         }
-        // `set_value` emits no change event.
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.search_for(String::new(), cx);
@@ -1067,7 +1062,6 @@ impl LauncherSection {
         self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
         self.picture.has_moved = true;
         match logic::row_of(self.rows.keys(), self.selected) {
-            // The headings above the first tile show with it.
             Some(row) if logic::is_first_line(self.rows.keys(), row) => self.rows.to_top(),
             Some(row) => self.rows.reveal(row),
             None => {}
@@ -1177,7 +1171,6 @@ impl LauncherSection {
         last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A last row that is not full keeps its tiles as wide as the others.
         let empty = self.columns.saturating_sub(tiles.len());
         h_flex()
             .w_full()
@@ -1273,6 +1266,7 @@ impl LauncherSection {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     fn click(
         &mut self,
         tile: &Tile,
@@ -1281,8 +1275,6 @@ impl LauncherSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A slow double click outlasts the guard, and another tile may be here by then.
-        // 0 is a first click too: macOS counts so the release of a long press.
         if event.click_count() <= 1 {
             self.open(tile.clone(), file_use, window, cx);
         }
@@ -1369,7 +1361,6 @@ impl LauncherSection {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.forget_no_picture(cx);
         self.model.update(cx, |model, cx| {
-            // The button may be drawn from before the reading began.
             if !model.is_reading() {
                 model.refresh_folders();
                 cx.notify();
@@ -1546,6 +1537,8 @@ fn heading(group: Group) -> impl IntoElement {
 }
 
 impl Render for LauncherSection {
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = window.use_keyed_state("launcher-shown", cx, |_, _| ());
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
@@ -1569,7 +1562,6 @@ impl Render for LauncherSection {
                 this.leave_drag(cx);
             }));
             self.sort(cx);
-            // For the island, as below.
             window.request_animation_frame();
         }
         self.restore_search(window, cx);
@@ -1577,10 +1569,7 @@ impl Render for LauncherSection {
         self.take_phrase(window, cx);
         self.measure_phrase(window, cx);
         let mic = self.phrase.mic(cx);
-        // A changed setting only redraws. A section that is not drawn must not ask: its request
-        // would take the place of that of the one the user sees.
         if self.follow_file_state(cx) | self.look_again(cx) {
-            // For the island, as below.
             window.request_animation_frame();
         }
         self.measure_card(window, cx);
@@ -1593,9 +1582,7 @@ impl Render for LauncherSection {
                 search.set_placeholder(placeholder, window, cx)
             });
         }
-        // What no signal tells: a feature turned on or off, or another language, only redraws.
         if self.follow_actions(cx) {
-            // The next frame, for the island: it read this section's height before.
             window.request_animation_frame();
         }
         self.follow_strip(window, cx);
@@ -1617,10 +1604,8 @@ impl Render for LauncherSection {
         let chip_rows = logic::chip_rows(&chip_widths, tokens::GAP, self.width.get());
         if chip_rows != self.chip_rows {
             self.chip_rows = chip_rows;
-            // For the island, as above.
             window.request_animation_frame();
         }
-        // The real width; a change draws the section again next frame.
         let width = self.width.clone();
         let measure = canvas(
             move |bounds, window, _| {
@@ -1668,11 +1653,9 @@ impl Render for LauncherSection {
                 if keystroke.key != "enter" {
                     return;
                 }
-                // On a chip or on "Try again" Enter presses that.
                 if !this.search.focus_handle(cx).is_focused(window) {
                     return;
                 }
-                // Unhandled, macOS may hand a held Enter to the field as text.
                 cx.stop_propagation();
                 if this.key_pressed(event.is_held, cx)
                     && let Some(tile) = this.tiles.get(this.selected).cloned()
@@ -1686,8 +1669,6 @@ impl Render for LauncherSection {
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
-            // A press anywhere in the section leaves the keyboard with the field; without this
-            // the surface around the section, focusable too, takes it.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -2161,7 +2142,6 @@ mod tests {
     #[gpui::test]
     fn a_click_opens_the_tile_and_the_main_window_stays(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-click", Presentation::Window, cx);
-        // Under the field and the heading, the second of three columns.
         let y = LIST_TOP + logic::HEADING_HEIGHT + logic::TILE_HEIGHT / 2.0;
         rig.click(154.0, y);
         assert_eq!(rig.launched(), ["com.siri.one"]);
@@ -2197,7 +2177,6 @@ mod tests {
         assert!(rig.field_focused(), "an app");
         rig.window.simulate_input("zed");
         assert_eq!(rig.state().0, "zed");
-        // The focus left the section, as when the island opened by the pointer.
         rig.window.update(|window, cx| window.blur(cx));
         assert!(!rig.field_focused());
         rig.click(toggle.0, toggle.1);
@@ -2424,7 +2403,6 @@ mod tests {
         assert_eq!(rig.line(), Some(StateLine::Failed));
         assert_eq!(rig.system.get(|world| world.scans), 1, "no scan by itself");
         rig.system.set(|world| world.apps = Some(APPS.to_vec()));
-        // The button is the lower half of the state line.
         let y = LIST_TOP + 0.7 * tokens::EMPTY_STATE_HEIGHT;
         rig.click(154.0, y);
         assert_eq!(rig.line(), None);
@@ -2533,7 +2511,6 @@ mod tests {
             (long, Some("Nichtstummgeschaltetodersoähnlich"), 1.0),
             ("Start", Some("Nicht stumm geschaltet oder so"), 1.0),
         ];
-        // Three columns: of the narrowest tiles there are, then of the popover's.
         let narrowest = 3.0 * logic::TILE_MIN_WIDTH + 2.0 * logic::TILE_GAP;
         let runs = [narrowest, 308.0]
             .into_iter()
@@ -2660,7 +2637,6 @@ mod tests {
             rig.advance(OPEN_GUARD);
             assert_eq!(rig.state().2[..2], most_used);
         }
-        // An app under the most used ones: it joins them at the next opening only.
         rig.click(
             x,
             y + logic::TILE_HEIGHT + logic::TILE_GAP + logic::HEADING_HEIGHT,
@@ -3032,7 +3008,6 @@ mod tests {
         rig.keys("escape");
         rig.window.simulate_input("two");
         assert_eq!(rig.state().2, ["action:fake.two"]);
-        // As the app does after a module was turned off: a redraw, no signal of the feature.
         rig.window.update(|window, cx| {
             cx.update_global(|fake: &mut Fake, _| fake.off = true);
             window.refresh();
@@ -3127,7 +3102,6 @@ mod tests {
         assert_eq!((rig.state().2.len(), rig.line()), (1, None));
         rig.click_chip(Filter::All);
         rig.system.set(|world| world.apps = Some(APPS.to_vec()));
-        // "Try again", under the heading and the row of the one action.
         let tiles = logic::HEADING_HEIGHT + logic::TILE_HEIGHT + logic::TILE_GAP;
         rig.click(154.0, LIST_TOP + tiles + 0.7 * tokens::EMPTY_STATE_HEIGHT);
         assert_eq!(rig.line(), None);
@@ -3263,7 +3237,6 @@ mod tests {
         for filter in Filter::ALL {
             rig.click_chip(filter);
             let line = match filter {
-                // The card that offers folders stands there.
                 Filter::Files => None,
                 _ => Some(StateLine::NoMatch(filter)),
             };
@@ -3680,7 +3653,6 @@ mod tests {
             assert_eq!(value(&mut rig), "mai");
             assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
             assert!(fake.slot.borrow().is_none(), "the source keeps no text");
-            // What the input method commits takes the place of what it composed.
             rig.window.update(|window, cx| {
                 field.update(cx, |field, cx| {
                     field.replace_text_in_range(None, "il", window, cx);
@@ -3690,7 +3662,6 @@ mod tests {
             assert_eq!(rig.state(), ("mail".into(), 0, vec!["org.a.mail".into()]));
             rig.keys("escape");
         }
-        // Given up, a composition holds no phrase back.
         rig.click_mic();
         compose(&mut rig, "i");
         compose(&mut rig, "");

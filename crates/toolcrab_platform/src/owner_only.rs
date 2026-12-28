@@ -26,6 +26,8 @@ pub fn create_dirs(dir: &Path) -> io::Result<()> {
 }
 
 /// Creates the new file `path` (it must not exist), the owner's only, for writing.
+///
+/// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
 pub fn create_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     return OpenOptions::new()
@@ -34,7 +36,6 @@ pub fn create_file(path: &Path) -> io::Result<File> {
         .mode(0o600)
         .open(path);
 
-    // Windows refuses a new file where a folder is as access denied.
     #[cfg(not(unix))]
     return File::create_new(path).map_err(|error| {
         if error.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(path).is_ok() {
@@ -48,6 +49,8 @@ pub fn create_file(path: &Path) -> io::Result<File> {
 /// Writes `bytes` to `path`, creating the parent directory. The data goes to `<path>.tmp` first,
 /// is flushed to the disk and is then renamed over `path`, so neither a crash nor a power loss
 /// leaves a half-written or empty file. The file and the folders made are the owner's only.
+///
+/// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use anyhow::Context;
 
@@ -56,7 +59,6 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
-    // A stale temp may be looser or a link; a new file never writes through one.
     if fs::symlink_metadata(&temp).is_ok_and(|meta| !meta.is_dir()) {
         let _ = fs::remove_file(&temp);
     }
@@ -71,6 +73,8 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// `write_atomically`, giving the new file the old one's permissions. Just before the rename the
 /// file must still hold `expected` (`None`: no file); `Ok(false)` when it does not, and nothing
 /// changed. A read-only file is refused.
+///
+/// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
 pub fn replace_if_unchanged(
     path: &Path,
     bytes: &[u8],
@@ -86,7 +90,6 @@ pub fn replace_if_unchanged(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    // On Unix a rename would replace it anyway; the user locked it on purpose.
     if old.as_ref().is_some_and(fs::Permissions::readonly) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -142,21 +145,20 @@ struct Temp(PathBuf);
 impl Temp {
     /// Creates the new file `path` (create-new: an existing file or link there is never written
     /// through) holding `bytes`, flushed to the disk.
+    ///
+    /// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
     fn write(path: PathBuf, bytes: &[u8]) -> io::Result<Temp> {
         let mut file = create_file(&path)?;
         let temp = Temp(path);
         file.write_all(bytes)?;
-        // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
         file.sync_all()?;
         Ok(temp)
     }
 
+    /// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
     fn rename_over(&mut self, target: &Path) -> io::Result<()> {
-        // std's rename replaces an existing file on Unix and on Windows alike.
         fs::rename(&self.0, target)?;
         self.0 = PathBuf::new();
-        // Makes the rename itself durable; the new content is already in place, so a file
-        // system that cannot sync a directory is not an error.
         if let Some(dir) = target.parent() {
             let _ = File::open(dir).and_then(|dir| dir.sync_all());
         }

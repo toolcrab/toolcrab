@@ -20,6 +20,7 @@ pub enum FileKind {
     Other,
 }
 
+/// Decision record: `docs/adr/0041-launcher-file-matching.md`.
 const EXTENSIONS: &[(FileKind, &[&str])] = &[
     (
         FileKind::Document,
@@ -66,7 +67,6 @@ const EXTENSIONS: &[(FileKind, &[&str])] = &[
             "7z", "bz2", "dmg", "gz", "iso", "rar", "tar", "tbz", "tgz", "txz", "xz", "zip", "zst",
         ],
     ),
-    // `.ts` is also a video container, but far more often TypeScript.
     (
         FileKind::Code,
         &[

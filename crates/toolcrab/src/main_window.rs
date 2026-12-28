@@ -204,8 +204,9 @@ pub fn raise_or_open(cx: &mut App) {
 }
 
 /// Whether the window is the active window; false when it is not open.
+///
+/// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
 pub fn is_active(cx: &App) -> bool {
-    // On macOS `active_window` is the app's main window, which it may keep while inactive.
     toolcrab_platform::this_app_is_active()
         && cx
             .try_global::<OpenWindow>()
@@ -236,8 +237,9 @@ pub fn show_last_settings(cx: &mut App) {
 }
 
 /// Brings the app and the window to the front and shows `request` there.
+///
+/// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
 fn show(request: Request, cx: &mut App) {
-    // Called from the tray, the popover and the island, which never activate the app.
     cx.activate(true);
     close_overlays(cx);
 
@@ -298,9 +300,9 @@ fn show(request: Request, cx: &mut App) {
 
 /// Closes the popover, the island and the launcher window, which would otherwise stay on top of the
 /// window.
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 fn close_overlays(cx: &mut App) {
-    // Deferred: a click in the popover or the island calls in while that window is busy, and
-    // closing it then would fail and forget it.
     cx.defer(|cx| {
         crate::popover::close(cx);
         crate::island::collapse(cx);
@@ -320,7 +322,6 @@ pub fn show_error(message: &str, detail: &str, cx: &mut App) {
     if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned()
         && window
             .update(cx, |_, window, cx| {
-                // The only answer is "OK", so the answer channel is not needed.
                 let ok = toolcrab_ui::t!("main_window.error.ok");
                 drop(window.prompt(
                     PromptLevel::Critical,
@@ -393,25 +394,20 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
             theme::follow_system(window, cx),
-            // The Accessibility state is read on every redraw; coming back from System Settings
-            // activates this window, which redraws it. Coming back may also follow a restart of
-            // Claude Desktop that the Agents page and tab ask for, or an access to a folder that
-            // Settings (General and Launcher) show as refused.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.agents
                         .update(cx, |agents, cx| agents.recheck_restart(cx));
-                    // The launcher's section does it by itself, also while Settings show.
                     if !(this.tools.iter()).any(|tool| tool.id == toolcrab_launcher::ID) {
                         toolcrab_launcher::ui::contract::refresh_refused_folders(cx);
                     }
                 }
                 cx.notify();
             }),
-            // Visibility decides `in_use`: the redraw pauses or resumes the tool.
             cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |this, window, _| {
                 this.bounds = window.window_bounds();
@@ -429,7 +425,6 @@ impl MainWindow {
                 });
             }),
         ];
-        // The sidebar badges and the attention items on Home, also while another tool is shown.
         subscriptions.extend(crate::attention::observe(cx));
         let agents = settings_window::AgentsModel::shared(cx);
         subscriptions.push(cx.observe(&agents, |_, _, cx| cx.notify()));
@@ -454,6 +449,8 @@ impl MainWindow {
 
     /// Builds the views of tools that started and drops those of tools that stopped; returns
     /// the Tools list: Home, then the running tools in tab order.
+    ///
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn sync_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<&'static str> {
         let ids = popover::running_section_ids(cx);
         self.tools.retain(|section| ids.contains(&section.id));
@@ -463,8 +460,6 @@ impl MainWindow {
             .filter(|id| !self.tools.iter().any(|section| section.id == *id))
             .collect();
         if !missing.is_empty() {
-            // The window stays after a choice: a clipboard entry is only copied here (Toolcrab is
-            // the active app, so no ⌘V is sent), a colour pick starts with the window on screen.
             let close: CloseSection = Rc::new(|_, _| {});
             let built =
                 popover::build_sections(&missing, Presentation::Window, close, None, window, cx);
@@ -476,6 +471,8 @@ impl MainWindow {
     }
 
     /// Shows `request` and gives a shown tool keyboard focus.
+    ///
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn go(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         toolcrab_ui::opener::note_shown(window, cx);
         if self.nav.mode == Mode::Settings {
@@ -492,7 +489,6 @@ impl MainWindow {
             Mode::Tools => {
                 let ids = self.sync_tools(window, cx);
                 let shown = self.nav.reselect(&ids);
-                // First, so a tool that takes no focus still leaves the window's keys working.
                 window.focus(&self.focus, cx);
                 if let Some(section) = self.tools.iter().find(|section| Some(section.id) == shown) {
                     (section.focus)(window, cx);
@@ -718,10 +714,9 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn render_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = format!("settings-{}", self.generation);
-        // Room at the bottom of the settings sidebar for the back row laid over it (the
-        // sidebar drops any padding it is given).
         let mut sidebar_style = header_room(cx);
         sidebar_style.border_widths.bottom = Some(px(tokens::WINDOW_PINNED_ROW).into());
         let sidebar_width = px(tokens::WINDOW_SIDEBAR);
@@ -738,7 +733,6 @@ impl MainWindow {
         div()
             .relative()
             .size_full()
-            // The fixed sidebar (min = max) leaves the page area exactly this width minus it.
             .child(gpui::container_query(move |size, _, cx| {
                 settings_window::settings(id, page, shown, size.width - sidebar_width, &agents, cx)
                     .sidebar_width(sidebar_width)
@@ -786,11 +780,12 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
 
 /// Room at the top of a sidebar for `app_header` laid over it (a sidebar drops any padding it
 /// is given).
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 fn header_room(cx: &App) -> StyleRefinement {
     let mut style = StyleRefinement::default();
     style.border_widths.top = Some(px(tokens::WINDOW_SIDEBAR_HEADER).into());
     if glass::look(Place::Main, cx).translucent {
-        // `page_coats` paints the sidebar and its divider; a second coat would be denser.
         style.background = Some(gpui::transparent_black().into());
         style.border_color = Some(gpui::transparent_black());
     }
@@ -820,8 +815,6 @@ fn page_coats(look: glass::Look, cx: &App) -> gpui::Div {
 /// Settings. It leaves the sidebar's right divider uncovered.
 fn app_header(cx: &App) -> AnyElement {
     let icon = tokens::WINDOW_APP_ICON;
-    // Negative margins line the visible tile, not the image's transparent margin, up with the
-    // sidebar rows.
     let margin = icon * (1.0 - APP_ICON_TILE) / 2.0;
     h_flex()
         .absolute()
@@ -930,7 +923,6 @@ impl Render for MainWindow {
 mod tests {
     use super::*;
 
-    // The opacity slider is on the page only where windows can be translucent.
     #[cfg(target_os = "macos")]
     mod focus;
     mod refused;

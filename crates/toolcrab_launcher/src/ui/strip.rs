@@ -196,7 +196,6 @@ mod tests {
         assert_eq!(bars[0].height, LEAST_HEIGHT);
         assert_eq!(bars[4].height, 1.0);
         assert!(bars.windows(2).all(|two| two[0].height < two[1].height));
-        // 12 of 3000 by their share would be all but the least height.
         assert!(bars[2].height > 0.4);
 
         let ones = shown(&answer(&[(Period::Today, 1), (NOVEMBER, 1)]));

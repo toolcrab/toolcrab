@@ -1103,8 +1103,9 @@ pub fn media_keys_need_accessibility() -> bool {
 /// access is still not granted (`request_with`); on Linux the portal's dialog, shown from the
 /// paste thread, after which `prepare_paste`'s callback runs if it was granted. Call only on an
 /// explicit user action; never blocks. Returns whether access is granted now.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
 pub fn request_accessibility() -> bool {
-    // Whether the prompt showed cannot be read: macOS shows it once per app entry.
     #[cfg(target_os = "macos")]
     return request_with(
         ACCESSIBILITY_SETTINGS_URL,
@@ -1149,8 +1150,13 @@ pub fn prompt_microphone() -> bool {
 
 /// What the system did when a permission was asked for.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-// Windows shows no prompt, so it never answers `Prompted`.
-#[cfg_attr(all(target_os = "windows", not(test)), allow(dead_code))]
+#[cfg_attr(
+    all(target_os = "windows", not(test)),
+    allow(
+        dead_code,
+        reason = "Windows shows no prompt, so it never answers `Prompted`"
+    )
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
     Granted,
@@ -3011,7 +3017,6 @@ pub fn open_folder(folder: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::start_open(folder);
 
-    // The shell's "open" of a folder is Explorer on it.
     #[cfg(target_os = "windows")]
     return windows::files::open(folder);
 

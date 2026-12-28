@@ -154,7 +154,6 @@ pub fn time_of(entry: &Entry) -> Option<i64> {
 }
 
 fn time_of_row(row: &Row) -> Option<i64> {
-    // `NO_DATE` is less than any date.
     Some(row.modified.max(row.created)).filter(|time| *time != NO_DATE)
 }
 
@@ -237,7 +236,6 @@ impl FileQuery {
             Some(end) => (&text[..end], &text[end..]),
             None => ("", text),
         };
-        // Only punctuation, as in "~/report" and "../report", names no folder.
         let folders = words(folders).next().map_or("", |_| folders);
         Self {
             name: Query::new(name.trim_start_matches(is_separator)),
@@ -542,13 +540,14 @@ impl Search<'_> {
 
 /// Runs `work` on as many threads as `pieces` blocks are worth, on this one too, and gives what
 /// each returned; `None` when one of them did.
+///
+/// Decision record: `docs/adr/0042-launcher-file-threads-survive.md`.
 fn in_threads<T: Send>(pieces: usize, work: impl Fn() -> Option<T> + Sync) -> Option<Vec<T>> {
     let threads = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_THREADS)
         .min(pieces.div_ceil(BLOCKS_PER_THREAD));
     thread::scope(|scope| {
-        // A thread that cannot start is no loss: the others take its pieces.
         let others: Vec<_> = (1..threads)
             .filter_map(|_| thread::Builder::new().spawn_scoped(scope, &work).ok())
             .collect();
@@ -918,7 +917,6 @@ mod tests {
         assert_eq!(all(&index, "repart").len(), 1);
         let one = named(&["reprot"]);
         assert_eq!(paths(&all(&one, "report")), ["/r/reprot"]);
-        // A short word next to one with a typo must still stand as it is.
         let both = named(&["my report", "a report"]);
         assert_eq!(paths(&all(&both, "my repotr")), ["/r/my report"]);
     }
@@ -1347,7 +1345,6 @@ mod tests {
     #[test]
     fn a_search_that_is_no_longer_wanted_stops() {
         let index = index("/r", many());
-        // Once a block in each pass over the names, and in the count of the masses if any matched.
         let pieces = index.len().div_ceil(BLOCK);
         for (text, asked_in_all) in [("plan", 2 * pieces), ("plxn", 2 * pieces)] {
             for limit in [0, 1, 5, asked_in_all - 1, asked_in_all] {
@@ -1378,7 +1375,6 @@ mod tests {
         let count = 3 * BLOCK;
         let files = (0..count).map(|n| file(format!("/r/folder {n}/plan"), 0));
         let index = index("/r", files);
-        // One question for each block of folders and of files; the root is a folder too.
         let folders = index.parts()[0].folders.len();
         let in_folders = (1..folders).filter(|n| n.is_multiple_of(BLOCK)).count();
         let asked_in_all = in_folders + count.div_ceil(BLOCK);
@@ -1452,9 +1448,7 @@ mod tests {
                 ][..],
             ),
             (0, &[], &[(Some(0), 0), (Some(1), 0), (None, 0)]),
-            // The end is before a start.
             (5, &[10, 3], &[(Some(10), 2), (Some(5), 1), (Some(2), 2)]),
-            // Not sorted, then repeated.
             (20, &[0, 10], &[(Some(12), 0), (Some(0), 0), (Some(-1), 2)]),
             (20, &[10, 10, 0], &[(Some(10), 0), (Some(9), 2)]),
             (
@@ -1550,7 +1544,6 @@ mod tests {
         let files = many();
         let total = files.len();
         let index = index("/r", files);
-        // The dates are 0, 1 and 2.
         let spans = Spans::new(2, vec![2, 1]);
         let matches = cut(&index, "plan", &spans, None, &["/r/0/xplan 0"]);
         assert_eq!(matches.counts, [total / 3; 3]);
@@ -1699,7 +1692,6 @@ mod tests {
             let all = asked(&index, "plan", Some(Only::Mass(key)), &[]);
             assert_eq!(all.hits.len(), 21, "{time}");
         }
-        // The later of the two dates counts.
         let created = |n: i64| Found {
             created: Some(600 + n % 60),
             ..file(format!("/r/plan {n}"), -n * 1000)
@@ -1896,7 +1888,6 @@ mod tests {
         files.extend(mass("/r/cut", 50, 4));
         files.push(file("/r/plan", 0));
         let index = index("/r", files);
-        // The last mass has files on both sides of the cut.
         let spans = Spans::new(1000, vec![4 * 60 + 30, 0]);
         let masses = |only| {
             let matches = cut(&index, "plan", &spans, only, &[]);
@@ -1927,7 +1918,6 @@ mod tests {
 
     #[test]
     fn a_text_without_a_word_finds_every_file_the_newest_first() {
-        // Each in a minute of its own, the odd ones in the later half of all times.
         let total = 2 * MAX_HITS as i64 + 20;
         let time = |n: i64| 60 * (n / 2 + if n % 2 == 1 { total } else { 0 });
         let mut files: Vec<_> = (0..total)

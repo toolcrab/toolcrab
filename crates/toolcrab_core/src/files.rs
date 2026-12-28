@@ -429,7 +429,6 @@ mod tests {
         assert_mode(&path, 0o600);
         assert_mode(&dir.join("a"), 0o700);
         assert_mode(&dir.join("a").join("b"), 0o700);
-        // A folder that was there is left alone.
         assert_mode(&dir, 0o755);
     }
 

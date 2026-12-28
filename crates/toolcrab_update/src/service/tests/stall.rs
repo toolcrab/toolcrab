@@ -100,7 +100,6 @@ impl Hung {
     }
 
     fn go_on(&self) {
-        // Refused when the request has been given up already.
         let _ = self.free.as_ref().unwrap().send(());
     }
 

@@ -850,10 +850,8 @@ mod tests {
                     "$2 Milliarden in Dollar-Anleihen",
                 ),
                 ("US$5 Millionen", "US$5 Millionen"),
-                // Known limit: a sign after a letter and a space is still said, glued to the letters.
                 ("US$ 5 kostet es.", "USfünf Dollar kostet es."),
                 ("€5 Mio.", "fünf Millionen Euro."),
-                // Known limit: the currency named again after a short scale is said twice.
                 ("€21 Mio. Euro", "einundzwanzig Millionen Euro Euro"),
                 (
                     "Preis: 5 €\n2 Millionen Besucher kamen.",
@@ -918,7 +916,6 @@ mod tests {
                     "vom 19. bis 21. Juli",
                     "vom neunzehnten bis einundzwanzigsten Juli",
                 ),
-                // Not a sure range: as written.
                 ("vom 5. bis 31. April", "vom 5. bis 31. April"),
                 ("von 5. bis 10. Mai", "von 5. bis 10. Mai"),
                 ("vom 5. bis 10.", "vom 5. bis 10."),
@@ -958,7 +955,6 @@ mod tests {
                 ("(inkl. MwSt.)", "(inklusive Mehrwertsteuer)"),
                 ("Nr. 5", "Nummer fünf"),
                 ("Nr. Eins", "Nr. Eins"),
-                // A weekday short form may also be "Frau": as written.
                 ("am Fr. Abend", "am Fr. Abend"),
                 ("Mo.–Fr. geöffnet", "Mo.–Fr. geöffnet"),
                 ("Fr. Müller", "Fr. Müller"),
@@ -1018,7 +1014,6 @@ mod tests {
                 ),
             ],
         );
-        // Not a phone's shape: a range, a time, a room, a date.
         for text in [
             "Geöffnet 08-18 Uhr",
             "Sprechstunde 09–12 Uhr",

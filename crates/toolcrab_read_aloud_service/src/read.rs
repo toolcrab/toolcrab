@@ -182,10 +182,11 @@ pub enum ReadError {
 
 impl ReadError {
     /// The cue the user hears for it, if any.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     pub fn cue(&self) -> Option<Cue> {
         match self {
             Self::EmptyClipboard | Self::NothingSelected => Some(Cue::NothingToRead),
-            // The dictation's own sound covers it, and a cue does not sound while one records.
             Self::Recording => None,
             _ => Some(Cue::Error),
         }
@@ -264,7 +265,6 @@ pub fn prepared(
         return (pieces, shapes, cut);
     }
     let mut joined = String::new();
-    // Each block's bytes in `joined`, its kind and marker.
     let mut spans: Vec<(Range<usize>, BlockKind, &str)> = Vec::new();
     let mut start = 0;
     for block in blocks {
@@ -620,6 +620,8 @@ impl Job {
     /// `control` on the player on a thread of its own, after the ones before it: the player may
     /// open or close the output, and the caller may be the main thread. A player started later
     /// gets the pause and the speed in `keep`.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn control(self: &Arc<Self>, control: Control) {
         let now = matches!(control, Control::Pause).then(|| self.clock.now_ms());
         {
@@ -643,13 +645,11 @@ impl Job {
                         played.stale = true;
                     }
                 }
-                // They go by the unit the player plays, which it tells.
                 Control::Previous | Control::Repeat => played.target = None,
                 Control::Speed(_) => {}
             }
             self.hold_duck(&played);
         }
-        // A wait looks at the pause again.
         self.progress.moved.notify_all();
         let mut controls = lock(&self.controls);
         controls.0.push_back(control);
@@ -686,11 +686,12 @@ impl Job {
 
     /// Does `control` on the player, if it started; an output that cannot start again ends the
     /// playback as failed, which ends the reading.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn play_control(&self, control: Control) {
         let failed = {
             let floor = lock(&self.floor);
             let Some(floor) = floor.as_ref() else { return };
-            // Only the latest seek moves the player.
             let seek = match control {
                 Control::Seek(_) => {
                     let mut played = lock(&self.progress.played);
@@ -798,6 +799,8 @@ impl Job {
 
     /// Hands unit `n`'s `clip` to the player, unless a seek moved the next unit meanwhile;
     /// false once its sound is gone.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn push(&self, n: usize, clip: Clip) -> bool {
         let floor = lock(&self.floor);
         let Some(floor) = floor.as_ref() else {
@@ -811,7 +814,6 @@ impl Job {
             played.next += 1;
             let stale = std::mem::take(&mut played.stale);
             if stale {
-                // The clear below is the seek's move: `play_control` must not jump again.
                 played.jump = None;
             }
             stale
@@ -863,6 +865,8 @@ impl Job {
 
     /// Waits until `done` holds of what the player told (true), or the reading stopped, lost
     /// its sound or stayed paused for the limit (false); the output's failure is an error.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn wait(&self, done: impl Fn(&Played) -> bool) -> Result<bool, ReadError> {
         loop {
             let sounding = self.sounding();
@@ -875,7 +879,6 @@ impl Job {
             }
             if let Some(since) = played.paused_since {
                 let now = self.clock.now_ms();
-                // A clock set back restarts the stretch rather than stretching the limit.
                 let since = *played.paused_since.insert(since.min(now));
                 if now - since >= self.pause_limit_ms {
                     return Ok(false);
@@ -1135,6 +1138,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// Ends `job` with `result`: frees its floor and the reading, says how it ended. A reading
     /// stopped, replaced or switched off before this ends as stopped, untold: the user ended it.
+    ///
+    /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn end_job(&self, job: &Arc<Job>, result: Result<Ended, ReadError>, cut: bool) {
         if let Err(error) = &result {
             log::info!("read aloud: the reading ended: {error:?}");
@@ -1159,7 +1164,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     inner.no_room = Some(*why);
                 }
             }
-            // Under `inner`, so whoever sees the end also finds the user told.
             match &result {
                 Err(error) => self.tell(error),
                 Ok(Ended::Finished) if cut => self.sounds.cue(Cue::Cut),
@@ -1171,6 +1175,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         drop(floor);
     }
 
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn read_out(
         &self,
         job: &Arc<Job>,
@@ -1204,7 +1209,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
             (Found::Nothing, _) => (Vec::new(), Vec::new()),
             (Found::CopyOnly, _) => return Err(ReadError::CopyFirst),
         };
-        // Of a sample: each unit's recorded audio.
         let mut recorded = Vec::new();
         if let Source::Sample(_) = reading.source {
             let voice = self.chosen(reading.language, &reading)?;
@@ -1269,15 +1273,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
             }
             let mut n = lock(&job.progress.played).next;
             if !started {
-                // A seek moved the place: the clips held are of the old one.
                 if held.0 != n {
                     held = (n, Vec::new());
                 }
                 n += held.1.len();
             }
             if n >= units {
-                // The player keeps every unit voiced: the model is free for others while the
-                // rest plays. A seek out of the units it holds takes it again.
                 job.end(units);
                 drop(hold.take());
                 if !job.wait(|played| played.end.is_some() || played.next < units)? {
@@ -1331,7 +1332,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 continue;
             }
             let rate = f64::from(SAMPLE_RATE);
-            // Raw, as `next` is: it measures the voicing's pace, not what is heard.
             let length = clip.samples.len() as f64 / rate;
             let audible = played_len(&clip.samples, SAMPLE_RATE);
             held.1.push((clip, audible));
@@ -1371,6 +1371,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
     /// Starts the player on the arbiter's floor; false when the reading was stopped or
     /// overtaken meanwhile. Whether it was stopped is asked inside the arbiter's turn: a newer
     /// reading stops this one before it takes the floor, so this one never silences it.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn take_floor(&self, job: &Arc<Job>, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
         let (progress, moved) = (job.progress.clone(), self.moved.clone());
@@ -1400,7 +1402,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Refused::Recording => ReadError::Recording,
             Refused::Failed(why) => ReadError::Failed(why.to_string()),
         })?;
-        // Granted, the player started: a drop before this mark was the floor taken away.
         if floor.is_some()
             && std::mem::replace(&mut *lock(&grant), Grant::Granted) == Grant::Dropped
         {
@@ -1412,7 +1413,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let mut inner = lock(&self.inner);
         if inner.jobs == job.id {
             inner.outcome = Outcome::Speaking { cut };
-            // The player reads the place again: its speech is heard from now on.
             self.changed(&inner);
         }
         Ok(true)

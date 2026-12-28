@@ -178,6 +178,8 @@ impl Budget {
 
     /// Books `needs` bytes for the model member `id` is about to load, after unloading idle
     /// models of the others as the module doc says.
+    ///
+    /// Decision record: `docs/adr/0089-model-holder-turns.md`.
     pub(crate) fn admit(&self, id: u64, needs: u64) -> Result<(), NoRoom> {
         let mut waited = Duration::ZERO;
         loop {
@@ -205,7 +207,6 @@ impl Budget {
                 match holder.upgrade() {
                     Some(holder) if holder.in_use() => busy = busy.saturating_add(bytes),
                     Some(holder) => idle.push((used, bytes, holder)),
-                    // Being dropped: its bytes leave once its model is gone.
                     None => held = held.saturating_add(bytes),
                 }
             }

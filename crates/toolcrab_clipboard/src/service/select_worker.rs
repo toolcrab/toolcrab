@@ -117,6 +117,8 @@ impl SelectionCopier {
     /// `set_watching(true)`. A click forgets the selection judged last and the gesture pressed
     /// last, so selecting the same text again copies it. `shared` is the running service's,
     /// reading `engine`'s marks. Errs when the hub has no source.
+    ///
+    /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
     pub fn start(
         hub: &SelectionHub,
         engine: PressEngine,
@@ -156,7 +158,6 @@ impl SelectionCopier {
                     Ok(None) => continue,
                     Err(Stopped) => break,
                 };
-                // A new gesture: a copy coming after it is told as the user's anyway.
                 awaited = None;
                 let read = waiting.inbox.read(end);
                 if waiting.stopped() {
@@ -267,6 +268,8 @@ fn handle(
 /// is still awaited after `FOREIGN_PRESS_WAIT`; that skip has no retry of its own, so the
 /// selection is copied only when it is read again. Whether it was judged for good: written, or
 /// skipped for a reason other than the clipboard's state, which may change.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 fn copy(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -282,7 +285,6 @@ fn copy(
         thread::sleep(PRESS_POLL);
     }
     let keep_out_of_history = {
-        // Held until the write is remembered, so the watcher cannot take it for a copy.
         let mut own = lock(&shared.own_write);
         if own.press_awaited(shared.now()) {
             log::debug!("copy on select: skipped, another press of an app's Copy is awaited");
@@ -332,7 +334,6 @@ fn copy(
             } => keep_out_of_history,
             Verdict::Skip(skip) => return Ok(skip != Skip::ClipboardNotKept),
         };
-        // Another copy came in meanwhile: it is the user's, never overwritten.
         if pasteboard.change_count() != count || !alive() {
             log::debug!("copy on select: skipped, the clipboard changed or the copier stopped");
             return Ok(false);
@@ -1255,7 +1256,6 @@ mod tests {
     fn what_toolcrab_put_back_after_a_paste_is_replaced_only_while_the_history_keeps_it() {
         let earlier = PasteboardContent::Text("the user's earlier copy".into());
         let never = "com.agilebits.onepassword7";
-        // (name, the earlier copy's app, a foreign concealed copy after the put-back, copied)
         let cases = [
             ("kept", "com.apple.Notes", false, true),
             ("never app", never, false, false),
@@ -1268,7 +1268,6 @@ mod tests {
             rig.pasteboard
                 .copy(text_from("the user's earlier copy", app));
             rig.watcher_saw();
-            // A pasted dictation: its own concealed copy, then the earlier copy put back.
             rig.pasteboard.copy(PasteboardRead::Concealed);
             rig.pasteboard
                 .put_back(&earlier, &RichText::default())
@@ -1388,7 +1387,6 @@ mod tests {
         assert!(wait(|| rig.source.fake.reads().len() == 1));
         assert!(rig.source.fake.end(end_at(2.0)));
         assert!(rig.source.fake.click());
-        // The worker is held in its read, so nothing else takes the end meanwhile.
         let inbox = rig.copier.ends.inbox.clone();
         assert_eq!(inbox.next(Some(Instant::now())).unwrap(), None);
         rig.source.hold(false);
@@ -1460,7 +1458,6 @@ mod tests {
         rig.pasteboard.copy_text("https://example.com/link");
         assert!(wait(|| rig.shared.entries().len() == 2), "the link is kept");
 
-        // A scrollbar, tab or window drag reads the same selection again.
         rig.end_and_settle();
         rig.end_and_settle();
         assert_eq!(rig.writes().len(), 1, "the link is not overwritten");
@@ -1494,7 +1491,6 @@ mod tests {
         rig.end_and_settle();
         rig.pasteboard.copy_text("something else");
         rig.watcher_saw();
-        // The click deselects without a read; the same words are selected again later.
         assert!(rig.source.fake.click());
         rig.end_and_settle();
         assert_eq!(
@@ -1668,7 +1664,6 @@ mod tests {
             assert_eq!(rig.own_last(), None, "rise {rise}, changed {changed}");
             let entries = texts(&rig.shared.entries());
             if changed {
-                // The watcher records what the failed write left, as any change not ours.
                 assert!(wait(|| rig.shared.entries().len() == 1), "rise {rise}");
                 assert_eq!(
                     texts(&rig.shared.entries()),
@@ -2174,7 +2169,6 @@ mod tests {
         rig.end_and_settle();
         assert_eq!(rig.shared.entries().len(), 2);
         rig.user_copy("https://example.com/link");
-        // A scrollbar drag presses Copy again over the same selection.
         rig.end_and_settle();
         assert_eq!(
             rig.put_back_now(),
@@ -2182,7 +2176,6 @@ mod tests {
         );
         assert_eq!(rig.shared.entries().len(), 3);
         assert_eq!(rig.notice_kinds().len(), 3, "no notice for the undo");
-        // After a click the same words count as selected anew.
         assert!(rig.source.fake.click());
         rig.end_and_settle();
         assert_eq!(rig.pasteboard.current(), plain_text("chat words"));
@@ -2211,7 +2204,6 @@ mod tests {
         let mut rig = Rig::new("menu-user-after", ON);
         rig.user_copy("the user's copy");
         let board = Board::new(&rig.pasteboard, Gate::default(), None);
-        // The first read is before the press; the user copies right before the second.
         *board.before_reads.lock().unwrap() = vec![None, Some("the user's late copy")];
         rig.copy_through(board);
         let file =
@@ -2255,7 +2247,6 @@ mod tests {
         };
         use CopyFocus::{EmptyField, Field, Other, Window};
         let none = CopyFocus::None;
-        // (focus, switches, app = Everywhere, copied)
         let cases = [
             (EmptyField, ON, false, true),
             (Other, ON, false, true),
@@ -2452,7 +2443,6 @@ mod tests {
             assert_eq!(rig.shared.entries()[0].origin, None, "{name}");
             assert!(rig.pasteboard.snapshot_writes().is_empty(), "{name}");
         }
-        // Nothing tells it apart: taken for the pressed Copy's, as files undone.
         let rig = Rig::new("menu-user-untold", ON);
         rig.user_copy("the user's copy");
         rig.source.fake.bring_to_front(Some(Pid(42)));
@@ -2509,7 +2499,6 @@ mod tests {
 
     #[test]
     fn a_fetchers_put_back_press_leaves_the_clipboard_and_the_history_as_they_were() {
-        // Copy on select off, as while the quick action is Read aloud.
         let rig = Rig::new("menu-fetch-put-back", SelectSwitches::default());
         rig.user_copy("the user's copy");
         let offered = in_messages();
@@ -2546,7 +2535,6 @@ mod tests {
     #[test]
     fn a_fetch_gated_by_kept_presses_only_over_a_clipboard_the_history_keeps() {
         let never = "com.agilebits.onepassword7";
-        // (name, what the clipboard holds, pressed)
         let cases = [
             ("in the history", None, true),
             (
@@ -2574,7 +2562,6 @@ mod tests {
             };
             let read = match held {
                 Some(read) => {
-                    // Paused: the watcher has not recorded it yet.
                     rig.shared.set_paused(name == "not yet recorded");
                     rig.pasteboard.copy(read.clone());
                     rig.watcher_saw();

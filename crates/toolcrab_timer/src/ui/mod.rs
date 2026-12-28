@@ -56,6 +56,8 @@ impl TimerModel {
 
     /// `new`, where a notice no island showed becomes a system notification only if `posts`,
     /// asking for the permission to post through `ask`.
+    ///
+    /// Decision record: `docs/adr/0101-timer-notice-at-launch.md`.
     fn with_permission(
         handle: TimerHandle,
         posts: bool,
@@ -83,7 +85,6 @@ impl TimerModel {
         let shared = handle.clone();
         cx.spawn(async move |_| {
             while let Some(notice) = unshown.next().await {
-                // At launch the waiter can end a timer before the island has connected.
                 if shared.shared().show_notice(notice.clone()) {
                     continue;
                 }
@@ -317,6 +318,7 @@ impl TimerSection {
         cx.notify();
     }
 
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn render_row(&self, timer: &Timer, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let now = self.model.read(cx).handle.shared().now();
@@ -407,8 +409,6 @@ impl TimerSection {
                 )
                 .into_any_element(),
             ],
-            // Empty slots stand in for pause / resume and +1 min, so the time and the buttons
-            // keep their columns.
             State::Done { .. } => vec![
                 div()
                     .flex_none()
@@ -451,7 +451,6 @@ impl TimerSection {
         .on_click(move |_, _, cx| {
             dispatch(command(pin_command, json!({ "id": id })), cx);
         });
-        // Beside the close button in every state, as the clipboard's pin.
         buttons.insert(buttons.len() - 1, pin.into_any_element());
         let done = timer.is_done();
         let subtitle = done_ago(timer, now).unwrap_or_else(|| {
@@ -492,7 +491,6 @@ impl TimerSection {
                                     }),
                             )
                             .child(
-                                // As the clipboard card's hint line.
                                 div()
                                     .text_size(px(tokens::TEXT_SMALL - 1.0))
                                     .text_color(theme.muted_foreground.opacity(0.8))
@@ -690,6 +688,7 @@ fn action_command(action: QuickAction, default: Duration) -> Command {
 }
 
 impl Render for QuickTimer {
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let shared = model.handle.shared();
@@ -782,8 +781,6 @@ impl Render for QuickTimer {
                 .children(buttons)
                 .into_any_element();
         }
-        // The strip gives the slot its fixed width; the time takes what the buttons leave, so a
-        // done timer (no pause button) still ends with its close button at the edge.
         h_flex()
             .size_full()
             .gap(px(tokens::QUICK_GAP))

@@ -186,7 +186,6 @@ fn an_empty_folder_that_went_and_came_back_is_read_for_the_first_time(cx: &mut T
     rig.disk.set(|world| world.stuck_walks.clear());
     rig.wait_searched("Searched in: docs, more");
 
-    // The model sees no state from between.
     rig.disk.set(|world| world.stuck_walks = vec!["more"]);
     rig.files.set_folders(true, vec![docs.clone()]);
     rig.files.set_folders(true, vec![docs, more]);
@@ -197,7 +196,6 @@ fn an_empty_folder_that_went_and_came_back_is_read_for_the_first_time(cx: &mut T
 fn it_shows_only_where_a_search_for_files_found_nothing(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-searched-none", &APPS, true, false, cx);
     let no_match = |filter| Some(StateLine::NoMatch(filter));
-    // Long after the date of the files: none of them is offered while the text is blank.
     rig.set_days(60);
     rig.redraw();
     rig.assert_only(None, "a blank field under All");

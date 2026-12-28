@@ -7,12 +7,15 @@ const GIB: u64 = 1 << 30;
 /// at about 1.4 GB while the reading app (a browser, an editor) stays open beside it.
 pub const Q8_MIN_MEMORY: u64 = 8 * GIB;
 /// Sampling steps with a GPU: half the engine's default, so about half its voicing time.
+///
+/// Decision record: `docs/adr/0099-speech-t-shift.md`.
 pub const GPU_STEPS: u32 = 16;
 /// Sampling steps on the CPU alone; still slower than real time there.
 pub const CPU_STEPS: u32 = 8;
 /// The engine's `t_shift` for every unit (its default is 0.1): how late in the steps the engine
 /// commits to tokens, lower is later.
-// At 16 steps 0.1 mis-voices words in about one take of ten, 0.03 in about one of a hundred.
+///
+/// Decision record: `docs/adr/0099-speech-t-shift.md`.
 pub const T_SHIFT: f32 = 0.03;
 /// Whether a machine without a GPU is offered speech at all.
 pub const CPU_OFFERED: bool = false;

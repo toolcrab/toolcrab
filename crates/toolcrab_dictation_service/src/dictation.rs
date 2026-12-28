@@ -1416,7 +1416,6 @@ mod tests {
         );
         assert_eq!(caret("  Hi there \n", 1), ("Hi there", 0), "in the lead");
         assert_eq!(caret("  Hi there \n", 11), ("Hi there", 8), "in the tail");
-        // "Привіт": two bytes a letter.
         assert_eq!(caret("Привіт", 4), ("Привіт", 12), "between letters");
         assert_eq!(
             caret("Привіт", 3),

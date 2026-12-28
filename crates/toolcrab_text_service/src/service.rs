@@ -207,6 +207,8 @@ impl TextService {
 
     /// Makes the parts and the holder, gives it the chosen model and looks which files are on
     /// disk; nothing when started. An error of either maker leaves the service stopped.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn start(&self) -> std::io::Result<()> {
         {
             let _life = lock(&self.0.life);
@@ -227,7 +229,6 @@ impl TextService {
                     let state = lock(&self.0.state);
                     (state.choice, state.chosen, state.keep)
                 };
-                // Nothing is loaded yet, so this calls no subscriber.
                 holder.configure(kind, path(&dir, kind), keep);
                 let mut state = lock(&self.0.state);
                 if state.choice == choice {
@@ -264,6 +265,8 @@ impl TextService {
     }
 
     /// Chooses the model and how long it stays in memory after an answer.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn configure(&self, kind: ModelKind, keep: Keep) {
         let mut seen = {
             let mut state = lock(&self.0.state);
@@ -272,8 +275,6 @@ impl TextService {
             state.choice += 1;
             (state.choice, kind, keep, state.holder())
         };
-        // Two at once may reach the holder in either order: whoever gave an older choice gives
-        // the latest one after it.
         while let (choice, kind, keep, Some((holder, dir))) = seen {
             holder.configure(kind, path(&dir, kind), keep);
             let state = lock(&self.0.state);
@@ -369,6 +370,8 @@ impl TextService {
     /// an answer that runs); `false` when it was not there. Refused while it downloads or waits
     /// to, and as `Stopped` when the service was stopped (and maybe started again) during the
     /// wait. A `Refused::Failed` stays in `TextModels::delete_error`.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn delete(&self, kind: ModelKind) -> Result<bool, Refused> {
         let (holder, dir, cleared) = {
             let mut state = lock(&self.0.state);
@@ -385,12 +388,10 @@ impl TextService {
         let model = catalog::text_model(kind).file;
         let mut result = Err(Refused::Stopped);
         holder.without(&path(&dir, kind), &mut || {
-            // Under the state lock, so no download of it starts between the look and the removal.
             let mut state = lock(&self.0.state);
             let State {
                 downloads, started, ..
             } = &mut *state;
-            // Another holder since the wait may have the model loaded: its file stays.
             let Some(started) = started
                 .as_mut()
                 .filter(|started| Arc::ptr_eq(&started.holder, &holder))

@@ -427,7 +427,6 @@ pub fn file_state(
         matches!(status.state, FolderState::Waiting | FolderState::Reading)
             && !status.is_still_refused
     };
-    // One that cannot be read must not look as if it were being read for ever.
     if !is_read && (folders.is_empty() || folders.iter().any(is_coming)) {
         FileState::Reading
     } else {
@@ -711,7 +710,6 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
     if one_heading.is_none()
         && let Some(others) = files.get_mut(best..)
     {
-        // For a name without a word this moves only files of an answer for another name.
         others.sort_by_key(|(row, _)| row.span);
     }
     let heading = |place: usize, row: &FileRow| match one_heading {
@@ -901,7 +899,6 @@ pub fn state_line(
         return match files {
             _ if is_reading => Some(StateLine::ReadingFolders),
             _ if !tiles.is_empty() => None,
-            // The card of `shows_card` stands there.
             FileState::NotSetUp | FileState::NoFolders => None,
             FileState::Off => Some(StateLine::FilesOff),
             _ if !asked.asks_files() => Some(StateLine::TypeForFiles),
@@ -1479,7 +1476,6 @@ pub fn keys_to_hold<'a>(
 ) -> Vec<&'a str> {
     let pairs = old_rows.iter().zip(new_rows);
     let same_rows = pairs.take_while(|(old, new)| old == new).count();
-    // Under the same rows, the same place in the list is the same place on the screen.
     let stays = |place: usize| {
         let row = row_of(old_rows, place);
         row == row_of(new_rows, place) && row.is_some_and(|row| row <= same_rows)
@@ -1525,8 +1521,6 @@ mod tests {
     use crate::service::fold::fold;
     use crate::service::score::score_file;
     use crate::service::tests::item;
-
-    // Those of the module for a plain text.
 
     fn tiles(
         snapshot: &Snapshot,
@@ -1776,7 +1770,6 @@ mod tests {
     #[test]
     fn each_filter_lists_its_own_for_a_blank_and_a_typed_query() {
         let mut snapshot = scanned(&[item("zed", "Zed", &[]), item("timer", "Timer", &[])]);
-        // Declared in no order of title or usage.
         let actions = [
             action("z", "Zoom", None),
             action("t", "Timer", Some(false)),
@@ -1892,7 +1885,6 @@ mod tests {
         let old = made(&snapshot, &actions);
         assert_eq!(keys(&old), ["action:all", "mute", "action:mic"]);
         snapshot.usage.record("action:mic", 100);
-        // The new title no longer matches the query.
         actions[1] = action("mic", "Hear me", Some(true));
         let anew = made(&snapshot, &actions);
         assert_eq!(keys(&anew), ["action:all", "mute"]);
@@ -1923,7 +1915,6 @@ mod tests {
         let joined = in_place(&old, fresh.clone(), &snapshot, &[]);
         assert_eq!(keys(&joined), ["0", "c", "z", "a", "b", "b2"]);
 
-        // A group that comes goes before a later one, and never splits one.
         let mut both = group(Group::MostUsed, &["b"]);
         both.extend(fresh);
         let joined = in_place(&old, both, &snapshot, &[]);
@@ -2170,14 +2161,7 @@ mod tests {
     #[test]
     fn left_and_right_go_through_both_groups_and_stop_at_the_ends() {
         let rows = rows(&home(), 3, None);
-        for (from, left, right) in [
-            (0, 0, 1),
-            (2, 1, 3),
-            // The last of the most used and the first of all apps.
-            (3, 2, 4),
-            (4, 3, 5),
-            (11, 10, 11),
-        ] {
+        for (from, left, right) in [(0, 0, 1), (2, 1, 3), (3, 2, 4), (4, 3, 5), (11, 10, 11)] {
             assert_eq!(moved(&rows, from, 0, Step::Left), left, "left of {from}");
             assert_eq!(moved(&rows, from, 0, Step::Right), right, "right of {from}");
         }
@@ -2696,7 +2680,6 @@ mod tests {
         ];
         assert_eq!(rows_under(&all, &weak, Filter::All)[..5], expected);
 
-        // The good ones of the next answer go before the weak app, and each file is still itself.
         let good = list(&answer("report", &["report", "repotr.txt"]));
         let joined = with_files_of(&all, good.clone());
         assert_eq!(joined, good);
@@ -2973,7 +2956,6 @@ mod tests {
             "repo z", "my repo", "report 3", "xrepo", "report 1", "report 2",
         ];
         let old = answer("rep", &names);
-        // The next text may be typed before or after it is asked for.
         for late in [old.clone(), outdated(old.clone())] {
             let files = shown(&[], &late, Filter::Files, "repo");
             assert_eq!(file_titles(&files), kept, "in the old order");
@@ -3017,7 +2999,6 @@ mod tests {
         assert_eq!(files(Filter::All, "repotr"), "report");
         assert_eq!(files(Filter::All, "report"), "report");
 
-        // The other way round: weak for the old text, good for the new one.
         let weak = outdated(answer("repotr", &["report"]));
         assert_eq!(
             file_titles(&shown(&[], &weak, Filter::All, "report")),
@@ -3036,7 +3017,6 @@ mod tests {
         for other in [&cut, &chosen] {
             assert!(made.is_for("rep") && !other.is_for("rep"));
             for late in [other.clone(), outdated(other.clone())] {
-                // The old files match this text too.
                 assert!(file_rows(&late, Filter::Files, "repo").is_empty());
             }
         }
@@ -3075,7 +3055,6 @@ mod tests {
             let what = format!("made for {made:?}, wanted {wanted:?}");
             assert_eq!(answer.is_for("report"), is_same, "{what}");
             assert_eq!(answer.is_of_wanted(), is_same, "{what}");
-            // Another text, and the same one asked again.
             for query in ["repor", "report"] {
                 let late = outdated(answer.clone());
                 let rows = file_rows(&late, Filter::Files, query);
@@ -3109,7 +3088,6 @@ mod tests {
             answer.between = wanted;
             let what = format!("made for {made:?}, wanted {wanted:?}");
             assert_eq!(answer.is_for("report"), is_same, "{what}");
-            // Another text, and the same one asked again.
             for query in ["repor", "report"] {
                 let late = outdated(answer.clone());
                 let rows = file_rows(&late, Filter::Files, query);
@@ -3401,7 +3379,6 @@ mod tests {
         let mut found = answer("report", &names);
         let rows = &mut Arc::make_mut(&mut found.results).rows;
         rows[3].size = Some(99);
-        // Another file of the same name.
         rows[0].name = "report 2".into();
         let new = shown(&[], &found, Filter::Files, "report");
         assert_eq!(kept_selection(&old, 2, &new), 3);
@@ -3439,7 +3416,6 @@ mod tests {
             without
         );
 
-        // A scan that finds another app moves no file.
         items.push(item("b", "B report", &[]));
         let (fresh, snapshot) = made(&items, &["report 2", "report 1"]);
         let kept = in_place(&with, fresh, &snapshot, &actions);
@@ -3447,7 +3423,6 @@ mod tests {
         expected.insert(2, "B report");
         assert_eq!(titles(&kept), expected);
 
-        // An app whose new title matches less well is still the same tile.
         items[0].title = "A repotr".into();
         let (fresh, snapshot) = made(&items, &["report 1", "report 2"]);
         let kept = in_place(&with, fresh, &snapshot, &actions);
@@ -3473,7 +3448,6 @@ mod tests {
     fn each_state_of_the_file_search_has_its_line_while_only_files_are_listed() {
         use FileState::*;
         let no_match = StateLine::NoMatch(Filter::Files);
-        // The apps do not matter here.
         for snapshot in [&scanned(&[]), &Snapshot::default()] {
             for (files, blank, typed) in [
                 (Off, StateLine::FilesOff, StateLine::FilesOff),
@@ -3571,7 +3545,6 @@ mod tests {
     fn the_state_of_the_file_search_comes_from_the_settings_and_the_folders() {
         use FolderState::{NotConnected, Reading, Ready, Stopped, Waiting};
         let paths = |count| Some((0..count).map(|n| format!("/{n}").into()).collect());
-        // The states of the folders, each with whether it was read before.
         let state = |files, chosen: Option<usize>, folders: &[(FolderState, bool)]| {
             let settings = LauncherSettings {
                 files,
@@ -3822,7 +3795,6 @@ mod tests {
 
     #[test]
     fn why_a_file_is_one_to_go_on_with_reads_in_every_language() {
-        // The text without its time.
         let word = |locale: &str, reason, seconds: i64| {
             let note = recent_text(("notes", reason, seconds), locale).note;
             let text = note.expect("a reason");
@@ -4171,7 +4143,6 @@ mod tests {
         let expected = [under(Period::PastWeek), Row::File(0), Row::File(1)];
         assert_eq!(rows(&for_phrase(&week, "all pdf"), 3, None), expected);
 
-        // The files of a name that was taken away since, the best first.
         let mut named = dated(&DATED);
         named.kind = Some(FileKind::Pdf);
         Arc::make_mut(&mut named.results).kind = named.kind;
@@ -4623,7 +4594,6 @@ mod tests {
             let (tile, text, icon) = only_row(&late, Filter::Files, "en");
             assert_eq!((text.name.as_str(), text.note), ("report 5", None));
             assert_eq!(icon.path(), Lucide::File.path());
-            // The other mass is of the same folder.
             assert_eq!(rows(&[tile], 3, None), [MASS, Row::File(0)]);
             let tiles = shown(&[], &late, Filter::Files, "report");
             assert_eq!(titles(&tiles), ["report 5"], "{what}");

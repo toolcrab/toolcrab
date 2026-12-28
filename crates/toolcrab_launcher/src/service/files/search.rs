@@ -471,7 +471,6 @@ impl FileSearch {
             if !self.is_newest(generation) {
                 return;
             }
-            // What was forgotten during the search.
             results.leave_out(|path| inner.gone.contains_key(path));
             inner.results = Arc::new(results);
         }
@@ -579,7 +578,6 @@ impl FileSearch {
             if inner.newest_recent != generation {
                 return;
             }
-            // What was forgotten during the pick.
             files.retain(|file| !inner.gone.contains_key(&file.row.path));
             inner.recent = Arc::new(RecentFiles { generation, files });
         }

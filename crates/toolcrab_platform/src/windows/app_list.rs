@@ -167,12 +167,12 @@ fn start(entry: &str) -> Result<()> {
     }
 }
 
+/// Decision record: `docs/adr/0026-windows-shell-calls.md`.
 fn activate(entry: &str) -> ::windows::core::Result<()> {
     // SAFETY: COM is initialised on this thread; the string outlives the calls.
     unsafe {
         let manager: IApplicationActivationManager =
             CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
-        // The app starts from another process, which may bring it to the front only if allowed.
         let _ = CoAllowSetForegroundWindow(&manager, None);
         manager
             .ActivateApplication(&HSTRING::from(entry), PCWSTR::null(), AO_NOERRORUI)

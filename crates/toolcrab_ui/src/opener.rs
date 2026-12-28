@@ -33,6 +33,8 @@ pub fn agent_acts(cx: &App) -> bool {
 
 /// Notes who asks for what `window` shows from now on. To be called by a window with sections each
 /// time it opens, shows another section or is asked for again; the last call counts.
+///
+/// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
 pub fn note_shown(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let by_agent = agent_acts(cx);
@@ -41,7 +43,6 @@ pub fn note_shown(window: &mut Window, cx: &mut App) {
     if by_agent {
         openers.by_agent.insert(id);
     } else if openers.by_agent.remove(&id) {
-        // The section on show may have waited for the user.
         window.refresh();
     }
 }

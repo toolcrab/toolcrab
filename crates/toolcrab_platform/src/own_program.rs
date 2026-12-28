@@ -17,12 +17,12 @@ pub fn lasting_program() -> io::Result<PathBuf> {
 
 /// The AppImage file this program runs from, read from `$APPIMAGE` / `$APPDIR` and the running
 /// binary (`appimage_program`); `None` outside one and on other systems.
+///
+/// Decision record: `docs/adr/0015-running-program-path.md`.
 pub fn own_appimage() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let appdir = std::env::var_os("APPDIR").map(|dir| {
-        // The mount path in `$APPDIR` may run through a link; the running binary's path does not.
-        std::fs::canonicalize(&dir).map_or(dir, PathBuf::into_os_string)
-    });
+    let appdir = std::env::var_os("APPDIR")
+        .map(|dir| std::fs::canonicalize(&dir).map_or(dir, PathBuf::into_os_string));
     appimage_program(
         cfg!(target_os = "linux"),
         std::env::var_os("APPIMAGE").as_deref(),
@@ -118,18 +118,15 @@ mod tests {
     fn an_appimage_inherited_from_another_app_is_not_ours() {
         let other = Some("/home/ann/Apps/Editor.AppImage");
         let other_mount = Some("/tmp/.mount_EditorAb");
-        // A .deb build started from inside another AppImage's process tree.
         assert_eq!(
             pick_in(other, other_mount, "/usr/bin/toolcrab", true, true),
             None
         );
-        // Another mount whose name only begins like ours.
         assert_eq!(
             pick_in(other, Some("/tmp/.mount_Toolcr"), EXE, true, true),
             None,
             "a name prefix is not a folder"
         );
-        // Only `$APPIMAGE` inherited, `$APPDIR` missing or unusable.
         assert_eq!(pick_in(other, None, "/usr/bin/toolcrab", true, true), None);
         assert_eq!(
             pick_in(Some(APPIMAGE), None, EXE, true, true),

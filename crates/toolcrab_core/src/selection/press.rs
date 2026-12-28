@@ -605,7 +605,6 @@ impl PressEngine {
         let Some(text) = copied_text(&read) else {
             return undo(None, None);
         };
-        // `Some(concealed)`: marked as Toolcrab's own write.
         let (kept, own_write_concealed) = match verdict(text) {
             PressVerdict::Keep(kept) => (kept, Some(false)),
             PressVerdict::KeepConcealed(kept) => (kept, Some(true)),
@@ -672,6 +671,8 @@ impl PressEngine {
     }
 
     /// `fetch_text` before its last check of `live`, with how it went for the log.
+    ///
+    /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
     #[allow(clippy::too_many_arguments)]
     fn fetch(
         &self,
@@ -709,8 +710,6 @@ impl PressEngine {
             }
             Pressing::NotPressed(why) => return Ok(("did not press", Fetched::NotPressed(why))),
         };
-        // Checked from the start, not through `first_wait`, so a newer gesture ends the mark at
-        // once: copy on select waits for it only briefly.
         let mut press = press;
         let press = loop {
             match self.check(pasteboard, inbox, press) {
@@ -802,7 +801,6 @@ mod tests {
         };
         let text = content(PasteboardContent::Text("chat words".into()));
         assert_eq!(copied_text(&text), Some("chat words"));
-        // A read gives files before an image before text: text beside files reads as files.
         let files = content(PasteboardContent::Files(vec!["/etc/hosts".into()]));
         assert_eq!(copied_text(&files), None);
         let image = content(PasteboardContent::Image(vec![137, 80, 78, 71]));
@@ -1607,7 +1605,6 @@ mod tests {
                 matches!(outcome, Judged::Kept(())),
                 "rise {rise}: {outcome:?}"
             );
-            // "earlier" at 1, the app's copy at 2, the concealed write after it.
             let count = 2 + rise;
             assert_eq!(board.change_count(), count, "rise {rise}");
             let ours = OwnWrite {
@@ -1877,7 +1874,6 @@ mod tests {
         let deadline = *now.lock().unwrap() + PRESS_PENDING + PRESS_WAIT;
         let _awaited = press(&copier, &board, &inbox);
         let calls = AtomicUsize::new(0);
-        // The wait's first turn comes just before its end, the second at it.
         let alive = || {
             match calls.fetch_add(1, Ordering::SeqCst) {
                 1 => *now.lock().unwrap() = deadline - PRESS_POLL,
@@ -1931,7 +1927,6 @@ mod tests {
         );
         set(&board, |state| state.inexact = false);
 
-        // `alive` is asked before the fetch, at the press and after it.
         let calls = AtomicUsize::new(0);
         let fetched = pill
             .fetch_text(
@@ -2036,7 +2031,6 @@ mod tests {
                 || true,
                 |_| {
                     *now.lock().unwrap() += PRESS_PENDING;
-                    // The clipboard then still holds the first press's copy to put back.
                     set(&board, |state| state.copies_nothing = true);
                     successor = Some(press(&b, &board, &inbox));
                     mark = lock(&b.marks).press_until;

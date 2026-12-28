@@ -293,6 +293,7 @@ impl History {
         self.insert(entry, Merge::Selection)
     }
 
+    /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
     fn insert(&mut self, entry: Entry, merge: Merge) -> Vec<String> {
         let mut orphans = Vec::new();
         let existing = self
@@ -315,7 +316,6 @@ impl History {
                 if merge != Merge::Own {
                     old.origin = entry.origin;
                 }
-                // Formatting file names are unique per copy, so the one not kept is orphaned.
                 let dropped = if merge == Merge::Copy {
                     std::mem::replace(&mut old.rich, entry.rich)
                 } else {
@@ -848,7 +848,6 @@ pub(crate) mod tests {
         history.add(text("again", "b"));
         assert!(history.is_latest(&text("x", "b").kind), "moved up");
         assert!(!history.is_latest(&text("x", "a").kind));
-        // Pinned first in view, but the newest copy is the newest in copy order.
         let mut pins = History::from_entries(vec![text("n", "n"), pinned(text("p", "p"))]);
         assert!(pins.is_latest(&text("x", "n").kind));
         assert!(!pins.is_latest(&text("x", "p").kind));
@@ -898,7 +897,6 @@ pub(crate) mod tests {
 
     #[test]
     fn pinned_entries_do_not_count_are_never_dropped_and_come_first() {
-        // Pinned entries spread through a full history: newest, middle, oldest.
         let mut entries: Vec<Entry> = (0..MAX_UNPINNED)
             .map(|i| text(&format!("e{i}"), &format!("t{i}")))
             .collect();
@@ -914,7 +912,6 @@ pub(crate) mod tests {
         let ids = ids(&history);
         assert_eq!(ids.len(), MAX_UNPINNED + 3);
         assert_eq!(&ids[..5], ["p-top", "p-mid", "p-end", "new2", "new1"]);
-        // The two oldest unpinned ones went: e49 and e48; e47 is now last.
         assert_eq!(ids.last().map(String::as_str), Some("e47"));
         assert!(!has(&ids, "e49") && !has(&ids, "e48"));
     }
@@ -929,17 +926,14 @@ pub(crate) mod tests {
         history.set_pinned("b", true);
         assert_eq!(ids(&history), ["b", "d", "c", "a"]);
         history.set_pinned("a", true);
-        // Both pinned keep their recency order: b is newer than a.
         assert_eq!(ids(&history), ["b", "a", "d", "c"]);
         history.add(text("e", "5"));
         assert_eq!(ids(&history), ["b", "a", "e", "d", "c"]);
-        history.add(text("x", "1")); // copy of pinned `a` again: newest pinned
+        history.add(text("x", "1"));
         assert_eq!(ids(&history), ["a", "b", "e", "d", "c"]);
         history.set_pinned("a", false);
-        // Unpinned `a` is the newest copy, so it heads the unpinned group.
         assert_eq!(ids(&history), ["b", "a", "e", "d", "c"]);
         history.set_pinned("b", false);
-        // No pinned entries left: plain copy order, b was copied before c, d and e.
         assert_eq!(ids(&history), ["a", "e", "d", "c", "b"]);
     }
 
@@ -981,7 +975,6 @@ pub(crate) mod tests {
             "e10 no longer counts"
         );
         assert!(has(&ids(&history), "e49"));
-        // Unpinning e10 makes 51 unpinned: the oldest (e49) goes.
         assert_eq!(history.set_pinned("e10", false), Some(vec![]));
         assert_eq!(history.entries().len(), MAX_UNPINNED);
         assert!(!has(&ids(&history), "e49"));

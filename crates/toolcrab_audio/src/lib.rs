@@ -320,7 +320,6 @@ pub fn settings() -> Vec<SettingSpec> {
             "volumes",
             "Saved volumes",
             Kind::Table { command: SET },
-            // Not in config.toml, so there is no value to show here.
             Value::Null,
             "Remembered app volumes, balances and equalizers (in audio/volumes.json); see audio.list, \
              change them with audio.set, audio.balance, audio.equalizer and audio.reset.",
@@ -1531,6 +1530,7 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// Decision record: `docs/adr/0033-audio-level-meters.md`.
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             state.meter_tries += 1;
@@ -1538,7 +1538,6 @@ pub(crate) mod tests {
             if !there.iter().any(|process| pids.contains(&process.pid)) {
                 return Err(TapError::ProcessesGone);
             }
-            // Audio capture is one permission for both kinds of taps.
             let refused = matches!(state.fail_with, Some(TapError::Refused { .. }));
             if state.fail_meters || refused {
                 return Err(TapError::Refused {
@@ -1724,7 +1723,6 @@ pub(crate) mod tests {
         wait_until("meters", || setup.source.meters().len() == 2);
         let mut meters = setup.source.meters();
         meters.sort();
-        // Zoom plays but is deny-listed; the daemon is silent.
         assert_eq!(meters, [vec![101, 102], vec![200]]);
         assert!(setup.source.taps().is_empty(), "no volume taps");
     }
@@ -2002,10 +2000,8 @@ pub(crate) mod tests {
         keep_metering_until(&setup, "browser meter", || {
             setup.source.meters() == [vec![101, 102]]
         });
-        // Music starts playing later.
         setup.source.emit(loud_scene(), Some("speakers"));
         keep_metering_until(&setup, "music meter", || setup.source.meters().len() == 2);
-        // The browser's sound moves to a new helper.
         let mut moved = loud_scene();
         moved.push(process(103, None, true));
         setup.source.emit(moved, Some("speakers"));
@@ -2017,7 +2013,6 @@ pub(crate) mod tests {
             2,
             "the old browser meter is gone"
         );
-        // Music stops: its meter goes.
         setup.source.emit(scene(), Some("speakers"));
         keep_metering_until(&setup, "music meter gone", || {
             setup.source.meters().len() == 1
@@ -2130,7 +2125,6 @@ pub(crate) mod tests {
             error.message
         );
         assert_eq!(setup.handle.input_muted(), None);
-        // A new default input with a mute control, muted from outside.
         setup.source.0.lock().unwrap().input_muted = Some(true);
         setup.source.emit(scene(), Some("speakers"));
         wait_until("new input device read", || {
@@ -2252,7 +2246,6 @@ pub(crate) mod tests {
             cx.set_global(ui::contract::AudioUi(model));
         });
 
-        // The controller hangs in another change, so an answer would come after the 3 s only.
         let (entered, permit) = gate_balance_sets(&setup);
         assert_eq!(setup.handle.set_output_balance(-50), Ok(-50));
         let wait = Duration::from_secs(10);
@@ -2406,7 +2399,6 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.set_output_balance(60), Ok(60));
         setup.handle.refresh_balance();
         permit.send(()).unwrap();
-        // The second set has started, so the first one's answer is handled.
         entered.recv_timeout(wait).expect("the second set started");
         assert_eq!(balance_calls(&setup), [0.25]);
         assert_eq!(
@@ -2426,14 +2418,12 @@ pub(crate) mod tests {
             "read after the set"
         );
 
-        // A read that went out before a set does not show the old value over it.
         let (entered, permit) = gate_balance_sets(&setup);
         assert_eq!(setup.handle.set_output_balance(-20), Ok(-20));
         entered.recv_timeout(wait).expect("the set started");
         setup.handle.refresh_balance();
         assert_eq!(setup.handle.set_output_balance(30), Ok(30));
         permit.send(()).unwrap();
-        // The second set has started: the read queued between them is handled.
         entered.recv_timeout(wait).expect("the second set started");
         assert_eq!(
             setup.handle.output_balance(),
@@ -2480,24 +2470,20 @@ pub(crate) mod tests {
         let setup = with_balance("au-balance-reread", Some(0.5));
         let reads = || setup.source.0.lock().unwrap().balance_reads;
         let before = reads();
-        // The same device again (a volume change): not read.
         setup.source.external_volume(Some(0.3));
         setup.source.emit(scene(), Some("speakers"));
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(reads(), before);
-        // A new default device with its own balance.
         setup.source.0.lock().unwrap().balance = Some(1.0);
         setup.source.emit(scene(), Some("headphones"));
         wait_until("new device", || setup.handle.output_balance() == Some(100));
         assert_eq!(reads(), before + 1);
-        // Changed in the Sound settings: only a refresh sees it.
         setup.source.0.lock().unwrap().balance = Some(0.25);
         setup.source.emit(scene(), Some("headphones"));
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(setup.handle.output_balance(), Some(100));
         setup.handle.refresh_balance();
         wait_until("refreshed", || setup.handle.output_balance() == Some(-50));
-        // No device at all: read again, and there is no balance.
         let before = reads();
         setup.source.0.lock().unwrap().balance = None;
         setup.source.emit(scene(), None);
@@ -2591,7 +2577,6 @@ pub(crate) mod tests {
             Some(false),
             "a routed tap is no duck tap"
         );
-        // The device goes: the app plays on the default again, never silent.
         setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
         setup.source.emit(scene(), Some("speakers"));
         wait_until("no tap", || setup.source.taps().is_empty());
@@ -2610,14 +2595,12 @@ pub(crate) mod tests {
             }),
             "the choice stays, shown as not connected"
         );
-        // It comes back.
         setup.source.0.lock().unwrap().outputs =
             vec![device("speakers", "Speakers"), device("desk", "Desk")];
         setup.source.emit(scene(), Some("speakers"));
         wait_until("routed again", || {
             setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
         });
-        // The default becomes that device: no routing needed.
         setup.source.emit(scene(), Some("desk"));
         wait_until("no tap on the default", || setup.source.taps().is_empty());
         run(
@@ -2687,7 +2670,6 @@ pub(crate) mod tests {
                 TapError::NoOutputDevice
             )
         );
-        // The retry comes after the backoff; the fallback right after it, with no new snapshot.
         wait_until("on the default", || {
             setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
         });
@@ -2737,6 +2719,7 @@ pub(crate) mod tests {
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
     }
 
+    /// Decision record: `docs/adr/0029-audio-command-answers.md`.
     #[test]
     fn a_route_neither_saved_nor_applied_says_so() {
         let mut setup = with_devices("au-route-unsaved");
@@ -2751,7 +2734,6 @@ pub(crate) mod tests {
             )
             .map_err(|error| error.message)
         };
-        // Applied but not saved: the route works, as before, and the error is logged.
         assert!(route(&mut setup, "desk").is_ok());
         assert!(route(&mut setup, "default").is_ok());
         // A route back to the default does not wait; a desk tap still there would serve the next.
@@ -2909,7 +2891,6 @@ pub(crate) mod tests {
             (Vec::new(), None),
             "forgotten while stopped"
         );
-        // The default changed while the feature was off.
         setup.source.0.lock().unwrap().snapshot.default_output = Some("desk".into());
         start(&mut setup);
         wait_until("the desk", || {
@@ -3023,7 +3004,6 @@ pub(crate) mod tests {
         wait_until("mute key seen", || {
             setup.handle.output_muted() == Some(true)
         });
-        // A new default device without a mute control.
         setup.source.external_mute(None);
         setup.source.emit(scene(), Some("headphones"));
         wait_until("new device read", || setup.handle.output_muted().is_none());
@@ -3190,7 +3170,6 @@ pub(crate) mod tests {
         for (name, args, field, value) in cases {
             let mut setup = setup(&format!("au-gone-{field}"));
             started(&mut setup);
-            // Music's stream closes while the command waits for its tap.
             let shared = setup.handle.shared.clone();
             setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
                 let rows = shared.rows().into_iter();
@@ -3456,7 +3435,6 @@ pub(crate) mod tests {
         let setup = speakers_at_40("au-device-stale-mute");
         assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
         wait_until("muted", || setup.source.mute_calls() == [true]);
-        // A snapshot read before both changes landed arrives last.
         {
             let mut state = setup.source.0.lock().unwrap();
             state.output_muted = Some(false);
@@ -3712,7 +3690,6 @@ pub(crate) mod tests {
             "{}",
             error.message
         );
-        // Another snapshot does not retry the same target.
         setup.source.emit(scene(), Some("speakers"));
         wait_until("rows again", || setup.handle.apps().len() == 4);
         assert_eq!(setup.source.started().len(), 1);
@@ -3725,7 +3702,6 @@ pub(crate) mod tests {
         assert_eq!(music.volume, 100, "the failed change was put back");
         assert!(music.reason.unwrap().contains("refused"));
         assert!(matches!(music.tap_error, Some(TapError::Refused { .. })));
-        // The user tries again: it is retried once.
         setup.source.fail_taps(None);
         run(
             &mut setup.registry,
@@ -3794,7 +3770,6 @@ pub(crate) mod tests {
             .collect();
         setup.source.emit(without_browser, Some("speakers"));
         wait_until("tap removed on quit", || setup.source.taps().is_empty());
-        // It comes back: the remembered volume is applied again.
         setup.source.emit(scene(), Some("speakers"));
         wait_until("tap again", || {
             setup.source.taps() == [(vec![101, 102], 0.25)]
@@ -4047,7 +4022,6 @@ pub(crate) mod tests {
         setup.handle.set_volume("com.apple.Music", 50).unwrap();
         // The service's own view of the tap: the fake records it a moment earlier.
         wait_until("tap", || setup.handle.has_taps());
-        // A slider drag: many changes in a row.
         for volume in [60, 70, 80, 90, 120] {
             setup.handle.set_volume("com.apple.Music", volume).unwrap();
         }
@@ -4805,7 +4779,6 @@ pub(crate) mod tests {
             "the same tap, a new balance"
         );
         assert_eq!(setup.source.started().len(), 1);
-        // Within the snap zone is the centre: at 100 % no tap is needed.
         let centred = run(
             &mut setup.registry,
             BALANCE,
@@ -4987,7 +4960,6 @@ pub(crate) mod tests {
             "rock, band 5 moved"
         );
         assert_eq!(generation(), before + 1);
-        // A drag: many quick edits, each value reaching the running tap.
         let mut last = generation();
         for db in -12..=12 {
             handle.set_equalizer_band("com.apple.Music", 0, db).unwrap();
@@ -5030,7 +5002,6 @@ pub(crate) mod tests {
             saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["equalizer"],
             "custom"
         );
-        // A preset again keeps the curve for "Custom".
         handle
             .set_equalizer("com.apple.Music", EqPreset::Jazz.into())
             .unwrap();
@@ -5045,7 +5016,6 @@ pub(crate) mod tests {
             music(&setup).equalizer_bands,
             [12, 4, 3, 1, -1, 7, 1, 3, 4, -12]
         );
-        // From Custom a band edit moves only that band.
         handle.set_equalizer_band("com.apple.Music", 4, 2).unwrap();
         assert_eq!(
             music(&setup).equalizer_bands,
@@ -5113,7 +5083,6 @@ pub(crate) mod tests {
             })
         });
         wait_until("flat custom: no tap", || setup.source.taps().is_empty());
-        // Under a preset the same call drops the preset for a flat Custom.
         handle
             .set_equalizer_bands("com.apple.Music", &curve)
             .unwrap();
@@ -5153,7 +5122,6 @@ pub(crate) mod tests {
         let curve = json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         let refused = set(&mut setup, json!({ "preset": "rock", "bands": curve })).unwrap_err();
         assert!(refused.message.contains("only with"), "{}", refused.message);
-        // An explicit null counts as absent.
         for neither in [json!({}), json!({ "bands": null })] {
             let error = set(&mut setup, neither.clone()).unwrap_err();
             assert!(
@@ -5230,7 +5198,6 @@ pub(crate) mod tests {
             row["equalizer_bands"],
             json!([-12, 0, 0, 0, 0, 0, 0, 0, 0, 12])
         );
-        // The volume reset keeps the curve; `audio.reset` clears it.
         setup.handle.reset_volume("com.apple.Music").unwrap();
         assert_eq!(
             music(&setup).equalizer_bands,
@@ -5649,7 +5616,6 @@ pub(crate) mod tests {
         let app = music(&setup);
         assert_eq!((app.equalizer, app.equalizer_own), (EqChoice::Points, None));
         assert_eq!(app.equalizer_points.to_json(), points);
-        // A slider moved while the master's points play leaves the app's own points alone.
         setup
             .handle
             .set_equalizer_band("com.apple.Music", 0, 6)
@@ -5857,7 +5823,6 @@ pub(crate) mod tests {
     fn points_whose_tap_fails_go_back_to_the_points_before() {
         let mut setup = setup("au-handle-points-fail");
         started(&mut setup);
-        // A point at 0 dB is flat, so it needs no tap yet.
         let before = points(&[(500.0, 0.0)]);
         setup
             .handle
@@ -6120,7 +6085,6 @@ pub(crate) mod tests {
         let overlap = Overlap::new("au-overlap-second-refused", &[MUSIC]);
         let first = overlap.command(EqPreset::Rock);
         overlap.held(&[200]);
-        // The first one's tap is made again for the new device, and refused there.
         overlap.setup.source.emit(scene(), Some("headphones"));
         let second = overlap.command(EqPreset::Pop);
         overlap.start();
@@ -6463,7 +6427,6 @@ pub(crate) mod tests {
         let (seen, notices) = std::sync::mpsc::channel();
         let shared = setup.handle.shared.clone();
         setup.handle.on_change(move || {
-            // The module's stop gives a notice too, with no apps left.
             if let Some(app) = shared.apps().into_iter().find(|app| app.name == name) {
                 let _ = seen.send(shown(app));
             }
@@ -6502,7 +6465,6 @@ pub(crate) mod tests {
         let old = setup.source.tap_meter(&[200]);
         let notices = read_at_each_notice(&setup, "Music", |_| ());
 
-        // Heard before and not yet after: a level, which the meters' own polling shows.
         old.record(0.5, 0.5, Instant::now());
         starve(&old);
         wait_until("rebuilt", || setup.source.started_at(&[200]).len() == 2);
@@ -6988,7 +6950,6 @@ pub(crate) mod tests {
         let answered = tries();
         std::thread::sleep(Duration::from_millis(1300));
         assert_eq!(tries(), answered, "nothing refused: no more tries");
-        // The next change starts its tap, also on the target refused before.
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
@@ -7003,7 +6964,6 @@ pub(crate) mod tests {
         started(&mut retrying);
         retrying.handle.retry_refused_for(Duration::from_secs(30));
         for (what, setup) in [("refused", refused), ("retrying", retrying)] {
-            // The delayed save of the changes gives a notice of its own.
             std::thread::sleep(Duration::from_secs(1));
             let notices = read_at_each_notice(&setup, "Music", |_| ());
             let polled = notices.recv_timeout(Duration::from_millis(1500));
@@ -7036,7 +6996,6 @@ pub(crate) mod tests {
         setup.handle.set_volume(browser, 50).unwrap();
         drained(&setup);
         assert_eq!(tap_errors(&setup), (true, true));
-        // Music, the first in the order, quits.
         let mut left = scene();
         left.retain(|process| process.pid.0 != 200);
         setup.source.emit(left, Some("speakers"));
@@ -7070,7 +7029,6 @@ pub(crate) mod tests {
         let setup = with_devices("au-route-refused-fallback");
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
-        // The desk refuses twice for a reason of its own: a meter starts all the time.
         let (_entered, answers) = gate_tap_starts(&setup);
         answers.send(refusal()).unwrap();
         answers.send(refusal()).unwrap();
@@ -7100,7 +7058,6 @@ pub(crate) mod tests {
                 let mut apps = shared.apps().into_iter();
                 apps.any(|app| app.name == "Music" && app.volume == 60)
             });
-            // The command queues its re-plan right after its volume shows.
             std::thread::sleep(Duration::from_millis(50));
             answers.send(refusal()).unwrap();
         });
@@ -7187,7 +7144,6 @@ pub(crate) mod tests {
             .unwrap();
         let limit = Duration::from_secs(10);
         assert_eq!(entered.recv_timeout(limit).unwrap(), [101, 102]);
-        // The browser's start is held, so a command that waited for the plan would time out.
         let pop = setup.handle.shared.set_master_equalizer(
             |master| master.with_choice(EqPreset::Pop),
             service::Apply::Wait,
@@ -7926,7 +7882,6 @@ pub(crate) mod tests {
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
         let permit = hold_controller(&setup, 30);
-        // The fastest of three, so a busy machine does not look like a wait.
         let fastest = [60, 61, 62].map(|volume| {
             let asked = Instant::now();
             setup.handle.set_volume(MUSIC, volume).unwrap();
@@ -8089,7 +8044,6 @@ pub(crate) mod tests {
                 let app = shared.apps().into_iter().find(|app| app.name == "Music");
                 let _ = seen.send(app.is_some_and(|app| shown(&app)));
             });
-            // The switch is not saved and no lease runs, so only the re-plan gives a notice.
             for on in [true, false] {
                 setup.handle.set_master_equalizer_on(on);
                 let limit = Instant::now() + Duration::from_secs(5);
@@ -8260,7 +8214,6 @@ pub(crate) mod tests {
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 1.0)]);
         assert_eq!(set(&mut setup, json!(-100)).unwrap()["balance"], -100);
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, -1.0)]);
-        // The UI path clamps instead.
         setup.handle.set_balance("com.apple.Music", 250).unwrap();
         assert_eq!(music(&setup).balance, 100);
         setup
@@ -8346,7 +8299,6 @@ pub(crate) mod tests {
         let before = started_levels(&setup, BROWSER);
         assert_eq!(before, [(before[0].0, true, 0.0)], "ducked only");
 
-        // Both taps are made again; Music's comes first and the balance arrives during it.
         let handle = setup.handle.clone();
         setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
             handle.set_balance("com.example.Browser", -70).unwrap();
@@ -8367,14 +8319,11 @@ pub(crate) mod tests {
         assert_eq!(setup.source.tap_balances(), [(vec![200], 0.25, 0.4)]);
         setup.handle.set_muted("com.apple.Music", true).unwrap();
         assert_eq!(setup.source.tap_balances(), [(vec![200], 0.0, 0.4)]);
-        // The row's volume reset keeps the balance, so the tap stays.
         setup.handle.reset_volume("com.apple.Music").unwrap();
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 0.4)]);
         assert_eq!((music(&setup).volume, music(&setup).balance), (100, 40));
-        // Centring the balance at 100 % removes it.
         setup.handle.set_balance("com.apple.Music", 0).unwrap();
         wait_until("tap removed", || setup.source.taps().is_empty());
-        // `audio.reset` resets everything.
         setup.handle.set_balance("com.apple.Music", -60).unwrap();
         setup.handle.set_volume("com.apple.Music", 80).unwrap();
         wait_until("tap again", || setup.source.taps().len() == 1);
@@ -8760,7 +8709,6 @@ pub(crate) mod tests {
             !setup.handle.device_controls_open(),
             "the rows' choice is kept"
         );
-        // The rows' panel alone (controls closed) stops both once the strips' lease runs out.
         keep_panel_until(&setup, "rows with closed controls", || {
             setup.source.levels().is_empty()
         });
@@ -9107,7 +9055,6 @@ pub(crate) mod tests {
         wait_until("the playing browser lowered", || {
             gain_on(&setup, BROWSER) == Some(0.04)
         });
-        // The silent Music keeps its user tap, lowered: 50 % × 0.2 = 10 %.
         assert_eq!(gain_on(&setup, &[200]), Some(0.01));
         assert_eq!(
             setup.source.relative_on(BROWSER),
@@ -9174,7 +9121,6 @@ pub(crate) mod tests {
         ducking.set(Some(0.5));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.25));
         set_volume(&mut setup, "Browser", 80);
-        // 80 % × 0.5 = 40 % on the curve.
         assert_eq!(gain_on(&setup, BROWSER), Some(0.16));
         assert_eq!(
             setup.source.relative_on(BROWSER),
@@ -9475,8 +9421,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_tap_starts_at_the_setting_of_that_moment_not_at_the_planned_one() {
-        // The volume at the plan, the one set before the tap starts, its first gain, and
-        // whether it is relative from the start.
         for (planned_at, now, first_gain, relative) in
             [(100, 50, 0.25, false), (200, 100, 1.0, true)]
         {
@@ -9493,7 +9437,6 @@ pub(crate) mod tests {
             planned(&setup);
             setup.source.0.lock().unwrap().started_relative.clear();
 
-            // Both taps are made again; Music's comes first and the change arrives during it.
             let first = Arc::new(Mutex::new(None));
             let (seen, source, handle) =
                 (first.clone(), setup.source.clone(), setup.handle.clone());
@@ -9578,7 +9521,6 @@ pub(crate) mod tests {
             vec![device("speakers", "Speakers"), device("desk", "Desk")];
         started(&mut setup);
         let key = "com.example.Browser";
-        // Moves the browser and gives how its new tap started.
         let relative_after = |uid: Option<&str>| {
             setup.source.0.lock().unwrap().started_relative.clear();
             setup.handle.set_app_output(key, uid).unwrap();
@@ -9605,7 +9547,6 @@ pub(crate) mod tests {
             .unwrap();
         planned(&setup);
         assert!(!relative_after(Some("desk")), "routed, flat");
-        // Without a curve only the ducking keeps a tap on an app that is not routed.
         ducking.set(Some(0.2));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
         assert!(relative_after(None), "not routed, flat");
@@ -9620,7 +9561,6 @@ pub(crate) mod tests {
         let mut setup = saved_setup("au-eq-problem", ROCK_MASTER, native_boost());
         started(&mut setup);
         let handle = setup.handle.clone();
-        // What Music shows while the system refuses the copy of its sound.
         let refused = || {
             drained(&setup);
             if gain_on(&setup, &[200]).is_some() {
@@ -10397,7 +10337,6 @@ pub(crate) mod tests {
                 handle.set_master_equalizer_bands(&bands).unwrap();
                 handle.set_equalizer_bands(MUSIC, &bands).unwrap();
                 drained(&setup);
-                // The first notice after the list changed is the earliest a listener can act.
                 let picked = Arc::new(Mutex::new(false));
                 let (user, seen) = (handle.clone(), picked.clone());
                 handle.on_change(move || {
@@ -10625,7 +10564,6 @@ pub(crate) mod tests {
                 }
             };
             let not_running = "per-app audio is not running";
-            // Before the start the answer is this session's own system, and Linux has no app equalizer.
             let app_equalizer = Some(toolcrab_platform::Capability::AppEqualizer);
             let offered = toolcrab_platform::capabilities().offers(app_equalizer);
             stopped(
@@ -10663,7 +10601,6 @@ pub(crate) mod tests {
             let calls = Arc::new(Mutex::new(0));
             let counted = calls.clone();
             handle.on_change(move || *counted.lock().unwrap() += 1);
-            // Each change finds no earlier notice and no save still to come.
             let settled = || {
                 drained(&setup);
                 *calls.lock().unwrap() = 0;

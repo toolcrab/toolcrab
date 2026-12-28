@@ -253,7 +253,6 @@ mod tests {
         for meets in [false, true] {
             let sounds = Arc::<FakeSounds>::default();
             let (service, dir) = without_files("service-meets-stop", &sounds);
-            // `read_text` asks for the settings once it has the model.
             let holder = service.clone();
             let as_set = noting(&Arc::default());
             let as_set: AsSet = Arc::new(move |source| {

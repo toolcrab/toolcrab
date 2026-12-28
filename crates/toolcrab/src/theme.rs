@@ -249,12 +249,12 @@ fn lacks_bundled(registry: &ThemeRegistry) -> bool {
 
 /// Adds the themes of the user's themes folder (made when missing) and the bundled ones, and
 /// shows the saved theme. Run once, after the settings are stored.
+///
+/// Decision record: `docs/adr/0072-start-and-quit-order.md`.
 pub fn init(cx: &mut App) {
     let dir = themes_dir(cx);
     if let Some(dir) = &dir {
         make_dir(dir);
-        // `watch` reads the folder only after the first window may have drawn; a saved user
-        // theme shows from the start instead of the default flashing first.
         add_folder(ThemeRegistry::global_mut(cx), dir);
     }
     add_bundled(ThemeRegistry::global_mut(cx));
@@ -320,8 +320,9 @@ fn relist(cx: &App) {
 
 /// Applies the saved theme settings to every open window. For `System`, uses the current
 /// system appearance.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn apply(cx: &mut App) {
-    // The app-wide appearance also colours the native title bar, so it matches the theme.
     let forced = match settings::get(cx).theme {
         ThemeMode::System => None,
         ThemeMode::Light => Some(WindowAppearance::Light),
@@ -353,8 +354,9 @@ fn show(system: WindowAppearance, cx: &mut App) {
 
 /// Keeps the theme in step with system light / dark changes while the setting is `System`.
 /// Every window calls this once when it opens and keeps the subscription.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn follow_system(window: &mut Window, cx: &mut App) -> Subscription {
-    // The system may have switched while no window was open to observe it.
     if settings::get(cx).theme == ThemeMode::System {
         show(window.appearance(), cx);
     }

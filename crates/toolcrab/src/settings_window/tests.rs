@@ -107,7 +107,6 @@ fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_
     let registry = crate::settings_commands::tests::registry();
     let english = |name: &str, what: &str| {
         let key = format!("settings.specs.{name}.{what}");
-        // The registry and the window take the same OS words (`i18n::english`).
         let text = toolcrab_ui::i18n::text_for("en", &toolcrab_ui::i18n::words(), &key, &[]);
         (text != key).then_some(text)
     };
@@ -553,8 +552,6 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             assert_eq!(listed, declared, "page {}: nothing hidden", page.id);
         }
     }
-    // The macOS window as it is today plus the boost switch, the master equalizer switch and, in
-    // the default Strips, the scroll switch (audio); a change here is a change users see.
     let all = outline(&Config::default(), &Capabilities::ALL);
     let counts: Vec<(&str, usize)> = all.iter().map(|page| (page.id, page.items.len())).collect();
     assert_eq!(
@@ -765,7 +762,6 @@ fn a_plain_path_stays_bare_and_anything_else_is_single_quoted() {
     }
 }
 
-// Runs `/bin/sh`, a Unix shell.
 #[cfg(unix)]
 #[test]
 fn a_quoted_path_reaches_the_program_unchanged_through_a_shell() {
@@ -1478,7 +1474,6 @@ fn a_horizontal_row_caps_the_control_and_a_stacked_row_does_not() {
 
 #[test]
 fn the_cap_fits_the_narrowest_horizontal_row() {
-    // Page padding 2 × 16, title column up to 60 %, gap 12, just past the breakpoint.
     let room = (f32::from(STACKED_MAX_W) - 32.) * 0.4 - 12.;
     assert!(f32::from(FIELD_MAX_W) <= room, "{room}");
     assert!(
@@ -2798,7 +2793,6 @@ fn a_verbatim_drive_or_share_path_loses_its_prefix() {
             r"\\server\share\Toolcrab\toolcrab.exe",
         ),
         (r"\\?\UNC\server\share", r"\\server\share"),
-        // Near a reserved name or a special character, but read the same without the prefix.
         (
             r"\\?\C:\CONSOLE\COM10\COM\LPT\nullable\auxiliary.txt\com1x\.hidden\a b\tool.crab.exe",
             r"C:\CONSOLE\COM10\COM\LPT\nullable\auxiliary.txt\com1x\.hidden\a b\tool.crab.exe",
@@ -2882,18 +2876,15 @@ fn a_name_windows_reads_otherwise_without_the_prefix_keeps_it() {
 
 #[test]
 fn a_path_of_max_path_or_longer_keeps_its_prefix() {
-    // 3 + folder + 13: the plain path is 259 long, MAX_PATH less its closing NUL.
     let at = |folder: &str| format!(r"\\?\C:\{folder}\toolcrab.exe");
     let fits = at(&"a".repeat(243));
     assert_eq!(without_verbatim_prefix(&fits), &fits[4..]);
     let long = at(&"a".repeat(244));
     assert_eq!(without_verbatim_prefix(&long), long);
-    // One character outside the Basic Multilingual Plane counts two UTF-16 units.
     let wide = at(&format!("{}𝄞", "a".repeat(242)));
     assert_eq!(wide[4..].chars().count(), 259);
     assert_eq!(without_verbatim_prefix(&wide), wide);
     let share = |folder: &str| format!(r"\\?\UNC\server\share\{folder}\toolcrab.exe");
-    // `\\server\share\` is 15 long: 15 + 231 + 13 = 259.
     let fits = share(&"a".repeat(231));
     assert_eq!(without_verbatim_prefix(&fits), format!(r"\{}", &fits[7..]));
     let long = share(&"a".repeat(232));

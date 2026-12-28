@@ -32,7 +32,6 @@ fn quote(arg: &str) -> String {
             backslashes += 1;
             continue;
         }
-        // Backslashes count only before a quote: doubled there, and one more escapes it.
         let count = if c == '"' {
             backslashes * 2 + 1
         } else {

@@ -185,6 +185,8 @@ impl MixerSection {
     }
 
     /// "Reset" in `target`'s row: every band to 0 dB, or no points while it shows the graph.
+    ///
+    /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
     pub(super) fn reset_equalizer(
         &mut self,
         target: &EqTarget,
@@ -196,7 +198,6 @@ impl MixerSection {
             .as_ref()
             .filter(|graph| graph.target == *target);
         match graph {
-            // The graph reports it as any other change, so an older state cannot undo it.
             Some(graph) => graph
                 .view
                 .clone()
@@ -584,7 +585,6 @@ mod tests {
                 .is_ok_and(|saved| saved == last)
         });
 
-        // A chip pressed right after a drag is no echo.
         let (x, y) = shown.handle(1);
         shown.down((x, y));
         shown.drag((x, y + 15.0));
@@ -647,7 +647,6 @@ mod tests {
     #[gpui::test]
     fn a_tap_that_fails_puts_the_earlier_points_back_in_the_graph(cx: &mut TestAppContext) {
         let mut shown = Shown::new("au-eq-fail", WIDE, cx);
-        // A point at 0 dB needs no tap yet.
         let before = points(&[(500.0, 0.0)]);
         shown.set_points(before);
         shown.setup.source.fail_taps(Some(TapError::Refused {
@@ -742,7 +741,6 @@ mod tests {
         assert_ne!(second, first);
         assert_eq!(music(&shown.setup).equalizer_points, set);
 
-        // From one graph straight to the other.
         let handle = shown.setup.handle.clone();
         let others = points(&[(200.0, -4.0)]);
         handle.set_equalizer_points(&other_id, others).unwrap();
@@ -859,7 +857,6 @@ mod tests {
             shown.cx.simulate_event(KeyUpEvent { keystroke });
             shown.draw();
         };
-        // Tab until an arrow moves the point; elsewhere it only selects a row.
         let mut stops = 0;
         while set(&shown) == before {
             stops += 1;
@@ -878,7 +875,6 @@ mod tests {
             shown.saved()["equalizer_points"][0]["db"] == json!(5.5)
         });
 
-        // Back over "Reset" and the chips to the switch.
         let back = |shown: &mut Shown, stops: usize| {
             for _ in 0..stops {
                 shown.cx.update(|window, cx| window.focus_prev(cx));
@@ -957,7 +953,6 @@ mod tests {
         assert_eq!(shown.graph(), Some(added.curve()), "an older state waits");
         shown.wait_saved(added);
 
-        // It has the focus: an arrow moves it.
         shown.sync();
         shown.press("up");
         let moved = music(&shown.setup).equalizer_points;
@@ -1068,7 +1063,6 @@ mod tests {
         }));
         let (x, y) = shown.handle(0);
         shown.double_click((x + 100.0, y - 30.0));
-        // Only the added point needs a tap.
         wait_until("failure", || music(&shown.setup).tap_error.is_some());
         shown.sync();
         assert_eq!(shown.graph(), Some(before.curve()));
@@ -1085,12 +1079,10 @@ mod tests {
             let points = music(&shown.setup).equalizer_points;
             points.0.iter().flatten().count()
         };
-        // Selected and focused, then on to "Add point".
         let at = shown.handle(0);
         shown.down(at);
         shown.up(at);
         for (key, more) in [("space", 2), ("enter", 3)] {
-            // The points after the focused one come first.
             let mut stops = 0;
             while count(&shown) < more {
                 stops += 1;
@@ -1098,7 +1090,6 @@ mod tests {
                 shown.cx.update(|window, cx| window.focus_next(cx));
                 shown.press(key);
                 if count(&shown) < more {
-                    // Enter on a point went on to its controls.
                     shown.press("escape");
                 }
             }
@@ -1109,7 +1100,6 @@ mod tests {
         assert_eq!(count(&shown), 1);
         assert_eq!(music(&shown.setup).volume, 40);
 
-        // Over "Add point" to "Remove point".
         for _ in 0..2 {
             shown.cx.update(|window, cx| window.focus_next(cx));
         }
@@ -1180,7 +1170,6 @@ mod tests {
     #[gpui::test]
     fn a_failed_tap_puts_the_kind_chosen_before_back(cx: &mut TestAppContext) {
         let mut shown = Shown::new("au-eq-kind-fail", WIDE, cx);
-        // At 0 dB no kind needs a tap; the gain does.
         let flat = points(&[(500.0, 0.0)]);
         shown.set_points(flat);
         shown.setup.source.fail_taps(Some(TapError::Refused {
@@ -1301,21 +1290,18 @@ mod tests {
             assert_eq!(shown.graph(), Some(EqCurve::default()), "an old state");
             shown.wait_saved(EqPoints::default());
             shown.sync();
-            // The focus is on "Add point".
             shown.press("space");
             let added = music(&shown.setup).equalizer_points;
             assert_eq!(added.0.iter().flatten().count(), 1);
         }
         assert_eq!(shown.saved()["equalizer_custom"], json!(curve));
 
-        // A point at 0 dB goes too; without any there is nothing to do.
         shown.click(RESET);
         assert!(music(&shown.setup).equalizer_points.is_empty());
         shown.press("space");
         let one = music(&shown.setup).equalizer_points;
         assert!(!one.is_empty());
 
-        // The points kept behind a preset are not what the graph shows.
         shown.click("eq-chip-rock");
         shown.click(RESET);
         assert_eq!(shown.own(), Some(EqPreset::Rock.into()));
@@ -1540,7 +1526,6 @@ mod tests {
         assert_eq!(shown.graph(), Some(EqCurve::default()), "the graph stays");
         assert_eq!(music(&shown.setup).equalizer_points, own, "not Music's");
 
-        // The focus is on "Add point".
         shown.press("space");
         let one = handle.master_equalizer().points;
         assert_eq!(one.0.iter().flatten().count(), 1);
@@ -1629,7 +1614,6 @@ mod tests {
     fn a_tap_that_fails_leaves_the_masters_points_and_marks_the_app(cx: &mut TestAppContext) {
         let mut shown = Shown::master("au-eq-m-fail", WIDE, cx);
         let handle = shown.setup.handle.clone();
-        // A point at 0 dB needs no tap yet.
         let before = points(&[(500.0, 0.0)]);
         shown.set_master_points(before);
         shown.setup.source.fail_taps(Some(TapError::Refused {
@@ -1670,7 +1654,6 @@ mod tests {
         }
         let moved = points(&[(1000.0, 3.5)]);
         assert_eq!(shown.graph(), Some(moved.curve()));
-        // Back over "Reset" and the chips to the switch.
         for _ in 0..master_eq_cells(0) + 2 {
             shown.cx.update(|window, cx| window.focus_prev(cx));
         }
@@ -1906,7 +1889,6 @@ mod tests {
                         assert_eq!(shown.graph().is_some(), mode == EqMode::Points, "{at}");
                         let own = logic::switched_equalizer_row_height(mode, cells, panel);
                         assert_eq!(shown.row_height(), own + shown.line_space(), "{at}");
-                        // The equalizer is the panel's last line and the mixer starts at 0.
                         let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
                         assert_eq!(f32::from(row.bottom()), shown.counted(), "{at}");
                         assert_eq!(f32::from(row.size.width), panel, "{at}");
@@ -1964,7 +1946,6 @@ mod tests {
             assert_eq!(shown.graph(), Some(set.curve()), "{strip}");
         }
 
-        // A drag in one strip, then at once another strip and back, while an older state comes.
         shown.toggle(MUSIC);
         let (x, y) = shown.handle(0);
         shown.down((x, y));
@@ -2022,7 +2003,6 @@ mod tests {
             assert_eq!(shown.choice(from).1, moved, "nothing is held");
         }
 
-        // The panel goes under the hand.
         let (_, before) = shown.choice(BROWSER);
         shown.select(Some(BROWSER));
         let (x, y) = shown.handle(0);
@@ -2064,7 +2044,6 @@ mod tests {
         });
         let rows = (MixerLayout::Rows, Presentation::Window);
         let strips = (MixerLayout::Strips, Presentation::Window);
-        // The popover shows rows whatever the setting.
         let popover = (MixerLayout::Strips, Presentation::Popover);
         let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
         for (strip, row) in [
@@ -2106,7 +2085,6 @@ mod tests {
                     assert_eq!(shown.choice(strip).1, heard, "{at}: the release");
                     wait_until("saved", || shown.saved_strip(strip) == Some(heard));
 
-                    // Nothing is held: the graph takes the next drag, here.
                     let (x, y) = shown.handle(0);
                     shown.down((x, y));
                     shown.drag((x, y + 20.0));
@@ -2133,7 +2111,6 @@ mod tests {
         let outside = points(&[(1000.0, -5.0)]);
         shown.set_strip_points(MUSIC, outside);
         assert_ne!(shown.graph(), Some(outside.curve()), "held");
-        // The same layout again ends nothing.
         shown.lay_out(MixerLayout::Strips);
         assert_ne!(shown.graph(), Some(outside.curve()), "still held");
         shown.lay_out(MixerLayout::Rows);
@@ -2197,7 +2174,6 @@ mod tests {
         let before = points(&[(1000.0, 3.0), (100.0, -6.0)]);
         for place in PLACES {
             let (mut shown, of) = Shown::at_place("au-eq-moved", place, before, cx);
-            // The graph moves after the first step of the drag, or between the press and it.
             for moved_after in [1, 0] {
                 let mut unmoved = Vec::new();
                 for shift in Shift::ALL {
@@ -2235,7 +2211,6 @@ mod tests {
                     assert_eq!(shown.choice(of).1, heard[3], "{at}: released");
                     wait_until("saved", || shown.saved_strip(of) == Some(heard[3]));
 
-                    // The next press finds the handle where it is now.
                     let (x, y) = shown.handle(0);
                     shown.down((x, y));
                     shown.drag((x, y));
@@ -2354,7 +2329,6 @@ mod tests {
                     assert_eq!(shown.choice(of).1, end, "{at}: the release");
                     wait_until("saved", || shown.saved_strip(of) == Some(end));
 
-                    // Nothing is held: the slider takes the next drag, here.
                     let (from, to) = (shown.width_place(0.6), shown.width_place(0.2));
                     shown.down(from);
                     shown.drag(to);
@@ -2405,7 +2379,6 @@ mod tests {
                 assert_eq!(shown.graph(), Some(set.curve()), "{strip}, {layout:?}");
                 assert!(shown.drawn(TO_SLIDERS));
             }
-            // The popover shows rows whatever the setting.
             shown.lay_out(MixerLayout::Strips);
             for at in [Presentation::Popover, Presentation::Island] {
                 shown.section.update(shown.cx, |section, cx| {
@@ -2420,7 +2393,6 @@ mod tests {
                 assert_eq!(shown.graph(), Some(set.curve()), "{strip}, {at:?}");
             }
         }
-        // Longer than the wait before a change is saved.
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert_eq!(state(&shown), before);
     }
@@ -2454,7 +2426,6 @@ mod tests {
         assert_eq!(state(&mut shown), around, "no strip and no volume moved");
         assert_eq!(shown.graph(), Some(moved.curve()));
 
-        // Back over "Reset" and the chips to the switch.
         for _ in 0..app_eq_cells(0) + 2 {
             shown.cx.update(|window, cx| window.focus_prev(cx));
         }
@@ -2469,7 +2440,6 @@ mod tests {
     #[gpui::test]
     fn a_tap_that_fails_in_a_strip_puts_the_apps_points_back(cx: &mut TestAppContext) {
         let mut shown = Shown::strip("au-eq-s-fail", WIDE, MUSIC, cx);
-        // A point at 0 dB needs no tap yet.
         let before = points(&[(500.0, 0.0)]);
         shown.set_points(before);
         shown.setup.source.fail_taps(Some(TapError::Refused {
@@ -2536,7 +2506,6 @@ mod tests {
             let before = points(&[(1000.0, 3.0)]);
             let (mut shown, of) = Shown::at_place("au-eq-backspace", place, before, cx);
             shown.pick(0);
-            // The stops in Tab order; a key of their own shows that the focus is there.
             for (stop, key) in [
                 (ADD, ""),
                 (REMOVE, ""),
@@ -2560,7 +2529,6 @@ mod tests {
                 assert_eq!(music(&shown.setup).volume, 40, "{at}");
             }
 
-            // The chips and "Reset" above the graph.
             shown.pick(0);
             for _ in 0..2 {
                 shown.cx.update(|window, cx| window.focus_prev(cx));
@@ -2619,7 +2587,6 @@ mod tests {
                 assert_ne!(shown.choice(of).1, before, "{at}: the focus was there");
             }
 
-            // The chip before "Custom", which stays when the sliders take the place of the graph.
             shown.put_back(of, before);
             shown.pick(0);
             for _ in 0..4 {
@@ -2724,7 +2691,6 @@ mod tests {
                 if how == Leaves::AppGone {
                     continue;
                 }
-                // Closed, a strip is no longer selected; its keys act on the selected one.
                 if place == "strip" {
                     shown.select(Some(MUSIC));
                 }
@@ -2815,7 +2781,6 @@ mod tests {
         let mut shown = Shown::beside_music("au-eq-late-held", cx);
         shown.key_down("right");
         shown.browser_quits();
-        // The first repeat may come long after the guard.
         for wait in [5000, 30, 30, 1000, 30] {
             shown.wait(wait * MS);
             shown.key_down("right");
@@ -2887,7 +2852,6 @@ mod tests {
         shown.browser_quits();
         shown.key_down("right");
         assert_eq!(music(&shown.setup).volume, 40);
-        // The empty place under the rows.
         shown.down((WIDE / 2.0, 990.0));
         shown.up((WIDE / 2.0, 990.0));
         assert!(shown.mixer_focused());
@@ -2998,7 +2962,6 @@ mod tests {
             let keys = || MOVES.iter().chain(own).copied();
             let arranged = shown.arranged();
 
-            // Tab stops from the point: the chip, the point, "Add point", a kind button.
             for (stop, steps) in [("chip", -4), ("point", 0), ("add", 1), ("kind", 3)] {
                 for key in keys() {
                     let at = format!("{place}, {key} on {stop}");
@@ -3019,7 +2982,6 @@ mod tests {
                     let points_own = stop == "point" && own[..2].contains(&key);
                     assert_eq!(moved, points_own, "{at}: only a point's own arrow");
                 }
-                // A key of its own shows where the focus was.
                 let set = shown.choice(of);
                 match stop {
                     "chip" => shown.press("space"),
@@ -3058,7 +3020,6 @@ mod tests {
         for place in PLACES {
             let mut set = points(&[(4000.0, 1.0), (100.0, 3.0), (800.0, -2.0)]);
             let (mut shown, of) = Shown::at_place("au-eq-enter", place, set, cx);
-            // The kind and the width of the first, the middle and the last by frequency.
             for slot in [1, 2, 0] {
                 let at = format!("{place}, slot {slot}");
                 shown.pick(slot);
@@ -3073,7 +3034,6 @@ mod tests {
                 let shelf = with_kind(set, slot, BandKind::LowShelf);
                 assert_eq!(shown.choice(of).1, shelf, "{at}: the second kind");
                 shown.press("escape");
-                // Back on the point: an arrow moves it.
                 shown.press("up");
                 let moved = shown.choice(of).1;
                 for other in 0..3 {
@@ -3199,7 +3159,6 @@ mod tests {
                 let (mut shown, of, night, desk) = Shown::with_two("au-eq-sv-sl", place, cx);
                 shown.set_curve(of, &CURVE);
                 assert_eq!(shown.graph(), None, "{place}");
-                // Straight back, and by way of a second preset.
                 for ways in [
                     &["eq-chip-saved-2"][..],
                     &["eq-chip-saved-2", "eq-chip-saved-1"],
@@ -3327,7 +3286,6 @@ mod tests {
             let (mut shown, of, night, desk) = Shown::with_two("au-eq-sv-tab", "app", cx);
             shown.set_strip_points(of, set);
             shown.pick(0);
-            // Back over "Reset" and the chips to the first chip.
             for _ in 0..app_eq_cells(2) {
                 shown.cx.update(|window, cx| window.focus_prev(cx));
             }
@@ -3353,7 +3311,6 @@ mod tests {
                 shown.preset(LONG, NIGHT);
                 let long = shown.cx.debug_bounds("eq-chip-saved-1").expect("the chip");
                 let rock = shown.cx.debug_bounds("eq-chip-rock").expect("a neighbour");
-                // Each edge is rounded to half a point on its own.
                 let wider = f32::from(long.size.width - rock.size.width);
                 assert!(wider.abs() <= 0.5, "{width}: {wider}");
                 assert_eq!(long.size.height, rock.size.height, "{width}");
@@ -3601,7 +3558,6 @@ mod tests {
                     shown.click("eq-chip-custom");
                     starts_with(&mut shown, "Night", "back to the edit");
 
-                    // Selected, so typing takes its place.
                     shown.click(CELL);
                     shown.type_name("Day");
                     assert_eq!(shown.typed(), "Day", "{place}");
@@ -3658,7 +3614,6 @@ mod tests {
                     assert_eq!(shown.setup.handle.presets(), before, "{place}");
                     assert_eq!(shown.lit(of), ["custom"], "{place}");
 
-                    // The focus is on "Replace"; from the field Enter only asks again.
                     shown.cx.update(|window, cx| {
                         window.focus_prev(cx);
                         window.focus_prev(cx);
@@ -3787,7 +3742,6 @@ mod tests {
                 let (mut shown, of, ..) = Shown::with_two("au-eq-save-hang", "app", cx);
                 shown.set_curve(of, &CURVE);
                 let before = shown.setup.handle.presets();
-                // A double click, and two slow clicks while the app hangs.
                 for second in [2, 1] {
                     shown.click(CELL);
                     shown.type_name("Night");
@@ -3894,7 +3848,6 @@ mod tests {
             fn a_double_click_that_closes_the_popover_adds_no_point(cx: &mut TestAppContext) {
                 for place in PLACES {
                     let (mut shown, of) = Shown::at_place("au-eq-save-pts", place, points(&[]), cx);
-                    // Added by double click, so the graph's last press was on an empty place.
                     let row = shown.cx.debug_bounds("equalizer-row").expect("the row");
                     let bottom = f32::from(row.bottom()) - shown.line_space();
                     let far = f32::from(row.right()) - logic::ROW_PADDING - 60.0;
@@ -3963,7 +3916,6 @@ mod tests {
                     assert_eq!(shown.note().as_deref(), Some(why), "{name:?}");
                     assert_eq!(shown.names(), [""; 0], "{name:?}");
                     assert_eq!(shown.lit(of), ["custom"], "{name:?}");
-                    // The focus is back in the field.
                     shown.type_name("x");
                     assert_eq!(shown.note(), None, "{name:?}");
                     assert_eq!(shown.typed(), format!("{name}x"));
@@ -4028,7 +3980,6 @@ mod tests {
                     let (mut shown, _) = Shown::with_curve("au-eq-save-refused", place, cx);
                     shown.click(CELL);
                     shown.type_name("Night");
-                    // The mixer has not heard of it yet.
                     shown.stop_audio();
                     shown.press("enter");
                     let refused = t!("audio.equalizer.presets.refused");
@@ -4281,7 +4232,6 @@ mod tests {
             #[gpui::test]
             fn the_list_closes_with_the_last_preset_only(cx: &mut TestAppContext) {
                 for place in PLACES {
-                    // "Save preset" is a disabled button while the curve is flat.
                     for curve in [CURVE, [0; BANDS]] {
                         let (mut shown, of, night, desk) =
                             Shown::with_two("au-eq-edit-last", place, cx);
@@ -4305,7 +4255,6 @@ mod tests {
                 let (mut shown, of, ..) = Shown::with_two("au-eq-edit-one", "app", cx);
                 shown.set_curve(of, &CURVE);
                 shown.click(CELL);
-                // A click closes the open one first; the keyboard can leave it open.
                 for (button, open, closed) in [
                     (at_save_button as fn(&_, &_) -> _, SAVE_FORM, LIST),
                     (at_edit_button, LIST, SAVE_FORM),
@@ -4372,7 +4321,6 @@ mod tests {
             fn escape_and_cancel_close_only_the_line(cx: &mut TestAppContext) {
                 for place in PLACES {
                     let (mut shown, _) = Shown::renaming("au-eq-ren-esc", place, cx);
-                    // The field, Cancel, Save, then "Rename" on the next line.
                     for tabs in 0..4 {
                         shown.type_name("Dusk");
                         for _ in 0..tabs {
@@ -4667,7 +4615,6 @@ mod tests {
                     let line = shown.cx.debug_bounds(line).expect("a line");
                     let name = point(line.left() + px(10.0), line.center().y);
                     shown.cx.simulate_click(name, Modifiers::none());
-                    // The mixer draws again at every change of an app.
                     for _ in 0..2 {
                         shown.sync();
                         assert!(!shown.mixer_focused(), "{count}");
@@ -4756,7 +4703,6 @@ mod tests {
                     let (rename, delete) = ("eq-rename-12", "eq-delete-12");
                     let small = height == tokens::MIN_PANEL_HEIGHT;
                     assert_eq!(shown.in_sight(rename, height), !small, "{height}");
-                    // Two stops on each line: the 23rd is "Rename" on the last one.
                     for _ in 0..2 * MAX_PRESETS - 1 {
                         shown.tab();
                     }
@@ -4826,7 +4772,6 @@ mod tests {
                     );
 
                     let between_rows = f32::from(second.top() - first.top()) - BALANCE_ROW_HEIGHT;
-                    // This error is one line of text, as high as the heading.
                     shown.click("eq-rename-1");
                     shown.put_name("");
                     shown.press("enter");
@@ -4846,7 +4791,6 @@ mod tests {
                 let mut shown = Shown::list_of("au-eq-list-away", MAX_PRESETS, height, cx);
                 shown.click("eq-rename-1");
                 assert!(shown.in_sight(FIELD, height));
-                // Cancel and Save, then two stops on each line.
                 let mut tabs = 0;
                 for (stop, button) in [
                     (3, "eq-rename-2"),
@@ -5045,7 +4989,6 @@ mod tests {
                     shown.click(CELL);
                     shown.click(DELETE_NIGHT);
                     let at = shown.place_on(CONFIRM_DELETE, 0.5);
-                    // The graph's last press is on an empty place.
                     shown.press("escape");
                     shown.press("escape");
                     shown.down(at);
@@ -5071,7 +5014,6 @@ mod tests {
                 shown.click(CELL);
                 shown.click(DELETE_NIGHT);
                 assert_eq!(shown.note(), None);
-                // An agent was faster, and the mixer has not heard of it yet.
                 shown.setup.handle.delete_preset(1).unwrap();
                 shown.click(CONFIRM_DELETE);
                 let gone = "This preset does not exist any more.";

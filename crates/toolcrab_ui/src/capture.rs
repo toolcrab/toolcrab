@@ -179,7 +179,6 @@ mod tests {
         sync(&mut flag, false, Ok(()));
         assert_eq!(sync(&mut flag, true, Err(anyhow::anyhow!("no"))), [true]);
         assert_eq!(flag.applied, Some(false));
-        // Back to what the window already has: nothing to call.
         assert_eq!(sync(&mut flag, false, Ok(())), [] as [bool; 0]);
         assert_eq!(sync(&mut flag, true, Ok(())), [true]);
         assert_eq!(flag.applied, Some(true));

@@ -162,7 +162,6 @@ pub fn problem_height(text: &str, font: Font, width: f32, text_system: &WindowTe
     let room = width - 2.0 * ROW_PADDING - PROBLEM_ICON - ROW_PART_GAP;
     let size = px(tokens::TEXT_SMALL);
     let lines = match toolcrab_ui::wrapped_lines_in(text, font, size, room, text_system) {
-        // It cannot be shaped: nothing of it shows then.
         usize::MAX => 1,
         lines => lines.max(1),
     };
@@ -446,7 +445,6 @@ mod tests {
         use toolcrab_ui::i18n::{LANGUAGES, text_in};
         let key = "settings.audio.master_equalizer_on_description";
         for language in LANGUAGES {
-            // One fact each; the others' text also has the Windows volume mixer.
             for (os, sentences) in [("macos", 6), ("others", 7)] {
                 let text = text_in(language.code, &format!("{key}.{os}"), &[]);
                 let ends = text.matches(['.', '。']).count();
@@ -518,7 +516,6 @@ mod tests {
         let narrowest = toolcrab_platform::sizes::MACOS_PANEL_WIDTH
             - 2.0 * toolcrab_ui::tokens::PANEL_PADDING
             - 2.0 * super::super::logic::ROW_PADDING;
-        // Only the strips' panel shows that the master is off, and the popover has no strips.
         let strips =
             (tokens::WINDOW_MIN_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING)
                 .min(436.0)

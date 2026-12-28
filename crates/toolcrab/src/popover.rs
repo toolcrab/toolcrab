@@ -141,8 +141,6 @@ pub fn toggle(
                     return;
                 }
             }
-            // Fails when the window is already gone (closed by deactivation or an outside
-            // press); then a new one opens.
             _ => {
                 if open.close(cx) {
                     return;
@@ -150,7 +148,6 @@ pub fn toggle(
             }
         }
     }
-    // Only one of the popover, the island and the launcher window shows.
     crate::island::collapse(cx);
     crate::launcher_window::close(cx);
     match open(icon, wanted, cx) {
@@ -222,10 +219,10 @@ fn remember_section(id: &str, cx: &mut App) {
     if saved_section(cx).as_deref() == Some(id) {
         return;
     }
-    // One key only: `[popover] quick` and anything else in the section stay.
     settings::update(cx, |settings| settings.set_key("popover", "section", id));
 }
 
+/// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
 fn open(
     icon: Option<ScreenRect>,
     wanted: Option<&str>,
@@ -243,15 +240,11 @@ fn open(
     let quick_ids = quick::shown(quick::Place::Popover, cx);
     let strip = quick_strip_height(&quick::shapes(&quick_ids, cx), CONTENT_WIDTH);
     let attention = crate::attention::header_height(crate::attention::shown(cx).count());
-    // Fixed while open: resizing an open window drew one frame of the old picture scaled to
-    // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = sections_popover_height(
         &heights,
         strip + attention,
         display.map_or(800.0, |display| display.visible.height as f32),
     );
-    // GPUI places the window in the backend's global coordinates (on macOS relative to the
-    // primary display), so the placement made on the display is handed back in those.
     let (x, y) = place(icon, display, height);
 
     let frame = ScreenRect {
@@ -294,6 +287,8 @@ pub struct Popover {
 impl Popover {
     /// `frames` is the popover's own frame and the tray icon's (if one was given), for
     /// `ClosingWatch`.
+    ///
+    /// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
     fn new(
         ids: &[&str],
         quick_ids: &[&'static str],
@@ -345,7 +340,6 @@ impl Popover {
             cx,
         );
         let focus = cx.focus_handle();
-        // Saved when the popover goes, not on every switch: a switch does no file work.
         let remember = cx.on_release(|popover: &mut Self, cx| {
             if let Some(section) = popover.sections.get(popover.active) {
                 remember_section(section.id, cx);
@@ -417,10 +411,10 @@ impl Popover {
 
     /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
     /// window keeps its size.
+    ///
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         toolcrab_ui::opener::note_shown(window, cx);
-        // A section that takes no focus (or the old section's now-hidden handle) would leave
-        // nothing drawn focused, and the popover's keys need a focused element inside it.
         window.focus(&self.focus, cx);
         let Some(section) = self.sections.get(index) else {
             return;
@@ -523,6 +517,7 @@ fn debug_timing() -> bool {
 }
 
 impl Render for Popover {
+    /// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(started) = self.switched_at.take() {
             log::debug!("timing: tab switch → render {:?}", started.elapsed());
@@ -567,7 +562,6 @@ impl Render for Popover {
         });
         let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
         let attention = crate::attention::shown(cx);
-        // Only while there are items, so the popover is as tall as before otherwise.
         let attention_row = (attention.count() > 0).then(|| {
             h_flex()
                 .h(px(crate::attention::ROW_HEIGHT))
@@ -601,8 +595,6 @@ impl Render for Popover {
                 cx,
             ))
             .children(tabs)
-            // As the main window's tool page: a section that does not scroll itself scrolls
-            // here, never under the footer.
             .child(
                 div()
                     .id("popover-body")
@@ -633,7 +625,6 @@ impl Render for Popover {
                                 )))
                                 .on_click(move |_, window, cx| {
                                     main_window::show_settings(settings_page, cx);
-                                    // Do not rely on deactivation alone: a non-key popover would stay open.
                                     window.remove_window();
                                 }),
                         ),

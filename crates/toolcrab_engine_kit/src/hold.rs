@@ -379,6 +379,8 @@ impl<L: Load> Holder<L> {
     }
 
     /// Waits for `turn` as a use; `None` once `cancel` is set while it waits.
+    ///
+    /// Decision record: `docs/adr/0089-model-holder-turns.md`.
     fn take_use_turn(&self, cancel: &AtomicBool) -> Option<Turn<'_, L>> {
         loop {
             let released = lock(&self.shared.inner).released;
@@ -390,7 +392,6 @@ impl<L: Load> Holder<L> {
                 return None;
             }
             let inner = lock(&self.shared.inner);
-            // `released` read before the try: a give-back after it is not missed.
             if inner.released == released {
                 drop(
                     self.shared
@@ -419,6 +420,8 @@ impl<L: Load> Holder<L> {
     /// Unloads a model that is no longer the chosen one, or one with `Keep::AtOnce` and no hold
     /// after a use (`of_use`) or with no use waiting; then gives `turn` back and wakes the unloading thread
     /// that may wait for it.
+    ///
+    /// Decision record: `docs/adr/0089-model-holder-turns.md`.
     fn give_back(&self, mut turn: MutexGuard<'_, Slot<L>>, of_use: bool) {
         loop {
             let mut inner = lock(&self.shared.inner);
@@ -427,7 +430,6 @@ impl<L: Load> Holder<L> {
                     || inner.keep == Keep::AtOnce && inner.holds == 0 && (of_use || inner.uses == 0)
             });
             if !unload {
-                // Given back under `inner`: a `configure` that found the turn taken is seen above.
                 drop(turn);
                 inner.released = inner.released.wrapping_add(1);
                 self.shared.wake.notify_all();
@@ -530,6 +532,7 @@ impl<L: Load> Holder<L> {
 pub struct Hold<'a, L: Load>(&'a Holder<L>);
 
 impl<L: Load> Drop for Hold<'_, L> {
+    /// Decision record: `docs/adr/0089-model-holder-turns.md`.
     fn drop(&mut self) {
         let holder = self.0;
         {
@@ -538,7 +541,6 @@ impl<L: Load> Drop for Hold<'_, L> {
             inner.used_at = holder.clock.now_ms();
             holder.shared.wake.notify_all();
         }
-        // Whoever has the turn now unloads at its give-back, as `configure` relies on.
         drop(holder.try_take_turn());
     }
 }
@@ -665,6 +667,7 @@ impl<L: Load> Evict for Holder<L> {
 }
 
 impl<L: Load> Drop for Holder<L> {
+    /// Decision record: `docs/adr/0089-model-holder-turns.md`.
     fn drop(&mut self) {
         lock(&self.shared.inner).stopped = true;
         self.shared.wake.notify_all();
@@ -675,7 +678,6 @@ impl<L: Load> Drop for Holder<L> {
             }
         });
         let turn = self.turn.get_mut().unwrap_or_else(|e| e.into_inner());
-        // The model is freed before its bytes leave the ledger, so no load overlaps it.
         drop(turn.take());
     }
 }

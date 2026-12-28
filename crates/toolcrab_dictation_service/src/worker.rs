@@ -214,6 +214,7 @@ impl Load for SpeechLoad {
     }
 }
 
+/// Decision record: `docs/adr/0089-model-holder-turns.md`.
 fn run(
     holder: &Holder<SpeechLoad>,
     clock: &dyn Clock,
@@ -236,7 +237,6 @@ fn run(
             }
         }
     }
-    // Here, not at the holder's drop: its unloading thread may hold the last `Arc` a moment.
     holder.without(|_| true, &mut || {});
 }
 
@@ -263,6 +263,8 @@ fn run_job(
 }
 
 /// The rest of a job once its engines are loaded; reports its chunks, and returns its last report.
+///
+/// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
 fn transcribe(speech: &Speech, clock: &dyn Clock, job: Job, reports: &Sender<Msg>) -> Report {
     let Job {
         id,
@@ -321,7 +323,6 @@ fn transcribe(speech: &Speech, clock: &dyn Clock, job: Job, reports: &Sender<Msg
             )
         };
         let mut next = decode(final_window, &mut carry);
-        // A full window without a pause would never settle: take all of it as final.
         if matches!(next, Ok(n) if n <= pos) && !final_window && full {
             next = decode(true, &mut carry);
         }
@@ -350,10 +351,8 @@ fn transcribe(speech: &Speech, clock: &dyn Clock, job: Job, reports: &Sender<Msg
         }
         pos = next;
     }
-    // A draft ended before it began is no slow one.
     if let Some(stop) = draft.filter(|stop| !last && !stop.load(Ordering::Relaxed)) {
         let started = clock.steady_ms();
-        // A chunk report cleared the draft shown: its words need a draft again.
         let after = if reported { 0 } else { drafted_to };
         let start = from.max(to.saturating_sub(MAX_CHUNK));
         let made = wav::read_range(&audio, start, to)

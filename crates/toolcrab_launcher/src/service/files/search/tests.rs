@@ -510,7 +510,6 @@ fn uses_order_only_files_of_equal_score() {
     let used = ["note 4", "note 3", "note 1", "note 2", "my note"];
     assert_eq!(names(&rig.ask("note")), used);
 
-    // Two old uses weigh less than one new.
     rig.system.set(|world| world.clock = 90 * 24 * 60 * 60);
     rig.open("a/note 2");
     let later = ["note 2", "note 4", "note 3", "note 1", "my note"];
@@ -575,7 +574,6 @@ fn a_forgotten_file_stays_out_until_its_folder_is_read_again() {
     for text in ["one", "one 1", "on"] {
         assert!(!names(&rig.ask(text)).contains(&"one 1"), "{text}");
     }
-    // The other folder alone is read again.
     let part = rig.files.index().part(&rig.dir.join("a")).unwrap().clone();
     rig.files.set_folders(true, vec![rig.dir.join("a")]);
     rig.files
@@ -585,7 +583,6 @@ fn a_forgotten_file_stays_out_until_its_folder_is_read_again() {
     assert!(Arc::ptr_eq(index.part(&rig.dir.join("a")).unwrap(), &part));
     assert_eq!(names(&rig.ask("one")), ["one 2", "one 3"]);
 
-    // The file is there after all.
     rig.read_again();
     assert_eq!(names(&rig.ask("one")), ["one 1", "one 2", "one 3"]);
     assert!(lock(&rig.search.inner).gone.is_empty());
@@ -617,7 +614,6 @@ fn a_forgotten_file_does_not_hide_that_only_a_typo_is_left() {
 
 #[test]
 fn a_forgotten_file_belongs_to_the_innermost_folder_read_by_itself() {
-    // No walk of `a` enters the hidden folder.
     let rig = Rig::new(
         "search-forget-inner",
         &["a", "a/.in"],
@@ -796,7 +792,6 @@ fn only_files_of_the_time_asked_for_are_found_and_counted() {
         rig.add_dated(&format!("a/note {name}"), DATE + second);
     }
     rig.read_again();
-    // They hold the seconds 3 and 4, and 0 to 2.
     let date = DATE as i64;
     let spans = Spans::new(date + 10, vec![date + 3, date]);
     let middle = after_date(1, 3);
@@ -996,7 +991,6 @@ fn a_forgotten_file_is_no_member_of_a_mass() {
     for _ in 0..2 {
         rig.search.forget(&best);
         let results = rig.search.results();
-        // The row stands for the files that are left.
         assert_eq!(masses(&results), [("one", None), ("one 22", Some(22))]);
         assert_eq!(results.counts, [23], "one file is gone, once");
     }
@@ -1269,7 +1263,6 @@ fn a_forgotten_file_leaves_the_files_to_go_on_with() {
     assert!(rig.take_published_recent().is_empty(), "nothing changed");
     assert_eq!(recent_names(&rig.ask_recent()), ["two"]);
 
-    // The file is there after all.
     rig.read_again();
     assert_eq!(rig.ask_recent().files.len(), 2);
 }
@@ -1430,7 +1423,6 @@ fn a_phrase_without_a_file_of_its_time_is_searched_as_a_name() {
     let rig = Rig::new("search-whole-time", &["a"], &["a/March budget"]);
     rig.add_dated("a/budget", DATE + 10);
     rig.read_again();
-    // They hold the later file, the earlier one, and nothing.
     let date = DATE as i64;
     let spans = Spans::new(date + 10, vec![date + 1, date]);
     let ask = |only, between| {

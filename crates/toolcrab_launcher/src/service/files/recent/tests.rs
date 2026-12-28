@@ -120,7 +120,6 @@ fn a_file_is_added_when_nothing_changed_it_since() {
 fn a_mass_in_any_folders_of_a_part_is_left_out() {
     assert_eq!(pick(&index(mass("/r", 21, NOW - HOUR)), &[]), []);
     assert_eq!(pick(&index(mass("/r", 20, NOW - HOUR)), &[]).len(), 5);
-    // More than a small counter holds.
     for count in [255, 256, 257, 276] {
         assert_eq!(pick(&index(mass("/r", count, NOW - HOUR)), &[]), []);
     }
@@ -302,7 +301,6 @@ fn odd_times_do_not_panic_or_wrap() {
             [row("/r/none", Reason::Opened, i64::MAX), most.clone()]
         );
     }
-    // Far apart, though both are past the largest file time.
     assert_eq!(
         pick_at(&odd, &[("/r/none", i64::MAX as u64)], u64::MAX),
         [most]
@@ -436,7 +434,6 @@ fn measure_time_of_recent_at_a_million_files() {
         assert_eq!(files.len(), MAX_RECENT);
         start.elapsed()
     };
-    // The least of a few, as other programs run at the same time.
     let mut times: Vec<_> = (0..9).map(run).collect();
     times.sort_unstable();
     println!("least {:.1?}, usual {:.1?}", times[0], times[4]);

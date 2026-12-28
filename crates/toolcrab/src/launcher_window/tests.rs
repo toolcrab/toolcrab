@@ -202,7 +202,6 @@ fn the_hotkey_opens_the_window_and_closes_it_again(cx: &mut TestAppContext) {
         press_hotkey(cx);
         assert_eq!(open_now(cx), open);
     }
-    // Closed by itself, as by a lost focus: the next press opens.
     let window = windows(cx)[0];
     window
         .update(cx, |_, window, _| window.remove_window())
@@ -245,7 +244,6 @@ fn only_one_of_the_panels_shows(cx: &mut TestAppContext) {
 fn turned_off_the_launcher_closes_its_window_and_opens_none(cx: &mut TestAppContext) {
     app(cx);
     press_hotkey(cx);
-    // Any change of the features asks again.
     cx.update(|cx| cx.update_global(|_: &mut Features, _| {}));
     assert_eq!(open_now(cx), LAUNCHER, "it still runs");
     cx.update(|cx| {

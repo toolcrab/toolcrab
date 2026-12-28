@@ -1924,9 +1924,9 @@ mod tests {
         );
     }
 
+    /// Decision record: `docs/adr/0078-dictation-id-argument.md`.
     #[test]
     fn get_takes_the_id_by_another_name_than_the_clipboards_entry() {
-        // A reads_content command with an `entry` would be matched against the clipboard.
         let get = spec(GET);
         assert!(get.properties().contains_key("id"));
         assert!(!get.properties().contains_key("entry"));

@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(dirs.all(), [dir.as_path()], "made owner-only once");
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn xdg_uses_the_set_folders_each_with_its_own_app_folder() {
@@ -185,7 +185,7 @@ mod tests {
         );
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn xdg_falls_back_to_the_home_defaults_and_ignores_relative_or_empty_values() {

@@ -398,7 +398,6 @@ fn the_same_and_inner_folders_have_no_files_of_their_own() {
     assert_eq!(rig.states(), [Inside(rig.dir.join("a")), Ready]);
     assert_eq!(rig.entries(), [0, 2]);
     assert_eq!(rig.names(), ["in", "x"]);
-    // While the outer one cannot be used its files are kept, so the inner one is not read again.
     rig.take_walks();
     rig.disk
         .set(|world| world.unusable = vec![("a", NotConnected)]);
@@ -406,7 +405,6 @@ fn the_same_and_inner_folders_have_no_files_of_their_own() {
     assert_eq!(rig.states(), [Inside(rig.dir.join("a")), NotConnected]);
     assert_eq!(rig.names(), ["in", "x"]);
     assert!(rig.walks().is_empty());
-    // Without the outer one it is read by itself.
     rig.read(&["a/in"]);
     assert_eq!(rig.states(), [Ready]);
     assert_eq!(rig.names(), ["x"]);
@@ -438,7 +436,6 @@ fn a_stop_during_a_walk_drops_its_result() {
     rig.wait_standing("a");
     rig.files.stop();
     assert!(rig.files.folders().is_empty());
-    // The walk still stands, and the worker does not wait for it.
     rig.settle();
     assert_eq!(rig.standing(), 1);
     rig.disk.release();
@@ -455,7 +452,6 @@ fn a_new_run_waits_for_the_walk_of_the_last_one() {
     rig.files.stop();
     rig.files.start();
     rig.choose(&["a", "b"]);
-    // The other folder does not wait.
     wait_for("the other folder", || rig.states() == [Waiting, Ready]);
     assert_eq!(rig.walks(), ["a", "b"]);
     assert_eq!(rig.standing(), 1);
@@ -477,7 +473,6 @@ fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
     rig.files.refresh_now();
     rig.settle();
     assert_eq!(rig.states(), [NotAnswering, Ready]);
-    // The old files stay.
     assert_eq!(rig.names(), ["new", "x", "y"]);
     assert_eq!(rig.take_walks(), ["a", "b"]);
 
@@ -485,7 +480,6 @@ fn a_dead_folder_does_not_hold_up_the_next_and_is_not_walked_twice() {
     assert_eq!(rig.states(), [NotAnswering, Ready]);
     assert!(rig.take_walks().is_empty());
 
-    // A new run gives up waiting for the old walk.
     rig.files.stop();
     rig.files.start();
     rig.read(&["a"]);
@@ -519,7 +513,6 @@ fn a_stuck_look_is_not_answering_and_gets_no_second_thread() {
     rig.files.start();
     rig.read(&["a", "b"]);
     assert_eq!(rig.states(), [NotAnswering, Ready]);
-    // Only the other folder was looked at again.
     assert_eq!(rig.disk.get(|world| world.looks), 4);
 
     rig.disk.release();
@@ -547,7 +540,6 @@ fn a_refresh_reads_what_is_old_and_a_forced_one_everything() {
     assert_eq!(rig.take_walks().len(), 1);
     assert_eq!(at(1000 + fresh), 0);
     assert_eq!(at(1000 + fresh + 1), 1);
-    // The clock was moved back.
     assert_eq!(at(1000), 1);
     assert_eq!(at(1000), 0);
     rig.files.refresh_now();
@@ -572,7 +564,6 @@ fn a_folder_whose_first_reading_was_slow_is_read_again_only_when_it_is_old() {
     let quick = Duration::from_millis(50);
     let mut rig = Rig::new("files-slow", LONG, &["a/x"]);
     rig.idle().quick = quick;
-    // As long as a privacy dialog holds it.
     rig.disk.set(|world| world.stuck_walks = vec!["a"]);
     rig.choose(&["a"]);
     rig.wait_standing("a");
@@ -704,7 +695,6 @@ fn a_second_look_asked_before_a_stop_does_not_read_the_stopped_folder() {
     assert!(!rig.files.seen().is_looking_again);
     assert_eq!(rig.states(), [Ready]);
 
-    // One asked after the stop does.
     assert!(rig.files.look_again());
     rig.settle();
     assert_eq!(rig.take_walks(), ["a"]);
@@ -725,7 +715,6 @@ fn the_end_of_a_second_look_is_told_once_also_after_a_panic() {
             if files.upgrade().is_some_and(is_over) {
                 counted.fetch_add(1, Ordering::SeqCst);
             }
-            // The first signal is that of the plan, while the look still runs.
             let is_first = signals.fetch_add(1, Ordering::SeqCst) == 0;
             assert!(!is_first && !panics_always, "on purpose");
         });
@@ -747,7 +736,6 @@ fn a_refresh_of_a_ready_folder_does_not_show() {
     rig.files.refresh();
     rig.wait_standing("a");
     assert_eq!((rig.states(), rig.entries()), (vec![Ready], vec![1]));
-    // The user asks for it: now it shows, and is not read twice.
     rig.files.refresh_now();
     assert_eq!((rig.states(), rig.entries()), (vec![Reads], vec![0]));
     rig.disk.release();
@@ -775,11 +763,9 @@ fn a_stopped_first_reading_stays_stopped_until_it_is_asked_for() {
     rig.files.refresh_now();
     rig.settle();
     assert_eq!(rig.states(), [Ready, Ready]);
-    // Nothing is under way: nothing to stop.
     rig.files.stop_reading(&rig.dir.join("a"));
     assert_eq!(rig.states(), [Ready, Ready]);
 
-    // With files from an earlier time those stay.
     rig.disk.set(|world| world.stuck_walks = vec!["a"]);
     rig.files.refresh_now();
     rig.wait_standing("a");
@@ -935,7 +921,6 @@ fn a_file_is_deleted_only_when_its_folder_is_there_on_the_same_disk() {
     assert!(!rig.files.is_deleted(&there));
     assert!(!rig.files.is_deleted(&rig.dir.join("b/none")), "not chosen");
 
-    // The empty mount point of a share that is away.
     rig.disk.set(|world| world.device = 1);
     assert!(!rig.files.is_deleted(&gone));
     rig.disk.set(|world| world.device = 0);
@@ -949,7 +934,6 @@ fn a_file_is_deleted_only_when_its_folder_is_there_on_the_same_disk() {
 #[test]
 fn a_file_of_an_inner_folder_is_deleted_only_when_that_one_is_there_too() {
     let rig = Rig::new("files-deleted-inner", LONG, &["a/node_modules/x", "a/y"]);
-    // A walk of the outer folder does not enter the inner one.
     rig.read(&["a", "a/node_modules"]);
     assert_eq!(rig.states(), [Ready, Ready]);
     let gone = rig.dir.join("a/node_modules/x");
@@ -1009,7 +993,6 @@ fn an_empty_result_replaces_files_only_on_the_same_disk() {
     assert_eq!(rig.states(), [Ready]);
     assert!(rig.names().is_empty());
 
-    // Files on another disk are believed.
     rig.add("a/y");
     rig.disk.set(|world| world.device = 1);
     rig.files.refresh_now();
@@ -1025,7 +1008,6 @@ fn an_unreadable_folder_keeps_its_files() {
     let rig = Rig::new("files-unreadable", LONG, &["a/x"]);
     rig.read(&["a"]);
     let folder = rig.dir.join("a");
-    // Only the names can be listed.
     set_mode(&folder, 0o444);
     rig.files.refresh_now();
     rig.settle();
@@ -1043,11 +1025,9 @@ fn the_limit_holds_for_all_folders_together() {
     let cut = |rig: &Rig| -> Vec<bool> { rig.files.folders().iter().map(|f| f.cut).collect() };
     assert_eq!(cut(&rig), [false, true]);
     assert!(rig.files.index().is_cut());
-    // Without new room another reading would find no more.
     rig.take_walks();
     rig.refresh();
     assert!(rig.take_walks().is_empty());
-    // The room of a removed folder is used, whatever the age.
     rig.read(&["b"]);
     assert_eq!((rig.entries(), cut(&rig)), (vec![3], vec![false]));
 }
@@ -1099,7 +1079,6 @@ fn a_folder_that_was_allowed_is_read_at_the_next_look_and_only_then() {
     rig.refresh();
     assert!(rig.take_walks().is_empty(), "still refused");
 
-    // One of the two is enough.
     rig.disk.set(|world| world.refused = vec![desktop.clone()]);
     rig.refresh();
     assert_eq!(rig.take_walks(), ["home"]);
@@ -1161,7 +1140,6 @@ fn a_folder_that_is_refused_itself_or_read_with_another_tells_no_folder_below() 
     assert_eq!(rig.states(), [FolderState::PrivacyRefused]);
     assert!(rig.refused().concat().is_empty());
 
-    // It still has the files of its own reading while the outer one is read.
     rig.disk.set(|world| {
         world.unusable.clear();
         world.stuck_walks = vec!["disk"];
@@ -1206,13 +1184,11 @@ fn progress_is_told_at_a_limited_rate() {
     assert!(progress as u128 <= most, "{progress} of {most}");
     assert_eq!(rig.entries(), [3000]);
 
-    // Without the limit each batch of entries is told while the folder shows as `Reading`.
     rig.idle().progress = Duration::ZERO;
     signals.store(0, Ordering::Relaxed);
     rig.files.refresh_now();
     rig.settle();
     assert!(signals.load(Ordering::Relaxed) > 4);
-    // A refresh that does not show tells no progress: only the plan, the start and the end.
     signals.store(0, Ordering::Relaxed);
     rig.disk.set(|world| world.clock = FRESH.as_secs() + 1);
     rig.refresh();
@@ -1224,7 +1200,6 @@ fn a_broken_connection_does_not_replace_older_files() {
     capture_logs();
     let rig = Rig::new("files-lost", LONG, &["a/x"]);
     rig.disk.set(|world| world.lost = 7);
-    // Some files are better than none.
     rig.read(&["a"]);
     assert_eq!((rig.states(), rig.names()), (vec![Ready], vec!["x".into()]));
 
@@ -1307,7 +1282,6 @@ fn an_inner_folder_keeps_its_files_until_the_outer_one_is_read() {
     assert_eq!(rig.states(), [Inside(outer.clone()), Stopped]);
     assert_eq!(rig.names(), ["x"]);
 
-    // Without the outer one, or while that cannot be used, it is on its own as before.
     assert_eq!(rig.take_walks(), ["a"]);
     rig.read(&["a/in"]);
     assert_eq!((rig.states(), rig.entries()), (vec![Ready], vec![1]));
@@ -1372,7 +1346,6 @@ fn a_stopped_folder_stays_stopped_whatever_it_shows_in_between() {
     rig.files.refresh_now();
     rig.settle();
     assert_eq!(rig.states(), [Ready]);
-    // Removed and chosen again it is a new one.
     rig.disk.set(|world| world.stuck_walks = vec!["in"]);
     rig.read(&[]);
     rig.choose(&["a/in"]);
@@ -1482,7 +1455,6 @@ fn no_name_and_no_path_is_logged() {
     capture_logs();
     let rig = Rig::new("files-log", LONG, &["Verysecret/Topsecret", "Alsosecret/x"]);
     rig.read(&["Verysecret", "Alsosecret"]);
-    // The folder is there for the look and gone for the walk.
     rig.disk.set(|world| world.stuck_walks = vec!["Verysecret"]);
     rig.files.refresh_now();
     rig.wait_standing("Verysecret");

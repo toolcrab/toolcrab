@@ -4,6 +4,8 @@
 //! devices have (the built-in speakers on macOS 27). Both are 0 for full left, 0.5 for the
 //! centre and 1 for full right. A device with neither settable (mono, many HDMI and Bluetooth
 //! devices) has no balance.
+//!
+//! Decision record: `docs/adr/0013-macos-core-audio.md`.
 
 use std::ffi::c_void;
 use std::ptr::{NonNull, null};
@@ -19,7 +21,6 @@ use objc2_core_audio::{
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainBalance` ('vmbc'), from AudioToolbox.
 const VIRTUAL_MAIN_BALANCE: AudioObjectPropertySelector = 0x766d_6263;
 
-// The HAL's own `AudioObject*` calls do not know the virtual properties; these wrappers do.
 #[link(name = "AudioToolbox", kind = "framework")]
 unsafe extern "C" {
     fn AudioHardwareServiceHasProperty(

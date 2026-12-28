@@ -67,7 +67,6 @@ pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     specs.extend(crate::widgets::settings(crate::widgets::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Home));
     let mut features = feature_settings(&crate::features::uis());
-    // The pill's keys follow the clipboard's in `[selection]`.
     let after_selection = features
         .iter()
         .rposition(|spec| spec.section == toolcrab_clipboard::SELECTION)
@@ -90,6 +89,8 @@ fn feature_settings(uis: &UiRegistry) -> Vec<SettingSpec> {
 }
 
 /// The settings commands and `toolcrab.capabilities`, for the command list and the MCP tools.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn specs() -> Vec<CommandSpec> {
     let name = json!({
         "type": "string",
@@ -138,7 +139,6 @@ pub fn specs() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "key": name,
-                    // No `type`: an agent may send the JSON type itself (see the description).
                     "value": {
                         "description": "The new value, as the setting's type (see settings.list): \
                                         true or false, a whole number, a word, or a list of words or \
@@ -221,6 +221,7 @@ fn dispatch_as(
     }
 }
 
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 fn run_as(
     command: Command,
     caller: Caller,
@@ -300,7 +301,6 @@ fn run_as(
     };
     let specs = all_now(cx);
     let Some(call) = call else {
-        // Only the CLI comes here today; the guard stays for any other caller.
         check_agent_command(
             &specs,
             spec,
@@ -349,8 +349,6 @@ fn run_as(
     if let Some(granted) = checked? {
         command.args = granted;
     }
-    // An agent's clipboard deletes are held so the user can bring them back; its dictation
-    // stops and retries never press Enter.
     toolcrab_core::as_agent(agent, || cx.global_mut::<Features>().0.dispatch(command))
 }
 
@@ -1066,13 +1064,12 @@ fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> Str
 /// alike: the app's own sections here, a feature's sections by its `FeatureUi::live`. `None`: no
 /// apply function is known (a new setting without one; a test keeps this from happening).
 /// `[features]` goes through `set_feature_enabled` instead.
+///
+/// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
     let nothing: fn(&mut App) = |_| {};
     Some(match (section, key) {
-        // `settings::update` applies a new theme; every window is redrawn after a change,
-        // which applies the capture mode and the tab order.
         ("", "theme") | ("general", "hide_from_capture" | "tab_order") => nothing,
-        // Read when the popover opens, at each notice, at each request, or at a (MCP) start.
         ("popover", "quick" | "section")
         | ("island", "notify_copy" | "notify_volume")
         | ("agents", _) => nothing,
@@ -1097,7 +1094,6 @@ pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
         (toolcrab_clipboard::SELECTION, "buttons" | "button_size" | "pinned") => crate::pill::apply,
-        // The clipboard runs the quick action Copy, the pill Read aloud.
         (toolcrab_clipboard::SELECTION, "quick_action") => |cx| {
             if let Some(apply) = crate::features::uis()
                 .get("clipboard")
@@ -1107,7 +1103,6 @@ pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
             }
             crate::pill::apply(cx);
         },
-        // The clipboard owns the rest of `[selection]`: the quick action's gates.
         (toolcrab_clipboard::SELECTION, key) => {
             return crate::features::uis().get("clipboard")?.live(key);
         }
@@ -1593,7 +1588,6 @@ pub(crate) mod tests {
                         setting::write(&mut settings, &spec, &json!(word)).unwrap();
                         let chosen = crate::language::chosen_of(&settings);
                         let no_system: [&str; 0] = [];
-                        // A code must show that very language, whatever the Mac prefers.
                         (chosen == crate::language::SYSTEM
                             || resolve(chosen, &no_system, &available()) == chosen)
                             .then(|| chosen.to_string())
@@ -1606,7 +1600,6 @@ pub(crate) mod tests {
                             hover_modifier: word.to_string(),
                             ..Default::default()
                         };
-                        // Only "none" means no key; every other word must name one.
                         (settings.hover_modifier().is_some() != (*word == "none"))
                             .then(|| word.to_string())
                     }
@@ -1932,7 +1925,6 @@ pub(crate) mod tests {
             "rows of no registry setting: {unknown:?}"
         );
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
-        // Its row is left out where the system never tells it apart: no dead switch there.
         let hidden_here =
             (!toolcrab_platform::selection_tells_editability()).then_some("selection.read_only");
         assert_eq!(
@@ -2037,7 +2029,6 @@ pub(crate) mod tests {
                 "{open}: the agent notice shows whatever it says"
             );
         }
-        // That the agent notice shows with every switch off: agent_log's notice test.
     }
 
     #[test]
@@ -3607,7 +3598,6 @@ pub(crate) mod tests {
                     "{command} {section}"
                 );
             }
-            // The Agents tab shows what `agents.log` lists; connecting is the user's own act.
             let owner = match section {
                 crate::agent_hub::ID => "agents",
                 other => other,
@@ -3762,7 +3752,6 @@ pub(crate) mod tests {
             text.contains("com.example.Vault"),
             "the app rules are settings, not secrets"
         );
-        // No clipboard command runs: the answer has no entry, preview or text field.
         for command in shown["commands"].as_array().unwrap() {
             assert!(command.get("preview").is_none() && command.get("text").is_none());
         }

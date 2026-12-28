@@ -83,6 +83,7 @@ fn entry_params() -> Value {
     })
 }
 
+/// Decision record: `docs/adr/0053-clipboard-log-privacy.md`.
 fn entry_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec {
         name: name.into(),
@@ -91,10 +92,11 @@ fn entry_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
         effect,
         rules: Default::default(),
     }
-    // An entry is named by index or id, and both are kept out of the agent log.
     .logs(LogArgs::Safe)
 }
 
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
+/// Decision record: `docs/adr/0053-clipboard-log-privacy.md`.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -171,7 +173,6 @@ pub fn specs() -> Vec<CommandSpec> {
         entry_spec(
             PIN,
             "Pin a clipboard history entry. It stays on top and is never dropped by the limit.",
-            // Pinning moves the entry, so the same index then names another one.
             Effect::Changes,
         ),
         entry_spec(UNPIN, "Unpin a clipboard history entry.", Effect::Changes),
@@ -232,7 +233,6 @@ pub fn specs() -> Vec<CommandSpec> {
             effect: Effect::Idempotent,
             rules: Default::default(),
         }
-        // A bundle id can say what the user works with; the rule word is safe.
         .logs(LogArgs::Safe)
         .needs(Some(Capability::SourceApp)),
         CommandSpec {
@@ -272,6 +272,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Runs a validated clipboard command on the running service. `pasteboard` is written by
 /// `copy`.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 pub fn handle(
     service: &ClipboardService,
     pasteboard: &dyn Pasteboard,
@@ -286,7 +288,6 @@ pub fn handle(
             let entry = find(&entries, wanted)?;
             let plain = command.args["plain"].as_bool().unwrap_or(false);
             let rich = written_rich(plain, || service.rich_text(entry));
-            // Marked, so other clipboard managers and Universal Clipboard skip it too.
             let concealed = entry.is_likely_secret();
             let content = content_of(entry, &image_path)?;
             service.own_write(
@@ -754,7 +755,6 @@ mod tests {
         assert_eq!(count(2), 2);
         assert_eq!(count(999), 999);
         assert_eq!(count(1000), 1000);
-        // Bounds are enforced by the registry's validation; here a larger value is harmless.
         assert_eq!(count(1001), 1001);
         assert_eq!(count(5000), 1001);
     }

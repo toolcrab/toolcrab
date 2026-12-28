@@ -85,8 +85,8 @@ fn engine_error(e: impl std::fmt::Display) -> Error {
 impl Engine for Llama {
     type Loaded = LlamaLoaded;
 
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     fn load(&self, path: &Path, kind: ModelKind) -> Result<LlamaLoaded> {
-        // llama.cpp says only "null result" for any failure, so the file is tried first.
         if let Err(e) = std::fs::File::open(path) {
             return Err(if e.kind() == std::io::ErrorKind::NotFound {
                 Error::ModelMissing(path.to_owned())

@@ -293,6 +293,8 @@ impl AudioModel {
 
 impl MixerSection {
     /// Closes a popover when its equalizer leaves the screen, and the list with its last preset.
+    ///
+    /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
     pub(super) fn sync_eq_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.eq_target(cx);
         self.eq_presets
@@ -307,7 +309,6 @@ impl MixerSection {
         {
             window.focus(&self.eq_presets.save_button, cx);
         }
-        // Agents delete presets too.
         let gone = (self.eq_presets.open_line())
             .is_some_and(|id| self.model.read(cx).presets.get(id).is_none());
         if gone && let Some(editing) = &mut self.eq_presets.editing {
@@ -514,6 +515,8 @@ impl MixerSection {
     }
 
     /// "Save" or "Replace" under the name field was pressed while `drawn` stood there.
+    ///
+    /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
     fn press_confirm(
         &mut self,
         drawn: Option<&Note>,
@@ -524,13 +527,14 @@ impl MixerSection {
         self.eq_presets.answered = true;
         let note = self.eq_presets.note();
         let asks = matches!(note, Some(Note::Replace { .. }));
-        // Only a click of its own, on the question as the user saw it, answers it.
         if !asks || (note == drawn && !second_click(event)) {
             self.confirm_name(window, cx);
         }
     }
 
     /// Saves the open line's name or a new preset, or replaces the one the question names.
+    ///
+    /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
     fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.eq_presets.renaming() {
             return self.save_rename(id, window, cx);
@@ -540,7 +544,6 @@ impl MixerSection {
             _ => None,
         };
         let typed = self.eq_presets.name.read(cx).value();
-        // Agents change presets too: the question holds only for the preset it named.
         let presets = self.model.read(cx).handle.presets();
         match asked.filter(|id| presets.by_name(&typed).map(|preset| preset.id) == Some(*id)) {
             Some(id) => self.save_with(window, cx, |handle, source| {
@@ -659,6 +662,8 @@ impl MixerSection {
 
     /// The popover of "Edit presets": its heading and a line per preset, in the order of the chips.
     /// The lines scroll when they do not fit in `most`.
+    ///
+    /// Decision record: `docs/adr/0032-audio-held-keys.md`.
     fn render_edit_list(&self, most: f32, cx: &Context<Self>) -> Stateful<Div> {
         let heading = t!("audio.equalizer.presets.edit_tooltip");
         let presets = self.model.read(cx).presets.list();
@@ -699,7 +704,6 @@ impl MixerSection {
             .when(self.eq_presets.open_line().is_some(), |list| {
                 list.key_context(OPEN_LINE_CONTEXT).on_action(cx.listener(
                     |this, _: &CloseLine, window, cx| {
-                        // Held, it would close the list next.
                         this.key_guard.spend("escape");
                         this.close_line(window, cx);
                     },
@@ -730,7 +734,6 @@ impl MixerSection {
             .label(t!("audio.equalizer.presets.rename"))
             .accessibility_label(rename_name(preset))
             .on_click(cx.listener(move |this, event, window, cx| {
-                // The second half of a double click on "Save" of the line above lands here.
                 if !second_click(event) {
                     this.open_rename(id, window, cx)
                 }
@@ -823,7 +826,6 @@ impl MixerSection {
                             .label(t!("audio.equalizer.presets.delete"))
                             .accessibility_label(delete_name(preset))
                             .on_click(cx.listener(move |this, event, window, cx| {
-                                // The second half of a double click answers no question.
                                 if !second_click(event) {
                                     this.delete_preset(id, window, cx)
                                 }
@@ -832,6 +834,7 @@ impl MixerSection {
             )
     }
 
+    /// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
     fn render_save_cell(
         &self,
         target: &EqTarget,
@@ -854,7 +857,6 @@ impl MixerSection {
             },
             &self.eq_presets.save_button,
         );
-        // A popover opens for a disabled trigger too.
         if nothing_to_save && !open {
             return chip_cell().child(button.disabled(true)).into_any_element();
         }
@@ -887,6 +889,8 @@ impl MixerSection {
     }
 
     /// The name field with its note, "Cancel" and "Save": for a new preset or an open line.
+    ///
+    /// Decision record: `docs/adr/0032-audio-held-keys.md`.
     fn render_name_form(&self, cx: &Context<Self>) -> Div {
         let note = self.eq_presets.note();
         let line = note.map(|note| render_note(note, cx));
@@ -897,7 +901,6 @@ impl MixerSection {
             .child(
                 div()
                     .debug_selector(|| "eq-save-name".into())
-                    // Passed on, the key would reach the field as text and take what is selected.
                     .on_action(|_: &Enter, _, _| {})
                     .child(
                         Input::new(&self.eq_presets.name)
@@ -952,6 +955,8 @@ fn cell_button(id: &'static str, label: String, tip: String, focus: &FocusHandle
 }
 
 /// The popover of a cell, under its `button`; `open` and `close` run when the user asks for it.
+///
+/// Decision record: `docs/adr/0032-audio-held-keys.md`.
 fn cell_popover(
     id: &'static str,
     button: Button,
@@ -970,7 +975,6 @@ fn cell_popover(
                 if *opens {
                     open(this, window, cx);
                 } else {
-                    // Held, it would close what is around the mixer next.
                     this.key_guard.spend("escape");
                     close(this, window, cx);
                 }

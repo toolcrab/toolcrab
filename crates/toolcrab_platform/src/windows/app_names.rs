@@ -80,8 +80,9 @@ pub fn app_id(path: &str) -> Option<AppId> {
 /// The name an app is shown with: the version resource's description less a trailing `.exe`,
 /// else the exe's file name without its extension (`C:\Program Files\Foo\foo.exe` is `foo`);
 /// `None` when both are empty.
+///
+/// Decision record: `docs/adr/0002-app-identity.md`.
 pub fn display_name(description: Option<&str>, exe: &str) -> Option<String> {
-    // Some descriptions are just the file name (the Store Notepad's is "Notepad.exe").
     let description = description
         .map(|text| strip_exe(text.trim()).trim_end())
         .filter(|text| !text.is_empty());

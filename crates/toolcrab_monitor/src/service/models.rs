@@ -222,7 +222,6 @@ mod tests {
 
     #[test]
     fn a_closed_port_answers_nothing_quickly() {
-        // Port 9 (discard) is closed on a normal Mac; a refusal is immediate.
         let started = std::time::Instant::now();
         assert_eq!(get(9, "/"), None);
         assert!(started.elapsed() < TIMEOUT * 4);

@@ -125,6 +125,7 @@ define_class!(
     struct ClickTarget;
 
     impl ClickTarget {
+        /// Decision record: `docs/adr/0018-tray-menus.md`.
         // SAFETY: the signature matches an AppKit action method: `- (void)clicked:(id)sender`.
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSStatusBarButton) {
@@ -139,8 +140,6 @@ define_class!(
             if button == TrayButton::Right
                 && let Some(menu) = &menu
             {
-                // A status item with a menu shows it on click; it is set only for this click so
-                // a left click still reaches us.
                 ivars.item.setMenu(Some(menu));
                 // SAFETY: a nil sender is allowed; the click only opens the menu just set.
                 unsafe { sender.performClick(None) };
@@ -200,7 +199,6 @@ impl ClickTarget {
 
 struct MacTray {
     item: Retained<NSStatusItem>,
-    // The button and the menu items hold their target weakly, so the tray keeps it alive.
     target: Retained<ClickTarget>,
 }
 

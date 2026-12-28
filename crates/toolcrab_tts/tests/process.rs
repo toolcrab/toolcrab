@@ -317,7 +317,6 @@ fn a_cancel_at_the_last_piece_leaves_only_the_end_to_drop() {
 
 #[test]
 fn a_cancel_while_the_rest_drains_returns_at_once_and_the_next_unit_is_spoken() {
-    // The drain never ends within the cap: it ends at the unit timeout after the stall.
     let (holder, files) = holder_of(
         engine()
             .with_unit_timeout(Duration::from_secs(3))
@@ -425,7 +424,6 @@ fn a_cancel_mid_unit_keeps_the_held_helper_until_the_unload() {
 fn a_helper_that_dies_in_the_rest_of_a_cancelled_unit_is_replaced_for_the_next_unit() {
     let (holder, _) = holder();
     let first = held_pid(&holder);
-    // Dead before the next unit or during its drain: either way that unit is spoken.
     assert_eq!(held_cancelled(&holder, "die-mid"), Err(Error::Cancelled));
     let mut pieces = Vec::new();
     let result = toolcrab_tts::speak(

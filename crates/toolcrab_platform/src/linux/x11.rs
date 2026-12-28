@@ -185,6 +185,8 @@ fn workarea(screen: &Screen) -> Result<Option<PixelRect>> {
 /// Makes the managed `window` a panel at `frame` (global points): no decorations, its place
 /// asked for by the user (so the window manager keeps it), above other windows, out of the
 /// taskbar and the pager, and active.
+///
+/// Decision record: `docs/adr/0028-x11-windows.md`.
 pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
     let id = x_window(window)?;
     let screen = connect()?;
@@ -213,8 +215,6 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
         atoms._NET_WM_STATE_SKIP_TASKBAR,
         atoms._NET_WM_STATE_SKIP_PAGER,
     ];
-    // Read by the window manager if it has not managed the window yet; the messages below
-    // change it if it has.
     conn.change_property32(
         PropMode::REPLACE,
         id,
@@ -222,15 +222,12 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
         AtomEnum::ATOM,
         &states,
     )?;
-    // The size too: a window that loses its title bar after mapping keeps its outer size.
     let place_and_size = ConfigureWindowAux::new()
         .x(place.x)
         .y(place.y)
         .width(place.width)
         .height(place.height);
     conn.configure_window(id, &place_and_size)?;
-    // A user time newer than the focused window's lets the window manager focus this one
-    // when it shows it (after its first frame), instead of giving focus back.
     let now = server_time(conn, id, atoms._TOOLCRAB_TIME).unwrap_or_else(|error| {
         log::warn!("no X server time, using CurrentTime: {error:#}");
         x11rb::CURRENT_TIME
@@ -242,7 +239,6 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
         AtomEnum::CARDINAL,
         &[now],
     )?;
-    // A window manager ignores messages about a window it has not taken on yet.
     wait_until_managed(conn, id, atoms.WM_STATE)?;
     let to_root = |kind, data: [u32; 5]| {
         let message = ClientMessageEvent::new(32, id, kind, data);
@@ -348,6 +344,7 @@ fn with_overlay<T>(call: impl Fn(&mut Overlay) -> Result<T>) -> Result<T> {
     })
 }
 
+/// Decision record: `docs/adr/0028-x11-windows.md`.
 fn run_overlay<T>(
     kept: &mut Option<Overlay>,
     call: &impl Fn(&mut Overlay) -> Result<T>,
@@ -359,8 +356,6 @@ fn run_overlay<T>(
             xfixes: false,
         },
     };
-    // Errors of earlier requests that nobody waited for; dropped as before, when each call's
-    // connection closed with them unread.
     while let Ok(Some(_)) = overlay.screen.conn.poll_for_event() {}
     let result = call(&mut overlay);
     if result.is_ok() {
@@ -580,6 +575,8 @@ fn x_window(window: &dyn HasWindowHandle) -> Result<Window> {
 
 /// The process (`_NET_WM_PID`) of the window the root's `_NET_ACTIVE_WINDOW` names; `None` when
 /// no window is active (under XWayland: a Wayland app has the focus) or it names no process.
+///
+/// Decision record: `docs/adr/0028-x11-windows.md`.
 pub(crate) fn active_window_pid() -> Result<Option<u32>> {
     let (conn, number) = x11rb::connect(None).context("no X11 display")?;
     let root = conn.setup().roots[number].root;
@@ -595,7 +592,6 @@ pub(crate) fn active_window_pid() -> Result<Option<u32>> {
     else {
         return Ok(None);
     };
-    // The window may be gone by now; then it is no one's.
     Ok(first(active, atoms._NET_WM_PID, AtomEnum::CARDINAL).unwrap_or(None))
 }
 

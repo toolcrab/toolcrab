@@ -148,7 +148,6 @@ mod tests {
     fn the_day_turns_at_local_midnight_not_at_utc_midnight() {
         let now = utc(2026, 11, 26, 9, 0, 0);
         let today = local_day(now, KYIV);
-        // 22:30 UTC on the 25th is 00:30 on the 26th in Kyiv, still the 25th in New York.
         let late = utc(2026, 11, 25, 22, 30, 0);
         assert_eq!(day(late, KYIV, today), Day::Today);
         assert_eq!(day(late, 0, local_day(now, 0)), Day::Yesterday);

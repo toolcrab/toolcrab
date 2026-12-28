@@ -7,7 +7,6 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 fn whisper_and_cpal_link() {
     assert!(!whisper_rs::get_whisper_version().is_empty());
     assert!(!whisper_rs::print_system_info().is_empty());
-    // No microphone (a CI runner, an SSH session) is fine: only the call must work.
     match cpal::default_host().input_devices() {
         Ok(devices) => eprintln!("input devices: {}", devices.count()),
         Err(e) => eprintln!("input devices: {e}"),
@@ -314,7 +313,6 @@ fn fixture_stop_with_previews() {
     for path in files {
         let id = path.file_stem().unwrap().to_string_lossy().into_owned();
         let audio = read_wav(path.to_str().unwrap());
-        // The live state just before the stop: the final chunks of all but the last second.
         let (mut carry, mut from) = (Carry::default(), 0u32);
         let step = crate::SAMPLE_RATE as usize;
         for t in (1..).map(|k| k * step).take_while(|&t| t < audio.len()) {

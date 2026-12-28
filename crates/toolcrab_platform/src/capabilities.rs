@@ -345,9 +345,10 @@ fn without(capabilities: Capabilities, withdrawn: u64) -> Capabilities {
 }
 
 /// What the backend finds in this session.
+///
+/// Decision record: `docs/adr/0011-macos-absent-audio-functions.md`.
+/// Decision record: `docs/adr/0017-test-builds-touch-no-system.md`.
 fn probe() -> Capabilities {
-    // macOS has no public way to command one app's player. Its output level would need a
-    // process tap on everything playing; the microphone level asks for the microphone only.
     #[cfg(target_os = "macos")]
     return Capabilities::ALL
         .with(Capability::PerAppPlayback, Support::Absent)
@@ -374,9 +375,7 @@ fn probe() -> Capabilities {
         let found = Capabilities {
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
-            // Held to macOS and Windows until the selection features work well on Linux.
             selection_copy: Support::Absent,
-            // gpui drags out on native Wayland too, but that is untried; on X11 it cannot.
             drag_out: Support::Absent,
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
@@ -590,7 +589,6 @@ impl Capabilities {
 
     /// Every capability with its field name, in declaration order.
     pub fn entries(&self) -> [(&'static str, Support); 35] {
-        // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
             pasteboard_watch,
@@ -749,7 +747,6 @@ mod tests {
         capabilities.tray = Support::Available;
         capabilities.processes = Support::Limited("platform.limited.x");
         let entries = capabilities.entries();
-        // Debug prints every field by its name, so a wrong name, order or value differs.
         let listed: Vec<String> = entries
             .iter()
             .map(|(name, support)| format!("{name}: {support:?}"))
@@ -959,19 +956,12 @@ mod tests {
         }
     }
 
+    /// Decision record: `docs/adr/0017-test-builds-touch-no-system.md`.
     #[test]
     fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_login_or_media() {
         if !cfg!(target_os = "windows") {
             return;
         }
-        // A test build never watches the clipboard, names its app, keeps the computer awake,
-        // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items,
-        // talks to the media sessions, presses a media key, reads other apps' selections nor
-        // reaches the sound system, so `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`,
-        // `GpuSample`, `LaunchAtLogin`, `MediaKeys`, `PerAppPlayback`, `PerAppVolume`,
-        // `SelectionCopy` and both device choices stay absent here; the processes are only read,
-        // and the only test that stops one stops a child it started.
-        // `CaptureHiding` follows the Windows build (checked below).
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
@@ -1151,11 +1141,6 @@ mod tests {
                  a boost behind a switch and, in a test build, launch at login"
             );
         } else {
-            // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker
-            // depend on the session bus, the clipboard and the overlay windows on an X server,
-            // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
-            // outside tests), the terminal on `PATH`; the sound server is never connected to here.
-            // Windows also has the pointer watch, the caret and, by its build, capture hiding.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,

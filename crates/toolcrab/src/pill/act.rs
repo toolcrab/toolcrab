@@ -350,6 +350,8 @@ impl Clicks {
     /// Fetches the text through the app's Copy (and writes a copy the press did not keep) on the
     /// background executor, then acts on it on the main thread and forgets the gesture's copied
     /// text: a forget before the fetch would make it press Copy again.
+    ///
+    /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
     fn fetch(&self, button: PillButton, offer: CopyOffer, cx: &mut App) {
         let copy = matches!(button, PillButton::Copy);
         let gestures = self.gestures;
@@ -361,7 +363,6 @@ impl Clicks {
             gestures,
         };
         let worked = cx.background_spawn(async move {
-            // A click is the user's own ask: pressed whatever the clipboard holds.
             let (board, fetched) = fetch.run(copy, |_| Ok(()));
             let kind = fetched_kind(&fetched);
             let outcome = outcome(copy, fetched);
@@ -681,7 +682,6 @@ const NO_TEXT_NOTICE: &str = "pill.no_text";
 
 /// Tells on the closed island that the selected text could not be got.
 fn notice_no_text(cx: &App) {
-    // With the island off nothing is connected and the notifier drops the notice.
     if let Some(notices) = cx.try_global::<Notices>() {
         let text = Label::key("pill.notice.no_text");
         notices
@@ -970,7 +970,6 @@ mod tests {
         let all = Capabilities::ALL;
         let without = all.with(Capability::SyntheticPaste, Support::Absent);
         cx.update(|cx| {
-            // The row's ids, and whether its Paste is enabled.
             let listed = |paste| {
                 let row = buttons(vec![action("a.first", &yes, &runs)], paste, cx);
                 let enabled = row

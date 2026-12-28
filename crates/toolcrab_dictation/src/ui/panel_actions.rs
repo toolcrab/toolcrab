@@ -420,7 +420,6 @@ mod tests {
         assert_eq!(width, MAX_REVIEW_WIDTH);
         let fit = fitting(&long, 90.0, left_room(width, &right, 0.0));
         assert_eq!(fit, 1, "the rest under More");
-        // Russian, with an own action: Почистить, Как промпт, Кратко; Ещё; the right group.
         let ru = with_own(&[90.0, 97.0, 66.0], 1, 80.0);
         let ru_more = 28.0 + BUTTON_PAD + CARET;
         let ru_right = [164.0, 80.0, 98.0];

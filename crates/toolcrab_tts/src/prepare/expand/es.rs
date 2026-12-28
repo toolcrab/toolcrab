@@ -400,7 +400,6 @@ fn time(r: &Romance, hour: u64, minute: u64, hours: Option<&Noun>) -> Option<Str
 static ES: Romance = Romance {
     code: "es",
     gendered,
-    // CLDR's Spanish feminine set says "doscientas" only below a thousand ("doscientos mil").
     feminine_thousands: false,
     point: "coma",
     minus: "menos",
@@ -1052,7 +1051,6 @@ mod tests {
                 ("Hace 5 ºC.", "Hace cinco grados."),
                 ("5 º C", "cinco grados"),
                 ("la 3ª planta", "la tercera planta"),
-                // Only "º" / "°" glued before "C", "F" or a unit is a degree sign.
                 ("Vive en la 2ª C", "Vive en la segunda C"),
                 ("La 2ª F", "La segunda F"),
                 ("Es el 1er C", "Es el primer C"),

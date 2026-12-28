@@ -209,7 +209,6 @@ mod tests {
     #[test]
     fn a_restated_text_fits_while_the_room_holds_the_text() {
         let system = 300;
-        // The prompt holds the instruction and the text, so the room is the window less both.
         let at_limit = (CONTEXT - system) / 2;
         let fits = |user: usize| fit(system + user, user, CONTEXT, &RESTATES);
         let cases = [

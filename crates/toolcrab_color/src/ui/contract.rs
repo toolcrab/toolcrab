@@ -53,8 +53,9 @@ pub fn formats_after(format: Format, on: bool, cx: &App) -> Vec<String> {
 }
 
 /// `[color] formats` of `settings` with `format` listed (`on`) or not.
+///
+/// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
 fn formats_toggled(settings: &ColorSettings, format: Format, on: bool) -> Vec<String> {
-    // Start from what is shown, so unchecking a default format keeps the other defaults.
     let shown: Vec<String> = settings
         .formats()
         .iter()

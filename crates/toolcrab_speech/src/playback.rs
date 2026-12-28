@@ -79,7 +79,6 @@ pub(crate) fn ring_size(rate: u32) -> usize {
 pub(crate) fn push_pending(ring: &mut Producer<f32>, pending: &[f32], sent: &mut usize) -> usize {
     let n = ring.slots().min(pending.len() - *sent);
     for &v in &pending[*sent..*sent + n] {
-        // Room for `n` was checked above and only this thread pushes.
         let _ = ring.push(v);
     }
     *sent += n;

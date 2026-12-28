@@ -579,7 +579,6 @@ mod tests {
                 tone,
                 text: id.into(),
                 target: items::Target::Tool(source),
-                // The paused recording's item, as dictation gives it.
                 activity: (id == "dictation.paused").then_some(RECORDING),
                 action: None,
                 dismissible: false,

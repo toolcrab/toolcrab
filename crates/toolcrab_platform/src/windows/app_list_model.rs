@@ -22,9 +22,10 @@ pub struct Entry {
 
 /// The listing of `entry`: `None` when it is no app the user starts (a web link, a document, a
 /// folder, an Inno Setup uninstaller) or has no parsing name.
+///
+/// Decision record: `docs/adr/0002-app-identity.md`.
 pub fn listing(entry: Entry) -> Option<AppListing> {
     let id = AppId::new(AppIdKind::Aumid, entry.parsing_name);
-    // A shortcut with an id of its own shows what it is only by its target.
     let kept = !entry.is_folder
         && [Some(entry_name(&id)?), entry.target.as_deref()]
             .into_iter()
@@ -111,6 +112,8 @@ pub fn straighten_alpha(pixels: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NOT_REGISTERED_FOR_ACTIVATION: u32 = 0x8027_0254;
 
     fn entry(parsing_name: &str) -> Entry {
         Entry {
@@ -310,7 +313,7 @@ mod tests {
     #[test]
     fn the_shell_starts_what_activation_refused_but_not_what_may_still_start() {
         for code in [
-            0x8027_0254_u32, // not registered for activation: a Win32 app
+            NOT_REGISTERED_FOR_ACTIVATION,
             0x8027_025B,
             0x8007_0490,
             0x8007_0005,

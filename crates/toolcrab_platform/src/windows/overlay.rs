@@ -120,6 +120,8 @@ unsafe extern "system" fn overlay_proc(
 
 /// Makes the window an overlay (once) and places it at `frame` (global points) above every
 /// window that is not topmost.
+///
+/// Decision record: `docs/adr/0014-overlay-windows.md`.
 pub(crate) fn set_overlay_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -131,8 +133,6 @@ pub(crate) fn set_overlay_frame(
     if style == before {
         return Ok(());
     }
-    // Before the style changes, so that a failure leaves the window as it was and the next call
-    // tries again.
     if !subclass(window) {
         bail!("cannot keep the island window from being activated");
     }
@@ -141,8 +141,6 @@ pub(crate) fn set_overlay_frame(
     if let Err(error) =
         unsafe { SetLayeredWindowAttributes(window, Default::default(), 255, LWA_ALPHA) }
     {
-        // A layered window without its attributes is never drawn, and one that is not layered
-        // cannot let clicks through: the island goes for the rest of the run.
         set_exstyle(window, before);
         // SAFETY: an asynchronous request about a live window.
         let _ = unsafe { ShowWindowAsync(window, SW_HIDE) };

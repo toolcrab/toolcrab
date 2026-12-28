@@ -1198,7 +1198,6 @@ mod tests {
             json!({ "name": "By points", "points": desk_points() }),
         ];
         for ((source, value), saved) in sources.into_iter().zip(expected) {
-            // `master: false` beside another source is no second one.
             let mut args = json!({ "name": saved["name"], "master": false });
             args[source] = value;
             assert_eq!(ok(&mut setup, PRESET_SAVE, args), saved);

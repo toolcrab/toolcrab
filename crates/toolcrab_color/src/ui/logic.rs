@@ -108,7 +108,6 @@ pub fn section_height(
     } else {
         history_rows as f32 * SWATCH + (history_rows - 1) as f32 * SWATCH_GAP
     };
-    // Title line of the history (with "Clear"), then the grid.
     let history = tokens::FOOTER_BUTTON_HEIGHT + grid;
     HEADER_HEIGHT + gap + input + gap + rows + gap + contrast + gap + history
 }

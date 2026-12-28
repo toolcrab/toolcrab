@@ -235,7 +235,6 @@ fn input_format(device: AudioObjectID) -> Option<AudioStreamBasicDescription> {
         mScope: kAudioObjectPropertyScopeInput,
         mElement: kAudioObjectPropertyElementMain,
     };
-    // Room for more streams than a device has; the HAL fills what there is.
     let mut ids = [0 as AudioObjectID; 16];
     read(device, streams, &mut ids)?;
     let stream = ids[0];

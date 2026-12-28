@@ -295,7 +295,6 @@ fn specs() -> Vec<CommandSpec> {
             rules: Default::default(),
         }
         .logs(LogArgs::All),
-        // Throws away the time already run.
         id_spec(
             RESTART,
             "Run a timer again from its full time.",
@@ -516,7 +515,6 @@ mod tests {
         let dir = TempDir::new("timer-id-range");
         let (mut registry, _rig) = registry(&dir);
         run(&mut registry, START, json!({ "duration": "25" })).unwrap();
-        // 2^32 + 1 wrapped to 1 before.
         for name in [PAUSE, RESUME, RESTART, CANCEL, DISMISS, PIN, UNPIN] {
             for id in [json!(4_294_967_297_u64), json!(4_294_967_296_u64)] {
                 let error = run(&mut registry, name, json!({ "id": id })).unwrap_err();
@@ -535,7 +533,6 @@ mod tests {
             let error = run(&mut registry, CANCEL, json!({ "id": id })).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidArgs, "{id}");
         }
-        // The largest valid id passes the checks and is just unknown.
         let error = run(&mut registry, CANCEL, json!({ "id": 4_294_967_295_u64 })).unwrap_err();
         assert_eq!(error.code, ErrorCode::Failed, "{}", error.message);
         let list = run(&mut registry, LIST, json!({})).unwrap();

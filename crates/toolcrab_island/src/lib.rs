@@ -475,7 +475,6 @@ impl Feature for IslandFeature {
     }
 
     fn description(&self) -> &'static str {
-        // The per-OS text of the UI's locale (`features.island.description`).
         toolcrab_ui::i18n::english(
             "Opens the clipboard and the mixer from the notch (or a thin strip at the top edge).",
             "Opens the clipboard and the mixer from the top of the screen (or a capsule in the \

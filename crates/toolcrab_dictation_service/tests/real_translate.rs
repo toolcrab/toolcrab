@@ -173,6 +173,9 @@ const CASES: &[Case] = &[
 
 /// Written texts to summarize, from two sentences to an article of a thousand words; the summary
 /// names each text's subject and main event, and a long text (`is_long`) gets 3 to 5 points.
+///
+/// The Brightline text is expected to fail on E4B with the language known and unknown: two fair
+/// sentences of five, 67.9 % and 67.1 % of the text against the 67 % limit.
 const SUMMARIES: &[Case] = &[
     Case {
         text: "Компания Северный Ветер открывает новый склад в Казани. Работы начнутся 12 апреля, а первый заказ склад примет в начале лета. Проект ведёт Ирина Котова. На складе будет 340 мест для паллет и отдельная зона для холодильного оборудования. Если поставщик стеллажей задержит заказ, открытие перенесут на июль.",
@@ -190,8 +193,6 @@ const SUMMARIES: &[Case] = &[
         none: &[],
         lines: false,
     },
-    // Expected to fail on E4B with the language known and unknown: two fair sentences of five,
-    // 67.9 % and 67.1 % of the text against the 67 % limit.
     Case {
         text: "The design team at Brightline finished the new onboarding screens last week. Maya Torres will present them to the board on June 9. The flow now takes 4 steps instead of seven, and early testers finished it twice as fast. Two open questions remain: the wording of the privacy notice and the colour of the main button. Engineering starts the build right after the board approves it.",
         from: "en",

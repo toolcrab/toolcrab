@@ -121,7 +121,6 @@ fn specs() -> Vec<CommandSpec> {
              error saying why the pick failed.",
             Effect::Changes,
         )
-        // The loupe must not sample the app's own panels.
         .clears_screen(PANEL_CLOSE_DELAY)
         .logs(LogArgs::All),
         CommandSpec {

@@ -74,8 +74,6 @@ pub fn window_size(text: &str, cx: &App) -> (f64, f64) {
         .iter()
         .map(|line| crate::text_width(line, font_size, cx))
         .fold(0.0, f64::max);
-    // `px_2`, `py_0p5` and the 1 pt border on each side; a point more than measured, as a
-    // fraction short would break a line.
     let width = widest.ceil() + 1.0 + 2.0 * (0.5 * rem + 1.0);
     let height = (lines.len() as f64 * line_height).ceil() + 2.0 * (0.125 * rem + 1.0);
     let margin = 2.0 * margin(cx);

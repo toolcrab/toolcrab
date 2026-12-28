@@ -573,7 +573,6 @@ mod tests {
             (-1920, 0),
             "a monitor left of the primary"
         );
-        // A point that falls inside a pixel lands in it, also left of the origin.
         assert_eq!(to_pixels((10.5, 10.9), 1.0), (10, 10));
         assert_eq!(to_pixels((-0.5, 0.0), 1.0), (-1, 0));
         for x in [-2000, -1, 0, 1, 333, 2879] {
@@ -1382,7 +1381,6 @@ mod tests {
 
     #[test]
     fn the_union_spans_every_rect_with_an_area_out_to_whole_pixels() {
-        // Three lines of a paragraph, as Edge gave them.
         let lines = [
             32.0, 130.0, 229.0, 27.0, 32.0, 170.0, 260.0, 27.0, 32.0, 210.0, 225.0, 27.0,
         ];
@@ -1437,7 +1435,6 @@ mod tests {
             Some(Duration::from_millis(300))
         );
         assert_eq!(warming.warming(41, at(300)), None, "another app in front");
-        // A later read past `WARM` that still finds none keeps it, for the caller's last tries.
         assert_eq!(
             warming.asked(40, at(2_500), every),
             Duration::from_millis(2_500)
@@ -1449,7 +1446,6 @@ mod tests {
         );
         warming.read(40, true, Duration::from_millis(2_700));
         assert_eq!(warming.warming(40, at(2_800)), None, "built");
-        // Found nothing for the first time only after `WARM`: not warming.
         assert_eq!(warming.asked(50, at(0), every), Duration::ZERO);
         warming.read(50, true, Duration::ZERO);
         assert_eq!(
@@ -1465,7 +1461,6 @@ mod tests {
             None,
             "at two seconds no more"
         );
-        // A read that found something in another app leaves the cold one alone.
         warming.asked(60, at(0), every);
         warming.read(60, false, Duration::ZERO);
         warming.read(61, true, Duration::ZERO);
@@ -1498,7 +1493,6 @@ mod tests {
             Duration::ZERO,
             "a gap of FORGET: a new process with the same id"
         );
-        // Another app's ask forgets one that went unasked for long too, and its cold mark.
         let base = 4 * forget;
         warming.asked(50, at(base), every);
         warming.read(50, false, Duration::ZERO);
@@ -1509,7 +1503,6 @@ mod tests {
             warming.asked(50, at(base + forget + 2), every),
             Duration::ZERO
         );
-        // A gone process is forgotten at the next ask of another app; the asked one never is.
         let gone = |pid| pid != 60;
         warming.asked(60, at(0), every);
         warming.read(60, false, Duration::ZERO);

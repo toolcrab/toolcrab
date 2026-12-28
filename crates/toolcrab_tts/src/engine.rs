@@ -1,4 +1,8 @@
 //! The engine interface speech runs on: the unit to speak, load options, limits and errors.
+//! The limits mirror the helper's "Limits" (its crate docs): a unit outside them fails here
+//! without a round trip.
+//!
+//! Decision record: `docs/adr/0102-tts-helper-process.md`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -6,8 +10,6 @@ use std::sync::atomic::AtomicBool;
 
 /// Sample rate of the PCM an engine delivers, in Hz (s16, mono).
 pub const SAMPLE_RATE: u32 = 24_000;
-
-// Mirrors the helper's "Limits" (its crate docs); fails here without a round trip.
 
 /// Most characters (Unicode scalar values) in a unit's text.
 pub const MAX_TEXT_CHARS: usize = 500;

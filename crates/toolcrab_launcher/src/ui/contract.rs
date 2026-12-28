@@ -304,7 +304,6 @@ impl FeatureUi for LauncherFeatureUi {
 
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         let model = model(cx).clone();
-        // The model also changes with every icon that came.
         let mut told: Option<Failure> = model.read(cx).failed.clone();
         Some(cx.observe(&model, move |model, cx| {
             let failed = &model.read(cx).failed;
@@ -446,7 +445,6 @@ mod tests {
     #[gpui::test]
     fn the_folders_reach_the_file_search_at_start_and_live(cx: &mut gpui::TestAppContext) {
         use toolcrab_ui::testing::TestSettings;
-        // The file search works on threads of its own.
         cx.executor().allow_parking();
         let feature = LauncherFeature::default();
         let (ui, files) = (feature.ui(), feature.files_handle());
@@ -529,7 +527,6 @@ mod tests {
             open(cx);
             assert_eq!(now(cx), (false, offered.clone()));
 
-            // Nothing was offered while the user turned the switch.
             cx.set_global(TestSettings(Settings::default()));
             offer(&UserFolders::default(), cx);
             turn(true, cx);
@@ -539,7 +536,6 @@ mod tests {
             open(cx);
             assert_eq!(now(cx), (false, None), "switched off by the user");
 
-            // The user's own list may be in the file.
             cx.set_global(TestSettings(Settings::default()));
             cx.global_mut::<host::Host>().config_unread = |_| true;
             turn(true, cx);

@@ -140,12 +140,10 @@ mod tests {
 
     #[test]
     fn dotted_capital_i_and_sharp_s_edge_cases() {
-        // "İ".to_lowercase() is "i" + U+0307; the dot is dropped, so both directions match.
         assert!(matches(&text("İstanbul"), "istanbul"));
         assert!(matches(&text("İstanbul"), "İSTANBUL"));
         assert!(matches(&text("istanbul"), "İstanbul"));
         assert!(matches(&text("ISTANBUL"), "i̇stanbul"));
-        // No full case folding: ß stays ß.
         assert!(matches(&text("Straße"), "STRAßE"));
         assert!(!matches(&text("Straße"), "strasse"));
         assert!(!matches(&text("STRASSE"), "straße"));
@@ -193,7 +191,6 @@ mod tests {
     fn multiline_text_matches_across_lines() {
         let entry = text("first line\nsecond line");
         assert!(matches(&entry, "first second"));
-        // A newline in the query separates words like a space.
         assert!(matches(&entry, "line\nsecond"));
         assert!(!matches(&entry, "first\nthird"));
     }

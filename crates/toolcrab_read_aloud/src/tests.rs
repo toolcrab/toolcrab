@@ -491,7 +491,6 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
         keep: "at_once".into(),
         ..ReadAloudSettings::default()
     });
-    // The unloading thread may hold the turn and unload, so the change can land just after.
     let deadline = Instant::now() + Duration::from_secs(5);
     while holder.state().loaded.is_some() {
         assert!(Instant::now() < deadline, "an idle model goes at once");
@@ -1583,7 +1582,6 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_or_a_log() {
     assert_eq!(replaced["state"], "replaced", "{replaced}");
     let model = Arc::downgrade(&service.model().unwrap());
     feature.stop();
-    // Each reading's thread holds the model until it has ended and logged its end.
     until("the readings' threads", || model.strong_count() == 0);
 
     let said = [
@@ -1620,7 +1618,6 @@ fn a_given_text_is_not_read_while_the_voice_model_is_not_ready_or_the_module_is_
 #[test]
 fn what_a_refused_reading_tells_may_take_the_settings() {
     let (done, wait) = std::sync::mpsc::channel();
-    // On a thread of its own: a deadlock fails the test and does not hang the run.
     std::thread::spawn(move || {
         let dir = folder("feature-hooks-settings");
         let at = dir.clone();

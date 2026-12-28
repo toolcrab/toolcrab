@@ -217,7 +217,6 @@ fn run(
         if let Key::Twice(key, side) = hotkey.key {
             if hook.is_none() {
                 hurry_hook_thread();
-                // This thread pumps messages and removes the hook below before it ends.
                 let installed = low_level_hook(WH_KEYBOARD_LL, Some(on_key));
                 hook = Some(installed.context("cannot watch the keyboard for a double tap")?);
             }

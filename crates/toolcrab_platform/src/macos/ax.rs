@@ -161,16 +161,15 @@ impl Drop for Owned {
 }
 
 pub(super) fn key(name: &'static NSString) -> CFTypeRef {
-    // An NSString is toll-free bridged to the CFString the API takes.
     (name as *const NSString).cast()
 }
 
 /// The system-wide element, which answers for the focused app.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
 pub(super) fn system_wide() -> Option<Owned> {
     // SAFETY: takes nothing and returns a new reference we own.
     let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })?;
-    // On the system-wide element this sets the timeout of every Accessibility call of this
-    // process, which all use `TIMEOUT`.
     system.element()
 }
 

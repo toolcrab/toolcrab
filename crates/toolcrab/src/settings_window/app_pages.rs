@@ -107,7 +107,6 @@ fn themes_folder_row() -> Row {
                             let Some(dir) = &dir else {
                                 return;
                             };
-                            // The user may have removed it while the app runs.
                             crate::theme::make_dir(dir);
                             if let Err(error) = toolcrab_platform::reveal_in_file_manager(dir) {
                                 log::warn!("{error:#}");
@@ -457,6 +456,8 @@ fn pill_group(settings: &Settings) -> Group {
 }
 
 /// The groups of the Island page; `strip`: the closed island is a thin strip on this screen.
+///
+/// Decision record: `docs/adr/0073-tests-on-every-system.md`.
 pub(super) fn island_groups(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -473,7 +474,6 @@ pub(super) fn island_groups(
         .description(Text::Key(key!("settings.island.open_on_hover_description"))),
     );
     if now.open_on_hover {
-        // Only the keys that work here; every one in tests, so golden files agree on all systems.
         let choices = if cfg!(test) {
             toolcrab_island::HOVER_MODIFIER_CHOICES.to_vec()
         } else {
@@ -553,7 +553,6 @@ pub(super) fn island_groups(
                     .needs(crate::features::needs(id))
                 }),
         );
-    // `feature`: the one whose notices the switch lets through (none: any).
     let closed_switch = |name: &'static str,
                          read: fn(&IslandSettings) -> bool,
                          description,

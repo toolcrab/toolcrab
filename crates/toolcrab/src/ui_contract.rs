@@ -328,7 +328,6 @@ fn the_sizes_the_app_hands_to_the_sections_stay() {
     let width = |presentation| expected_width(presentation, None);
     let monitor =
         |presentation| expected_width(presentation, Some(toolcrab_monitor::ui::ISLAND_WIDTH));
-    // The popover's width is the OS's; the file lists every OS's, so it is the same everywhere.
     let popover = crate::popover::CONTENT_WIDTH;
     assert_eq!(width(Presentation::Popover), popover);
     assert_eq!(monitor(Presentation::Popover), popover);
@@ -385,7 +384,6 @@ fn the_declared_settings_pages_keep_their_groups_rows_texts_and_controls() {
             items.push(json!({ "variant": variant, "page": page.describe(&settings) }));
         }
     }
-    // Every row as declared, with what it needs: the same file on every system.
     check("ui_settings_pages.jsonl", &lines(&items));
 }
 
@@ -508,7 +506,6 @@ fn the_launcher_lists_every_action_but_the_media_buttons_and_the_mutes(
             actions.iter().map(|action| action.id.to_string()).collect()
         };
         let mut expected = ids(uis.actions(toolcrab_launcher::ID, cx));
-        // The mutes need an audio device, and macOS allows the media keys only with a permission.
         if !toolcrab_platform::media_keys_need_accessibility()
             || toolcrab_platform::accessibility_granted()
         {

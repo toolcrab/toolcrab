@@ -195,6 +195,7 @@ impl LauncherFeature {
         self.file_search.clone()
     }
 
+    /// Decision record: `docs/adr/0046-launcher-list-for-agents.md`.
     fn list(&self, args: &Value) -> Result<Value> {
         // For the next call: this one answers at once with the list at hand.
         self.launcher.refresh();
@@ -204,7 +205,6 @@ impl LauncherFeature {
         }
         let query = args["query"].as_str().unwrap_or_default();
         let limit = args["limit"].as_u64().unwrap_or(DEFAULT_LIMIT) as usize;
-        // How often the user opens each app is not for an agent, nor is the order it gives.
         let usage = match acting_agent() {
             Some(_) => None,
             None => Some(&snapshot.usage),
@@ -479,7 +479,6 @@ mod tests {
     /// `chosen` gives, and finds it with that text.
     #[track_caller]
     fn an_opened_file_is_found_again(state: &TempDir, chosen: &Path) {
-        // Each in a minute of its own, or they would share one row.
         let later = SystemTime::now() + Duration::from_secs(3600);
         for number in 0..MAX_HITS + 20 {
             let file = File::create(chosen.join(format!("note {number:04}.txt"))).unwrap();

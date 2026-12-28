@@ -5,7 +5,6 @@ use std::ffi::c_int;
 
 use anyhow::{Result, bail};
 
-// From `sys/resource.h`.
 const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: c_int = 3;
 const IOPOL_SCOPE_THREAD: c_int = 1;
 const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: c_int = 1;

@@ -110,6 +110,7 @@ impl FeatureUi for ProcessesFeatureUi {
         crate::settings()
     }
 
+    /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
     fn settings_page(&self) -> Option<PageSpec> {
         Some(PageSpec {
             id: ID,
@@ -122,7 +123,6 @@ impl FeatureUi for ProcessesFeatureUi {
                         .label(t!("settings.processes.open_agents"))
                         .small()
                         .on_click(|_, _, cx| {
-                            // The click comes from the window that is about to change page.
                             cx.defer(|cx| host::show_settings("agents", cx));
                         })
                         .into_any_element()

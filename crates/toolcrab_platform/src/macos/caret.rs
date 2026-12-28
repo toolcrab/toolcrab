@@ -88,6 +88,8 @@ unsafe extern "C" {
 /// The caret's rect and its element's frame in global top-left points, as the focused app
 /// reports them; `None` without the permission, a focused element or a selected range, or when
 /// the app gives no caret bounds. No frame when the element gives no position or size.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
 pub(crate) fn caret() -> Option<Caret> {
     if !super::paste::accessibility_granted() {
         return None;
@@ -96,7 +98,6 @@ pub(crate) fn caret() -> Option<Caret> {
     let selected = attribute(&focused, ns_string!("AXSelectedTextRange"))?;
     let range: CFRange = value(&selected).filter(|range: &CFRange| range.location >= 0)?;
     let at = |location: isize, length: isize| bounds(&focused, CFRange { location, length });
-    // An empty range has no bounds in some apps; the character before it ends where it starts.
     let caret = at(range.location, 0)
         .filter(|rect| crate::caret_known(*rect))
         .or_else(|| {

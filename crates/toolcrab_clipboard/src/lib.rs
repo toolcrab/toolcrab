@@ -1370,7 +1370,6 @@ mod tests {
         run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
         let pinned_id = id_at(&mut registry, 1);
         run(&mut registry, commands::COPY, json!({ "entry": pinned_id })).unwrap();
-        // The copy comes back through the poll; once it was dealt with, nothing moved.
         assert!(pasteboard.wait_poll(), "the own write dealt with");
         let items = wait_list(&mut registry, |_| true);
         assert_eq!(
@@ -1511,25 +1510,21 @@ mod tests {
         );
         let items = wait_list(&mut registry, |_| true);
         assert_eq!(previews(&items), ["b", "d", "c", "a"]);
-        // Index 1 now means `b`.
         assert_eq!(
             run(&mut registry, commands::GET, json!({ "entry": "1" })).unwrap(),
             json!({ "type": "text", "text": "b" })
         );
-        // Pin by id, an entry from the end.
         let id_a = id_at(&mut registry, 4);
         run(&mut registry, commands::PIN, json!({ "entry": id_a })).unwrap();
         assert_eq!(
             previews(&wait_list(&mut registry, |_| true)),
             ["b", "a", "d", "c"]
         );
-        // Pinning twice changes nothing.
         run(&mut registry, commands::PIN, json!({ "entry": "1" })).unwrap();
         assert_eq!(
             previews(&wait_list(&mut registry, |_| true)),
             ["b", "a", "d", "c"]
         );
-        // Unpin `b`: it returns to its copy-order place among the unpinned.
         assert_eq!(
             run(&mut registry, commands::UNPIN, json!({ "entry": "1" })).unwrap(),
             json!({ "id": id_b, "pinned": false })
@@ -1701,8 +1696,8 @@ mod tests {
             &pasteboard,
             &[text("a"), text("b"), text("c"), text("d"), text("e")],
         );
-        run(&mut registry, commands::PIN, json!({ "entry": "4" })).unwrap(); // b
-        run(&mut registry, commands::DELETE, json!({ "entry": "3" })).unwrap(); // d
+        run(&mut registry, commands::PIN, json!({ "entry": "4" })).unwrap();
+        run(&mut registry, commands::DELETE, json!({ "entry": "3" })).unwrap();
         let before = summary(&wait_list(&mut registry, |_| true));
         assert_eq!(
             before
@@ -1723,7 +1718,6 @@ mod tests {
 
     #[test]
     fn a_change_listener_runs_after_the_copy_is_in_the_history() {
-        // Listening before the start makes the load's notification part of what is seen.
         let (mut registry, pasteboard, _dir, handle) = setup("feat-notify-order", false);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (reader, record) = (handle.shared.clone(), seen.clone());
@@ -1749,7 +1743,6 @@ mod tests {
 
     #[test]
     fn handle_reports_changes_and_is_empty_while_stopped() {
-        // Listening before the start, so every notification of this service is counted.
         let (mut registry, pasteboard, _dir, handle) = setup("feat-handle", false);
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
@@ -1776,7 +1769,6 @@ mod tests {
         );
         assert!(handle.entries()[0].pinned);
 
-        // A failed command changes nothing and does not notify.
         let _ = run(&mut registry, commands::DELETE, json!({ "entry": "nope" }));
         assert_eq!(
             changes.load(std::sync::atomic::Ordering::SeqCst),
@@ -2025,8 +2017,6 @@ mod tests {
     }
 
     fn settings_from(text: &str) -> toolcrab_core::Settings {
-        // A counter, not the text length: two texts of one length in parallel tests would share
-        // (and delete) one directory.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = test_dir(&format!("cfg-{n}"));

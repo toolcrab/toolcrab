@@ -132,12 +132,11 @@ impl Pasteboard for X11Clipboard {
         BURST_OPEN.load(Ordering::SeqCst) || !WATCHING.load(Ordering::SeqCst)
     }
 
-    // `convert_selection` asks at CURRENT_TIME, so a copy landing mid-read answers the rest of
-    // it, and `CHANGES` moves only once that copy's burst settles.
     fn read(&self) -> Result<PasteboardRead> {
         self.read_within(READ_TIMEOUT)
     }
 
+    /// Decision record: `docs/adr/0009-linux-clipboard.md`.
     fn read_within(&self, limit: Duration) -> Result<PasteboardRead> {
         let deadline = Instant::now() + limit.min(READ_TIMEOUT);
         let last = last_read().clone();
@@ -176,12 +175,10 @@ impl Pasteboard for X11Clipboard {
             .map_err(|error| anyhow!("{error}"))
             .context("the clipboard owner")
             .and_then(|owner| owner.claim(OwnOffer::new(content, rich, concealed)))
-            // `CHANGES` counts an own claim only once it succeeded.
             .context(PasteboardUntouched)
     }
 
-    // X11 has no empty CLIPBOARD to take: owning it with nothing on offer reads as empty, and
-    // `is_empty` tells it from a copy Toolcrab cannot read.
+    /// Decision record: `docs/adr/0009-linux-clipboard.md`.
     fn clear(&self) -> Result<()> {
         OWNER
             .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
@@ -270,6 +267,8 @@ fn start_watcher() -> Result<()> {
 
 /// The watch's connection, `None` when it cannot open. `again`: a copy may have been made while
 /// there was none, so the open counts one change and the next poll reads the clipboard.
+///
+/// Decision record: `docs/adr/0009-linux-clipboard.md`.
 fn open_watch(again: bool) -> Option<(RustConnection, Atom)> {
     let changes = SelectionEventMask::SET_SELECTION_OWNER
         | SelectionEventMask::SELECTION_WINDOW_DESTROY
@@ -277,7 +276,6 @@ fn open_watch(again: bool) -> Option<(RustConnection, Atom)> {
     let (conn, clipboard, _, _) = owner_watch(b"CLIPBOARD", changes)
         .inspect_err(|error| log::warn!("the clipboard watch cannot start: {error:#}"))
         .ok()?;
-    // Targets only, never data: a password copied before the start keeps its put-back concealed.
     let targets = Reader::new(b"CLIPBOARD", Instant::now() + PROBE_TIMEOUT)
         .ok()
         .and_then(|reader| reader.target_names());
@@ -293,6 +291,8 @@ fn open_watch(again: bool) -> Option<(RustConnection, Atom)> {
 }
 
 /// Counts the owner changes until the connection breaks: blocked while no burst is open.
+///
+/// Decision record: `docs/adr/0009-linux-clipboard.md`.
 fn watch(conn: &RustConnection, clipboard: Atom) {
     let mut burst = Burst::default();
     loop {
@@ -326,7 +326,6 @@ fn watch(conn: &RustConnection, clipboard: Atom) {
                 OWN_WINDOW.load(Ordering::SeqCst),
             ))
         };
-        // A failed ask counts the burst; the broken connection then stops the watch.
         if burst.settled(Instant::now(), || own_holds() == Some(true)) {
             CHANGES.fetch_add(1, Ordering::SeqCst);
         }
@@ -574,7 +573,6 @@ impl Serving {
             self.offer = Some(claim.offer);
             self.claimed = time;
         }
-        // The writer may have stopped waiting.
         let _ = claim
             .done
             .send(outcome.map_err(|error| format!("{error:#}")));
@@ -594,9 +592,10 @@ impl Serving {
     }
 
     /// Answers one request and notifies its requestor (ICCCM 2.2).
+    ///
+    /// Decision record: `docs/adr/0009-linux-clipboard.md`.
     fn answer(&mut self, request: &SelectionRequestEvent) -> Result<(), ConnectionError> {
         let window = request.requestor;
-        // An obsolete requestor names no property: the target names it then.
         let property = if request.property == x11rb::NONE {
             request.target
         } else {
@@ -688,11 +687,12 @@ impl Serving {
     }
 
     /// Drops a transfer; its requestor's events are no longer asked once it has none left.
+    ///
+    /// Decision record: `docs/adr/0028-x11-windows.md`.
     fn finish(&mut self, key: (Window, Atom)) {
         self.transfers.remove(&key);
         if !self.transfers.keys().any(|&(window, _)| window == key.0) {
             let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT);
-            // A requestor already gone answers with an error event, which is dropped.
             let _ = self.conn.change_window_attributes(key.0, &aux);
         }
     }
@@ -779,6 +779,8 @@ impl Reader {
     }
 
     /// The bytes of `target`, at most `limit`; `None` when refused, too large or not in time.
+    ///
+    /// Decision record: `docs/adr/0009-linux-clipboard.md`.
     fn fetch(&self, target: &str, limit: usize) -> Option<Vec<u8>> {
         let atom = self
             .conn
@@ -792,7 +794,6 @@ impl Reader {
         if reply.type_ != self.atoms.INCR {
             return (reply.bytes_after == 0 && reply.value.len() <= limit).then_some(reply.value);
         }
-        // Deleting the INCR property (done by `take`) asks the owner for the first chunk.
         let mut transfer = Transfer::new(limit);
         loop {
             self.wait_for(|event| {

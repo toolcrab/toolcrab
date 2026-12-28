@@ -352,6 +352,8 @@ pub(crate) fn open_launcher(cx: &mut App) {
 
 /// Registers every feature, makes their UI, starts the enabled ones and stops them all when the
 /// app quits.
+///
+/// Decision record: `docs/adr/0072-start-and-quit-order.md`.
 pub fn start_features(cx: &mut App) {
     let AppFeatures {
         features,
@@ -361,7 +363,6 @@ pub fn start_features(cx: &mut App) {
     } = all_features();
     install_host(cx);
     cx.set_global(island::Notices(notifier));
-    // Before the first sync, so the models also hear about the initial load.
     for ui in uis.iter() {
         ui.install(cx);
     }
@@ -377,7 +378,6 @@ pub fn start_features(cx: &mut App) {
     }
     cx.set_global(Features(registry));
     island::sync(cx);
-    // Copy on select need not run: the hub and the engine need nothing it starts.
     if starts_the_pill(&toolcrab_platform::capabilities()) {
         pill::start(
             hub,
@@ -395,14 +395,12 @@ pub fn start_features(cx: &mut App) {
         if !toolcrab_read_aloud_service::finish_stops(std::time::Duration::from_secs(2)) {
             log::warn!("read aloud: the speech helper may outlive the app");
         }
-        // After the clipboard history stopped, so it does not record the release as a copy.
         toolcrab_ui::paste::flush_pending(cx);
         if let Ok(pasteboard) = toolcrab_platform::system_pasteboard()
             && let Err(error) = pasteboard.release_put_back()
         {
             log::warn!("what a paste put back stays concealed: {error:#}");
         }
-        // Last: a new instance (after an update) starts once the socket is free.
         crate::ipc::stop(cx);
         async {}
     })
@@ -478,6 +476,8 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
 /// Starts and stops the features as the settings and the capabilities now say, telling of
 /// each change and registering the hotkeys again when what runs changed; the features that
 /// failed to start, with why.
+///
+/// Decision record: `docs/adr/0058-hotkey-registration.md`.
 fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
     let settings = settings::get(cx).clone();
     let before = cx.global::<Features>().0.features();
@@ -491,7 +491,6 @@ fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
     }
     if !changes.is_empty() {
         crate::tray::rebind_hotkeys(cx);
-        // Where the desktop assigns the keys nothing was registered again.
         crate::tray::update_menu(cx);
     }
     errors
@@ -522,10 +521,10 @@ pub(crate) fn running_changes(
 }
 
 /// The Modules page's switch: `set_feature_enabled`, with an alert when the feature fails.
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
     if let Err(detail) = set_feature_enabled(id, enabled, cx) {
-        // The switch is changed inside the main window's own event handling; the alert
-        // needs that window, so it waits until the handling is over.
         cx.defer(move |cx| {
             main_window::show_error(&t!("main_window.error.feature_start"), &detail, cx)
         });

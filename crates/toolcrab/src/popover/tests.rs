@@ -33,10 +33,8 @@ fn icon_at_far_right_pins_to_right_edge() {
 
 #[test]
 fn exactly_fitting_on_either_side_is_not_moved() {
-    // Centre at WIDTH / 2: the popover touches the left edge exactly.
     let left = icon_at(f64::from(WIDTH / 2.0) - 15.0);
     assert_eq!(origin(left, 0.0, 1728.0).0, 0.0);
-    // Centre at screen - WIDTH / 2: touches the right edge exactly.
     let right = icon_at(1728.0 - f64::from(WIDTH / 2.0) - 15.0);
     assert_eq!(origin(right, 0.0, 1728.0).0, 1728.0 - WIDTH);
 }
@@ -170,19 +168,16 @@ fn the_display_is_the_one_under_the_icon() {
 #[test]
 fn an_icon_centred_on_a_shared_edge_belongs_to_the_display_after_it() {
     let desk = desk();
-    // Centre exactly at x 1728: the right display's left edge.
     let icon = icon_on(1713.0, 0.0);
     assert_eq!(
         toolcrab_platform::display_under(icon, &desk).copied(),
         Some(desk[1])
     );
-    // One point to the left: still the primary.
     let icon = icon_on(1712.0, 0.0);
     assert_eq!(
         toolcrab_platform::display_under(icon, &desk).copied(),
         Some(desk[0])
     );
-    // Centre at y 0 between the display above and the primary: the primary.
     let icon = icon_on(500.0, -12.0);
     assert_eq!(
         toolcrab_platform::display_under(icon, &desk).copied(),
@@ -343,12 +338,10 @@ fn height_stops_at_half_the_visible_screen_exactly_there() {
 
 #[test]
 fn a_small_screen_keeps_the_minimum_and_a_tiny_one_wins_over_it() {
-    // Half of 400 is below the minimum: the minimum is used.
     assert_eq!(
         popover_height(section_height(30), 400.0),
         tokens::MIN_PANEL_HEIGHT
     );
-    // A screen smaller than the minimum plus the margin: the screen wins.
     assert_eq!(
         popover_height(section_height(0), 200.0),
         200.0 - tokens::SCREEN_MARGIN
@@ -400,10 +393,8 @@ fn the_popover_mixer_uses_two_line_rows() {
 
 #[test]
 fn switching_tabs_needs_no_resize() {
-    // The height depends on all sections, not on which one is shown.
     let clipboard = section_height(2);
     let mixer = popover_mixer_height(12);
-    // Tall enough that eight two-line rows stay under half of it.
     let screen = 1440.0;
     let both = [clipboard, mixer];
     let height = popover_height(body_height(&both), screen);
@@ -478,7 +469,6 @@ fn each_section_is_capped_at_its_own_share_of_the_screen() {
 
 #[test]
 fn the_quick_strip_adds_its_rows_to_the_height_and_nothing_without_items() {
-    // Tall enough to be above the minimum, short enough to stay under half the screen.
     let body = section_height(8);
     let plain = popover_height(body, SCREEN);
     assert!(plain > tokens::MIN_PANEL_HEIGHT);
@@ -492,7 +482,6 @@ fn the_quick_strip_adds_its_rows_to_the_height_and_nothing_without_items() {
         popover_height(body + one_row, SCREEN),
         plain + tokens::QUICK_ROW_HEIGHT + below
     );
-    // A full row of toggles stays one row; one more splits their container onto a second row.
     let toggles = |count: usize| {
         count as f32 * tokens::QUICK_TOGGLE_WIDTH
             + (count - 1) as f32 * tokens::QUICK_GROUP_GAP
@@ -817,7 +806,6 @@ fn placing_on_the_display_lands_on_the_same_pixel_as_before() {
                     && y < frame.y + frame.height)
             });
             if let Some(display) = off {
-                // An icon off the display no longer drags the popover off its visible area.
                 let (top, bottom) = (
                     display.visible.y,
                     display.visible.y + display.visible.height,
@@ -977,8 +965,6 @@ fn the_bottom_edge_of_the_visible_area_belongs_to_the_taskbar() {
         place(Some(on_edge), Some(&display), 400.0).1,
         1020.0 - 400.0
     );
-    // Its centre a hair above the edge: an icon in the visible area (an overflow flyout) gets
-    // the popover at the taskbar's edge.
     let above = rect(1500.0, 1019.5, 24.0, 24.0);
     assert_eq!(place(Some(above), Some(&display), 400.0).1, 1032.0 - 400.0);
 }
@@ -1102,7 +1088,6 @@ fn beside_a_right_taskbar_the_popover_ends_at_the_visible_area() {
         place(Some(icon), Some(&display), 400.0),
         (1858.0 - WIDTH, 412.0)
     );
-    // The visible area's right edge is the taskbar's: a centre on it is beside the taskbar.
     let on_edge = rect(1846.0, 600.0, 24.0, 24.0);
     assert_eq!(
         place(Some(on_edge), Some(&display), 400.0).0,

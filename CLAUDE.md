@@ -1,0 +1,71 @@
+# Toolcrab
+
+`ARCHITECTURE.md` is the map of the code, `docs/practices/` holds the performance rules, and
+`docs/adr/` holds the decisions.
+
+## Comments
+
+This rule replaces any general habit or plugin convention about comments. Write no plain `//` or
+`/* */` comment in Rust code under `crates/`. Instead:
+
+- Say it in the code: a name, a type, an assert message, `#[expect(lint, reason = "…")]`.
+- The contract of an item goes into its `///` doc.
+- A decision goes into an ADR (see "Decisions"). The item it rules gets this line in its doc
+  comment: ``/// Decision record: `docs/adr/NNNN-kebab-title.md`.``
+- Unfinished work goes to the owner as an issue, never into a TODO.
+
+Allowed: `///` and `//!` docs, and `// SAFETY:` on `unsafe` code.
+
+When you touch a file, do not add to its old comments. Delete the ones that no longer earn their
+place, then run `python3 scripts/comments/comment_ratchet.py --update`.
+
+The check is `python3 scripts/comments/comment_ratchet.py`. CI runs it, and a hook in
+`.claude/settings.json` runs it on the edited file after each edit of a Rust file. To clean up old
+comments, use the `/delete-comment` skill.
+
+## Decisions
+
+Before you call work done, ask: did this session decide something, with the owner, by research, by
+a spike or by comparing options? If yes, write an ADR under `docs/adr/` in the same change, also
+when the decision is not about code (process, tooling, release, scope):
+
+- Say what was decided, why, which options were weighed and why they lost, and what the research
+  found (numbers, sources), so that the next session does not redo it.
+- Take the next free number and add the ADR to the index in `docs/adr/README.md`. The template is
+  there too, and what counts as a decision.
+- For Rust code, add the `Decision record:` line to the item.
+
+## No shortcuts
+
+A piece of work has three possible outcomes:
+
+- Do it properly now.
+- Do not do it, and say so in the final report.
+- A real limit stands in the way (an OS, a library, a measurement, a cost the owner accepted): write
+  a "known limit" ADR and put the `Decision record:` line on the item.
+
+Never leave a shortcut with nothing written: no "for now" code, no stub, no silenced lint or ignored
+test without a reason, no swallowed error without the reason in the item's doc. In code, the reason
+goes where the tool sees it: `#[expect(lint, reason = "…")]` or `#[allow(lint, reason = "…")]`,
+`#[ignore = "…"]` on a test, an assert message. Commit no `todo!()`, `unimplemented!()` or `dbg!()`.
+
+The final report of a session or an agent names every shortcut taken and every part left undone. A
+bug outside the change goes to a GitHub issue or the task's fix plan, not into a comment. The
+reasons are in `docs/adr/0108-no-silent-shortcuts.md`.
+
+## Before a pull request
+
+Run what the `linux` job in `.github/workflows/ci.yml` runs:
+
+```sh
+packaging/changelog.sh "$(packaging/version.sh)"
+python3 -m unittest discover -s site
+python3 -m unittest discover -s packaging/macos
+python3 -m unittest discover -s scripts/comments
+python3 scripts/comments/comment_ratchet.py
+python3 -m unittest discover -s scripts/adr
+python3 scripts/adr/adr_links.py
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+TOOLCRAB_OS_WORDS=macos cargo test --workspace
+```

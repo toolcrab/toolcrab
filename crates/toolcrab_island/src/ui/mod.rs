@@ -136,6 +136,9 @@ impl Island {
     /// `open_settings` opens the settings page where the user picks what the island shows;
     /// `strip_thickness` is the saved `[island] strip_thickness` (see `clamp_strip_thickness`);
     /// `capture_hidden` is asked from the first frame on.
+    ///
+    /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
+    /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
     pub fn open(
         build_sections: BuildSections,
         open_settings: OpenSettings,
@@ -155,14 +158,11 @@ impl Island {
             titlebar: None,
             kind: WindowKind::PopUp,
             focus: false,
-            // macOS shows it when it is placed (`set_overlay_frame`), not at the first frame's spot.
             show: !cfg!(target_os = "macos"),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             window_background: glass::look(glass::Place::Island, cx).window,
-            // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
-            // make the motion stutter.
             inactive_frame_interval: None,
             ..Default::default()
         };
@@ -181,8 +181,6 @@ impl Island {
             });
             created = Some(view.downgrade());
             glass::follow(glass::Place::Island, window, cx);
-            // gpui-component's root fills the window with the theme background (with rounded
-            // corners); the island's window must stay transparent outside the shape.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
         })?;
         let view = created.ok_or_else(|| anyhow::anyhow!("the island view was not created"))?;
@@ -242,7 +240,6 @@ impl Island {
             let _ = view.update(cx, |view, cx| {
                 view.machine.set_close_on_leave(on, delay);
                 view.schedule_deadline(cx);
-                // The new delay may already have passed.
                 view.handle(Event::Tick, window, cx);
             });
         });
@@ -254,7 +251,6 @@ impl Island {
         let _ = self.window.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| {
                 view.machine.set_open_on_hover(on, delay);
-                // The new delay may already have passed.
                 view.handle(Event::Tick, window, cx);
             });
         });
@@ -377,6 +373,8 @@ impl Island {
     }
 
     /// Applies `[island] strip_thickness` (points, see `clamp_strip_thickness`) at once.
+    ///
+    /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     pub fn set_strip_thickness(&self, points: f32, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
@@ -385,7 +383,6 @@ impl Island {
                     return;
                 }
                 view.screen.strip_thickness = points;
-                // Only the zone follows: placing the window again moves it on Windows.
                 view.update_click_through(window, cx);
                 cx.notify();
             });
@@ -431,12 +428,13 @@ impl Island {
     }
 
     /// Rebuilds the sections of an open island (what it shows changed in the settings).
+    ///
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     pub fn reload(&self, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| {
                 if view.built {
-                    // The user's change of the tabs opens none of them.
                     if opener::agent_acts(cx) {
                         opener::note_shown(window, cx);
                     }
@@ -515,6 +513,8 @@ fn counts_as_inside(in_zone: bool, drag_active: bool, pressed_inside: bool) -> b
 
 /// The machine events for `event` with the pointer `in_zone`, a drag running or not, and the
 /// last press `pressed_inside` the zone; `place` is where a press lands.
+///
+/// Decision record: `docs/adr/0060-island-pointer-events.md`.
 fn machine_events(
     event: PointerEvent,
     in_zone: bool,
@@ -522,13 +522,10 @@ fn machine_events(
     pressed_inside: bool,
     place: Place,
 ) -> Vec<Event> {
-    // A drag that leaves the shape must neither close the island nor lose its release.
     let inside = counts_as_inside(in_zone, drag_active, pressed_inside);
     match event {
         PointerEvent::Moved(..) => vec![Event::Pointer(inside)],
-        // The press may come without a move before it (a click right after a keyboard open).
         PointerEvent::Down { .. } => vec![Event::Pointer(inside), Event::Press(place)],
-        // The drag counted as inside, and without a global watch no move may follow the release.
         PointerEvent::Up(..) if !in_zone => vec![Event::Release, Event::Pointer(false)],
         PointerEvent::Up(..) => vec![Event::Release],
     }
@@ -708,6 +705,7 @@ pub struct IslandView {
 }
 
 impl IslandView {
+    /// Decision record: `docs/adr/0062-main-thread-boundary.md`.
     fn new(
         screen: Screen,
         build_sections: BuildSections,
@@ -717,8 +715,6 @@ impl IslandView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The watchers call back inside AppKit event handling, where `cx` is not available,
-        // so their news travels through a channel to a GPUI task.
         let (sender, mut signals) = mpsc::unbounded::<Signal>();
         let own_sender = sender.clone();
         let pointer_sender = sender.clone();
@@ -1051,9 +1047,8 @@ impl IslandView {
             .is_some_and(|(x, y)| self.zone().contains(x, y))
     }
 
+    /// Decision record: `docs/adr/0060-island-pointer-events.md`.
     fn pointer(&mut self, event: PointerEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A polled press lands where the pointer rested, where the overlay took or let through
-        // the click; the move to where it is now follows.
         let (x, y) = match event {
             PointerEvent::Moved(x, y)
             | PointerEvent::Down { from: (x, y), .. }
@@ -1173,6 +1168,7 @@ impl IslandView {
         self.after_step(before, effect, window, cx);
     }
 
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn after_step(
         &mut self,
         before: Phase,
@@ -1215,7 +1211,6 @@ impl IslandView {
         }
         match effect {
             Effect::Focus => match toolcrab_platform::focus_overlay(window) {
-                // A focused section without keys would show a caret no typing reaches.
                 Err(error) if is_unsupported(&error) => self.takes_keys = false,
                 result => {
                     if let Err(error) = result {
@@ -1270,7 +1265,6 @@ impl IslandView {
         self.active = self.active.min(self.sections.len().saturating_sub(1));
         let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
         if self.progress.value(self.now()) < 0.05 {
-            // A fresh opening starts at its size; a reload while open moves there.
             self.content_width = Animated::at(width);
             self.content_height = Animated::at(height);
         } else {
@@ -1336,6 +1330,8 @@ impl IslandView {
 
     /// The error rows, the tab strip (with more than one section) plus the shown section, or the
     /// empty state.
+    ///
+    /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     fn wanted_content_height(&self, cx: &App) -> f32 {
         let quick = error_rows_height(self.error_rows.len())
             + self.quick_height(cx)
@@ -1343,8 +1339,6 @@ impl IslandView {
         if self.sections.is_empty() {
             return quick + EMPTY_HEIGHT + 2.0 * CARD_PADDING;
         }
-        // The shown section's own height: the island hugs its content and resizes (with the
-        // size spring) on a tab switch, unlike the popover, which keeps one height for all tabs.
         let tallest = self
             .sections
             .get(self.active)
@@ -1652,6 +1646,8 @@ impl IslandView {
 
     /// Does what a click in an error row asks for: its action shows one of the island's tabs
     /// (`row_click`) or closes the island and goes to the app; Dismiss takes the row away.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn choose(
         &mut self,
         item: AttentionItem,
@@ -1660,7 +1656,6 @@ impl IslandView {
         cx: &mut Context<Self>,
     ) {
         let run = self.run_choice.clone();
-        // Deferred: the app may open or update windows, this one included.
         let hand_on = move |item, cx: &mut Context<Self>| {
             if let Some(run) = run {
                 cx.defer(move |cx| run(item, choice, cx));
@@ -1688,8 +1683,8 @@ impl IslandView {
         }
     }
 
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // A click in an island that opened by hover does not open it anew.
         if !opener::opened_by_hover(window, cx) {
             opener::note_shown(window, cx);
         }
@@ -1749,6 +1744,8 @@ fn error_rows_height(rows: usize) -> f32 {
 }
 
 impl Render for IslandView {
+    /// Decision record: `docs/adr/0060-island-pointer-events.md`.
+    /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reread_reduce_motion();
         self.sync_mark(window, cx);
@@ -1770,7 +1767,6 @@ impl Render for IslandView {
             }
         }
         if !self.global_pointer {
-            // The zone follows the size targets the resize above may have moved.
             self.update_click_through(window, cx);
         }
         // After the resize above: a size change that starts in this frame must ask for the next
@@ -1786,7 +1782,6 @@ impl Render for IslandView {
         if animating {
             window.request_animation_frame();
         }
-        // The views of a finished opening go (the mixer's meters stop with them).
         if self.progress.target() == 0.0 && !animating && self.built {
             self.sections.clear();
             self.quick.clear();
@@ -1871,7 +1866,6 @@ impl Render for IslandView {
         let ear_looks = looks;
         let strip = frame.strip.map(|(line, alpha)| {
             let marks = strip_marks(line, held.len(), left);
-            // Dimmed toward the island's black, as on the ears, not toward the strip.
             let looks: Vec<_> = marks.held.iter().copied().zip(strip_looks).collect();
             let glows = looks
                 .iter()
@@ -1906,10 +1900,7 @@ impl Render for IslandView {
         } else {
             self.schedule_pulse_end(now, cx);
         }
-        // gpui-component has one app-wide theme, so the island cannot force a dark look; the
-        // content sits on a card in the app's colours to stay readable.
         let card = frame.content.map(|(rect, opacity)| {
-            // A strip's card meets the black band in a straight line.
             let top_radius = if self.screen.strip() {
                 0.0
             } else {
@@ -1942,7 +1933,6 @@ impl Render for IslandView {
                     );
                     window.paint_quad(gpui::fill(at, *colour).corner_radii(px(rect.height / 2.0)));
                 }
-                // `stroke`: the line width of an open path; `None` fills the closed outline.
                 let draw = |steps: &[PathStep],
                             colour: gpui::Hsla,
                             stroke: Option<f32>,
@@ -1985,8 +1975,6 @@ impl Render for IslandView {
                             window.paint_path(path, coat.colour);
                         }
                     }
-                    // No card border: it starts at the card's corner, so beside the band above,
-                    // which shows what is behind it, the line breaks off.
                     return;
                 }
                 if let Some((ears, alpha)) = &frame.ears {
@@ -2257,7 +2245,6 @@ fn coats(
     let mut levels: Vec<f32> = shapes.iter().map(|(_, alpha)| *alpha).collect();
     levels.sort_by(f32::total_cmp);
     let mut coats = Vec::new();
-    // Each level's coat adds to those before it what its shapes lack.
     for level in levels {
         let alpha = look.under(level, covered);
         if alpha > 0.0 {
@@ -2480,7 +2467,6 @@ fn render_ears(
             if look.glow.a <= 0.0 {
                 return mark;
             }
-            // A shadow paints outside the glyph's box, so the row keeps its layout.
             div()
                 .flex_none()
                 .size(px(GLYPH_SIZE))
@@ -2616,7 +2602,6 @@ mod tests {
             outlines[0].steps.iter().map(end).collect::<Vec<_>>(),
             wanted
         );
-        // The first curve starts where the line before it ends.
         let (from, control) = (wanted[1], (wanted[2].0, wanted[1].1));
         assert_eq!(
             outlines[0].steps[2],
@@ -2830,7 +2815,6 @@ mod tests {
 
     #[test]
     fn the_ears_detail_text_reads_over_a_white_window_as_far_as_white_can() {
-        // Greys only: the contrast on the island's black over white, mixed in sRGB.
         let contrast = |text: gpui::Hsla, opacity: f32| {
             let luminance = |grey: f32| {
                 if grey <= 0.04045 {
@@ -3529,7 +3513,6 @@ mod tests {
         let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
         let one = quick_strip_height(&[QuickShape::TOGGLE; 3], inner);
         assert_eq!(one, tokens::QUICK_ROW_HEIGHT + below);
-        // As many toggles as one container on a row holds, then one more.
         let per_row = ((inner - 2.0 * tokens::QUICK_GROUP_PADDING + tokens::QUICK_GROUP_GAP)
             / (tokens::QUICK_TOGGLE_WIDTH + tokens::QUICK_GROUP_GAP))
             .floor() as usize;
@@ -3601,7 +3584,6 @@ mod tests {
     #[test]
     fn on_x11_the_island_centres_on_the_work_area_once() {
         let vm = [x11_monitor(1, pixel_rect(0, 0, 1280, 800), true)];
-        // The measured GNOME session: a 67-wide dock on the left, a 32-high top panel.
         let (window, centre) = x11_island(&vm, pixel_rect(67, 32, 1213, 768), 1.0);
         assert_eq!(centre, 673.5, "under GNOME's clock");
         assert_eq!((window.x, window.y, window.width), (332, 0, 684));
@@ -3625,7 +3607,6 @@ mod tests {
             x11_monitor(1, pixel_rect(0, 0, 1920, 1080), false),
             x11_monitor(2, pixel_rect(1920, 0, 1280, 800), true),
         ];
-        // One work area for the whole X screen; the dock sits on the primary's left edge.
         let (window, centre) = x11_island(&monitors, pixel_rect(1987, 32, 1213, 768), 1.0);
         assert_eq!(centre, 1920.0 + 673.5);
         assert_eq!(window.x, 1920 + 332);

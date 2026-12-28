@@ -872,11 +872,11 @@ mod tests {
         assert_eq!(parse(&ran(1, "", "Error: config is broken")), None);
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     #[test]
     fn codex_status_json() {
         let cli = Path::new(CLI);
         let parse = |ran: &Ran| parse_status(AgentId::Codex, cli, ran);
-        // The shape of `codex mcp get --json` as verified on Codex 0.172.0.
         let get = |command: &str, args: &str| {
             ran(
                 0,
@@ -923,7 +923,6 @@ mod tests {
     fn hermes_status_list() {
         let cli = Path::new(CLI);
         let parse = |ran: &Ran| parse_status(AgentId::Hermes, cli, ran);
-        // Hermes's `mcp list` as assumed, not verified.
         let assumed_list = |command: &str| {
             ran(
                 0,

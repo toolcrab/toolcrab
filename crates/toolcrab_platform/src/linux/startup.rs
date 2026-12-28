@@ -46,7 +46,6 @@ mod tests {
 
     #[test]
     fn a_message_ending_on_a_chunk_edge_gets_a_chunk_for_its_nul() {
-        // "remove: ID=" is 11 bytes, so a 9-byte id fills 20 exactly.
         let chunks = remove_message("123456789");
         assert_eq!(chunks.len(), 2);
         assert_eq!(&chunks[0], b"remove: ID=123456789");

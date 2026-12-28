@@ -55,7 +55,6 @@ mod tests {
         assert!(!focused.any(), "none at start");
         focused.set(1, true);
         assert!(focused.any());
-        // The focus moves from window 1 to 2, the gain told before the loss.
         focused.set(2, true);
         focused.set(1, false);
         assert!(focused.any(), "window 2 still has it");

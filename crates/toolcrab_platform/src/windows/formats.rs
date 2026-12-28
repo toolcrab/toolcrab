@@ -97,6 +97,8 @@ pub fn decides_by_value(name: &str) -> bool {
 /// The type list `read_offer` gets for the offered formats: each name, with the value of a
 /// format that `decides_by_value` (`None` when it could not be read). Next to text and without a
 /// PNG, the DIBs are left out, so the offer reads as text.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 pub fn offered_types<'a>(formats: impl IntoIterator<Item = (&'a str, Option<u32>)>) -> Vec<String> {
     let mut types: Vec<String> = formats
         .into_iter()
@@ -109,7 +111,6 @@ pub fn offered_types<'a>(formats: impl IntoIterator<Item = (&'a str, Option<u32>
         })
         .collect();
     let offers = |name: &str| types.iter().any(|offered| offered == name);
-    // Windows synthesizes DIBs from any CF_BITMAP, such as the one a spreadsheet adds to cells.
     if offers(UNICODE_TEXT) && !offers(PNG) && !offers(PNG_MIME) {
         types.retain(|name| name != DIB && name != DIBV5);
     }
@@ -354,7 +355,6 @@ pub fn bmp_file(dib: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let header_size = u32_at(dib, 0)?;
-    // A negative height is a top-down image.
     let height = i32::from_le_bytes(u32_at(dib, 8)?.to_le_bytes()).unsigned_abs();
     if !convertible(u32_at(dib, 4)?, height) {
         return None;
@@ -392,8 +392,9 @@ pub fn bmp_file(dib: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Sets every alpha byte of the 32-bit `pixels` to 0xFF when all are 0.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 fn opaque_if_alpha_unset(pixels: &mut [u8]) {
-    // GDI captures and system-made CF_DIBV5 blocks carry alpha 0 on opaque pixels.
     if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[3] = 0xFF;
@@ -413,6 +414,8 @@ pub enum Format {
 /// apps that read no PNG; files as `CF_HDROP` and their paths as text. `concealed` puts first the
 /// markers that keep it out of Windows' clipboard history, its cloud clipboard, other monitors and
 /// older clipboard viewers.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 pub fn offer(
     content: &PasteboardContent,
     rich: &RichText,
@@ -421,7 +424,6 @@ pub fn offer(
 ) -> Vec<(Format, Vec<u8>)> {
     let mut entries = Vec::new();
     if concealed {
-        // First, so a write that fails part-way never leaves the secret unmarked.
         for marker in [
             EXCLUDE_FROM_MONITOR,
             CAN_INCLUDE_IN_HISTORY,
@@ -1137,7 +1139,6 @@ mod tests {
 
     #[test]
     fn every_24_bit_dib_the_block_cap_lets_in_is_converted() {
-        // The most pixels a 24-bit DIB fits in `MAX_DIB_BYTES`: rows of 4 pixels need no padding.
         let (width, stride) = (4u32, 12usize);
         let rows = (MAX_DIB_BYTES - 40) / stride;
         assert!(convertible(width, u32::try_from(rows).unwrap()));
@@ -1171,7 +1172,6 @@ mod tests {
 
     #[test]
     fn a_small_dib_claiming_a_huge_image_makes_no_bmp() {
-        // A 1-bit block of a few bytes may claim far more pixels than it holds.
         let at_cap = i32::try_from(MAX_CONVERTED_PIXELS).unwrap();
         assert!(bmp_file(&sized(1, at_cap, 1)).is_some(), "at the cap");
         assert!(

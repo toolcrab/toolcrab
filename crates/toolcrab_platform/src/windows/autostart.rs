@@ -104,7 +104,6 @@ fn value(subkey: PCWSTR, name: &HSTRING, flags: REG_ROUTINE_FLAGS) -> Result<Opt
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
-        // The first call only asks for the size, or the value grew meanwhile.
         if status == ERROR_MORE_DATA || (buffer.is_none() && size > 0 && status.is_ok()) {
             continue;
         }

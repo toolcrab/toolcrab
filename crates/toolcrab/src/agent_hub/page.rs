@@ -558,7 +558,6 @@ mod tests {
             crate::update::view::warns_agents(&ready, true, connected(agents))
         };
         let call = Some(std::time::SystemTime::UNIX_EPOCH);
-        // What the check finds for Codex after the refresh, the others not installed.
         let checks = [
             (Some(Status::NotConnected), Some(false)),
             (None, Some(false)),

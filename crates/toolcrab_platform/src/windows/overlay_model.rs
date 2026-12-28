@@ -352,7 +352,6 @@ mod tests {
         assert!(!on_island(press_of(&events)), "{events:?}");
         assert_eq!(events.last(), Some(&PointerEvent::Moved(200.0, 20.0)));
         assert!(on_island(events.last().expect("the move")));
-        // Just past the zone's edge counts as beside it too.
         let events = pointer_events(
             Some(sample(300.0, 39.0, false)),
             sample(299.0, 39.0, true),
@@ -384,8 +383,6 @@ mod tests {
 
     #[test]
     fn a_press_after_a_quick_move_is_seen_where_it_happened() {
-        // A move into the tray popover and a click there within one poll: the popover reads the
-        // press `at`, which must be inside it.
         let popover =
             |(x, y): (f64, f64)| (500.0..800.0).contains(&x) && (30.0..430.0).contains(&y);
         let resting = sample(900.0, 200.0, false);
@@ -481,7 +478,6 @@ mod tests {
                 "{covered_polls} polls covered"
             );
         }
-        // Released where it was pressed: the release alone.
         let still = sample(5.0, 5.0, true);
         assert_eq!(
             across_a_cover(
@@ -532,7 +528,6 @@ mod tests {
             events,
             vec![PointerEvent::Moved(1.0, 1.0), PointerEvent::Moved(4.0, 4.0)]
         );
-        // A press begun while covered lands where the pointer is, not where it was before.
         let events = across_a_cover(&[sample(1.0, 1.0, false)], 2, &[sample(4.0, 4.0, true)]);
         assert_eq!(
             events,

@@ -231,7 +231,6 @@ mod tests {
 
     #[test]
     fn notifications_warn_only_when_denied_and_timer_done_has_no_island() {
-        // (timer on, island connected) → (used, needed), as `entries` takes them from the timer.
         let timer = [
             ((false, false), (false, false)),
             ((false, true), (false, false)),

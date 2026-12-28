@@ -75,9 +75,10 @@ impl Ticket {
 /// `settings_commands::dispatch_agent` for agents. A permitted command's cold reading
 /// (`Feature::prepare`) runs on the background executor first. Fails with
 /// `toolcrab_ipc::AlreadyRunning` if another instance is listening.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
-    // Features may only be touched on the main thread, so socket threads send each command
-    // here together with a channel for the answer.
     let (sender, mut requests) = mpsc::unbounded::<(Command, CallerId, Reply, Arc<Ticket>)>();
     let handler: Handler = Arc::new(move |command, caller| {
         let (reply, answer) = std_mpsc::channel();
@@ -87,7 +88,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             .map_err(|_| CommandError::new(ErrorCode::Unavailable, "toolcrab is shutting down"))?;
         match answer.recv_timeout(MAIN_THREAD_TIMEOUT) {
             Ok(result) => result,
-            // A command that finished right at the deadline still has its answer waiting.
             Err(_) => {
                 let error = ticket.abandon();
                 answer.try_recv().unwrap_or(Err(error))
@@ -101,7 +101,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             if !ticket.start() {
                 continue;
             }
-            // A refused call must not close the user's panels.
             if let Some(delay) = clear_screen_delay(&command.name)
                 && cx.update(|cx| {
                     crate::agent_log::permitted(&command.name, &command.args, &caller, cx)
@@ -110,7 +109,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                 cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
             }
-            // A cold reading sleeps between two samples: on a worker the UI keeps running.
             let prepare = cx.update(|cx| {
                 crate::agent_log::permitted(&command.name, &command.args, &caller, cx)
                     .then(|| cx.global::<crate::features::Features>().0.prepare(&command))
@@ -238,7 +236,6 @@ fn route(name: &str, caller: Caller) -> Route {
 fn answer(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, CommandError> {
     match route(&command.name, caller.kind) {
         Route::Report => crate::agent_hub::receive(command.args, cx),
-        // A bridge registered with another copy of Toolcrab: the Claude Code row says so.
         Route::Drop => {
             log::debug!("a Claude Code report from another program was dropped");
             Err(CommandError::new(

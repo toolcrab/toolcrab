@@ -313,7 +313,6 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     handle.review_paste(&id, None, false).unwrap();
     refused(&handle, &id, None, Error::Pasting);
     handle.review_close(&id, None).unwrap();
-    // Closed, it opens its review again, into the terminal that still runs.
     handle.review_continue(&id, None, None).unwrap();
     let review = handle.snapshot().review.unwrap();
     assert_eq!(
@@ -329,7 +328,6 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     assert_eq!(review_state(&handle), Some(ReviewState::Open));
     handle.review_close(&id, None).unwrap();
 
-    // Still being transcribed.
     *lock(&rig.engines.hold) = Some(2);
     let next = handle.start_recording().unwrap();
     rig.record(&next, &one(2), ONE);
@@ -350,7 +348,6 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     wait_state(&handle, &next, State::Done);
     refused(&handle, &id, None, Error::NoReview(id.clone()));
 
-    // Its audio is gone.
     fs::remove_file(rig.store().audio_path(&next).unwrap()).unwrap();
     let Err(Error::Failed(why)) = handle.review_continue(&next, None, None) else {
         panic!("a continuation without its audio");
@@ -611,7 +608,6 @@ fn words_merged_with_no_review_open_say_saved_and_nothing_goes_out() {
                 handle.shutdown();
                 handle = rig.start_with(settings(TURBO));
             }
-            // Recovered: like any text picked up from an earlier run, it comes in silence.
             "interrupted" => {
                 handle.shutdown();
                 let mut d = rig.store().load(&id).unwrap().unwrap();
@@ -777,7 +773,6 @@ fn pass_a_paste(rig: &Rig, handle: &DictationHandle) {
 #[test]
 fn without_the_panel_a_recovered_dictation_continued_without_words_goes_nowhere() {
     let settings = with(AfterStop::PasteAndSend, &[]);
-    // With no app known in front a delivery only copies.
     for front in [Some(term()), None] {
         for end in ENDS {
             let name = format!("recovered-no-words-{}-{end:?}", front.is_some());

@@ -661,7 +661,6 @@ pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
             .iter()
             .map(|&(period, phase)| (std::f32::consts::TAU * time / period + phase).sin())
             .sum();
-        // Two waves sum to -2..=2; the swing is 0..=1.
         let swing = 0.5 + wave / 4.0;
         MIN_BAR + (1.0 - MIN_BAR) * level * swing
     }))
@@ -1028,13 +1027,14 @@ impl EqShown {
     /// The chips in order ("Default" where offered, the built-in presets, "Custom", the user's
     /// `presets`), each with whether it is selected: "Default" while following, else the own
     /// choice's. "Custom" stands for the own curve of `mode`.
+    ///
+    /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
     pub fn chips(&self, mode: EqMode, presets: &Presets) -> Vec<(EqChip, bool)> {
         let picked = if self.own == Some(mode.own_choice()) {
             EqChip::Choice(EqChoice::Custom)
         } else {
             self.picked()
         };
-        // By id: a preset replaced just now may play its earlier curve for a moment.
         let picked = picked.id();
         let saved = presets.list().iter().map(|preset| preset.saved().into());
         let choices = EqPreset::ALL
@@ -1153,7 +1153,6 @@ pub const EQ_CHIP_MIN_WIDTH: f32 = 96.0;
 pub fn equalizer_lines(cells: usize, width: f32) -> (usize, usize) {
     let cells = cells.max(1);
     let room = width - 2.0 * ROW_PADDING + ROW_PART_GAP;
-    // `as` maps NaN to 0 and saturates.
     let fit = ((room / (EQ_CHIP_MIN_WIDTH + ROW_PART_GAP)) as usize).clamp(1, cells);
     let lines = cells.div_ceil(fit);
     (lines, cells.div_ceil(lines))
@@ -1199,8 +1198,9 @@ pub fn master_equalizer_row_space(mode: Option<EqMode>, presets: usize, width: f
 /// Height of a band's value text above its slider and of its frequency under it.
 pub const EQ_LABEL_HEIGHT: f32 = 16.0;
 /// Height of a band slider's track.
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
 pub const EQ_TRACK_HEIGHT: f32 = 96.0;
-// Low vision: a shorter track is hard to drag.
 const _: () = assert!(EQ_TRACK_HEIGHT >= 96.0);
 /// Room above and below a band's track: the thumb and its hover ring overhang the track's ends.
 pub const EQ_THUMB_ROOM: f32 = 12.0;
@@ -1249,7 +1249,6 @@ pub fn band_value_text(db: i8) -> String {
 /// The gain for a dragged band slider value, whole dB within ±`MAX_BAND_DB`.
 pub fn band_from_slider(value: f32) -> i8 {
     let max = MAX_BAND_DB as i8;
-    // `as` maps NaN to 0 and saturates.
     (value.round() as i8).clamp(-max, max)
 }
 
@@ -1275,7 +1274,6 @@ pub fn row_balance_tooltip(balance: i32) -> String {
 
 /// The balance for a dragged slider value (-100..=100), whole and snapped to the centre.
 pub fn balance_from_slider(value: f32) -> i32 {
-    // `as` maps NaN to 0 and saturates; `snap_balance` clamps.
     snap_balance(value.round() as i32)
 }
 
@@ -2107,7 +2105,6 @@ mod tests {
         let beta = app("Beta", Some("b"));
         let first = mixer_order(&[alpha.clone(), beta.clone()], None);
         assert_eq!(first, keys(&["a", "b"]));
-        // Beta starts playing, becomes audible, gets a new volume and is muted.
         let mut changed = beta.clone();
         changed.playing = true;
         changed.audible = Some(true);
@@ -2177,7 +2174,6 @@ mod tests {
         ];
         let mut order = MixerOrder::default();
         let now = Instant::now();
-        // Mid is both playing and changed: it is in the playing group.
         let shown = order.update(
             SortMode::ActiveFirst,
             &apps,
@@ -2627,7 +2623,6 @@ mod tests {
     #[test]
     fn bars_move_smoothly_and_repeat_after_the_loop() {
         let level = 1.0;
-        // At 30 frames a second no bar jumps more than 15 % of the height between frames.
         let frame = ANIMATION_FRAME.as_secs_f32();
         for step in 0..180 {
             let time = step as f32 * frame;
@@ -2665,13 +2660,11 @@ mod tests {
         let parts = 2.0 * 4.0 + handle + 120.0 + 32.0 + 56.0 + buttons + 4.0 * 4.0;
         assert_eq!(WIDE_ROW_MIN_WIDTH, parts);
         assert_eq!(parts, 508.0);
-        // The main window's usual width keeps one-line rows.
         const { assert!(WIDE_ROW_MIN_WIDTH <= 548.0) };
     }
 
     #[test]
     fn the_narrow_slider_gets_the_room_the_shorter_name_leaves() {
-        // Line 1: padding, grip, icon, name and their gaps, gap, slider, gap, percent.
         let slider = |width: f32| {
             width - 2.0 * ROW_PADDING - (12.0 + 20.0 + NARROW_NAME_WIDTH + 8.0) - 8.0 - 32.0
         };
@@ -2834,7 +2827,6 @@ mod tests {
 
     #[test]
     fn mixer_height_for_zero_one_and_many_rows_with_and_without_notice() {
-        // The output picker and the divider row with the sort button, kept without apps too.
         let top = HEADER_HEIGHT + DIVIDER_ROW_HEIGHT;
         assert_eq!(top, 2.0 * (tokens::ICON_BUTTON + tokens::GAP));
         for layout in [RowLayout::Narrow, RowLayout::Wide] {
@@ -2995,7 +2987,6 @@ mod tests {
                 connected,
             });
             app.tap_error = tap_error;
-            // The balance needs no copy of the sound, so a lost boost leaves both.
             for problem in [None, boost, equalizer] {
                 app.boost_problem = problem;
                 let now = [balance_heard(&app), output_heard(&app)];
@@ -3143,7 +3134,6 @@ mod tests {
             })
         };
         let failed = Some(TapError::ProcessesGone);
-        // The state, then what the button says: a follower's, an own one's.
         type Change = Box<dyn Fn(&mut AudioApp)>;
         let cases: [(&str, Change, _, _); 5] = [
             ("fine", Box::new(|_| ()), "Rock", "Pop"),
@@ -3283,7 +3273,6 @@ mod tests {
             "Default first, then the presets and Custom"
         );
         assert_eq!(selected(following), [EqChip::Default]);
-        // Following a master that plays Rock still selects Default, not Rock.
         let mut follows_rock = plain.clone();
         follows_rock.equalizer = EqPreset::Rock.into();
         follows_rock.equalizer_bands = [3; BANDS];
@@ -3611,7 +3600,6 @@ mod tests {
             app_equalizer_row_space(SLIDERS, 0, narrow, 332.0),
             5.0 * 26.0 + 152.0 + NARROW_ROW_GAP
         );
-        // At the layout threshold only the gap above the row changes.
         for width in [WIDE_ROW_MIN_WIDTH - 0.5, WIDE_ROW_MIN_WIDTH] {
             let layout = row_layout(width);
             assert_eq!(
@@ -3620,7 +3608,6 @@ mod tests {
                 "{width}"
             );
         }
-        // Each drawn line is one cell line high, plus the gap under it.
         for width in [0.0, 200.0, 332.0, 548.0, 1200.0] {
             for cells in [app_eq_cells(0), master_eq_cells(0)] {
                 let (_, per_line) = equalizer_lines(cells, width);
@@ -3717,7 +3704,6 @@ mod tests {
                     EqShown::of_master(master).reset_enabled(EqMode::Sliders),
                     "master {band} {db}"
                 );
-                // The master's kept curve under a preset has none.
                 assert!(
                     !EqShown::of_master(master.with_choice(EqPreset::Rock))
                         .reset_enabled(EqMode::Sliders),
@@ -3732,7 +3718,6 @@ mod tests {
                 "every band at {db}"
             );
         }
-        // Following a master that plays a custom curve: nothing of its own to reset.
         music.equalizer_own = None;
         music.equalizer_bands = [5; BANDS];
         assert!(
@@ -3802,13 +3787,11 @@ mod tests {
     fn an_extra_row_slider_is_held_only_while_a_press_on_its_open_row_lasts() {
         let bands = [-12, -1, 0, 1, 12, 3, 0, 0, -5, 7];
         let (a, b) = ("a".to_string(), "b".to_string());
-        // A pointer drag holds its band until the press ends.
         let held = hold_after_change(Some(a.clone()), true);
         assert_eq!(held.as_ref(), Some(&a));
         assert!(still_held(held.as_ref(), true, Some(&a)));
         assert_eq!(band_slider_values(bands, Some(3))[3], None, "mid-drag");
         assert!(!still_held(held.as_ref(), false, Some(&a)), "released");
-        // An assistive step (no press) holds nothing, so a model change moves its slider.
         let stepped = hold_after_change(Some(a.clone()), false);
         assert_eq!(stepped, None);
         assert!(!still_held(stepped.as_ref(), true, Some(&a)));
@@ -3817,7 +3800,6 @@ mod tests {
             bands.map(Some)
         );
         assert_eq!(hold_after_change(None::<String>, true), None, "no open row");
-        // The row closing or switching app mid-drag drops the hold.
         assert!(!still_held(held.as_ref(), true, None), "closed");
         assert!(!still_held(held.as_ref(), true, Some(&b)), "another app");
         assert!(!still_held(None, true, Some(&a)), "nothing held");
@@ -4492,10 +4474,8 @@ mod tests {
         assert_eq!(whole_db(2.5), "+3 dB");
         assert_eq!(whole_db(-0.4), "0 dB", "no minus sign on a rounded zero");
         assert_eq!(whole_db(0.0), "0 dB");
-        // 20·log10(1.5) = 3.52 and 20·log10(0.5041) = −5.95: the nearest whole dB.
         assert_eq!(db_text(150), "+4 dB");
         assert_eq!(db_text(71), "−6 dB");
-        // 20·log10(0.9409) = −0.53 at 97 %, −0.35 at 98 %.
         assert_eq!(db_text(97), "−1 dB");
         assert_eq!(db_text(98), "0 dB");
     }
@@ -4735,7 +4715,6 @@ mod tests {
             assert_eq!(strips_height(true, true, &[], width), plain + 2.0 * notice);
         }
         assert_eq!(strip_panel_space(&[], 548.0), 0.0);
-        // The two buttons fit.
         const {
             assert!(
                 2.0 * tokens::ICON_BUTTON + STRIP_GAP + 2.0 * (STRIP_PADDING + STRIP_FRAME)
@@ -4820,7 +4799,6 @@ mod tests {
         ] {
             app.output = output.map(own);
             app.balance = balance;
-            // The volume has its own button, so it is never among them.
             for (volume, muted) in [(100, false), (40, false), (100, true)] {
                 (app.volume, app.muted) = (volume, muted);
                 let changes = app_panel_changes(&app, equalized, &presets);
@@ -5038,9 +5016,7 @@ mod tests {
         let island = 436.0;
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
         let wide = 1200.0;
-        // The top line and the gaps around the lines: one gap above the panel, one per line.
         let frame = |lines: f32| tokens::GAP + tokens::DIVIDER + lines * PANEL_GAP;
-        // The switch's line, the chip lines and the sliders.
         let eq = |chip_lines: f32| {
             (1.0 + chip_lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
         };
@@ -5077,8 +5053,6 @@ mod tests {
                 }
             }
         }
-        // The chip lines follow the width up to the content's cap: the island 3 and 3, the main
-        // window 3 and 2, a wide window 2 and 2 (app and master).
         let full_app = [
             Title,
             fixed(true, true),
@@ -5147,7 +5121,6 @@ mod tests {
             + BALANCE_ROW_HEIGHT;
         let eq =
             |lines: f32| (1.0 + lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
-        // (width, the app's chip lines, the speakers' chip lines)
         for (width, app_lines, speakers_lines) in [
             (436.0, 3.0, 3.0),
             (548.0, 3.0, 3.0),
@@ -5241,7 +5214,6 @@ mod tests {
     fn the_band_sliders_serve_the_selected_strip_in_strips_and_the_open_row_in_rows() {
         let app_eq = ExtraRow::App("music".into(), AppExtra::Equalizer);
         let app_balance = ExtraRow::App("music".into(), AppExtra::Balance);
-        // Rows: the open extra row, whatever the strips selected.
         assert_eq!(
             eq_target(false, Some("chat"), Some(&app_eq)),
             Some(EqTarget::App("music".into()))
@@ -5252,7 +5224,6 @@ mod tests {
         );
         assert_eq!(eq_target(false, Some("chat"), Some(&app_balance)), None);
         assert_eq!(eq_target(false, Some(SPEAKERS_STRIP), None), None);
-        // Strips: the selected strip; an extra row left open by the rows changes nothing.
         for open in [
             None,
             Some(&app_eq),
@@ -5323,7 +5294,6 @@ mod tests {
 
     #[test]
     fn the_panel_target_moves_as_little_as_it_can() {
-        // A view 200 high over a page that scrolls up to 500.
         assert_eq!(
             panel_scroll_target(0.0, 300.0, 100.0, 200.0, 500.0),
             200.0,
@@ -5415,7 +5385,6 @@ mod tests {
             let shown = EqShown::of_master(setting);
             EqMode::ALL.map(|mode| shown.reset_enabled(mode))
         };
-        // By mode: sliders, points.
         assert_eq!(enabled(setting(points(&[(500.0, 3.0)]))), [false, true]);
         assert_eq!(enabled(setting(points(&[(500.0, 0.0)]))), [false, true]);
         assert_eq!(enabled(setting(points(&[]))), [false, false]);
@@ -5536,7 +5505,6 @@ mod tests {
                 .into_iter()
                 .chain(saved.iter().map(String::as_str))
                 .collect();
-            // "Save preset" and "Reset"; "Edit presets" has nothing to edit without a preset.
             let others = if count == 0 { 2 } else { 3 };
             for mode in EqMode::ALL {
                 let ids = |shown: EqShown| -> Vec<String> {
@@ -5591,7 +5559,6 @@ mod tests {
             assert_eq!(chip.label(&presets), name);
             assert_eq!(chip.name_tooltip(&presets).as_deref(), Some(name));
             assert_eq!(chip.description(), None, "its name is not read twice");
-            // An app that follows a master with this preset says so too.
             let mut follower = app("A", Some("a"));
             follower.equalizer = choice;
             assert_eq!(follower.equalizer_own, None);

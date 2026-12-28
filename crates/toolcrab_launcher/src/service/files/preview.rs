@@ -186,7 +186,6 @@ impl Shared {
             Ok(true) => return Err(NoPicture::InCloud),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NoPicture::Gone),
             Err(error) if roots::is_not_downloaded(&error) => return Err(NoPicture::InCloud),
-            // It may be in the cloud, so no picture is asked for.
             Err(error) => {
                 log::debug!("cannot look at a file for its picture: {}", error.kind());
                 return Err(NoPicture::Unavailable);
@@ -207,8 +206,8 @@ impl Shared {
 struct Worker(Arc<Shared>);
 
 impl Worker {
+    /// Decision record: `docs/adr/0039-launcher-disk-looks.md`.
     fn work(self) {
-        // A look at a file can download the listing of its folder.
         walk::forbid_downloads();
         while let Some(request) = self.0.next() {
             #[cfg(test)]

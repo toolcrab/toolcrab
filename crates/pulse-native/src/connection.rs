@@ -266,6 +266,8 @@ impl<S: Read + Write> Connection<S> {
     /// arriving meanwhile are queued for [`Connection::next_event`]. If the stream's read
     /// timeout fires first, the error is returned and the late reply is dropped when it comes.
     /// If sending fails, the result is [`Error::Broken`] and the connection stays broken.
+    ///
+    /// Decision record: `docs/adr/0091-pulse-connection-broken-after-write-error.md`.
     pub fn request(&mut self, command: u32, write: impl FnOnce(&mut TagWriter)) -> Result<Vec<u8>> {
         self.check_broken()?;
         let tag = self.next_tag;
@@ -275,8 +277,6 @@ impl<S: Read + Write> Connection<S> {
         write(&mut w);
         match frame::write_frame(&mut self.stream, CONTROL_CHANNEL, &w.into_bytes()) {
             Ok(()) => {}
-            // Even with no byte accepted it is poisoned: a server that does not take a
-            // packet is stuck, and a failed flush may leave buffered bytes behind.
             Err(Error::Io(e)) => {
                 self.broken = Some(e.kind());
                 return Err(Error::Broken(e.kind()));
@@ -1049,7 +1049,6 @@ mod tests {
     fn set_sink_volume_by_name_sends_the_literal_packet() {
         let mut conn = connected(35, reply(2, |_| {}));
         let start = conn.get_ref().output.len();
-        // 10 % on the left (raw 6554 = 0x199a), 50 % on the right.
         let v = ChannelVolume(vec![Volume(0x199a), Volume(0x8000)]);
         conn.set_sink_volume("out", &v).unwrap();
         let mut want = descriptor(30);

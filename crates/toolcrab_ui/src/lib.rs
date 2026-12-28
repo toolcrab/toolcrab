@@ -5,6 +5,8 @@
 //! (`panel`), who asked for what a window shows (`opener`), the state row of a downloaded model
 //! (`model_block`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
 //! macros).
+//!
+//! Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -178,21 +180,31 @@ pub mod tokens {
     pub const WINDOW_APP_ICON: f32 = 80.0;
     pub const WINDOW_SIDEBAR_HEADER: f32 = 84.0;
 
-    // Checked when compiling: an icon button must fit in a row.
-    const _: () = assert!(ROW_HEIGHT > ICON_BUTTON);
-    // A card keeps room for its preview above the hint line and the bar.
-    const _: () = assert!(CARD_HEIGHT - CARD_BAR_HEIGHT - CARD_HINT_HEIGHT >= 120.0);
-    // The containers and the divider add little to a one-row strip.
-    const _: () = assert!(2.0 * QUICK_GROUP_PADDING + QUICK_DIVIDER_SPACE + DIVIDER < 12.0);
-    // A widget's two hover buttons stack inside its padding; a quick item fits a widget.
-    const _: () = assert!(2.0 * WIDGET_CONTROL <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
-    const _: () = assert!(QUICK_ITEM_HEIGHT <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
-    // The smallest window still leaves a tool wider than the popover, on every OS.
+    const _: () = assert!(ROW_HEIGHT > ICON_BUTTON, "an icon button must fit in a row");
+    const _: () = assert!(
+        CARD_HEIGHT - CARD_BAR_HEIGHT - CARD_HINT_HEIGHT >= 120.0,
+        "a card keeps room for its preview above the hint line and the bar"
+    );
+    const _: () = assert!(
+        2.0 * QUICK_GROUP_PADDING + QUICK_DIVIDER_SPACE + DIVIDER < 12.0,
+        "the containers and the divider add little to a one-row strip"
+    );
+    const _: () = assert!(
+        2.0 * WIDGET_CONTROL <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING,
+        "a widget's two hover buttons stack inside its padding"
+    );
+    const _: () = assert!(
+        QUICK_ITEM_HEIGHT <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING,
+        "a quick item fits a widget"
+    );
     const _: () = {
         let widths = toolcrab_platform::sizes::PANEL_WIDTHS;
         let mut at = 0;
         while at < widths.len() {
-            assert!(WINDOW_MIN_WIDTH - WINDOW_SIDEBAR - 2.0 * WINDOW_PADDING > widths[at]);
+            assert!(
+                WINDOW_MIN_WIDTH - WINDOW_SIDEBAR - 2.0 * WINDOW_PADDING > widths[at],
+                "the smallest window still leaves a tool wider than the popover, on every OS"
+            );
             at += 1;
         }
     };
@@ -524,6 +536,8 @@ pub fn divider(cx: &App) -> gpui::Div {
 /// The strip itself, `available` wide, laid out by `quick_layout` and closed by the divider;
 /// `None` without items, so no empty row and no divider. `sortable` lets the user drag the
 /// items into another order, across containers and rows.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn quick_strip(
     items: &[QuickItem],
     available: f32,
@@ -534,7 +548,6 @@ pub fn quick_strip(
         return None;
     }
     let shapes: Vec<QuickShape> = items.iter().map(|item| item.shape).collect();
-    // Faded, as ghost buttons hover in the same colour as `muted`.
     let fill = cx.theme().muted.opacity(0.5);
     let item = |item: &QuickItem| {
         let element = gpui::div()
@@ -710,7 +723,6 @@ pub fn languages_icon() -> Icon {
     Icon::empty().path(LANGUAGES_ICON)
 }
 
-// Lucide icons outside gpui-component's default bundle; only these are embedded.
 gpui_kit_assets::icon_assets!(
     LucideExtras,
     [
@@ -847,7 +859,6 @@ mod tests {
     fn the_app_icon_is_a_2x_png_with_a_tile_of_about_64_pt() {
         let png = Assets.load(APP_ICON_IMAGE).unwrap().unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        // IHDR: width and height, big-endian, at bytes 16..24.
         let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
         let pixels = (2.0 * tokens::WINDOW_APP_ICON) as u32;
         assert_eq!((side(16), side(20)), (pixels, pixels));

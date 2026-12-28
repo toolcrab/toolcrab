@@ -22,6 +22,8 @@ const DOCUMENT_PACKAGES: &[&str] = &["band", "key", "numbers", "pages", "rtfd"];
 /// Whether opening the item at `path`, not a link, could run something although its name does not
 /// say so. `cloud_only` items are judged by their own metadata, never by what is inside. What
 /// macOS does not tell counts as running.
+///
+/// Decision record: `docs/adr/0007-file-run-safety.md`.
 pub(crate) fn item_runs(path: &Path, folder: bool, execute_bit: bool, cloud_only: bool) -> bool {
     let extension = extension(path.file_name().unwrap_or_default());
     let Ok(finder) = finder_info(path) else {
@@ -29,7 +31,6 @@ pub(crate) fn item_runs(path: &Path, folder: bool, execute_bit: bool, cloud_only
     };
     if folder {
         let document = DOCUMENT_PACKAGES.contains(&extension.as_str());
-        // Only a folder with an extension or the bundle flag can be an application.
         if cloud_only {
             return !document && (!extension.is_empty() || finder.bundle);
         }
@@ -197,7 +198,6 @@ mod tests {
         }
         assert!(runs("v1.2"));
 
-        // The same folder on the disk, with a sign inside that only a look inside finds.
         std::fs::create_dir(dir.join("Documents/Contents")).unwrap();
         std::fs::write(dir.join("Documents/Contents/PkgInfo"), "").unwrap();
         let folder = dir.join("Documents");

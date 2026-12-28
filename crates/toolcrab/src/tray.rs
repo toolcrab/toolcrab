@@ -168,13 +168,12 @@ fn open_unless_icon(wait: Duration, icon: fn(&App) -> bool, open: fn(&mut App), 
 /// the press). A tray that cannot be created is reported in
 /// one line and the app runs with its main window. `seen`: the capabilities read before the
 /// features started; a change since is caught up with.
+///
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn start(seen: Capabilities, cx: &mut App) {
-    // The tray and hotkey callbacks run inside OS event handling (or the tray's own thread),
-    // where GPUI's `cx` is not available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
     cx.set_global(HotkeyEvents(sender.clone()));
     bind_hotkeys(cx);
-    // Without a tray the app runs with its main window (which every start opens) and hotkeys.
     if toolcrab_platform::capabilities().tray.usable() {
         create_icon(cx);
     }
@@ -326,6 +325,8 @@ pub fn rebind_hotkeys(cx: &mut App) {
 
 /// Registers the hotkeys the settings give, in place of those registered before, and records
 /// for each one what kept it from registering: a duplicate at once, a taken one by the status.
+///
+/// Decision record: `docs/adr/0058-hotkey-registration.md`.
 fn bind_hotkeys(cx: &mut App) {
     let desktop_assigns = toolcrab_ui::i18n::words().desktop_assigns_hotkeys;
     let texts = hotkey_set(
@@ -364,7 +365,6 @@ fn bind_hotkeys(cx: &mut App) {
         return;
     }
     let previous = toolcrab_ui::hotkeys::status(cx).cloned();
-    // The OS refuses a combination still registered, even by this app: the old keys go first.
     toolcrab_ui::hotkeys::unregister(cx);
     let sender = cx.global::<HotkeyEvents>().0.clone();
     let hotkeys = toolcrab_platform::register_hotkeys(

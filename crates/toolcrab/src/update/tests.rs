@@ -410,7 +410,6 @@ fn only_the_user_runs_the_commands_that_change_the_program() {
 
 #[test]
 fn a_development_build_is_unmanaged_and_an_update_test_build_is_not_taken_for_one() {
-    // The test binary is a debug build under target/, started by cargo.
     assert_eq!(install::kind(&facts(false)), Install::Unmanaged);
     let test_build = facts(true);
     assert!(!test_build.debug_build && !test_build.cargo_run);

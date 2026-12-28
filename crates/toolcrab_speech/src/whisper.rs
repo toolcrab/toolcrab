@@ -119,6 +119,7 @@ impl Whisper {
 }
 
 impl Recognizer for Whisper {
+    /// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
     fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected> {
         let ids = among
             .iter()
@@ -134,7 +135,6 @@ impl Recognizer for Whisper {
                 lang_id(&l).map(|id| (l, id))
             })
             .collect::<Result<Vec<_>>>()?;
-        // The decode's padding, so that both build the same encoder input.
         let audio = padded(audio);
         if self.narrowed {
             self.set_audio_ctx(&audio, 0)?;
@@ -214,6 +214,8 @@ impl Whisper {
 
     /// `n_ctx` other than 0 is a preview: no temperature fallback either, so that a draft costs
     /// one decoding pass at most.
+    ///
+    /// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
     fn full(
         &mut self,
         audio: &[f32],
@@ -228,11 +230,8 @@ impl Whisper {
         let mut params = self.params(lang, n_ctx);
         if n_ctx != 0 {
             params.set_temperature_inc(0.0);
-            // A short context makes the decoder loop on a phrase now and then: bounded by the
-            // tokens the audio can hold.
             params.set_single_segment(true);
             params.set_max_tokens(preview_tokens(audio.len()));
-            // Quotes, dashes and brackets are what a draft of noise loops on.
             params.set_suppress_nst(true);
         }
         if let Some(prompt) = &self.prompt {
@@ -396,7 +395,6 @@ mod tests {
 
     #[test]
     fn the_shortest_speech_span_is_three_silero_frames() {
-        // whisper.cpp keeps a run of whole 32 ms frames only when it is longer than the minimum.
         const FRAME_MS: i32 = 32;
         let kept = |frames: i32| frames * FRAME_MS > VAD_MIN_SPEECH_MS;
         assert!(!kept(2), "a 2-frame bump of distant mumble");

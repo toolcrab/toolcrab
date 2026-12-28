@@ -319,8 +319,8 @@ impl<S> Floor<S> {
 }
 
 impl<S> Drop for Floor<S> {
+    /// Decision record: `docs/adr/0098-speech-player-sound.md`.
     fn drop(&mut self) {
-        // No wait here: a stop's drop of this sound may drop this floor on its own thread.
         self.sound.stop();
         self.arbiter.release(self.token);
     }

@@ -89,7 +89,6 @@ pub(super) fn offer_existing(model: &Entity<LauncherModel>, folders: UserFolders
     let model = model.downgrade();
     cx.spawn(async move |cx| {
         let there = there.await;
-        // An error: the app closes.
         let _ = model.update(cx, |model, cx| {
             model.offer_folders(&there);
             cx.notify();
@@ -101,16 +100,19 @@ pub(super) fn offer_existing(model: &Entity<LauncherModel>, folders: UserFolders
 impl LauncherSection {
     /// Chooses the offered folders, once in each opening and only when the user asked for it: an
     /// opening by an agent waits until the user asks for the section too.
+    ///
+    /// Decision record: `docs/adr/0043-launcher-host-calls.md`.
     pub(super) fn choose_for_user(&mut self, window: &Window, cx: &mut Context<Self>) {
         if opener::shown_by_agent(window, cx) || !std::mem::take(&mut self.awaits_user) {
             return;
         }
-        // Stored outside of an update of the view: the host may look at any section.
         let model = self.model.clone();
         cx.defer(move |cx| take_offered(&model, cx));
     }
 
     /// Counts the card's folders and the lines of its text at the section's width.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_card(&mut self, window: &mut Window, cx: &App) {
         if !self.file_state.wants_folders() {
             return;
@@ -118,13 +120,11 @@ impl LauncherSection {
         let width = self.width.get() - 2.0 * (PADDING + BORDER);
         let size = px(tokens::TEXT_BODY);
         let lines = toolcrab_ui::wrapped_lines(&sentence(cx), size, width, window);
-        // `usize::MAX` for a text that cannot be shaped: nothing of it shows then.
         let lines = if lines == usize::MAX { 1 } else { lines };
         let folders = self.model.read(cx).offered.len();
         if (folders, lines) != (self.card.folders, self.card.lines) {
             (self.card.folders, self.card.lines) = (folders, lines);
             self.lay_out();
-            // For the island, which read this section's height before.
             window.request_animation_frame();
         }
     }
@@ -137,6 +137,9 @@ impl LauncherSection {
     }
 
     /// `lines`: how many its text takes.
+    ///
+    /// Decision record: `docs/adr/0043-launcher-host-calls.md`.
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     pub(super) fn render_card(&self, lines: usize, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let offered = &self.model.read(cx).offered;
@@ -153,13 +156,11 @@ impl LauncherSection {
             .h(px(BUTTON_HEIGHT))
             .label(text(key!("launcher.section.card_more"), cx))
             .on_click(|_, _, cx| {
-                // The click may come from the main window, which is about to change page.
                 cx.defer(|cx| host::show_settings(ID, cx));
             });
         let card = v_flex()
             .debug_selector(|| "launcher-card".into())
             .track_focus(&self.card_focus)
-            // gpui runs it before the listener that would give the card the keyboard.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .w_full()
             .h(px(height(offered.len(), lines)))
@@ -192,13 +193,11 @@ impl LauncherSection {
             .label(text(key!("launcher.section.card_confirm"), cx))
             .disabled(self.checked_folders(cx).is_empty())
             .on_click(move |_, window, cx| {
-                // Stored outside of an update of the view: the host may look at any section.
                 let Some(view) = view.upgrade() else { return };
                 let Some(folders) = folders_to_store(view.read(cx), cx) else {
                     return;
                 };
                 store(folders, cx);
-                // The focused button goes with the card.
                 view.update(cx, |this, cx| this.focus_field(window, cx));
             });
         card.child(title)

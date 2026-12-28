@@ -145,7 +145,6 @@ impl VolumeStore {
 
 fn saved_of(file: VolumesFile) -> Saved {
     let presets = file.equalizer_presets;
-    // An out-of-range value written by hand is brought back into range.
     let app = |setting: Setting| Setting {
         equalizer: setting.equalizer.and_then(|choice| presets.resolve(choice)),
         ..setting.with_volume(i64::from(setting.volume))
@@ -649,7 +648,6 @@ mod tests {
         let dir = TempDir::new("vol-eq-huge");
         let store = VolumeStore::new(dir.path().to_path_buf());
         let digits = "9".repeat(400);
-        // Around the largest f32 (3.4028e38) and the largest f64 (1.7977e308).
         for huge in [
             "1e30", "3.4e38", "3.5e38", "1.7e308", "1.8e308", "1e999", &digits,
         ] {
@@ -1090,7 +1088,6 @@ mod tests {
     fn a_preset_the_file_does_not_have_follows_the_master_and_the_master_is_flat() {
         let dir = TempDir::new("vol-unknown-preset");
         let store = VolumeStore::new(dir.path().to_path_buf());
-        // Id 2 is a repeated name and id 5 a bad entry: both are left out.
         let presets = r#"[{"id":1,"name":"Night","bands":[1,1,1,1,1,1,1,1,1,1]},
             {"id":2,"name":"night","points":[]},{"id":5,"name":"Bad"}]"#;
         for unknown in [

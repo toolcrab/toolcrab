@@ -136,6 +136,8 @@ pub enum Notice {
 
 /// The next state and the effects of `event` in `state`. An event that does not fit the state
 /// changes nothing and has no effects.
+///
+/// Decision record: `docs/adr/0104-update-install-steps.md`.
 pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
     use Effect::{Notify, Persist};
     match (state, event) {
@@ -236,7 +238,6 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
         (State::Available { version } | State::DownloadFailed { version }, Event::Skip) => {
             (State::Idle, vec![Persist(Record::Skipped(version))])
         }
-        // Stays `Ready` until the plan reports: `Installing` lets the program quit.
         (State::Ready { version }, Event::RestartAsked) => (
             State::Ready {
                 version: version.clone(),

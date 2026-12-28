@@ -615,12 +615,13 @@ pub struct FrameState {
 
 /// What to paint for `state` in a window `window_width` wide. Everything outside the result
 /// stays fully transparent.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
     let peek = state.peek.max(0.0);
     let closed = Shape::peeked(screen, peek);
     let open = Shape::expanded(screen, state.content_width, state.content_height);
     let strip = screen.strip();
-    // On a strip the black shape exists only as far as the island peeks or opens.
     let presence = if strip {
         peek.max(state.progress).clamp(0.0, 1.0)
     } else {
@@ -646,9 +647,7 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
         .then(|| (content_rect(screen, &shape, window_width), opacity))
         .filter(|(rect, _)| rect.width > 0.0 && rect.height > 0.0);
     let ears_alpha = state.ears_alpha.clamp(0.0, 1.0);
-    // Elsewhere an item that fits inline needs no shape of its own.
     let grown = if screen.strip() {
-        // A shape barely out is the strip's size and would paint black over it.
         state.ears_out > SETTLE_DISTANCE
     } else {
         state.ears.left > 0.0 || state.ears.right > 0.0
@@ -664,7 +663,6 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
             ears_shape_alpha,
         )
     });
-    // The item gives way while the island opens, and on a strip shows as its shape comes out.
     let out = if screen.strip() {
         state.ears_out.clamp(0.0, 1.0)
     } else {
@@ -1035,7 +1033,6 @@ mod tests {
 
     #[test]
     fn every_shape_the_window_and_its_zone_follow_the_work_area_centre() {
-        // 1728 wide; a 67-point dock on the left, on the right, none.
         for centre in [67.0 + (1728.0 - 67.0) / 2.0, (1728.0 - 67.0) / 2.0, 864.0] {
             for at in shape_centres(&centred_on(centre)) {
                 assert_eq!(at, centre);
@@ -1108,10 +1105,8 @@ mod tests {
 
     #[test]
     fn on_a_narrow_screen_a_moved_centre_falls_back_to_the_screen_centre() {
-        // The open island fills the screen but its margins: no room to move.
         let fits = sized(centred_on(150.0), 500.0);
         assert_eq!(window_frame(&fits), window_frame(&sized(panel(), 500.0)));
-        // Narrower than the smallest open island: centred as before.
         let tiny = sized(centred_on(50.0), 300.0);
         assert_eq!(window_frame(&tiny), window_frame(&sized(panel(), 300.0)));
         let window = window_frame(&tiny);
@@ -1649,7 +1644,6 @@ mod tests {
         assert_eq!(card[0], PathStep::Move(left, content.y + 9.0));
         assert_eq!(card[1], PathStep::Arc((left + 9.0, content.y), 9.0));
         assert_eq!(card[3], PathStep::Arc((right, content.y + 9.0), 9.0));
-        // Early in an opening the card is short: no corner passes its middle.
         let short = Rect {
             height: 10.0,
             ..content
@@ -1690,8 +1684,6 @@ mod tests {
                 let bottom = body.y + body.height - 0.5;
                 let r = shape.corner_radius();
                 let edge = card_edge(card, &shape, 9.0, 1.0);
-                // A 1 px line half a pixel in: its outer side lies on the shell's left, bottom
-                // and right edges, its inner side on the card.
                 assert_eq!(
                     edge,
                     vec![
@@ -1703,8 +1695,6 @@ mod tests {
                         PathStep::Line(right, card.y + 9.0),
                     ]
                 );
-                // The bottom corners span the same points as the shell's, moved in by half the
-                // line on the side each one ends at.
                 let shell = outline(&shape, window.width);
                 let PathStep::Quad((sx, sy), _) = shell[4] else {
                     panic!("the shell's bottom right corner is a curve")
@@ -1714,7 +1704,6 @@ mod tests {
                     panic!("the shell's bottom left corner is a curve")
                 };
                 assert_eq!((sx + 0.5, sy), (left, body.y + body.height - r));
-                // Never above where the top corners begin: the band keeps its look.
                 assert!(edge.iter().all(|step| match *step {
                     PathStep::Move(_, y) | PathStep::Line(_, y) => y >= card.y + 9.0,
                     PathStep::Quad((_, y), (_, cy)) => y >= card.y && cy >= card.y,
@@ -1737,7 +1726,6 @@ mod tests {
         let edge = card_edge(short, &shape, 9.0, 1.0);
         assert_eq!(edge[0], PathStep::Move(short.x + 0.5, short.y + 5.0));
         assert_eq!(edge[1], PathStep::Line(short.x + 0.5, short.y + 5.0));
-        // One pixel tall or less is all line: nothing is drawn.
         for height in [0.0, 0.5, 1.0] {
             assert!(card_edge(Rect { height, ..content }, &shape, 9.0, 1.0).is_empty());
         }

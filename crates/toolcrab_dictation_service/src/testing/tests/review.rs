@@ -91,7 +91,6 @@ fn without_the_panel_a_review_stop_pastes_as_paste_does() {
     tick(&rig, &handle, PASTE_DELAY_MS);
     assert_eq!(rig.outlet.calls().last(), Some(&Out::Paste));
 
-    // Started with Toolcrab in front: no review either, only a copy.
     *lock(&rig.outlet.toolcrab_active) = true;
     let own = rig.dictate(&handle, &one(2));
     wait_state(&handle, &own, State::Done);
@@ -306,7 +305,6 @@ fn send_presses_enter_only_after_the_paste_and_its_delay() {
     let (rig, handle) = started("review-send", AfterStop::Review);
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
-    // Still in the terminal (the panel never took the keyboard): no activation needed.
     handle.review_paste(&id, None, true).unwrap();
     assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     tick(&rig, &handle, PASTE_DELAY_MS);
@@ -490,10 +488,11 @@ fn copy_and_close_end_the_review_and_keep_the_dictation() {
 
 /// Puts a folder in place of the saved file of `id`, so that no write of it succeeds; the path
 /// to clear to make it writable again.
+///
+/// Decision record: `docs/adr/0100-tests-make-writes-fail.md`.
 fn unwritable(rig: &Rig, id: &str) -> std::path::PathBuf {
     let file = rig.store().session_dir(id).unwrap().join("dictation.json");
     fs::remove_file(&file).unwrap();
-    // The atomic rename onto a folder fails on every system.
     fs::create_dir_all(file.join("in-the-way")).unwrap();
     file
 }
@@ -669,7 +668,6 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
         "once, then the empty clipboard comes back"
     );
 
-    // The app changed: copied only, no Enter.
     let switched = handle.start_recording().unwrap();
     *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.Safari"));
     let samples = one(2);
@@ -683,7 +681,6 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
     assert_eq!(rig.outlet.calls()[4..], [Out::Copy("w2.".into())]);
 
-    // Pasting not allowed: no paste, no Enter.
     *lock(&rig.outlet.frontmost) = Some(term());
     *lock(&rig.outlet.can_paste) = false;
     let denied = rig.dictate(&handle, &one(3));
@@ -691,7 +688,6 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
     assert_eq!(rig.outlet.calls()[5..], [Out::Copy("w3.".into())]);
 
-    // A manual paste of a dictation never sends.
     *lock(&rig.outlet.can_paste) = true;
     handle.paste(&id).unwrap();
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
@@ -886,7 +882,6 @@ fn turn(rig: &Rig, to: Turn) {
 
 #[test]
 fn a_paste_or_its_enter_goes_out_only_while_the_app_it_is_for_is_in_front() {
-    // (where the front goes, before the paste keys or else before the Enter)
     for to in [Turn::Stays, Turn::Safari, Turn::Toolcrab, Turn::Unknown] {
         for before_paste in [true, false] {
             let name = format!("front-auto-{to:?}-{before_paste}");
@@ -1158,7 +1153,6 @@ fn a_close_before_the_text_that_cannot_be_written_ends_the_review_and_says_so_on
         }
         fs::remove_dir_all(&file).unwrap();
         if restart {
-            // The file as it was before the close.
             let mut d = in_state(State::Pending);
             d.id = id.clone();
             d.app = Some(term());

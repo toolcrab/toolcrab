@@ -121,7 +121,6 @@ impl LauncherModel {
         let font = gpui::font(cx.theme().font_family.clone());
         let (size, width) = (px(tokens::TEXT_BODY), width - 2.0 * (PADDING + BORDER));
         let lines = match toolcrab_ui::wrapped_lines_in(&text, font, size, width, text_system) {
-            // It cannot be shaped: nothing of it shows then.
             usize::MAX => 1,
             lines => lines,
         };
@@ -142,6 +141,8 @@ impl LauncherSection {
     /// Measures the notice at the section's width. Holds the rows that it moves when other folders
     /// are refused than at the last call or the second button came or went, unless the user did something since then
     /// that shows or hides it (`refused_seen` is `None`).
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_refused(&mut self, window: &mut Window, cx: &App) {
         let model = self.model.read(cx);
         let (files, filter, width) = (self.file_state, self.filter, self.width.get());
@@ -159,7 +160,6 @@ impl LauncherSection {
             if is_by_itself && !self.tiles.is_empty() {
                 self.guard.hold_every(cx.background_executor().now());
             }
-            // For the island, which read this section's height before.
             window.request_animation_frame();
         }
     }

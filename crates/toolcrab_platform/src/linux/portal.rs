@@ -253,13 +253,13 @@ impl Hotkeys for PortalHotkeys {
     }
 }
 
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 pub(crate) fn register_hotkeys(
     app_id: &str,
     requests: Vec<HotkeyRequest>,
     on_event: Box<dyn Fn(HotkeyEvent) + Send>,
 ) -> Box<dyn Hotkeys> {
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-    // Binding no ids would wipe the keys the desktop keeps for this app.
     let state = if ids.is_empty() {
         HotkeysState::Ready
     } else {
@@ -377,6 +377,8 @@ enum Ended {
 
 /// Binds on the `current` connection (its number and the portal it talks to) and answers the
 /// asks for that session until a sign or the handle's end stops it.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 fn serve_session(
     portal: &GlobalShortcuts,
     requests: &[HotkeyRequest],
@@ -429,7 +431,6 @@ fn serve_session(
             Ok(Ask::Stop) | Err(_) => break Ended::Stopped,
         }
     };
-    // Otherwise the session is closed already or unknown to the portal that is there now.
     if let (Ended::Stopped, Some(session)) = (&ended, session) {
         let _ = zbus::block_on(session.close());
     }
@@ -523,6 +524,8 @@ fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
 }
 
 /// A new connection registered under `app_id` with the GlobalShortcuts portal on it.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), HotkeysState> {
     let failed =
         |error: &dyn std::fmt::Display| shortcuts::state_after(Failure::Error(&error.to_string()));
@@ -530,8 +533,6 @@ async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), Ho
         .await
         .map_err(|error| failed(&error))?;
     let app_id = ashpd::AppID::try_from(app_id).map_err(|error| failed(&error))?;
-    // Must be the connection's first portal call: the registry refuses a connection that the
-    // portal already knows.
     ashpd::register_host_app_with_connection(connection.clone(), app_id)
         .await
         .map_err(|error| failed(&error))?;
@@ -603,6 +604,8 @@ fn failure_state(error: &ashpd::Error) -> HotkeysState {
 /// Reads the portal's signals and its bus name's owner changes on their own threads, which end
 /// with the connection and tell `signs` of everything that can stop the hotkeys, as signs of
 /// connection `generation`. Subscribed before the first bind, so no early signal is missed.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 fn listen(
     connection: &zbus::Connection,
     ids: &[&'static str],
@@ -610,8 +613,6 @@ fn listen(
     signs: &mpsc::Sender<Ask>,
     generation: u64,
 ) -> zbus::Result<()> {
-    // The namespace also covers the session objects, whose `Closed` the portal sends. The bus
-    // matches the well-known sender against its owner at each signal, also after a restart.
     let portal = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(DESKTOP)?

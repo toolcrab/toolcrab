@@ -803,7 +803,6 @@ mod tests {
         let trigger = trigger({
             let selection = rig.selection.clone();
             move |_| {
-                // The newer gesture ends while the rect is asked, inside the calm.
                 assert!(selection.end(newer));
                 None
             }
@@ -826,7 +825,6 @@ mod tests {
         let trigger = trigger({
             let selection = rig.selection.clone();
             move |_| {
-                // While the worker is busy, a selection ends and a click comes before it is taken.
                 assert!(selection.end(older));
                 assert!(selection.click());
                 None

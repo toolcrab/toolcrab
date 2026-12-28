@@ -433,6 +433,8 @@ fn mutes(model: &AudioModel) -> (Option<bool>, Option<bool>) {
 }
 
 /// The mutes as toggles, on while muted; none for a device without a mute control (`None`).
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
 fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Action> {
     let output = output_muted.map(|muted| {
         let icon = if muted {
@@ -455,7 +457,6 @@ fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Ac
             icon,
             toggle: Some(Toggle {
                 on: muted,
-                // Not "On": under "Mute the microphone" it could be read as the microphone's.
                 word: if muted {
                     t!("audio.quick.muted")
                 } else {

@@ -103,7 +103,6 @@ fn run() -> Result<Option<[f64; 3]>> {
     window.follow(&screen)?;
     poll();
 
-    // The answer once decided, and when to stop waiting for a swallowed button's release.
     let mut done: Option<(Result<Option<[f64; 3]>>, Instant)> = None;
     loop {
         // SAFETY: `message` is a live MSG.
@@ -141,7 +140,6 @@ fn run() -> Result<Option<[f64; 3]>> {
                 unsafe { DispatchMessageW(&message) };
             }
         }
-        // The hooks stay until the release of a swallowed press is swallowed too.
         if let Some((answer, _)) = done.take_if(|(_, until)| !holding() || Instant::now() >= *until)
         {
             return answer;
@@ -259,8 +257,9 @@ impl Session {
     }
 
     /// Runs `event` through the rules and posts what follows; true when it is swallowed.
+    ///
+    /// Decision record: `docs/adr/0025-windows-colour-pick.md`.
     fn handle(&mut self, event: Event) -> bool {
-        // Hooks and `GetAsyncKeyState` both report physical buttons.
         // SAFETY: plain metric query.
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let step = self.picker.step(loupe::logical(event, swapped));
@@ -278,7 +277,6 @@ impl Session {
             // SAFETY: plain values, to this thread's own queue.
             let posted = unsafe { PostThreadMessageW(self.thread, message, WPARAM(0), LPARAM(0)) };
             if posted.is_err() && message != REPAINT {
-                // A full queue must still end the pick, or the hooks would stay.
                 // SAFETY: only flags this thread's loop to end.
                 unsafe { PostQuitMessage(0) };
             }
@@ -432,6 +430,7 @@ impl Drop for OwnedClass {
 struct Loupe(HWND);
 
 impl Loupe {
+    /// Decision record: `docs/adr/0025-windows-colour-pick.md`.
     fn new() -> Result<Self> {
         // SAFETY: the class is registered on this thread; the window is shown by `follow`.
         let hwnd = unsafe {
@@ -459,7 +458,6 @@ impl Loupe {
         // SAFETY: a live window of this thread; opaque, so the layered window shows its pixels.
         unsafe { SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA) }
             .context("cannot make the loupe visible")?;
-        // Before Windows 10 2004 this fails; the loupe then still never covers its source.
         // SAFETY: a live window of this thread.
         let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
         Ok(window)

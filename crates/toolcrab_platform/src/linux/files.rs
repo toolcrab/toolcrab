@@ -110,7 +110,6 @@ pub fn answer_within<T: Send + 'static>(
         return None;
     }
     let _ = answered.recv_timeout(timeout);
-    // Decided under the lock, so an answer racing the timeout goes to exactly one side.
     let mut slot = lock(&slot);
     match std::mem::replace(&mut *slot, Slot::GaveUp) {
         Slot::Answered(answer) => Some(answer),

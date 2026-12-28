@@ -507,7 +507,6 @@ fn split(text: &str) -> (Vec<Word<'_>>, String) {
         parts.extend(Word::new(text, whole.clone(), is_quoted).map(|word| (whole, word)));
     };
     let mut unquoted = String::with_capacity(text.len());
-    // The marks that end the quote the scan is in.
     let mut closing: Option<&[char]> = None;
     let mut start = 0;
     for (at, c) in text.char_indices() {
@@ -570,12 +569,10 @@ fn closing_marks(opening: char) -> Option<&'static [char]> {
 /// not glue, else the longest glue.
 fn phrase_at(words: &[Word], table: &Table) -> Option<(usize, Meaning)> {
     let mut joined = String::new();
-    // `joined` with the place of a counted phrase for its first number.
     let mut with_place: Option<(String, Number)> = None;
     let mut found = None;
     for (i, word) in words.iter().enumerate() {
         let Some(key) = &word.key else { break };
-        // Nothing stands between an elision and the rest of its part.
         let blank = match i > 0 && words[i - 1].range.end < word.range.start {
             true => " ",
             false => "",
@@ -1690,7 +1687,6 @@ mod tests {
             ("таблиця excel", "", Spreadsheet, "таблиця"),
             ("photos and pictures of Anna", "Anna", Image, "photos"),
             ("pdf documents", "", Pdf, "pdf"),
-            // Whole phrases of the French list.
             ("documents pdf", "", Pdf, "documents pdf"),
             ("documents excel", "", Spreadsheet, "documents excel"),
             ("docs pdf", "", Pdf, "pdf"),
@@ -1897,7 +1893,6 @@ mod tests {
         let sunday = (2026, 12, 27);
         let new_year = (2027, 1, 1);
         let cases: &[(Date, &str, &str, Days)] = &[
-            // The day it is seen from, the text, what the chip shows, the days.
             (
                 thursday,
                 "day before yesterday",
@@ -1910,7 +1905,6 @@ mod tests {
                 "2026-12-30",
                 ((2026, 12, 30), (2026, 12, 31)),
             ),
-            // A time that reaches today ends with tomorrow.
             (
                 thursday,
                 "this week",
@@ -2158,7 +2152,6 @@ mod tests {
         const SINCE_FRIDAY: &str = "2026-12-18 – 2026-12-24";
         const WEEK: &str = "2026-12-21 – 2026-12-24";
         const WEEKEND: &str = "2026-12-19 – 2026-12-20";
-        // By the languages of `LANGS`.
         for (shown, texts) in [
             (
                 "2026-12-22",
@@ -2518,7 +2511,6 @@ mod tests {
 
     #[test]
     fn each_weekday_is_the_newest_before_today_in_each_language() {
-        // From Monday to Sunday; the 24th is a Thursday.
         let dates_of = [21, 22, 23, 17, 18, 19, 20];
         for days in [
             "monday tuesday wednesday thursday friday saturday sunday",
@@ -2624,7 +2616,6 @@ mod tests {
             assert_eq!(found, Some((shown.into(), words)), "{text}");
             assert_eq!(read(text, &times()).name, name, "{text}");
         }
-        // The word after the year belongs to the next ones.
         let year = |words| Some((Period::Year(2021), words));
         let photos = Some((FileKind::Image, "photos"));
         let text = "photos from 2021 on the beach";
@@ -2742,7 +2733,6 @@ mod tests {
     #[test]
     fn a_number_or_a_year_without_a_word_of_time_is_a_part_of_the_name() {
         for text in [
-            // A year alone.
             "report 2021 v2",
             "2019 taxes scan",
             "best of 2021",
@@ -2753,7 +2743,6 @@ mod tests {
             "Bilanz 2020",
             "Haushalt 2021 Entwurf",
             "2021 bilanço",
-            // A number and a unit.
             "5 days in rome",
             "3 months plan",
             "2 weeks notice",
@@ -2767,7 +2756,6 @@ mod tests {
             "zwei Wochen Urlaub",
             "3 jours à Paris",
             "7日間 ダイエット",
-            // Numbers that are no time.
             "windows 10 iso",
             "chapter 3 draft",
             "last 5 minutes",
@@ -2779,7 +2767,6 @@ mod tests {
             "last 1.5 days",
             "2-3 days ago",
             "last v2 days",
-            // No year that has been.
             "from 12 to 15",
             "room 2050 plan",
             "from 2050",
@@ -2789,7 +2776,6 @@ mod tests {
             "5 год обучения",
             "за 12 рік",
             "aus 12",
-            // Before, after or for a year.
             "since 2021",
             "before 2021",
             "seit 2021",
@@ -2806,7 +2792,6 @@ mod tests {
             "depois de 2021",
             "à partir de 2021",
             "2021 yılından beri",
-            // Before, after, until or since a year: English.
             "taxes until 2021",
             "taxes up to 2021",
             "taxes by 2021",
@@ -2827,7 +2812,6 @@ mod tests {
             "taxes from 2021 and later",
             "taxes from 2021 or earlier",
             "taxes from 2021 or later",
-            // Before, after, until or since a year: Ukrainian.
             "договори до 2021",
             "договори після 2021",
             "договори раніше 2021",
@@ -2847,7 +2831,6 @@ mod tests {
             "договори починаючи з 2021 року",
             "договори починаючи із 2021 року",
             "договори починаючи від 2021 року",
-            // Before, after, until or since a year: Russian.
             "договоры до 2021",
             "договоры раньше 2021",
             "договоры раньше 2021 года",
@@ -2864,7 +2847,6 @@ mod tests {
             "договоры начиная с 2021 года",
             "договоры к 2021",
             "договоры к 2021 году",
-            // Before, after, until or since a year: German.
             "Verträge vor dem Jahr 2021",
             "Verträge nach 2021",
             "Verträge nach dem Jahr 2021",
@@ -2882,7 +2864,6 @@ mod tests {
             "Verträge spätestens 2021",
             "Verträge spätestens in 2021",
             "Verträge spätestens im Jahr 2021",
-            // Before, after, until or since a year: Spanish.
             "facturas antes del 2021",
             "facturas antes del año 2021",
             "facturas después del 2021",
@@ -2909,7 +2890,6 @@ mod tests {
             "facturas para 2021",
             "facturas para el año 2021",
             "facturas a más tardar en 2021",
-            // Before, after, until or since a year: French.
             "factures avant 2021",
             "factures avant l'année 2021",
             "factures avant l'an 2021",
@@ -2935,7 +2915,6 @@ mod tests {
             "factures d'ici à 2021",
             "factures d'ici l'année 2021",
             "factures au plus tard en 2021",
-            // Before, after, until or since a year: Italian.
             "fatture prima del 2021",
             "fatture prima dell'anno 2021",
             "fatture dopo 2021",
@@ -2954,7 +2933,6 @@ mod tests {
             "fatture entro il 2021",
             "fatture entro l'anno 2021",
             "fatture al più tardi nel 2021",
-            // Before, after, until or since a year: Japanese.
             "2021年以前 請求書",
             "2021年以降 請求書",
             "2021年以降の 請求書",
@@ -2981,7 +2959,6 @@ mod tests {
             "2021年 までに 請求書",
             "2021年 から 請求書",
             "2021年 からの 請求書",
-            // Before, after, until or since a year: Portuguese.
             "faturas antes do ano 2021",
             "faturas antes do ano de 2021",
             "faturas depois do ano 2021",
@@ -3008,7 +2985,6 @@ mod tests {
             "faturas de 2021 para cá",
             "faturas para o ano de 2021",
             "faturas o mais tardar em 2021",
-            // Before, after, until or since a year: Turkish.
             "2021'den önce faturalar",
             "2021'den önceki faturalar",
             "2021'den öncesi faturalar",
@@ -3038,10 +3014,8 @@ mod tests {
             "2021'den bu yana faturalar",
             "договори пізніше ніж в 2021",
             "договоры позже чем в 2021",
-            // "Of the" in Portuguese, "two" in Spanish.
             "viagem dos últimos dias",
             "relatórios dos últimos meses",
-            // The place of a number in the phrase file.
             "last {n} days",
             "過去{n}日間 Zed",
         ] {
@@ -3132,7 +3106,6 @@ mod tests {
             ("all \"pdf\"", "pdf", true),
             ("files from \"yesterday\"", "yesterday", true),
             ("звіт про «за вчора»", "звіт за вчора", true),
-            // An inch mark opens a quote that goes on to the end.
             ("the 2\" pipe", "2 pipe", true),
             ("\"pdf\" report", "pdf report", false),
             ("«за вчора» звіт", "за вчора звіт", false),
@@ -3245,7 +3218,6 @@ mod tests {
                 None,
                 Some((Period::PastWeek, "l'ultima settimana")),
             ),
-            // The rest begins a phrase of more words.
             (
                 "pdf quell'ultima settimana",
                 "",
@@ -3255,9 +3227,7 @@ mod tests {
             ("pdf l'image", "image", pdf, None),
             ("pdf d' Anna", "Anna", pdf, None),
             ("pdf (d'Anna) l'.", "Anna)", pdf, None),
-            // No elision of the lists.
             ("pdf don't", "don't", pdf, None),
-            // A consonant follows, so it is none.
             ("pdf Dell's", "Dell's", pdf, None),
             ("pdf C'deki", "C'deki", pdf, None),
             ("photos l'viv", "l'viv", Some((Image, "photos")), None),
@@ -3408,7 +3378,6 @@ mod tests {
                 assert_eq!(values(&read), values(&plain), "{typed}");
             }
         }
-        // The name keeps the mark, and a word with it is not cut.
         check("фото Соловʼїна", "Соловʼїна", image("фото"), None);
     }
 
@@ -3480,7 +3449,6 @@ mod tests {
                 phrase,
                 "spaced once, trimmed"
             );
-            // An elision, alone or as the last word of the glue.
             let elision = phrase.rsplit(' ').next().filter(|last| {
                 meaning == Meaning::Skip
                     && last.ends_with('\'')

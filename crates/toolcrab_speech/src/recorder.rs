@@ -374,7 +374,6 @@ impl<W: Write + Seek> Writer<W> {
                 let ms = ((dropped - dropped_seen) * 1000 / per_second) as u32;
                 dropped_seen = dropped;
                 glitches_seen = glitches;
-                // Audio lost while paused was not going to the file anyway.
                 if writing {
                     self.send(RecEvent::Gap { at: made, ms });
                 }

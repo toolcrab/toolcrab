@@ -287,7 +287,6 @@ pub fn start(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         while changes.next().await.is_some() {
-            // A download reports often; one look at the newest status covers them all.
             while changes.try_recv().is_ok() {}
             cx.update(changed);
         }

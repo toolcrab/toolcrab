@@ -74,7 +74,6 @@ fn watch(
     let mut burst = Burst::new(Burst::SELECTION_QUIET);
     loop {
         match next_event(conn, &burst) {
-            // An app that drops its selection leaves no text to copy.
             Ok(Some(Event::XfixesSelectionNotify(notify))) if notify.owner != x11rb::NONE => {
                 burst.owner_changed(Instant::now());
             }

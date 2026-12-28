@@ -173,7 +173,6 @@ fn a_stall_prepares_again_with_the_last_unit_heard_marked() {
         assert_eq!(bar_now.spoken, Some(unit), "unit {unit} of {units}");
         assert!(bar_now.preparing);
         assert_eq!(bar_now.at, Some(At { unit, units }));
-        // The next unit sounds.
         let heard = ReadPlace {
             unit: (unit + 1).min(units - 1),
             heard: true,
@@ -183,14 +182,12 @@ fn a_stall_prepares_again_with_the_last_unit_heard_marked() {
         assert_eq!(speaking.spoken, Some(heard.unit));
         assert!(!speaking.preparing);
     }
-    // Paused in a stall: the paused look, nothing awaited.
     let stalled = ReadPlace {
         stalled: true,
         ..unheard(4, 9)
     };
     let paused = bar(Some(&status(true, true)), Some(&stalled)).unwrap();
     assert_eq!((paused.spoken, paused.preparing), (Some(4), false));
-    // Before anything is heard and after a seek, preparing marks nothing, as before.
     let waiting = bar(Some(&reading), Some(&unheard(4, 9))).unwrap();
     assert_eq!((waiting.spoken, waiting.preparing), (None, true));
     assert_eq!(
@@ -843,11 +840,12 @@ fn ended(cx: &mut gpui::TestAppContext) -> Option<Bar> {
 
 /// A reading of `nine` at unit 3, then its end while the pointer is over the window: the bar
 /// stays ended.
+///
+/// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 fn end_under_the_pointer(model: &Entity<ReadAloudModel>, cx: &mut gpui::TestAppContext) {
     set_place(model, Some(at(nine())), cx);
     assert!(settle_at(model, Some(status(true, false)), cx));
     point(true, cx);
-    // The service may clear the place before it tells the reading ended.
     set_place(model, None, cx);
     assert!(settle_at(model, Some(status(true, false)), cx));
     assert!(settle_at(model, Some(status(false, false)), cx), "ended");
@@ -1122,7 +1120,6 @@ fn repeat_on_an_ended_bar_reads_its_text_again_from_the_start(cx: &mut gpui::Tes
     let (text, blocks) = text_of(&nine());
     assert_eq!((&given[0].0, &given[0].1), (&text, &blocks));
     assert!(dispatched().is_empty(), "no command");
-    // The service runs it: a normal reading again.
     assert!(settle_at(&model, Some(status(true, false)), cx));
     assert_eq!(ended(cx), None);
     set_place(
@@ -1232,6 +1229,7 @@ fn a_new_reading_replaces_an_ended_bar_and_a_recording_asking_the_place_closes_i
     assert_eq!(watches(), (1, 0));
 }
 
+/// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 #[gpui::test]
 fn a_reading_that_replaces_another_and_stops_before_its_text_shows_no_earlier_text(
     cx: &mut gpui::TestAppContext,
@@ -1244,7 +1242,6 @@ fn a_reading_that_replaces_another_and_stops_before_its_text_shows_no_earlier_te
     set_place(&model, Some(at(nine())), cx);
     assert!(settle_at(&model, Some(status(true, false)), cx));
     point(true, cx);
-    // The status may tell the new reading before the old one's place is gone.
     assert!(settle_at(&model, Some(second.clone()), cx));
     let running = cx.update(|cx| shown(cx)).unwrap();
     assert!(
@@ -1342,7 +1339,6 @@ fn the_window_tells_the_pointer_over_it_and_close_sits_at_the_top_right_over_the
     window.run_until_parked();
     assert!(!hovered(window), "the pointer left it");
 
-    // As the dictation panel's: the same control, 8 pt in from the border, centred in the row.
     let (width, height) = (SIZE.0 as f32, SIZE.1 as f32);
     let icon = toolcrab_ui::tokens::ICON_BUTTON;
     let row = toolcrab_ui::tokens::PANEL_TOP_ROW;

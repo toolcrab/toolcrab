@@ -244,6 +244,7 @@ fn swatch(color: Option<Rgb>, size: f32, border: gpui::Hsla) -> gpui::Div {
 }
 
 impl Render for ColorSection {
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let placeholders = placeholders();
         if placeholders != self.placeholders {
@@ -495,7 +496,6 @@ impl Render for ColorSection {
                 .into_any_element()
         };
 
-        // Content height, so a scrolling parent (the main window) can scroll it.
         v_flex()
             .w_full()
             .gap(px(tokens::GAP))

@@ -396,12 +396,12 @@ pub(crate) mod tests {
         lines
     }
 
+    /// Decision record: `docs/adr/0073-tests-on-every-system.md`.
     #[gpui::test]
     fn the_start_reads_the_system_and_tells_of_a_watch_that_failed(cx: &mut gpui::TestAppContext) {
         capture_logs();
         cx.update(|cx| {
             let truth = mistake_the_system(cx);
-            // A test is not on the main thread, where macOS wants its watch.
             let failed = toolcrab_platform::watch_display_needs(Box::new(|| {}))
                 .is_err_and(|error| !toolcrab_platform::is_unsupported(&error));
             init(cx);

@@ -82,6 +82,8 @@ pub struct ChunkText {
 /// confident language is known, since a weak chunk may take a later chunk's. Returns the absolute
 /// sample up to which the audio is consumed, at least `from`. Once `abort` is set it returns
 /// early, the chunks reported so far consumed. An error leaves the chunks already reported.
+///
+/// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_window(
     audio: &[f32],
@@ -125,8 +127,6 @@ pub fn transcribe_window(
     let mut detections = Vec::with_capacity(chunks.len());
     let mut window_hint = None;
     if only.is_none() {
-        // Last to first: the first decode then follows the detection of its own audio, which
-        // the recognizer may reuse (`Whisper` skips the second encoder pass).
         for (i, c) in chunks.iter().enumerate().rev() {
             if aborted() {
                 return Ok(from);
@@ -168,8 +168,6 @@ pub fn transcribe_window(
         if aborted() {
             return Ok(consumed);
         }
-        // Right before the decode of the same audio, which then reuses its encoder pass. Its
-        // error only costs the hint.
         if i == 0 && only.is_some() && carry.listen {
             carry.listen = false;
             if let Ok(detected) = rec.detect(samples(c), &policy.languages) {
@@ -1547,7 +1545,6 @@ mod tests {
     fn a_preview_decodes_its_speech_only_up_to_the_end_of_it_and_a_pad() {
         let scripts = vec![said("uk", 0.9, " A.")];
         let p = policy(&["uk"]);
-        // The span with 100 ms or no silence after it may still run: decoded, but not done.
         for (silence_after, decoded_ms, speech_to) in
             [(3_000, 1_700, 1_800), (100, 1_600, 300), (0, 1_500, 300)]
         {
@@ -1609,7 +1606,6 @@ mod tests {
         );
         assert_eq!(run(&spoke_on(249), 1_500, 0), (None, 0));
         assert_eq!(NEW_SPEECH, 250 * MS);
-        // `after` is absolute: the audio starting 10 s into the dictation.
         let at = 10_000 * MS;
         assert_eq!(run(&grew_silent, 11_500, at), (None, 0));
         assert_eq!(run(&grew_silent, 11_000, at), (Some(at + 1_500 * MS), 1));

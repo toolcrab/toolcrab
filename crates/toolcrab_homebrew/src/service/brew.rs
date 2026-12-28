@@ -167,12 +167,12 @@ pub trait Runner: Send + Sync {
 /// The real `brew`.
 pub struct SystemRunner;
 
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 fn command(brew: &Path, args: &[impl AsRef<str>]) -> Command {
     let mut command = Command::new(brew);
     command
         .args(args.iter().map(AsRef::as_ref))
         .envs(ENV)
-        // No terminal and no input: a `sudo` password prompt fails at once instead of waiting.
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -206,6 +206,8 @@ const TERM_GRACE: Duration = Duration::from_secs(1);
 /// grandchild such as `brew update`'s `git fetch` does not live on holding the pipes. The group
 /// gets SIGTERM, then SIGKILL for whatever is left after `TERM_GRACE`; returns as soon as it is
 /// gone. Never reads the pipes.
+///
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
@@ -215,7 +217,6 @@ fn kill_group(child: &mut Child) {
         signal(libc::SIGTERM);
         let until = Instant::now() + TERM_GRACE;
         loop {
-            // The child is reaped first: as a zombie it still counts as a member.
             let reaped = matches!(child.try_wait(), Ok(Some(_)));
             if reaped && signal(0) != 0 {
                 break;
@@ -249,6 +250,7 @@ impl Runner for SystemRunner {
         locate(|path| path.is_file(), path.as_deref())
     }
 
+    /// Decision record: `docs/adr/0085-homebrew-processes.md`.
     fn read(
         &self,
         brew: &Path,
@@ -269,7 +271,6 @@ impl Runner for SystemRunner {
                 break status;
             }
             if stop.load(Ordering::SeqCst) {
-                // A read changes nothing, so a kill is safe.
                 kill_group(&mut child);
                 let _ = child.wait();
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
@@ -300,6 +301,7 @@ impl Runner for SystemRunner {
             .ok()
     }
 
+    /// Decision record: `docs/adr/0085-homebrew-processes.md`.
     fn stream(
         &self,
         brew: &Path,
@@ -330,7 +332,6 @@ impl Runner for SystemRunner {
                 } else if cancel.load(Ordering::SeqCst) {
                     match terminated_at {
                         None => {
-                            // The child we spawned, by its own pid only.
                             let _ = toolcrab_platform::stop_process(
                                 toolcrab_platform::Pid(child.id()),
                                 toolcrab_platform::StopMode::AskToClose,
@@ -626,8 +627,6 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert!(gone(grandchild), "the grandchild {grandchild} was killed");
 
-        // A grandchild that cleans up on SIGTERM (as `git` removes its lock files) gets the
-        // chance, and the read does not wait out the grace.
         let dir = std::env::temp_dir().join(format!("toolcrab-brew-term-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -660,7 +659,6 @@ mod tests {
         let grandchild: libc::pid_t = output.stdout.trim().parse().unwrap();
         assert!(gone(grandchild), "the grandchild {grandchild} ended");
 
-        // One that ignores SIGTERM is killed once the grace is over.
         let started = Instant::now();
         let output = runner
             .read(

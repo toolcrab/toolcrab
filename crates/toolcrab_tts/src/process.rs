@@ -78,6 +78,8 @@ pub fn helper_path() -> Result<PathBuf> {
 /// `helper_path` over `exe_dir` (the running program's folder, if known), the value of
 /// `HELPER_ENV`, the program `suffix`, the step that makes a path absolute and the test that a
 /// file is there.
+///
+/// Decision record: `docs/adr/0102-tts-helper-process.md`.
 fn find_helper(
     exe_dir: Option<&Path>,
     env: Option<&std::ffi::OsStr>,
@@ -91,7 +93,6 @@ fn find_helper(
             .unwrap_or(Path::new(""))
             .join(format!("{HELPER_NAME}{suffix}")),
     };
-    // A bare name would make `Command::new` search PATH, not the folder checked here.
     let path = absolute(&path).map_err(|_| Error::HelperMissing(path))?;
     if exists(&path) {
         Ok(path)
@@ -327,8 +328,8 @@ impl ProcessLoaded {
             .map_or_else(|e| e.to_string(), |status| status.to_string())
     }
 
+    /// Decision record: `docs/adr/0102-tts-helper-process.md`.
     fn ready(&self, timeout: Duration) -> Result<()> {
-        // `recv_timeout` waits without a deadline when `timeout` overflows `Instant`.
         match lock(&self.session).frames.recv_timeout(timeout) {
             Ok(Ok(Frame::Ready)) => {
                 self.tail.quiet();
@@ -365,6 +366,8 @@ impl ProcessLoaded {
     }
 
     /// Speaks `unit` under the unit timeout and the drain cap of `times`.
+    ///
+    /// Decision record: `docs/adr/0102-tts-helper-process.md`.
     fn speak(
         &self,
         unit: &Unit,
@@ -382,7 +385,6 @@ impl ProcessLoaded {
             return Err(Error::NotLoaded);
         }
         self.drain(&mut session, cancel, timeout, drain_cap)?;
-        // A helper seen dead may not have reached its stdout reader's end yet: wait for it.
         let wait = if self.is_alive() {
             Duration::ZERO
         } else {

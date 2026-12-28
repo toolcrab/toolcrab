@@ -144,7 +144,6 @@ fn kept_text_comes_when_the_user_asks_for_the_window_an_agent_opened(cx: &mut Te
     let view = rig.rig.view.clone();
     rig.rig.window.update(|window, cx| {
         view.update(cx, |view, cx| {
-            // As a page left with an empty field.
             view.search
                 .update(cx, |search, cx| search.set_value("", window, cx));
             view.query.clear();
@@ -226,7 +225,6 @@ fn kept_text_of_the_island_waits_for_the_island(cx: &mut TestAppContext) {
     rig.click_on(OPEN);
     for panel in [Presentation::Popover, Presentation::Centre] {
         rig.assert_next(panel, "", Filter::All);
-        // An empty field does not take the place of what is kept.
         rig.click_on(OPEN);
     }
     rig.assert_next(Presentation::Island, "invoice", Filter::Files);
@@ -256,7 +254,6 @@ fn kept_text_of_the_island_stays_over_an_opening_by_hover(cx: &mut TestAppContex
     let empty = (String::new(), String::new(), Filter::All);
     assert_eq!(rig.search_of(&hovered), empty);
 
-    // The user goes on to work in it.
     let mut window = VisualTestContext::from_window(handle.into(), &rig.rig.window);
     window.update(|window, cx| {
         opener::note_shown(window, cx);
@@ -316,7 +313,6 @@ fn kept_text_of_a_panel_that_closed_during_the_first_reading(cx: &mut TestAppCon
     let _first = rig.open_another_as(Presentation::Popover);
     rig.assert_search("invoice", Filter::Files);
 
-    // Closed by Esc: the panel asks for nothing.
     let _second = rig.open_another_as(Presentation::Popover);
     rig.assert_search("", Filter::All);
 
@@ -342,7 +338,6 @@ fn kept_is_nothing_by_a_panel_that_closed_while_no_guarded_folder_was_read(
         let _old = rig.open_another_as(Presentation::Popover);
         rig.assert_search("", Filter::All);
     }
-    // The question comes for one inside a guarded folder and for one that holds it.
     for guarded in [dir.clone(), dir.join("docs/Desktop")] {
         rig.disk.set(|world| world.guarded = vec![guarded]);
         rig.rig.window.simulate_input("invoice");

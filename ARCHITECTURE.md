@@ -1964,7 +1964,10 @@ MCP tools, the agent log, settings pages).
 - No clippy warnings (`cargo clippy --workspace --all-targets -- -D warnings`); an
   `#[allow(clippy::…)]` is local to one item.
 - Every Rust file starts with a `//!` header. Public items document their contract (units,
-  defaults, thread). Inline comments are rare and explain why.
+  defaults, thread). No new plain `//` comments in Rust code: only `///` and `//!` docs and
+  `// SAFETY:` are allowed, and a decision goes to [docs/adr/](docs/adr/README.md), to which the
+  code points with a `Decision record:` doc line. CI runs `scripts/comments/comment_ratchet.py`,
+  which holds a per-file baseline that only goes down.
 - Plain, short English in comments, docs and UI text.
 - Performance rules for new code, how to measure, and the techniques used or rejected are in
   [docs/practices/](docs/practices/README.md).

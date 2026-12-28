@@ -171,7 +171,6 @@ pub fn read_offer(
     let content = match read_as(types.iter().map(String::as_str), kinds) {
         ReadAs::Files => match raw.files() {
             Some(files) => PasteboardContent::Files(files),
-            // File references we cannot turn into paths: nothing, never their icon.
             None => return Ok(PasteboardRead::Empty),
         },
         ReadAs::Image => match raw.image_png()? {
@@ -244,8 +243,6 @@ mod tests {
     fn real_image_copies_stay_images() {
         assert_eq!(read_as([PNG], &MACOS), ReadAs::Image, "a screenshot");
         assert_eq!(read_as([TIFF], &MACOS), ReadAs::Image);
-        // "Copy Image" in a browser: the image plus the page's URL as text and as a web URL
-        // (public.url), never a file URL.
         assert_eq!(
             read_as([TIFF, TEXT, "public.url", "public.html"], &MACOS),
             ReadAs::Image

@@ -620,7 +620,6 @@ pub(crate) mod tests {
         rig.shared
             .change(|timers, now| timers.pause(id, now))
             .unwrap();
-        // Each change wakes the waiter once; let it take that round first.
         thread::sleep(Duration::from_millis(50));
         let rounds = rig.shared.rounds.load(Ordering::SeqCst);
         thread::sleep(Duration::from_millis(100));
@@ -777,7 +776,6 @@ pub(crate) mod tests {
         let rig = rig();
         let dir = TempDir::new("timer-due-change");
         let store = Store::new(dir.path().to_path_buf());
-        // No waiter: only `change` can find the end.
         rig.shared.load(store.clone());
         let start = |seconds, label: &str| {
             rig.shared
@@ -1122,7 +1120,6 @@ pub(crate) mod tests {
             .shared
             .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
             .unwrap();
-        // The Mac slept two hours past the end: the end and its hour both passed unseen.
         let announced = 5 + 2 * 3600;
         move_clock(&rig, at(announced));
         wait_for("the end", || !rig.notices.lock().unwrap().is_empty());

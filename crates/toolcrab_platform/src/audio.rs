@@ -529,7 +529,6 @@ impl TapGain {
     /// balance's steps from full left above it. A balance beyond ±1 is clamped, NaN is the
     /// centre.
     fn to_bits(self) -> u64 {
-        // NaN casts to 0.
         let steps = (self.balance.clamp(-1.0, 1.0) * BALANCE_STEPS).round() as i32;
         let from_left = (steps + BALANCE_STEPS as i32) as u64;
         from_left << 33 | u64::from(self.relative) << 32 | u64::from(self.gain.to_bits())
@@ -1919,7 +1918,6 @@ mod tests {
 
     #[test]
     fn the_limiter_uses_the_louder_side_after_the_balance() {
-        // Boost 2.0 at full right: the left is silent, so only the right decides the limit.
         let (out, peak_in, peak_out) = play(&[0.9, 0.4, 0.9, -0.25], 2, &[(2, 4)], 2.0, 1.0);
         assert_eq!(
             out,
@@ -2447,7 +2445,6 @@ mod tests {
 
     #[test]
     fn a_partial_frame_is_not_played() {
-        // Input: one frame and a stray left sample; output: two frames and a stray sample.
         let (out, peak_in, _) = play(&[0.1, -0.2, 0.9], 2, &[(2, 5)], 1.0, 0.0);
         assert_eq!(out, [vec![0.1, -0.2, 0.0, 0.0, 0.0]]);
         assert_eq!(peak_in, 0.2);
@@ -2483,7 +2480,6 @@ mod tests {
 
     #[test]
     fn the_limiter_scales_every_buffer_by_the_same_factor() {
-        // Boost 2: the left would reach 1.6, so both sides are scaled by 1 / 1.6.
         let input = [0.8, 0.4, -0.4, -0.2];
         let (out, peak_in, peak_out) = play(&input, 2, &[(1, 2), (1, 2)], 2.0, 0.0);
         assert_eq!(out, [vec![1.0, -0.5], vec![0.5, -0.25]]);
@@ -2564,7 +2560,6 @@ mod tests {
             let balance = f32::from(percent) / 100.0;
             assert_eq!(kept(balance), balance, "{percent} % exactly");
         }
-        // Between the percents: half a step, and the rounding of f32 itself near 1.
         let most = 0.5 / f64::from(BALANCE_STEPS) + f64::from(f32::EPSILON);
         let mut last = -1.0;
         for index in 0..=70_001i32 {
@@ -2682,9 +2677,6 @@ mod tests {
     #[test]
     fn a_reader_never_sees_a_part_of_one_level_with_a_part_of_another() {
         const READS: usize = 300_000;
-        // An app at 30 % in the system mixer, left alone and then set to 25 % on the right side
-        // by the user: gain 1 without the flag, or either with the other's balance, would be
-        // heard on a side that should be quieter or silent.
         let levels =
             [(1.0, true, 0.0), (0.25, false, 1.0)].map(|(gain, relative, balance)| TapGain {
                 gain,
@@ -2992,7 +2984,6 @@ mod tests {
 
     #[test]
     fn zero_tails_on_every_buffer_raise_the_flag_after_one_second() {
-        // 48 000 frames: the 94th buffer of 512 frames reaches one second.
         for zeros in [1, 40, 511] {
             let meter = TapMeter::new(1.0);
             let raised = first_flag(&meter, 500, |index| music(512, zeros, index * 512));

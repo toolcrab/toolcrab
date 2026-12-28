@@ -693,7 +693,6 @@ mod tests {
         operation.failure = Some(RunFailure::NotFound);
         assert_eq!(rows(&operation), [LogRow::Failure], "only the failure");
         operation.failure = None;
-        // The same text twice is two rows.
         for _ in 0..3 {
             operation.log.push("same".into());
         }
@@ -701,7 +700,6 @@ mod tests {
             rows(&operation),
             (0..3).map(LogRow::Line).collect::<Vec<_>>()
         );
-        // At the cap: the first drop brings the header, the kept lines keep their numbers.
         operation.log.push("4th".into());
         let after_one = [
             LogRow::Dropped,
@@ -718,7 +716,6 @@ mod tests {
         expected.extend((6..9).map(LogRow::Line));
         expected.push(LogRow::Failure);
         assert_eq!(rows(&operation), expected);
-        // Cleared: new lines get new numbers, so they never pass for the cleared ones.
         operation.log.clear();
         operation.failure = None;
         assert_eq!(rows(&operation), []);

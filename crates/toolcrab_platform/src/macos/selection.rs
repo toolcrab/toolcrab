@@ -74,7 +74,8 @@ const CHROMIUM_BROWSERS: [&str; 17] = [
 /// The app-wide switch that makes an app build its whole Accessibility tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TreeFlag {
-    /// `AXManualAccessibility`: Electron apps.
+    /// `AXManualAccessibility`: every other app. Electron needs it; Safari and Firefox show their
+    /// pages without it.
     Manual,
     /// `AXEnhancedUserInterface`: Chromium browsers only, as it also makes window-arranging
     /// tools animate their windows.
@@ -285,7 +286,6 @@ impl Drop for MacSelectionWatch {
             // SAFETY: the object was returned by `addGlobalMonitor…` and is removed once.
             unsafe { NSEvent::removeMonitor(&monitor) };
         }
-        // Ends `pump_gestures` even while AppKit still holds the handler.
         self.events.borrow_mut().take();
     }
 }
@@ -323,13 +323,13 @@ impl MacSelectionHold {
 }
 
 impl Drop for MacSelectionHold {
+    /// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
     fn drop(&mut self) {
         drop(self.activations.take());
         let switched = lock(&self.trees).stop();
         if switched.is_empty() {
             return;
         }
-        // Off the main thread: a hung app holds each set up to its timeout.
         let trees = self.trees.clone();
         let busy = TREE_WORK.begin();
         let _ = std::thread::Builder::new()
@@ -345,6 +345,7 @@ impl Drop for MacSelectionHold {
 }
 
 impl SelectionSource for MacSelection {
+    /// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
     fn watch(
         &self,
         on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
@@ -365,8 +366,6 @@ impl SelectionSource for MacSelection {
             let input = match event.r#type() {
                 NSEventType::LeftMouseDown => {
                     let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
-                    // A plain single press is read at its first drag: most presses are clicks,
-                    // which never need the cursor, and a reading asks the window server.
                     let read_now =
                         shift || event.clickCount() >= 2 || log::log_enabled!(log::Level::Debug);
                     *lock(&GESTURE_CURSOR) = Some(GestureCursor {
@@ -1404,6 +1403,8 @@ enum Taken {
 /// a flag the app did not tell (`None`) may be another tool's, and a set it answers late would
 /// leave it on with nobody to switch it off; such an app is left to be asked again. `set` sets
 /// the flag and tells whether the app took it.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
 fn set_on(
     trees: &Mutex<Trees>,
     pid: i32,
@@ -1419,7 +1420,6 @@ fn set_on(
             return Taken::Untold;
         }
     }
-    // Chrome answers "not implemented" to the set yet takes it.
     let taken = if set(true) {
         Taken::Yes
     } else {
@@ -1616,6 +1616,8 @@ fn selected_bounds(element: &Owned, deadline: Instant) -> Option<ScreenRect> {
 /// `AXSelectedText`, else the string of its `AXSelectedTextRange`, else of its text markers; the
 /// `AXSelectedText` and text-marker strings are [`web_repaired`] with [`blocks`] when it has text
 /// markers. Empty only when all the browser gave lay outside the selection.
+///
+/// Decision record: `docs/adr/0020-web-selection-text.md`.
 fn selected_text(
     element: &Owned,
     deadline: Instant,
@@ -1625,8 +1627,6 @@ fn selected_text(
         let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
         ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
     };
-    // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
-    // Outside web content this costs one attribute call that answers nothing.
     let repaired = |text: String, route| {
         let (read, blocks, left) = web_repaired(element, &text, deadline);
         if let Some(left) = left {
@@ -1716,7 +1716,6 @@ fn web_repaired(
             let (kind, item) = (ends.get(block))
                 .filter(|_| !shapes_off())
                 .map_or((BlockKind::Text, None), |at| kind_at(element, at, deadline));
-            // Only the first block can start past its marker: the others start where a block does.
             let start = start.as_ref().filter(|_| index == 0);
             let marker = item.map_or(0, |item| list_marker(element, &item, text, start, deadline));
             TextBlock { end, kind, marker }
@@ -1770,6 +1769,8 @@ fn told<T>(repair: Result<T, Kept>, reach: &Reach, late: bool) -> (Option<T>, Op
 /// spans, from where it starts, as many as hold all of `plain`, each as the browser draws it, and
 /// how far they reach ([`Reach`]). `None` without text markers. When `deadline` passes or the
 /// browser stops answering mid-walk, the paragraphs read so far, with [`Reach::Part`].
+///
+/// Decision record: `docs/adr/0020-web-selection-text.md`.
 fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
     let range = asked_again_if_timed_out(
         || ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")),
@@ -1778,7 +1779,6 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
     )?;
     let (anchor, focus) = ax::marker_ends(&range)?;
     let in_time = || Instant::now() < deadline;
-    // Each question may wait `ax::TIMEOUT`; past the deadline none is asked.
     let ask = |name, marker: &Owned| {
         in_time()
             .then(|| ax::parameterized(element, name, marker))
@@ -1793,7 +1793,6 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
             start: None,
         });
     }
-    // Chrome's range runs from where the selection was begun: from its end when made upwards.
     let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
     let string = |from: &Owned, to: &Owned| {
         ask(
@@ -1809,7 +1808,6 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
         )?;
         Some((string(from, &next)?, next))
     };
-    // Chrome finds no paragraph end from inside a paragraph's text, only from the one before it.
     let own_paragraph_end = |from: &Owned| {
         let start = ask(
             ns_string!("AXPreviousParagraphStartTextMarkerForTextMarker"),
@@ -1836,7 +1834,6 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
     {
         return Some(Walk::InLeaf(read, start));
     }
-    // A last leaf of the first's text may be the first even when `ax::same` does not tell it.
     let in_front = match (&first, &last) {
         (Some(first), Some(last)) if first.page == last.page => first.offset,
         _ => 0,
@@ -1861,7 +1858,6 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
             return Some(walked(early, blocks, ends, Reach::Part));
         };
         empty = if block.is_empty() { empty + 1 } else { 0 };
-        // A marker that stops moving would hold the walk until the deadline.
         if empty > MAX_EMPTY_BLOCKS || (block.is_empty() && ax::same(&next, &at)) {
             return Some(walked(early, blocks, ends, Reach::Part));
         }
@@ -1926,6 +1922,8 @@ fn kind_at(element: &Owned, marker: &Owned, deadline: Instant) -> (BlockKind, Op
 /// `AXValue` ("• ", "1. ") is also in the selected text. 0 when there is none, `text` does not
 /// start with it or `deadline` passes first; with `start`, where the selection starts, also when
 /// that lies past the marker's start or cannot be told.
+///
+/// Decision record: `docs/adr/0020-web-selection-text.md`.
 fn list_marker(
     element: &Owned,
     item: &Owned,
@@ -1957,7 +1955,6 @@ fn list_marker(
     else {
         return 0;
     };
-    // Two markers at one place may come in either order; no text between them tells it.
     let past_marker = |start: &Owned| {
         let range = ask(ns_string!("AXTextMarkerRangeForUIElement"), &marker)?;
         let (marker_start, _) = ax::marker_ends(&range)?;
@@ -2019,6 +2016,8 @@ struct Leaf {
 /// one leaf, when the browser's index of the leaf's own end is not the length of its
 /// page text, so that the marker's offset is not proven counted in page text, or when `deadline`
 /// passes first.
+///
+/// Decision record: `docs/adr/0020-web-selection-text.md`.
 fn leaf_at(element: &Owned, marker: &Owned, deadline: Instant) -> Option<Leaf> {
     let in_time = || Instant::now() < deadline;
     let ask = |name, parameter: &Owned| {
@@ -2033,7 +2032,6 @@ fn leaf_at(element: &Owned, marker: &Owned, deadline: Instant) -> Option<Leaf> {
     };
     let mut leaf = ask(ns_string!("AXUIElementForTextMarker"), marker)?.element()?;
     if !is_text(&leaf) {
-        // A marker at a paragraph's edge lies in the paragraph, counted in its leaves' text.
         let [only] = <[Owned; 1]>::try_from(in_time().then(|| ax::children(&leaf))?).ok()?;
         leaf = only;
         if !is_text(&leaf) {
@@ -2445,7 +2443,6 @@ mod tests {
             editability(traits("AXTextField", Some("AXSearchField"), Some(true))),
             Editable
         );
-        // Terminal.app: an AXTextArea that does not let its value be set.
         assert_eq!(
             editability(traits("AXTextArea", None, Some(false))),
             Editable
@@ -2658,9 +2655,7 @@ mod tests {
         assert_eq!(at(0.0, 1080.0), (0.0, 0.0), "the primary's top-left corner");
         assert_eq!(at(1919.0, 0.0), (1919.0, 1080.0), "its bottom-right corner");
         assert_eq!(at(960.0, 540.0), (960.0, 540.0), "its middle");
-        // A display above the primary has AppKit y beyond the primary's height.
         assert_eq!(at(300.0, 1500.0), (300.0, -420.0), "above: negative y");
-        // A display left of the primary has negative x, kept as it is.
         assert_eq!(at(-1280.0, 200.0), (-1280.0, 880.0), "left");
         assert_eq!(at(-50.0, 2000.0), (-50.0, -920.0), "above and left");
         assert_eq!(
@@ -2686,13 +2681,10 @@ mod tests {
             "com.brave",
             "company.thebrowser",
             "",
-            // Electron apps keep `AXManualAccessibility`.
             "com.microsoft.VSCode",
             "com.tinyspeck.slackmacgap",
             "com.hnc.Discord",
             "notion.id",
-            // Safari and Firefox show their pages without a flag; Manual is set only when
-            // they give no focused element, as for any app.
             "com.apple.Safari",
             "org.mozilla.firefox",
         ] {
@@ -2719,7 +2711,6 @@ mod tests {
     fn a_flag_already_on_is_never_recorded_nor_switched_off() {
         let mut trees = Trees::default();
         trees.start();
-        // Pid 10 had it on already: asked, never recorded.
         assert!(trees.ask(10, now()));
         assert!(trees.ask(11, now()));
         assert!(trees.switched_on(11, TreeFlag::Enhanced));
@@ -2785,7 +2776,6 @@ mod tests {
         assert!(trees.stopping.is_empty());
     }
 
-    // A watch owns a hold, so a hold and a watch are one holder each here.
     #[test]
     fn two_holders_count_together_and_the_last_switches_off_what_either_switched_on() {
         let mut trees = Trees::default();
@@ -2810,7 +2800,6 @@ mod tests {
     fn a_flag_found_on_under_a_hold_stays_on_after_a_watch_joins_and_both_stop() {
         let mut trees = Trees::default();
         trees.start();
-        // Pid 10 had it on already: asked, not switched, never recorded.
         assert!(trees.ask(10, now()));
         trees.not_switched(10);
         trees.start();
@@ -3178,7 +3167,6 @@ mod tests {
         assert_eq!(readable_range((0, 0), None), None, "a caret, no total");
         assert_eq!(readable_range((2, -1), Some(10)), None, "a negative length");
         assert_eq!(readable_range((-1, 4), Some(10)), None, "before the text");
-        // `NSNotFound`, as a view with no selection tells it.
         assert_eq!(readable_range((isize::MAX, 0), Some(10)), None);
         assert_eq!(readable_range((isize::MAX, 3), Some(10)), None, "not found");
         assert_eq!(
@@ -3292,7 +3280,6 @@ mod tests {
     fn the_marker_ask_is_repeated_once_and_only_inside_the_deadline() {
         let timeout = Duration::from_secs_f32(ax::TIMEOUT);
         let start = now();
-        // Each answer: how long the ask takes and what it says.
         let run = |answers: &[(Duration, Option<&str>)], deadline: Duration| {
             let clock = std::cell::Cell::new(start);
             let asks = std::cell::Cell::new(0);
@@ -3474,7 +3461,6 @@ mod tests {
 
     #[test]
     fn a_selection_drag_in_google_docs_keeps_the_apps_copy() {
-        // Docs keeps the focus on a hidden text area away from the drag, so one char is held back.
         let outside = || Some((false, false));
         assert!(held_back(GestureKind::Drag, "a", outside));
         for cursor in [CursorKind::Arrow, CursorKind::IBeam] {
@@ -3527,7 +3513,6 @@ mod tests {
 
     #[test]
     fn the_window_list_tells_frames_and_never_toolcrabs_own() {
-        // Reads the window server only; on a machine without a screen the list is empty.
         for window in on_screen_windows() {
             assert!(window.frame.width >= 0.0 && window.frame.height >= 0.0);
         }
@@ -3558,7 +3543,6 @@ mod tests {
     #[test]
     fn nothing_is_read_from_a_null_element_chain() {
         let system = ax::system_wide().expect("the system-wide element");
-        // The system-wide element has no parent, no subrole and no selection of its own.
         assert!(matches!(
             selection_in(&system, MAX_PARENTS, Instant::now() + READ_BUDGET),
             Found::Nothing

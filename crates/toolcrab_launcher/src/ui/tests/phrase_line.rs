@@ -535,7 +535,6 @@ fn a_quick_second_press_on_download_does_not_cancel_it(cx: &mut TestAppContext) 
         assert_eq!(fake.calls(), ["set up"], "{key}");
         rig.advance(OPEN_GUARD - instant);
         rig.offers(&fake, downloading(1));
-        // Pressed in time, though released after it.
         rig.window.simulate_keystrokes(key);
         rig.advance(instant);
         rig.release(key);
@@ -554,7 +553,6 @@ fn a_quick_second_press_on_download_does_not_cancel_it(cx: &mut TestAppContext) 
     rig.click_mic();
     rig.press_button();
     rig.offers(&fake, downloading(0));
-    // Two slow clicks, which the system does not count as a double one.
     rig.press_button();
     assert_eq!(fake.calls(), ["set up"], "the mouse");
     rig.advance(OPEN_GUARD);

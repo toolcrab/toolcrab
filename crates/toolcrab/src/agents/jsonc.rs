@@ -253,13 +253,14 @@ pub(super) fn replace(
 
 /// Removes member `index` of `object` with its comma and, when it has its own line, that line.
 /// Comments outside the member are kept. An object left with only whitespace inside becomes `{}`.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 pub(super) fn remove(text: &str, object: &Value, index: usize) -> Vec<Splice> {
     let members = members(object);
     let member = &members[index];
     let key = member.key_span.start;
     let own = own_line(text, key);
     let end = member.value.span.end;
-    // The line break goes too, unless code after the cut would join a line ending in `//`.
     let own_start = |after: usize| {
         if code_follows(text, after) {
             line_start(text, key)
@@ -324,12 +325,12 @@ impl Parser<'_> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn trivia(&mut self) -> Result<(), SyntaxError> {
         loop {
             match self.peek() {
                 Some(b' ' | b'\t' | b'\n' | b'\r') => self.pos += 1,
                 Some(b'/') => match self.bytes.get(self.pos + 1) {
-                    // Agents' parsers end a line comment at a lone CR too.
                     Some(b'/') => {
                         self.pos = self.text[self.pos..]
                             .find(['\n', '\r'])

@@ -867,6 +867,5 @@ pub fn in_state(state: State) -> Dictation {
     d
 }
 
-// The tests of the whole service, here because they need the private fakes above.
 #[cfg(test)]
 mod tests;

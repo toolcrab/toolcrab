@@ -800,10 +800,10 @@ fn a_delete_behind_an_answer_is_refused_after_a_stop_and_start_and_the_file_stay
     assert!(rig.service.status().ready());
 }
 
+/// Decision record: `docs/adr/0100-tests-make-writes-fail.md`.
 #[test]
 fn a_failed_deletion_stays_in_the_status_until_a_delete_or_download_of_it_or_a_stop() {
     let rig = Rig::started("delete-failed", &[]);
-    // A folder where the file goes: its removal fails.
     std::fs::create_dir_all(rig.file(E2B)).unwrap();
     let (_subscription, seen) = watch(&rig.service);
     let failed = |rig: &Rig| {

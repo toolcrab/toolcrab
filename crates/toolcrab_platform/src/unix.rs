@@ -38,7 +38,6 @@ pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
 /// Seconds east of UTC of local time at `unix_secs`, from the system's time zone rules; 0 when
 /// the system cannot tell.
 pub(crate) fn utc_offset(unix_secs: i64) -> i32 {
-    // `time_t` is 64 bits on every system this builds for.
     let time = unix_secs as libc::time_t;
     // SAFETY: `tm` is plain data that `localtime_r` fills; both pointers live for the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };

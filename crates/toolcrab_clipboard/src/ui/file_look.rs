@@ -122,7 +122,6 @@ mod tests {
         let first = looker.look("/hung".into());
         let second = looker.look("/hung".into());
         let third = looker.look("/hung".into());
-        // Asked again and again, a hung path still holds only the one thread.
         assert_eq!(answer(looker.look("/there".into())), Some(true));
         release.send(()).unwrap();
         assert_eq!(answer(first), Some(true));

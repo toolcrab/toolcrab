@@ -920,7 +920,6 @@ mod tests {
                 "18h30-19h30",
             ],
         );
-        // The hour mark between an hour and its minutes is French data only.
         for text in ["a las 18h30", "21h"] {
             assert_eq!(sentence(text, Language::Es), text);
         }
@@ -1111,7 +1110,6 @@ mod tests {
                 ("24h/24", "24h/vingt-quatre"),
                 ("XVe et XVIe siècles", "XVe et seizième siècles"),
                 ("18 h 30 personnes", "dix-huit heures trente personnes"),
-                // A capitalised word before "M." may be a first name: "M." is an initial.
                 ("Bonjour M. Dupont", "Bonjour M. Dupont"),
                 ("$ 5", "$ cinq"),
                 ("2er", "deuxième"),
@@ -1282,7 +1280,6 @@ mod tests {
                 ("à 18 h 5", "à dix-huit heures cinq"),
             ],
         );
-        // A unit after the minutes, or an hour above 23: as written whole.
         as_written(Language::Fr, &["à 18 h 30 min", "à 24 h 30"]);
     }
 
@@ -1396,7 +1393,6 @@ mod tests {
                     "La station de métro M. Dupont est fermée.",
                     "La station de métro monsieur Dupont est fermée.",
                 ),
-                // A sentence opener before "M." is no first name.
                 ("Selon M. Martin", "Selon monsieur Martin"),
                 ("Pour M. Martin", "Pour monsieur Martin"),
             ],

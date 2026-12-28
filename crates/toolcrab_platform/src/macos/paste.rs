@@ -45,6 +45,8 @@ const LAYOUT_WAIT: Duration = Duration::from_millis(500);
 /// Sends ⌘ plus the key that types `v` under ⌘ in the current layout (Dvorak moves it), which
 /// is what the app's Paste menu item matches. Any thread: the layout is read on the main
 /// thread, and the US key is used when the main thread is busy for longer than a moment.
+///
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
     let layer =
         main_queue::on_main(LAYOUT_WAIT, keyboard_layout::command_layer).unwrap_or_default();
@@ -53,7 +55,6 @@ pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
     for key_down in [true, false] {
         let event = CGEvent::new_keyboard_event(source.as_deref(), key, key_down)
             .ok_or_else(|| anyhow::anyhow!("cannot create the ⌘V key event"))?;
-        // Only ⌘: modifiers the user still holds (from the hotkey) must not turn it into another shortcut.
         CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
     }

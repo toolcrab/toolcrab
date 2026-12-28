@@ -86,7 +86,6 @@ fn scoped_object_list(
     if status != 0 {
         return Vec::new();
     }
-    // The list can shrink between the two calls.
     ids.truncate(size as usize / size_of::<AudioObjectID>());
     ids
 }
@@ -157,7 +156,6 @@ fn devices(scope: AudioObjectPropertyScope) -> Vec<OutputDevice> {
             }
             let transport =
                 read_value::<u32>(device, kAudioDevicePropertyTransportType).unwrap_or(0);
-            // The headphones data source exists on the output side only.
             let source = (scope == kAudioObjectPropertyScopeOutput)
                 .then(|| output_u32(device, kAudioDevicePropertyDataSource))
                 .flatten();
@@ -240,7 +238,6 @@ pub(crate) fn input_buffer_count(device: AudioObjectID) -> Option<usize> {
     if size < size_of::<u32>() {
         return None;
     }
-    // u64 words give the AudioBufferList its pointer alignment.
     let mut list = vec![0u64; size.div_ceil(size_of::<u64>())];
     let mut size = size as u32;
     // SAFETY: `list` is a writable, suitably aligned buffer of at least `size` bytes.

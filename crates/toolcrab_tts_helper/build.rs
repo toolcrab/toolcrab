@@ -16,6 +16,7 @@ const LIBS: [&str; 6] = [
     "ggml-blas",
 ];
 
+/// Decision record: `docs/adr/0102-tts-helper-process.md`.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/shim.cpp");
@@ -27,7 +28,6 @@ fn main() {
     let engine = manifest.join("../../vendor/omnivoice.cpp");
     println!("cargo:rerun-if-changed={}", engine.display());
 
-    // GGML_MAX_NAME=128 comes from the engine's own CMakeLists for the engine and its ggml.
     let dst = cmake::Config::new(&engine)
         .profile("Release")
         .define("BUILD_SHARED_LIBS", "OFF")

@@ -135,8 +135,6 @@ pub fn final_chunks(audio: &[f32], speech: &[Span], last: bool) -> (Vec<Span>, u
             let (mut open, loud_end) = span_pieces(&power, s);
             let last = open.pop().expect("a span has a piece");
             pieces.extend(open);
-            // The last piece will end after this; long enough, it is a chunk of its own after the
-            // final ones.
             let ends_after = loud_end.min(len.saturating_sub(RUNNING_TAIL));
             (
                 last.start.min(settled),

@@ -554,7 +554,6 @@ mod tests {
                 "ru",
                 Some("Russian"),
             ),
-            // 4 Cyrillic letters, 4 Latin: no majority.
             ("abcd абвг", "ru", None),
             ("abcd абвгд", "ru", Some("Russian")),
             ("abcde абвг", "ru", None),

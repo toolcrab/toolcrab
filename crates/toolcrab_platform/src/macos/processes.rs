@@ -146,7 +146,6 @@ fn all_pids() -> Vec<Pid> {
 }
 
 fn text(chars: &[libc::c_char]) -> String {
-    // The kernel NUL-terminates these fields inside their fixed size.
     let bytes: Vec<u8> = chars
         .iter()
         .take_while(|c| **c != 0)

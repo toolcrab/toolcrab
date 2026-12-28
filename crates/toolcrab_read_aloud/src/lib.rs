@@ -624,6 +624,7 @@ impl Feature for ReadAloudFeature {
         cfg!(test) || (self.offers(self.needs()) && this_tier().is_some())
     }
 
+    /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn start(&mut self) -> Result<()> {
         let keep = lock(&self.shared.settings).keep();
         let shared = Arc::downgrade(&self.shared);
@@ -667,19 +668,19 @@ impl Feature for ReadAloudFeature {
                 Ok(())
             }
             Err(error) => {
-                // The service may have published its start before the error.
                 self.shared.publish(None);
                 Err(error.into())
             }
         }
     }
 
+    /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn stop(&mut self) {
         self.hold = None;
-        // The status goes with `Hooks::stopped`, whichever holder stops the service.
         self.shared.service.stop();
     }
 
+    /// Decision record: `docs/adr/0094-read-aloud-privacy.md`.
     fn commands(&self) -> Vec<CommandSpec> {
         vec![
             CommandSpec::without_params(
@@ -817,7 +818,6 @@ impl Feature for ReadAloudFeature {
                 effect: Effect::Changes,
                 rules: Default::default(),
             }
-            // The place in the user's text stays out of the log.
             .logs(LogArgs::Nothing)
             .user_only(),
             CommandSpec {
@@ -853,12 +853,11 @@ impl Feature for ReadAloudFeature {
         ]
     }
 
+    /// Decision record: `docs/adr/0094-read-aloud-privacy.md`.
     fn handle(&mut self, command: Command) -> Result<Value> {
         let Some(model) = self.shared.service.model() else {
             bail!("Read aloud is not running");
         };
-        // How long a reading runs follows the length of the user's text; a reading's no_room
-        // comes and goes with the user's readings.
         let agent = toolcrab_core::acting_agent().is_some();
         let answer = |model: &dyn Model| {
             let settings = lock(&self.shared.settings).clone();

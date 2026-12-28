@@ -221,7 +221,6 @@ impl Shared {
         let mut before: Option<CpuTicks> = None;
         let mut models: Vec<Model> = Vec::new();
         let mut models_at: Option<Instant> = None;
-        // Without a lease the next sample starts fresh.
         while self.lease.wait_for_lease(|| {
             before = None;
             models_at = None;
@@ -236,7 +235,6 @@ impl Shared {
                         models_at = Some(now);
                     }
                     let Some(start) = before.replace(sample.cpu) else {
-                        // The first reading only starts the CPU count; the next one follows soon.
                         thread::sleep(ONE_OFF_CPU_GAP);
                         continue;
                     };

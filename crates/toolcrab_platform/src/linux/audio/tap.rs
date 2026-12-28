@@ -187,6 +187,8 @@ impl Hub {
 
     /// Tells every tap that streams came or went, and gives the remembered volumes back
     /// (`give_back_remembered`). Lock order: the ledger, then the wakers.
+    ///
+    /// Decision record: `docs/adr/0008-linux-audio-streams.md`.
     pub fn wake(&self) {
         lock(&self.wakers).retain(|waker| waker.sender.send(Message::Streams).is_ok());
         let mut ledger = lock(&self.ledger);
@@ -194,8 +196,6 @@ impl Hub {
         if !ledger.remembers() {
             return;
         }
-        // Read under the ledger lock: a tap that starts now is either covered here or reads
-        // the streams after the give-back (see `start`).
         let covered = covered(&lock(&self.wakers));
         if let Ok(streams) = self.server.streams() {
             self.give_back_remembered(&mut ledger, &streams, &covered);
@@ -697,6 +697,7 @@ impl Drop for ServerTap {
     }
 }
 
+/// Decision record: `docs/adr/0008-linux-audio-streams.md`.
 fn start(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
@@ -727,9 +728,6 @@ fn start(
         changed_at: None,
         recheck: false,
     };
-    // Before the first read, so a stream that starts during it wakes the worker; under the
-    // ledger lock, so a give-back of a remembered app (`Hub::wake`) either leaves the
-    // processes to this tap or is done before the read.
     let (sender, messages) = mpsc::channel();
     let covers = match worker.kind {
         Kind::Volume { .. } => worker.pids.clone(),

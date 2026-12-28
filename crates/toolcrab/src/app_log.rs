@@ -511,12 +511,13 @@ pub fn rotates(size: u64, len: u64, cap: u64) -> bool {
 
 /// Appends `text` to `folder/FILE` in one write, renaming the file to `OLD` first when
 /// `rotates` says so.
+///
+/// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 fn write_line(folder: &Path, text: &str, cap: u64) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let path = folder.join(FILE);
     let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
     if rotates(size, text.len() as u64, cap) {
-        // Another process holding the file may refuse it; the line then goes on the old file.
         let _ = std::fs::rename(&path, folder.join(OLD));
     }
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;

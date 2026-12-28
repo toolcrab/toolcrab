@@ -100,6 +100,8 @@ impl Response {
 }
 
 /// Turns one request line into a response, calling `handler` for a valid request.
+///
+/// Decision record: `docs/adr/0059-ipc-request-lines.md`.
 pub fn answer(
     line: &[u8],
     handler: &dyn Fn(Command, CallerId) -> Result<Value, CommandError>,
@@ -113,8 +115,6 @@ pub fn answer(
     let Some(object) = value.as_object() else {
         return Response::failure(codes::BAD_REQUEST, "the request must be a JSON object");
     };
-    // The version is checked before anything else, so a client of another version gets this
-    // clear message instead of a confusing one about some field.
     match object.get("version").and_then(Value::as_u64) {
         Some(version) if version == u64::from(VERSION) => {}
         Some(version) => {

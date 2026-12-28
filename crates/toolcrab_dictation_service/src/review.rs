@@ -199,6 +199,8 @@ impl Controller {
     /// Toolcrab's window: it pastes into the app it started in while that app runs
     /// (`open_review`); where the panel cannot show, none opens and the text is delivered once
     /// decoded.
+    ///
+    /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
     pub(super) fn review_continue(
         &mut self,
         id: &str,
@@ -236,7 +238,6 @@ impl Controller {
         if !field.trim().is_empty() {
             self.review_edit(id, Some(&field))?;
         }
-        // The paste target stays the one of its first start, though Toolcrab is in front now.
         let target = match &self.review {
             Some(review) => review.app.clone(),
             None => self.paste_target(id, true).0,
@@ -251,7 +252,6 @@ impl Controller {
             None if self.outlet.panel_offered() => {
                 self.open_review(id, ReviewState::Continuing, true);
             }
-            // Delivered once decoded, as a stop without review delivers.
             None => {}
         }
         Ok(())
@@ -409,6 +409,8 @@ impl Controller {
     /// Runs the step of the paste under way that is due at `now`. The keys go out only while
     /// the target app still takes them (`deliver::turned_away`); else the text stays copied,
     /// or, already pasted, stays unsent.
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     pub(super) fn delivery_due(&mut self, now: u64) {
         let Some(pending) = self.pending.take() else {
             return;
@@ -432,13 +434,10 @@ impl Controller {
         };
         match pending.phase {
             Phase::Answer { enter } => {
-                // The answer may have come before its wake-up was handled.
                 let answered = self.answer.as_ref().and_then(|a| a.try_recv().ok());
                 let waited = self.clock.monotonic_ms().saturating_sub(self.answer_asked);
                 let result = match answered {
                     Some(result) => result,
-                    // The wall clock jumped (a suspend, a clock step): the system's limit for
-                    // the keys has not run out on its own clock, so they may still go out.
                     None if waited < KEYS_ANSWER_MS && self.answer.is_some() => {
                         let left = KEYS_ANSWER_MS - waited;
                         self.pending = Some(next(pending.phase, now + left));
@@ -539,6 +538,8 @@ impl Controller {
     }
 
     /// The keys of `pending`, its Enter when `enter`, went out at `now` or did not (`result`).
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn keys_answered(
         &mut self,
         pending: Pending,
@@ -575,7 +576,6 @@ impl Controller {
                 self.sent(now);
                 self.delivered(&pending);
             }
-            // The text went in: a failed Enter must not offer a second paste.
             (true, Err(error)) => {
                 self.delivered(&pending);
                 let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED))

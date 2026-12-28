@@ -281,7 +281,6 @@ mod tests {
     #[test]
     fn content_look_over_every_combination() {
         use ContentLook::{Hidden, Masked, Shown};
-        // (privacy, hovered, likely, revealed) → look
         let table = [
             ((false, false, false, false), Shown),
             ((false, false, false, true), Shown),

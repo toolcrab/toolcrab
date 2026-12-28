@@ -265,11 +265,11 @@ impl Controller {
     }
 
     /// An automatic chain on `id` ended, `done` when every step gave its text.
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn auto_ended(&mut self, id: &str, then: Option<Then>, done: bool) {
         let shown = self.review.as_ref().is_some_and(|r| r.id == id);
         match then {
-            // No review could show it: delivered as a stop without actions delivers, also after
-            // a failure, which stays in `action_failure`.
             _ if self.hands_over_unseen(then) => self.hand_over(id, then == Some(Then::Send)),
             None | Some(Then::Stay) => {}
             Some(Then::Paste | Then::Send) if !shown => {}
@@ -457,6 +457,8 @@ impl Controller {
     /// answer cut at its bound (`RewriteError::Cut`) becomes the text too, and the chain stops
     /// on it as on a failure; where the chain hands its text over unseen (`hands_over_unseen`)
     /// it is a plain failure instead, and the text stays as it was before the step.
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
         let Some(r) = self.rewriting.take() else {
             return;
@@ -466,7 +468,6 @@ impl Controller {
         let Some(i) = self.index(&r.id) else {
             return;
         };
-        // Without the panel a cancelled chain delivers nothing: its text stays listed.
         let cancelled_then = r.then.filter(|_| self.outlet.panel_offered());
         let result = match result {
             _ if cancelled => {

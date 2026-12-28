@@ -54,7 +54,6 @@ impl HomebrewModel {
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
-                // A burst of log lines is one redraw.
                 while changes.try_recv().is_ok() {}
                 if weak.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
@@ -78,6 +77,7 @@ impl HomebrewModel {
     }
 }
 
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 pub fn section(
     model: Entity<HomebrewModel>,
     presentation: Presentation,
@@ -94,7 +94,6 @@ pub fn section(
         icon: Lucide::Package.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).model.read(cx).wanted_height()),
-        // Every surface calls this when it shows the section, so it also reads Homebrew again.
         focus: Rc::new(move |window, cx| {
             let section = focus_view.read(cx);
             section.handle(cx).shared().shown();
@@ -302,6 +301,7 @@ impl HomebrewSection {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0085-homebrew-processes.md`.
     fn render_header(&self, state: &State, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let busy = state.busy();
@@ -320,7 +320,6 @@ impl HomebrewSection {
             .label(t!("homebrew.header.upgrade_all"))
             .xsmall()
             .tab_stop(true)
-            // brew upgrades outdated dependencies too, even when no top-level package is.
             .disabled(busy || state.upgradable() == 0)
             .on_click(cx.listener(|this, _, _, cx| this.ask(Action::UpgradeAll, cx)));
         let update = self.wide.then(|| {
@@ -618,6 +617,7 @@ impl HomebrewSection {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn render_row(&self, package: &Package, busy: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let key = row_key(package);
@@ -651,8 +651,6 @@ impl HomebrewSection {
             None
         };
         let cell = || h_flex().row_start(1).col_start(1).justify_end();
-        // Invisible copies of every variant stacked in one grid cell size the action column to
-        // the widest one in any locale.
         let action = div()
             .flex_none()
             .grid()
@@ -707,7 +705,6 @@ impl HomebrewSection {
                 .child(kind)
                 .child(version.flex_none())
         } else {
-            // A long "old → new" version gets its own line so the name and the action keep room.
             row.child(
                 v_flex()
                     .flex_1()

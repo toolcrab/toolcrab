@@ -726,6 +726,8 @@ struct PanelView {
 
 impl PanelView {
     /// The shown widget at `index` with its hover buttons (remove, width), draggable.
+    ///
+    /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
     fn item(&self, index: usize, order: &Sortable, cx: &App) -> gpui::AnyElement {
         let (widget, span) = self.shown[index];
         let group = SharedString::from(format!("widget-{}", widget.name()));
@@ -769,7 +771,6 @@ impl PanelView {
             .p(px(tokens::WIDGET_PADDING))
             .gap(px(tokens::QUICK_GROUP_GAP))
             .rounded(px(tokens::RADIUS_CONTROL))
-            // The quick strip's container fill, so both read as one family.
             .bg(cx.theme().muted.opacity(0.5))
             .child(
                 div()

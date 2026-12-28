@@ -168,10 +168,10 @@ impl FeatureUi for TextFeatureUi {
         })
     }
 
+    /// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         match key {
             "model" | "keep" => Some(apply),
-            // Read where it is used: when a selection is translated.
             "translate_to" => Some(|_| {}),
             _ => None,
         }
@@ -299,7 +299,6 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
     let mut group = Group::new().title(Text::Key(key!("settings.dictation.text_model_group")));
     if let Some(memory) = memory {
         let (text, switch) = text_advice(memory, chosen);
-        // The advice is the row's description, so it wraps under the label.
         group = group.row(
             Row::new(
                 Text::Key(key!("settings.dictation.text_model_advice")),
@@ -508,7 +507,6 @@ mod tests {
             cx.update(|cx| cx.global::<TextUi>().status.read(cx).0.chosen)
         };
         assert_eq!(chosen(cx), E4B);
-        // Install's own `configure` was a change too.
         redraws.set(0);
 
         service.configure(E2B, Keep::default());
@@ -517,7 +515,6 @@ mod tests {
         assert_eq!(chosen(cx), E2B);
         assert_eq!(redraws.get(), 1);
 
-        // A stop of the stopped service leaves the status equal and still redraws.
         service.stop();
         cx.executor().advance_clock(follow::UPDATE_GAP);
         cx.run_until_parked();
@@ -753,7 +750,6 @@ mod tests {
         for state in states {
             for kind in ModelKind::ALL {
                 let (view, _) = text_model_view(&status(None, E4B, state.clone()), kind, true);
-                // As `model_block::state_row`: the state's button, else the trash.
                 let sent = match view.button {
                     Some((_, command)) => button_command(command, kind),
                     None => delete_command(kind),

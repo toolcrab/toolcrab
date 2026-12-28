@@ -254,6 +254,7 @@ pub(super) fn hour_form(lang: &Lang, t: &Numbers, before: &str) -> (Form, usize)
     }
 }
 
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
     match phrase {
         Phrase::Amount {
@@ -340,7 +341,6 @@ pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
         } => {
             let before = before.to_lowercase();
             let round = minute == 0 && with_noun;
-            // Minutes after an ordinal hour stay nominative ("до вісімнадцятої тридцять").
             let case = if t.ordinal_hours.is_none() && genitive(lang, t, &before) {
                 Case::Gen
             } else {

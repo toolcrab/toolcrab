@@ -206,6 +206,8 @@ fn serve(app_id: &str, queued: &mpsc::Receiver<Job>, on_change: &dyn Fn()) {
 /// Runs `job` on `portal` (connected first when `None`, dropped after a failure so the next job
 /// connects again), telling `done` whether the keys of a `Keys` job went out. Whether a token is
 /// held afterwards.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 async fn run(
     app_id: &str,
     portal: &mut Option<RemoteDesktop>,
@@ -222,7 +224,6 @@ async fn run(
         Job::Grant => None,
         Job::Keys { .. } => match store.token() {
             Some(token) => Some(token),
-            // Without a token the portal would ask; a paste never shows its dialog.
             None => {
                 let why = "sending keys is not allowed at the portal yet";
                 tell(done, Err(anyhow::anyhow!(why)));
@@ -262,12 +263,12 @@ fn unsent(outcome: &Outcome) -> anyhow::Result<()> {
 
 /// A new connection registered under `app_id` with the RemoteDesktop portal on it, checked to
 /// restore keyboard sessions (a portal the bus started for it was not checked before).
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 async fn connect(app_id: &str) -> anyhow::Result<RemoteDesktop> {
     let connection = zbus::Connection::session().await?;
     let app_id = ashpd::AppID::try_from(app_id)
         .map_err(|error| anyhow::anyhow!("bad app id {app_id}: {error}"))?;
-    // Must be the connection's first portal call: the registry refuses a connection that the
-    // portal already knows.
     ashpd::register_host_app_with_connection(connection.clone(), app_id).await?;
     let proxy = RemoteDesktop::with_connection(connection).await?;
     let device_types = proxy

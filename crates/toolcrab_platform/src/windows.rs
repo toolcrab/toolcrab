@@ -205,6 +205,8 @@ fn on_shell_thread(
 
 /// Runs `call` like [`on_shell_thread`] and gives its value; `None` when it is still at it
 /// after `wait`.
+///
+/// Decision record: `docs/adr/0026-windows-shell-calls.md`.
 #[cfg(target_os = "windows")]
 fn on_shell_thread_within<T: Send + 'static>(
     what: &str,
@@ -216,8 +218,6 @@ fn on_shell_thread_within<T: Send + 'static>(
     };
     use std::sync::mpsc;
     let (sender, receiver) = mpsc::channel();
-    // Shell calls pump window messages, which on the UI thread re-enter GPUI's window procedure
-    // while it is borrowed (a panic there aborts the app), so they run on their own thread.
     std::thread::Builder::new()
         .name("toolcrab-open".into())
         .spawn(move || {
@@ -241,6 +241,8 @@ fn on_shell_thread_within<T: Send + 'static>(
 }
 
 /// The shell's "open" of `target` (a URL, a file or a folder) on this thread, which has COM.
+///
+/// Decision record: `docs/adr/0026-windows-shell-calls.md`.
 #[cfg(target_os = "windows")]
 fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()> {
     use ::windows::Win32::UI::Shell::{
@@ -249,8 +251,6 @@ fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()>
     use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use ::windows::core::{PCWSTR, w};
     let target = target.into();
-    // NOASYNC: this thread exits right after the call; NO_UI: a missing handler fails fast
-    // instead of opening a dialog that would block it.
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,

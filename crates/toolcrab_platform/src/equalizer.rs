@@ -297,6 +297,8 @@ impl Equalizer {
     /// it stops at once); with no band left the equalizer fades out on the curve it played,
     /// then copies. An invalid rate leaves all out at once. A band that keeps playing keeps its
     /// state, so a new curve does not restart the sound.
+    ///
+    /// Decision record: `docs/adr/0006-equalizer-changes.md`.
     pub fn set(&mut self, curve: EqCurve, sample_rate: f32) {
         let curve = curve.clamped();
         let same_rate = sample_rate.to_bits() == self.sample_rate.to_bits();
@@ -312,8 +314,6 @@ impl Equalizer {
         let bypassed = self.is_flat();
         let mut tuned = [None; BANDS];
         let mut audible = false;
-        // Only these bands can raise the curve: a boost, or a shelf, whose rounded coefficients
-        // are slightly off at a high rate.
         let mut raises = false;
         for (index, slot) in curve.bands.iter().enumerate() {
             let Some(band) = slot.filter(|band| band.db != 0.0 || self.active[index]) else {
@@ -341,7 +341,6 @@ impl Equalizer {
             };
             self.coefficients_to[band] = coefficients;
             if !was_active {
-                // A band coming in while others play glides from passing its input as it is.
                 self.coefficients[band] = if bypassed { coefficients } else { UNITY };
                 for channel in &mut self.filters {
                     channel[band].reset_state();
@@ -355,7 +354,6 @@ impl Equalizer {
             1.0
         };
         if bypassed {
-            // Nothing filtered is heard yet: the crossfade alone brings the curve in.
             self.preamp = preamp;
         }
         self.glide(preamp, 1.0);
@@ -415,6 +413,8 @@ impl Equalizer {
     /// layout, `min(input.len(), output.len())` samples. Channels 0 and 1 go through the
     /// bands, the others only through the preamp. A non-finite filter output resets that
     /// filter and counts as 0, so one bad sample does not silence the stream.
+    ///
+    /// Decision record: `docs/adr/0006-equalizer-changes.md`.
     pub fn process(&mut self, input: &[f32], channels: usize, output: &mut [f32]) {
         let count = input.len().min(output.len());
         if self.is_flat() {
@@ -449,7 +449,6 @@ impl Equalizer {
         if self.left == 0 && self.wet_to == 0.0 {
             self.bypass();
         } else if settled {
-            // One buffer after the glide, so that the filter's state has run out.
             for (active, leaving) in self.active.iter_mut().zip(&mut self.leaving) {
                 *active &= !std::mem::take(leaving);
             }
@@ -837,7 +836,6 @@ mod tests {
 
     #[test]
     fn a_single_band_changes_its_centre_and_little_two_octaves_away() {
-        // (band, a frequency two octaves away)
         for (band, far) in [(1, 250.0), (5, 4000.0), (5, 250.0), (9, 4000.0)] {
             for db in [6.0, -6.0] {
                 let gains = one_band(band, db);
@@ -1319,7 +1317,6 @@ mod tests {
     #[test]
     fn a_band_is_clamped_at_each_limit_and_dropped_when_not_finite() {
         let good = band(Peak, 1000.0, 3.0, 1.0);
-        // (set, value, clamped value)
         let hz: fn(&mut EqBand) -> &mut f32 = |band| &mut band.hz;
         let db: fn(&mut EqBand) -> &mut f32 = |band| &mut band.db;
         let q: fn(&mut EqBand) -> &mut f32 = |band| &mut band.q;
@@ -1426,7 +1423,6 @@ mod tests {
                 assert!(!plays(guard.next_up()), "{kind:?} above {guard}");
             }
         }
-        // At 44.1 kHz the guard is within a band's range, at 48 kHz it is above it.
         for (hz, rate, plays) in [
             (19_840.0, 44_100.0, true),
             (19_850.0, 44_100.0, false),
@@ -1666,8 +1662,6 @@ mod tests {
                 let (fs, f0) = (Hertz::from_hz(rate).unwrap(), Hertz::from_hz(hz).unwrap());
                 let raw = Coefficients::<f32>::from_params(Type::PeakingEQ(db), fs, f0, 1.0);
                 let raw = raw.unwrap();
-                // The denominator at 0 Hz: 0 with a pole on the circle, where a constant input
-                // grows without end, and negative with a pole outside it.
                 let at_dc = 1.0 + f64::from(raw.a1) + f64::from(raw.a2);
                 let plays = band_coefficients(&band(Peak, hz, db, 1.0), rate).is_some();
                 assert_eq!(plays, at_dc > 0.0, "{hz} Hz, {db} dB: {at_dc}");
@@ -1714,7 +1708,6 @@ mod tests {
 
     #[test]
     fn the_preamp_follows_the_curve_up_to_the_nyquist_guard_only() {
-        // Rising past the guard (7200 Hz): what lies above it is left to the limiter.
         let rate = 16_000.0;
         let guard = MAX_CENTRE_SHARE * rate;
         for corner in [4000.0, 7000.0, guard.next_down()] {

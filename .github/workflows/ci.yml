@@ -28,6 +28,18 @@ jobs:
       - name: The macOS disk image's window layout (.DS_Store) is well formed
         run: python3 -m unittest discover -s packaging/macos
 
+      - name: The comment check itself works
+        run: python3 -m unittest discover -s scripts/comments
+
+      - name: No new plain comments in the Rust code
+        run: python3 scripts/comments/comment_ratchet.py
+
+      - name: The decision record check itself works
+        run: python3 -m unittest discover -s scripts/adr
+
+      - name: Every decision record is named by the code it rules
+        run: python3 scripts/adr/adr_links.py
+
       - name: Install the system libraries GPUI, cpal (ALSA) and whisper.cpp (cmake, libclang) build against
         run: |
           sudo apt-get update

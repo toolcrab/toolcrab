@@ -159,6 +159,7 @@ impl Sessions {
             .collect())
     }
 
+    /// Decision record: `docs/adr/0021-windows-api-answers.md`.
     fn press(&mut self, key: MediaKey, by: Instant) -> SessionAnswer {
         let Ok(manager) = self.manager(by) else {
             return SessionAnswer::Unreachable;
@@ -171,7 +172,6 @@ impl Sessions {
                 Ok(Called::NotStarted) => SessionAnswer::NoTime,
                 Err(_) => SessionAnswer::Unreachable,
             },
-            // A null session comes back as an error without a failure code.
             Err(error) if error.code().is_ok() => SessionAnswer::NoSession,
             Err(_) => SessionAnswer::Unreachable,
         }

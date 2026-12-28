@@ -111,6 +111,8 @@ pub(crate) fn device_volume(device: AudioObjectID, side: Side) -> Option<f32> {
 /// The `side` volume of `device` in dB: the main element's own dB, else the scalar volume
 /// (`device_volume`) converted by the first element that converts it. `None` without a
 /// volume control or a dB scale.
+///
+/// Decision record: `docs/adr/0013-macos-core-audio.md`.
 pub(crate) fn device_volume_db(device: AudioObjectID, side: Side) -> Option<f32> {
     let main = volume_address(
         kAudioDevicePropertyVolumeDecibels,
@@ -123,7 +125,6 @@ pub(crate) fn device_volume_db(device: AudioObjectID, side: Side) -> Option<f32>
     let scalar = device_volume(device, side)?;
     ELEMENTS.into_iter().find_map(|element| {
         let address = volume_address(kAudioDevicePropertyVolumeScalarToDecibels, element, side);
-        // The translation property converts the value passed in, in place.
         read_f32(device, &address, scalar)
     })
 }

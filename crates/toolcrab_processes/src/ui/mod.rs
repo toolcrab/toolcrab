@@ -161,6 +161,7 @@ pub struct ProcessesSection {
 }
 
 impl ProcessesSection {
+    /// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
     fn new(
         model: Entity<ProcessesModel>,
         on_choice: OnChoice,
@@ -172,7 +173,6 @@ impl ProcessesSection {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.0.clone()));
         let processes_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.1.clone()));
-        // A new filter shows its rows at once, held or not.
         let subscriptions = vec![
             cx.observe(&model, |this, _, cx| {
                 this.ports_stale = true;
@@ -533,7 +533,6 @@ impl Render for ProcessesSection {
             });
         }
         let handle = self.model.read(cx).handle.clone();
-        // Drawn means watched: keep the sampler going.
         handle.shared().keep_sampling();
         self._tick = self.flows.iter().any(StopFlow::watching).then(|| {
             cx.spawn(async move |this, cx| {

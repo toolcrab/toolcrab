@@ -51,7 +51,6 @@ pub fn filetime_ticks(low: u32, high: u32) -> u64 {
 /// A creation time in FILETIME ticks as microseconds since 1970 (negative before), rounded
 /// down.
 pub fn started_us(ticks: u64) -> i64 {
-    // |result| <= u64::MAX / 10, which fits an i64.
     (i128::from(ticks) - UNIX_EPOCH_TICKS).div_euclid(10) as i64
 }
 
@@ -218,7 +217,6 @@ mod tests {
         assert_eq!(started_us(epoch - 10), -1);
         assert_eq!(started_us(epoch - 11), -2);
         assert_eq!(started_us(0), -11_644_473_600_000_000, "1601-01-01");
-        // 2024-01-01T00:00:00Z.
         assert_eq!(
             started_us(epoch + 1_704_067_200 * 10_000_000),
             1_704_067_200_000_000

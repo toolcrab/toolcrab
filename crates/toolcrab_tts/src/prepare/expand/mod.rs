@@ -851,6 +851,8 @@ fn written(t: &[Token], i: usize, end: usize) -> (String, usize) {
 
 /// The number that starts at `i` (a digit or a currency sign before one) in words, and the index
 /// after all it took; as written when it stays.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     let prefix = match t[i].kind {
         Kind::Num => None,
@@ -971,7 +973,6 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
         }
     }
     let lower = word.to_lowercase();
-    // A written-out noun makes the number genitive only in its genitive form: not "с 2 минуты".
     let genitive_noun = |nouns: &'static [Noun]| match (noun_at(lang, nouns, t, end), &value) {
         (Some(Found::Written(noun)), Value::Int(n)) => {
             let k = end + usize::from(is(t.get(end), Kind::Space));

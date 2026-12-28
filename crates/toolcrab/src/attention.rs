@@ -361,6 +361,8 @@ pub fn shown(cx: &App) -> Attention {
 /// Takes a fresh look at the items: when the visible ones changed, the island asks again (its
 /// quick strip too when its button comes or goes) and the tray follows. A dismissal whose item
 /// changed is forgotten (`still_dismissed`).
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn refresh(cx: &mut App) {
     let all = current(cx);
     let layer = cx.default_global::<Layer>();
@@ -371,7 +373,6 @@ pub fn refresh(cx: &mut App) {
     }
     let reload = button_comes_or_goes(&layer.told, &now);
     layer.told = now;
-    // Deferred: a change may come from a click in the island, whose window is busy with it.
     cx.defer(move |cx| {
         if let Some(island) = crate::island::window(cx) {
             if reload {
@@ -684,6 +685,8 @@ pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 /// wide (`None`: as needed), nothing without items; a click lists the items as rows
 /// (`toolcrab_ui::attention::row`), redrawn while open so a dismissed one leaves; an action, or
 /// dismissing the last row, closes the list (`done` runs after an action).
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn button(
     id: &'static str,
     attention: &Attention,
@@ -714,7 +717,6 @@ pub fn button(
                 let (list, done, item_clicked) = (list.clone(), done.clone(), item.clone());
                 let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, window, cx| {
                     let item = item_clicked.clone();
-                    // Deferred: the action may open or update windows, this one included.
                     cx.defer(move |cx| choose(item, choice, cx));
                     match choice {
                         Choice::Act => {
@@ -758,9 +760,9 @@ pub fn quick_shape() -> QuickShape {
 struct QuickButton;
 
 impl Render for QuickButton {
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let attention = told(cx);
-        // Deferred: the click runs in the island's window, which `collapse` updates.
         let done: Done = Rc::new(|_, cx| cx.defer(crate::island::collapse));
         match button(
             "island-attention",
@@ -1357,7 +1359,6 @@ mod tests {
         assert_eq!(items[0].text, "Taxes 2026.pdf could not be opened");
         let mut attention = Attention::default();
         attention.set(items[0].source, items);
-        // An agent in a shell is `Cli`.
         for caller in [Caller::Mcp, Caller::Cli] {
             let listed = listing_for(&attention, caller);
             assert_eq!(listed["items"][0]["text"], "A file could not be opened");

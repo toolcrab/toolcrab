@@ -870,6 +870,8 @@ impl Inner {
 
     /// Renders the next block into `block`: (unit, is pause, from, to) on its timeline. `None`
     /// when the next unit has not arrived (or there is none).
+    ///
+    /// Decision record: `docs/adr/0098-speech-player-sound.md`.
     fn render(&mut self) -> Option<(usize, bool, f64, f64)> {
         loop {
             let Pos { unit, phase } = self.cursor;
@@ -878,7 +880,6 @@ impl Inner {
             let block = ms(self.rate, BLOCK_MS).max(1);
             match phase {
                 Phase::Pause(at) => {
-                    // A ramp left from a flush belongs to that unit's sound, not to what follows.
                     self.ramp = 0;
                     let total = self.pause_len(paragraph_end);
                     if at >= total {
@@ -1114,6 +1115,8 @@ impl Inner {
     }
 
     /// Drops everything rendered; the next block starts at `to`.
+    ///
+    /// Decision record: `docs/adr/0098-speech-player-sound.md`.
     fn flush(&mut self, to: Pos) {
         self.cursor = to;
         self.mode = Mode::Idle;
@@ -1123,7 +1126,6 @@ impl Inner {
         self.sent = 0;
         self.segments.clear();
         self.made = self.signals.played.load(Ordering::Relaxed);
-        // A unit's start and end carry their own fade; only a cut inside its sound needs one.
         self.ramp = match (to.phase, self.units.get(to.unit)) {
             (Phase::Speech(at), Some(u)) if at > 0 && at < u.len() => ms(self.rate, FADE_MS),
             _ => 0,

@@ -20,11 +20,8 @@ fn signal(frames: usize, channels: u16) -> Vec<f32> {
 fn push(c: &mut Criterion) {
     let mut group = c.benchmark_group("resampler push");
     for (name, rate, channels, out, frames) in [
-        // The recorder: device capture to 16 kHz, what arrives in one 50 ms tick.
         ("48 kHz stereo to 16 kHz, 50 ms", 48_000, 2, 16_000, 2_400),
-        // Playback of a recording: one 50 ms block to the device rate.
         ("16 kHz to 48 kHz, 50 ms", 16_000, 1, 48_000, 800),
-        // Read aloud: one 20 ms block of speech to the device rate.
         ("24 kHz to 48 kHz, 20 ms", 24_000, 1, 48_000, 480),
     ] {
         let input = signal(frames, channels);

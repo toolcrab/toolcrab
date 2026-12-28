@@ -90,7 +90,6 @@ pub(crate) fn frontmost_app() -> Option<AppId> {
 pub(crate) fn image_png(image: &objc2_app_kit::NSImage, pixels: u32) -> Option<Vec<u8>> {
     autoreleasepool(|_| {
         let tiff = image.TIFFRepresentation()?;
-        // The TIFF holds one bitmap per icon size; pick the best fit instead of scaling.
         let reps = NSBitmapImageRep::imageRepsWithData(&tiff);
         let sizes: Vec<i64> = reps.iter().map(|rep| rep.pixelsWide() as i64).collect();
         let index = crate::best_size(&sizes, i64::from(pixels))?;

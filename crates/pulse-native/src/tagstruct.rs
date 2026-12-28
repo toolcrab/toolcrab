@@ -1133,7 +1133,6 @@ mod tests {
         assert_eq!(Volume::from_linear(f64::NAN), Volume::MUTED);
         assert_eq!(Volume::from_linear(f64::INFINITY), Volume::MAX);
         assert_eq!(Volume::from_linear(1e300), Volume::MAX);
-        // ∛(1e-16) · 65536 ≈ 0.30 rounds to silence, ∛(1e-15) · 65536 ≈ 0.66 to one step.
         assert_eq!(Volume::from_linear(1e-16), Volume::MUTED);
         assert_eq!(Volume::from_linear(1e-15), Volume(1));
         assert_eq!(Volume::from_linear(1e-13), Volume(3));

@@ -361,6 +361,8 @@ fn code(code: Option<&str>) -> &str {
 /// Shows `given`'s text for the selection action `id`, by its selection, in place of what the
 /// window showed, and runs the text model's `action` on it (`run`). Without a display it shows
 /// nothing. Does not block.
+///
+/// Decision record: `docs/adr/0084-gpui-window-updates.md`.
 pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mut App) {
     let Some(system) = cx.try_global::<TextWindow>().map(|text| text.system) else {
         return;
@@ -400,7 +402,6 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
     cx.update_global::<TextWindow, _>(|text, cx| {
         text.window
             .show(frame, view.clone().into(), "text window", cx);
-        // The frame may be the same as before, which keeps the body, while the view is new.
         text.tips.hide(cx);
         text.tips.set_body(Some((frame, CaretSide::Above)), cx);
         text.shown = Some(Shown {
@@ -2273,7 +2274,6 @@ mod tests {
             .debug_bounds("text-window-paragraph-0")
             .expect("the text");
         window.simulate_mouse_move(text.center(), None, Modifiers::none());
-        // A tooltip no holder of the window owns, so only the window's own hover-out takes it.
         let elsewhere = Tip {
             id: "elsewhere".into(),
             text: "Elsewhere".into(),
@@ -2869,6 +2869,7 @@ mod tests {
         until(&view, "the run's end", ended, cx);
     }
 
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     #[gpui::test]
     fn the_right_group_fits_beside_the_left_group_in_every_locale(cx: &mut TestAppContext) {
         let mut rig = rig("window-right-fit");
@@ -2919,7 +2920,6 @@ mod tests {
                 "{left} ends at {end}, {right} starts at {start}"
             );
         }
-        // The row's width inside its padding and the surface's one-point border.
         let inner = SIZE.0 - action_row::ROW_PADDING - 2.0;
         let (_, _, end) = row[row.len() - 1];
         assert!(
@@ -2927,8 +2927,6 @@ mod tests {
             "the last right button ends at {end}"
         );
 
-        // `t!` reads one locale for the whole process, so the other locales are laid out by the
-        // row's own measures, with the drawn Translate button.
         let (_, start, end) = row[1];
         let translate = end - start;
         let icon = action_row::ICON_BUTTON;

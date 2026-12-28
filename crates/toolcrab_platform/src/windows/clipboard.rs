@@ -189,6 +189,7 @@ impl RawPasteboard for Raw {
         formats::parse_dropfiles(&block)
     }
 
+    /// Decision record: `docs/adr/0005-clipboard-formats.md`.
     fn image_png(&self) -> Result<Option<Vec<u8>>> {
         for name in formats::IMAGES {
             let dib = match name {
@@ -206,7 +207,6 @@ impl RawPasteboard for Raw {
             let Some(bmp) = block.as_deref().and_then(formats::bmp_file) else {
                 continue;
             };
-            // Converting can take a while; other apps need the clipboard meanwhile.
             self.close();
             return imaging::png(&bmp).map(Some);
         }

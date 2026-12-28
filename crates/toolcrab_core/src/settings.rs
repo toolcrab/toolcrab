@@ -169,7 +169,6 @@ impl Settings {
         }
         match toml::Value::Table(good).try_into() {
             Ok(value) => (value, errors),
-            // Keys that fit alone but not together: nothing to keep.
             Err(_) => (T::default(), vec![error]),
         }
     }
@@ -813,7 +812,6 @@ mod tests {
         let text = "theme = \"light\"\nfuture_option = 42\n\n[features]\nclipboard = false\n\n[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture_key = [1, 2]\n\n[audio]\nvolume = 0.5\n";
         fs::write(&path, text).unwrap();
         let mut settings = Settings::load(&path).unwrap();
-        // What the settings window does when the theme changes.
         settings.theme = ThemeMode::Dark;
         settings.save(&path).unwrap();
         let reloaded = Settings::load(&path).unwrap();

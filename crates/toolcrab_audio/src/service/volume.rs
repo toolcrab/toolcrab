@@ -434,7 +434,6 @@ pub(super) fn lenient_curve<'de, D: serde::Deserializer<'de>>(
 
 /// The curve of `BANDS` numbers in `value`, each rounded and clamped; `None` for anything else.
 pub(super) fn curve_of_json(value: &Value) -> Option<[i8; BANDS]> {
-    // `as` saturates, and `band_db` clamps.
     let dbs: Option<Vec<i8>> = value
         .as_array()?
         .iter()
@@ -446,7 +445,6 @@ pub(super) fn curve_of_json(value: &Value) -> Option<[i8; BANDS]> {
 /// A stored balance: a number is rounded, clamped and snapped; anything else is the centre.
 fn lenient_balance<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
     let value = lenient_value(deserializer)?;
-    // `as` saturates, and `snap_balance` clamps.
     Ok(value
         .as_f64()
         .map_or(0, |balance| snap_balance(balance.round() as i32)))
@@ -1572,7 +1570,6 @@ mod tests {
         let snapped = Setting::new(100, false).with_balance(4);
         assert!(snapped.plays_default(), "snapped to the centre");
         assert!(snapped.is_default(), "snapped to the centre");
-        // Remembered but needs no tap: a custom curve kept under Flat, or a flat custom curve.
         let mut curve = [0; BANDS];
         curve[0] = 3;
         let kept = Setting::default()

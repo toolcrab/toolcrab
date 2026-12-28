@@ -230,7 +230,6 @@ impl AudioModel {
     /// Creates the model and starts listening for changes. Create it once per app: the
     /// handle keeps one change listener.
     pub fn new(handle: AudioHandle, cx: &mut App) -> Entity<Self> {
-        // The service calls back on its own threads; a channel brings the news to the UI thread.
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         handle.on_change(move || {
             let _ = sender.unbounded_send(());
@@ -260,7 +259,6 @@ impl AudioModel {
                 strip_scroll_to_panel: true,
                 on_strip_select: None,
             };
-            // Icons load in the background from the start, not when the mixer is first shown.
             model.load_icons(cx);
             model
         });
@@ -623,7 +621,6 @@ impl AudioModel {
                 let png = cx
                     .background_executor()
                     .spawn(async move {
-                        // A row standing for an app identity has no process to ask.
                         toolcrab_platform::app_icon_png(pid, ICON_PIXELS).or_else(|| {
                             toolcrab_platform::installed_app(app_id.as_ref()?, ICON_PIXELS)?
                                 .icon_png
@@ -646,6 +643,8 @@ impl AudioModel {
 /// decides whether it may show strips: `logic::shown_layout`). `model` is the app's one
 /// `AudioModel`; `expected_width` is the section's width before it is first drawn (it is
 /// measured after).
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
 pub fn section(
     model: Entity<AudioModel>,
     expected_width: f32,
@@ -659,7 +658,6 @@ pub fn section(
     Section {
         id: "audio",
         title_key: toolcrab_ui::key!("audio.section.title"),
-        // Not the speaker: that is the output-mute button in the quick strip above the tabs.
         icon: Lucide::SlidersHorizontal.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).height(cx)),
@@ -811,6 +809,7 @@ pub struct MixerSection {
 }
 
 impl MixerSection {
+    /// Decision record: `docs/adr/0032-audio-held-keys.md`.
     pub fn new(
         model: Entity<AudioModel>,
         expected_width: f32,
@@ -852,7 +851,6 @@ impl MixerSection {
             })
             .collect();
         let master = master::MasterSliders::new(window, cx);
-        // An interceptor, as a key listener hears no key that runs an action.
         let section = cx.weak_entity();
         let keystrokes = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = section.update(cx, |this, cx| {
@@ -1713,8 +1711,9 @@ impl MixerSection {
 }
 
 impl Render for MixerSection {
+    /// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
+    /// Decision record: `docs/adr/0036-audio-shown-state.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The balance is not watched: read it again each time the mixer comes on screen.
         if !on_screen(self.drawn_at.elapsed()) {
             self.model.read(cx).handle.refresh_balance();
             // Reads stopped while hidden; old bands would show a stale past.
@@ -1727,8 +1726,6 @@ impl Render for MixerSection {
             bands.shown = logic::smooth_bands(&bands.shown, &bands.target, elapsed);
         }
         self.read_levels_while_shown(cx);
-        // Renews the panel's lease while shown; returns at once (the controller starts the
-        // meters). The strips' device strips are measured as open device controls are.
         let handle = self.model.read(cx).handle.clone();
         if self.strips(cx) {
             handle.keep_strips();
@@ -1782,7 +1779,6 @@ impl Render for MixerSection {
             .read(cx)
             .app_extra_shown()
             .map(|(app, extra)| (row_key(app), extra));
-        // The real width, measured at paint; a change draws the layout again next frame.
         let width = self.width.clone();
         let measure = canvas(
             move |bounds, window, _| {
@@ -1932,10 +1928,8 @@ impl Render for MixerSection {
                 .flex_col()
                 .gap(px(tokens::GAP))
                 .overflow_y_scroll()
-                // Without it gpui's y-only scroller turns a sideways wheel delta into a vertical scroll.
                 .restrict_scroll_to_axis()
                 .track_scroll(&self.page_scroll)
-                // The user's own scroll wins over a glide to the panel.
                 .on_scroll(cx.listener(|this, _, _, _| this.panel_scroll = None))
                 .child(v_flex().flex_none().gap(px(tokens::GAP)).children(content))
                 .children(strip_panel),
@@ -1983,7 +1977,6 @@ impl MixerSection {
                 })
         });
         let balance_model = self.model.clone();
-        // In strips the balance is in the speakers strip's panel.
         let output_balance = self.model.read(cx).output_balance;
         let balance_open = self.model.read(cx).extra_open == Some(ExtraRow::DeviceBalance);
         let balance = logic::balance_button(output_balance, balance_open)
@@ -2130,6 +2123,8 @@ pub(super) enum EqChange {
 
 /// The button of `chip`, filled and reported as pressed while `on`. It cuts a name too long for
 /// it with "…"; a screen reader reads the whole one.
+///
+/// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
 fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
     #[cfg(test)]
     tests::PRESSED_CHIPS.with_borrow_mut(|chips| chips.push((chip, on)));
@@ -2137,7 +2132,6 @@ fn eq_chip(chip: EqChip, on: bool, presets: &Presets) -> Button {
         .label(chip.label(presets))
         .xsmall()
         .w_full()
-        // Only outline buttons draw a border; the same one keeps the label still.
         .border_1()
         .selected(on)
         .toggled(on)
@@ -2209,7 +2203,6 @@ fn equalizer_row(
                 .h(px(BALANCE_ROW_HEIGHT))
                 .gap_1()
                 .children(line)
-                // Empty places keep the last line's cells as wide as the others.
                 .children((filled..per_line).map(|_| chip_cell())),
         )
     });
@@ -2844,7 +2837,6 @@ impl MixerSection {
         let handle = self.model.read(cx).handle.clone();
         let bundle = app.key().unwrap_or_default();
         let chosen = app.output.clone();
-        // The tooltip already names the app's own device, or says that it is away.
         let button = changing_button(
             format!("device-{key}"),
             icon,
@@ -2912,6 +2904,7 @@ impl MixerSection {
         )
     }
 
+    /// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
     fn render_row(
         &self,
         app: &AudioApp,
@@ -2950,7 +2943,6 @@ impl MixerSection {
                 RowLayout::Wide => tokens::TEXT_BODY,
             }))
             .child(div().min_w_0().truncate().child(app.name.clone()))
-            // Inside the name's fixed width: the slider and the buttons keep their places.
             .children(self.problem_mark(&key, app, cx))
             .when_some(
                 bar_heights(level, bar_time(self.epoch.elapsed()))
@@ -2970,7 +2962,6 @@ impl MixerSection {
             Some(reason) => reason,
             None => SharedString::from(t!("audio.row.slider")),
         };
-        // The mark at 100 % sits under the slider, at the middle of a 0–200 track.
         let mark = div()
             .absolute()
             .left(relative(0.5))
@@ -3012,7 +3003,6 @@ impl MixerSection {
             .w(px(PERCENT_WIDTH))
             .text_right()
             .child(percent_text(app.volume));
-        // Only a wide row has room for it.
         let db = value().w(px(DB_WIDTH)).child(logic::db_note(app.volume));
 
         let reset_app = app.clone();
@@ -3028,7 +3018,6 @@ impl MixerSection {
             })
             .into_any_element()
         } else {
-            // Keeps the other buttons in their columns.
             div()
                 .size(px(tokens::ICON_BUTTON))
                 .flex_none()
@@ -3053,7 +3042,6 @@ impl MixerSection {
         let balance_open = extra_open == Some(AppExtra::Balance);
         let balance = logic::row_balance_button(app, balance_open).map(|lit| {
             let id = format!("balance-{key}");
-            // The tooltip already says how far off the centre it is.
             let tooltip = logic::row_balance_tooltip(app.balance);
             let button = changing_button(id.clone(), balance_icon(), tooltip);
             let button = lit_while_open(button, &id, lit).on_click(toggle(AppExtra::Balance));
@@ -3062,7 +3050,6 @@ impl MixerSection {
                 .into_any_element()
         });
         let balance = balance.unwrap_or_else(empty_slot);
-        // Offered here: every row keeps the slot, so the other buttons stay in their columns.
         let equalizer_offered = self.model.read(cx).handle.equalizer_offered();
         let equalizer_open = extra_open == Some(AppExtra::Equalizer);
         let equalizer = equalizer_offered.then(|| {
@@ -3093,7 +3080,6 @@ impl MixerSection {
         });
         let mute = self.mute_button(app, cx);
 
-        // Offered here: every row keeps the slot, so the other buttons stay in their columns.
         let playback = toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::PerAppPlayback))
             .then(|| {
@@ -3408,7 +3394,6 @@ mod tests {
 
             handle.set_master_equalizer_on(false);
             set(ExtraRow::MasterEqualizer, logic::SPEAKERS_STRIP, cx);
-            // The strips' panel says so instead; the rows' speakers have no panel.
             let strips = presentation == Presentation::Window;
             let off = drawn_height(&model, presentation, width, strips, cx);
             assert!(off < flat - space, "{width}: no master row while off");
@@ -3453,7 +3438,6 @@ mod tests {
             step: "create the tap",
             status: 1,
         };
-        // The tap error and the replay problem, and the least lines of the text (one: exactly).
         let cases = [
             ((Some(TapError::ProcessesGone), None), 1),
             ((Some(refused), None), 3),
@@ -3509,7 +3493,6 @@ mod tests {
                 let closed = drawn_at(&model, presentation, width, &ids, cx);
                 let shown: Vec<bool> = closed.iter().map(Option::is_some).collect();
                 assert_eq!(shown, [false, false, true, false, true], "{at}, closed");
-                // A refused tap also shows the permission notice above the rows.
                 let notice = match problem.0 {
                     Some(TapError::Refused { .. }) => tokens::NOTICE_HEIGHT + tokens::GAP,
                     _ => 0.0,
@@ -3688,7 +3671,6 @@ mod tests {
                     cx.update(|window, cx| window.draw(cx).clear(cx));
                 }
                 let bounds = cx.debug_bounds(row).expect(row);
-                // The button is the row's last control.
                 let reset = gpui::point(bounds.right() - px(10.0), bounds.center().y);
                 cx.simulate_click(reset, gpui::Modifiers::none());
                 cx.update(|window, _| window.remove_window());
@@ -3741,14 +3723,12 @@ mod tests {
                     model.refresh(cx);
                     model.output_balance = Some(0);
                     let mut apps = model.apps.iter_mut();
-                    // Shown without a name, so it is named by its id.
                     apps.find(|app| app.name == "Music").unwrap().name = " ".into();
                     let apps = model.apps.iter().filter(|app| is_listed(app));
                     apps.map(logic::spoken_name).collect::<Vec<_>>()
                 });
                 assert!(owners.len() > 1 && owners.contains(&MUSIC.to_string()));
                 owners.extend(["Speakers".into(), "Microphone".into()]);
-                // The open balance row or the strips' panel is one more group of its owner.
                 owners.extend(twice.map(str::to_string));
                 owners.sort();
                 let model = model.clone();
@@ -3936,7 +3916,6 @@ mod tests {
         let file = r#"{"version":1,"apps":{}}"#;
         let (setup, model) = running_model("au-ui-saved-high", file, true, true, cx);
         let app = ExtraRow::App(MUSIC.into(), AppExtra::Equalizer);
-        // The chip lines that 1 and 12 presets add to those without any.
         let cases = [
             (
                 Presentation::Popover,
@@ -4217,7 +4196,6 @@ mod tests {
                         MixerSection::new(model.clone(), 548.0, presentation, window, cx)
                     });
                     section = Some(view.clone());
-                    // The app's windows take Tab in their root.
                     gpui_component::Root::new(view, window, cx)
                 });
                 let section = section.unwrap();
@@ -4225,7 +4203,6 @@ mod tests {
                 let focus = section.read_with(cx, |section, _| section.focus.clone());
                 cx.update(|window, cx| focus.focus(window, cx));
 
-                // With its own curve the app has no button: every stop here is another control.
                 let mut others = Vec::new();
                 loop {
                     let stop = tabbed(cx);
@@ -4257,7 +4234,6 @@ mod tests {
                     cx.simulate_event(gpui::KeyUpEvent { keystroke });
                 } else {
                     let line = cx.debug_bounds("eq-processing-line").unwrap();
-                    // The text beside the button is not a button.
                     cx.simulate_click(line.center(), gpui::Modifiers::none());
                     let target = section.read_with(cx, |section, cx| section.eq_target(cx));
                     assert_eq!(target, app);
@@ -4311,7 +4287,6 @@ mod tests {
                     if inside {
                         focus.focus(window, cx);
                         window.draw(cx).clear(cx);
-                        // The button's neighbours leave with it.
                         window.focus_prev(cx);
                         window.draw(cx).clear(cx);
                         assert!(!focus.is_focused(window));
@@ -4335,7 +4310,6 @@ mod tests {
         let file = r#"{"version":1,"apps":{}}"#;
         let (_setup, model) = running_model("au-ui-panel-subject", file, false, true, cx);
         model.update(cx, |model, cx| {
-            // A call app cannot be controlled, so it has no balance.
             model.apps.sort_by_key(|app| app.controllable);
             assert!(is_listed(&model.apps[0]) && !model.apps[0].controllable);
             let order: Vec<String> = model.apps.iter().map(row_key).collect();
@@ -4403,7 +4377,6 @@ mod tests {
                     stops.push(stop);
                 }
             };
-            // The same open window follows the setting: off, on, off again.
             let mut others = Vec::new();
             for on in [false, true, false] {
                 setup.handle.set_master_equalizer_on(on);
@@ -4445,7 +4418,6 @@ mod tests {
             cx.simulate_click(button.center(), gpui::Modifiers::none());
             assert_eq!(asked(cx), [contract::ID], "a click");
             for key in ["enter", "space"] {
-                // Last in the panel, so it is the last stop.
                 let stop = stops(cx).pop().unwrap();
                 assert!(!others.contains(&stop), "{key}: no Tab stop");
                 cx.update(|window, cx| {
@@ -4480,7 +4452,6 @@ mod tests {
         for (name, file) in [("au-ui-eq-bar", rock), ("au-ui-eq-bar-points", points)] {
             let (setup, model) = running_model(name, file, false, true, cx);
             let handle = setup.handle.clone();
-            // The browser last, so a bar is at the list's end.
             let order = ["us.zoom.xos", MUSIC, BROWSER].map(str::to_string).to_vec();
             model.update(cx, |model, cx| model.set_manual_order(order, cx));
             // The master (`None`: as in the file) and whether it is on, Music's own choice, and
@@ -4543,7 +4514,6 @@ mod tests {
                             assert!(id == "master-speakers" && !on, "{at}: a button");
                             continue;
                         };
-                        // A strip's button names the equalizer, a row's already does.
                         let line = if strips { "\nEqualizer" } else { WORDS };
                         assert_eq!(words[&button].contains(line), barred, "{at}: {words:?}");
                         assert_ne!(words[&button].trim(), WORDS.trim(), "{at}: its own words");
@@ -4584,7 +4554,6 @@ mod tests {
         const VOLUME: &str = "\nToolcrab changes this app's volume";
         const BALANCE: &str = "\nThe balance is off centre";
         const NOTHING: (u16, bool, i32, Option<bool>) = (100, false, 0, None);
-        // A call app is never controlled, whatever is stored for it.
         let zoom =
             r#"{"version":1,"apps":{"us.zoom.xos":{"volume":40,"muted":true,"balance":30}}}"#;
         let (_setup, model) = running_model("au-ui-bars", zoom, true, true, cx);

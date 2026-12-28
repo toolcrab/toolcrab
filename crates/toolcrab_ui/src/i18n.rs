@@ -122,10 +122,10 @@ pub const TOOLKIT_KEYS: [&str; 10] = [
 /// Lets gpui-component find its texts in Toolcrab's locale files first (the `gpui_component`
 /// keys), so they follow Toolcrab's languages and words. Call once at start; later calls do
 /// nothing (the toolkit accepts its extension only once).
+///
+/// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 pub fn init() {
     static EXTEND: std::sync::Once = std::sync::Once::new();
-    // What `rust_i18n::extend!(gpui_component)` expands to; the macro needs the backend at the
-    // crate root, ours is in this module.
     EXTEND.call_once(|| gpui_component::_rust_i18n_extend(_rust_i18n_backend(), "gpui_component"));
 }
 
@@ -227,8 +227,6 @@ pub fn resolve(chosen: &str, system: &[impl AsRef<str>], available: &[&str]) -> 
 pub fn system_language(tag: &str) -> Option<&'static str> {
     let mut parts = subtags(tag);
     let language = parts.next().unwrap_or_default();
-    // The region is the first two-letter or three-digit subtag after the language (a script
-    // such as `Latn` comes before it).
     let region = parts.find(|part| {
         (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
             || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
@@ -504,7 +502,6 @@ pub fn bytes(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    // A value that rounds up to 1024 moves to the next unit ("1024.0 MB" reads badly).
     let decimals = |unit: usize| if unit >= 3 { 1 } else { 0 };
     let scale = 10f64.powi(decimals(unit));
     if (value * scale).round() / scale >= 1024.0 && unit < 4 {
@@ -631,7 +628,6 @@ pub fn check(
             plurals.contains(base) && PluralCategory::get_for_cldr_string(category).is_some()
         })
     };
-    // Each wanted key with the English text its placeholders come from.
     let mut wanted: BTreeMap<String, &str> = english
         .iter()
         .filter(|(key, _)| !is_form(key))
@@ -1255,8 +1251,6 @@ mod tests {
             plural_in("en", key, 2, &tooltip),
             "1:00 left; 2 other timers running"
         );
-        // Without a Lithuanian file the English text is used with the English rule: 21 is
-        // "one" in Lithuanian but not in English.
         assert_eq!(category("lt", 21), "one");
         assert_eq!(
             plural_in("lt", key, 21, &tooltip),
@@ -1365,8 +1359,6 @@ mod tests {
                 before["en"].keys().collect::<Vec<_>>()
             );
         }
-        // Every text written per OS (in both forms) or taking an OS word, in any language, is
-        // among them.
         for language in LANGUAGES {
             let texts = messages(language.code);
             for (key, text) in &texts {
@@ -1701,8 +1693,6 @@ mod tests {
             })
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
-        // Looked up by a key made from an id or given by the backend (a limit); the app's tests
-        // check those, and the OS words'.
         let made_from_ids = [
             "features.",
             "settings.specs.",

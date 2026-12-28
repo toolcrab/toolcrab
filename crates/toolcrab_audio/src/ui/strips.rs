@@ -240,6 +240,8 @@ impl MixerSection {
 
     /// The strips: the device strips `rows` asks for, a line, and the apps' strips (or the
     /// empty-state text) in the scrolling rest.
+    ///
+    /// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
     pub(super) fn render_strips(
         &self,
         apps: &[AudioApp],
@@ -289,7 +291,6 @@ impl MixerSection {
                         .flex_row()
                         .gap(px(STRIP_GAP))
                         .overflow_x_scroll()
-                        // A vertical turn scrolls the page, not the strips sideways.
                         .restrict_scroll_to_axis()
                         .track_scroll(&self.strips_scroll)
                         .on_drag_move(cx.listener(Self::on_strip_drag_move))
@@ -535,6 +536,8 @@ impl MixerSection {
 
     /// The speakers' strip (selectable) or the microphone's (listening in the select button's place);
     /// `selected` is the selected strip's key.
+    ///
+    /// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
     fn device_strip(
         &self,
         side: AudioSide,
@@ -589,7 +592,6 @@ impl MixerSection {
                     let button = self.select_button(key, is_selected, &changes, cx);
                     Some(button.into_any_element())
                 }
-                // Lit like a selected strip's select button, not with the rows' highlight.
                 StripButton::Listen => Some(
                     self.listen_button(cx)
                         .selected(false)

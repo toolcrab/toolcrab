@@ -183,6 +183,8 @@ fn percent(opacity: u8) -> String {
 
 /// The library's slider in a box that takes the focus and the keys, which the slider itself does
 /// not; so the box is what a screen reader names.
+///
+/// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 fn opacity_track(
     slider: &Entity<SliderState>,
     focus: &FocusHandle,
@@ -207,7 +209,6 @@ fn opacity_track(
         .aria_numeric_value_step(OPACITY_STEP.into())
         .aria_orientation(Orientation::Horizontal)
         .child(
-            // The library's slider has a node of its own; this box is the named one.
             div()
                 .id("window-opacity-pointer")
                 .role(Role::Group)
@@ -223,7 +224,6 @@ fn opacity_track(
     let pressed = focus.clone();
     track
         .track_focus(focus)
-        // The library's thumb keeps a press on it from the handlers that run after its own.
         .capture_any_mouse_down(move |_, window, cx| window.focus(&pressed, cx))
         .on_key_down(|event: &KeyDownEvent, _, cx| {
             if !event.keystroke.modifiers.modified() && press_key(&event.keystroke.key, cx) {
