@@ -114,7 +114,7 @@ to be shown.
 - `crates/toolcrab_ui/src/rows.rs`: `Rows::reveal`.
 - `crates/toolcrab_ui/src/model_block.rs`: `failed`.
 - `crates/toolcrab_ui/src/attention.rs`: `row`.
-- `crates/toolcrab_homebrew/src/ui/logic.rs`: `check_error_text`.
+- `crates/toolcrab_homebrew/src/ui/logic.rs`: `check_error_text`, `explains_failure`.
 - `crates/toolcrab_processes/src/service/stop.rs`: `Reason`.
 - `crates/toolcrab_processes/src/ui/logic.rs`: `reason_label`.
 - `crates/toolcrab_read_aloud_service/src/lib.rs`: `DeleteFailure`.

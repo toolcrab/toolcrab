@@ -24,7 +24,7 @@ use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
 use crate::agents::config_file::FileError;
-use crate::agents::connect::{OpencodeAdd, Reason, Status};
+use crate::agents::connect::{Checked, Reason, Status};
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
@@ -183,24 +183,26 @@ impl AgentsModel {
         };
         self.agents[index].status = None;
         self.agents[index].add = None;
+        self.agents[index].scope = None;
         cx.notify();
         cx.spawn(async move |model, cx| {
-            let (status, add, seen) = cx
+            let (status, add, scope, seen) = cx
                 .background_executor()
                 .spawn(async move {
                     let cli = cli();
-                    let (status, add) = look(Os::CURRENT, &RealSystem, &detection, &cli);
+                    let (status, add, scope) = look(Os::CURRENT, &RealSystem, &detection, &cli);
                     let program = (!matches!(status, Ok(Status::Stale))).then_some(cli.as_path());
                     let seen = (detection.id == AgentId::ClaudeDesktop)
                         .then(|| connect::desktop_seen(Os::CURRENT, &RealSystem, program))
                         .flatten();
-                    (status, add, seen)
+                    (status, add, scope, seen)
                 })
                 .await;
             let _ = model.update(cx, |model, cx| {
                 let state = &mut model.agents[index];
                 state.status = Some(status);
                 state.add = add;
+                state.scope = scope;
                 state.seen = seen;
                 cx.notify();
             });
@@ -274,22 +276,14 @@ impl AgentsModel {
 }
 
 /// [`connect::check`]; logs a config file that could not be read. Blocking.
-fn look(
-    os: Os,
-    system: &dyn System,
-    detection: &Detection,
-    cli: &Path,
-) -> (
-    Result<Status, connect::Error>,
-    Option<Result<OpencodeAdd, connect::Error>>,
-) {
-    let (status, add) = connect::check(os, system, detection, cli);
+fn look(os: Os, system: &dyn System, detection: &Detection, cli: &Path) -> Checked {
+    let (status, add, scope) = connect::check(os, system, detection, cli);
     match &status {
         Ok(Status::Unknown(Reason::File(error))) => error.log(),
         Ok(_) => {}
         Err(error) => log_file_error(error),
     }
-    (status, add)
+    (status, add, scope)
 }
 
 /// Connects or disconnects the detected agent; a Disconnect answers what

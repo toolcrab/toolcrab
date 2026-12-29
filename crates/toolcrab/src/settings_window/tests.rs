@@ -6,7 +6,8 @@ use super::app_pages::{
 use super::*;
 use crate::agents::config_file::{self, FileError, Unwritten};
 use crate::agents::connect::{
-    Error as ConnectError, OpencodeAdd, Problem, Reason, RunError, Running, Seen, Server, Status,
+    Error as ConnectError, OpencodeAdd, Problem, Reason, RunError, Running, Scope, Seen, Server,
+    Status,
 };
 use crate::agents::detect::{Detection, Found, Source};
 use crate::agents::{AGENTS, AgentId, Os};
@@ -869,6 +870,7 @@ fn state(id: AgentId, status: Option<Result<Status, ConnectError>>) -> AgentStat
         detection: Some(found(id, program.as_deref(), Some("/home/u/agent.json"))),
         status,
         add: adds.then_some(Ok(OpencodeAdd::Global)),
+        scope: (id == AgentId::ClaudeCode).then_some(Scope::User),
         ..AgentState::new(id)
     }
 }

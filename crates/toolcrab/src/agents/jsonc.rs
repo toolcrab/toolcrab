@@ -25,7 +25,8 @@ pub(super) struct Value {
 pub(super) enum Kind {
     Object(Vec<Member>),
     Array(Vec<Value>),
-    /// A string, escapes decoded.
+    /// A string, escapes decoded, a lone surrogate as U+FFFD: to compare, never to write back
+    /// ([`source`] gives the text as written).
     String(String),
     /// A number, `true`, `false` or `null`.
     Other,
@@ -34,7 +35,7 @@ pub(super) enum Kind {
 /// One `"key": value` of an object.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Member {
-    /// The key, escapes decoded.
+    /// The key, decoded as in [`Kind::String`].
     pub(super) key: String,
     /// The key's span, quotes included.
     key_span: Range<usize>,
@@ -509,6 +510,7 @@ impl Parser<'_> {
         }
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn escape(&mut self) -> Result<char, SyntaxError> {
         let simple = match self.peek() {
             Some(b'"') => '"',
@@ -521,21 +523,18 @@ impl Parser<'_> {
             Some(b't') => '\t',
             Some(b'u') => {
                 self.pos += 1;
-                let high = self.hex4()?;
-                let code = if (0xD800..0xDC00).contains(&high) {
-                    if !self.text[self.pos..].starts_with("\\u") {
-                        return Err(self.error());
-                    }
+                let unit = self.hex4()?;
+                let after = self.pos;
+                if (0xD800..0xDC00).contains(&unit) && self.text[after..].starts_with("\\u") {
                     self.pos += 2;
                     let low = self.hex4()?;
-                    if !(0xDC00..0xE000).contains(&low) {
-                        return Err(self.error());
+                    if (0xDC00..0xE000).contains(&low) {
+                        let code = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                        return Ok(char::from_u32(code).expect("a surrogate pair is a character"));
                     }
-                    0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
-                } else {
-                    high
-                };
-                return char::from_u32(code).ok_or_else(|| self.error());
+                    self.pos = after;
+                }
+                return Ok(char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER));
             }
             _ => return Err(self.error()),
         };
@@ -1042,6 +1041,36 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_surrogate_escape_is_read_and_stays_as_written() {
+        for (escaped, decoded) in [
+            (r"hi \ud83d", "hi \u{FFFD}"),
+            (r"\ude00 hi", "\u{FFFD} hi"),
+            (r"\ud83d\u0041", "\u{FFFD}A"),
+            (r"\ud83d\n", "\u{FFFD}\n"),
+            (r"\ud83dx", "\u{FFFD}x"),
+            (r"\ud83d\ud83d\ude00", "\u{FFFD}😀"),
+            (r"\ud83d\ude00\ude00", "😀\u{FFFD}"),
+            (r"\ude00\ud83d", "\u{FFFD}\u{FFFD}"),
+            (r"\uD800", "\u{FFFD}"),
+            (r"\uDBFF", "\u{FFFD}"),
+            (r"\uDC00", "\u{FFFD}"),
+            (r"\uDFFF", "\u{FFFD}"),
+            (r"\uD7FF\uE000", "\u{D7FF}\u{E000}"),
+            (r"\uD800\uDC00\uDBFF\uDFFF", "\u{10000}\u{10FFFF}"),
+        ] {
+            let text = format!("{{\n  \"a\": \"{escaped}\",\n  \"{escaped}\": 1\n}}\n");
+            let root = parse(&text).unwrap_or_else(|e| panic!("{e:?} in {text:?}"));
+            assert_eq!(
+                field(&root, "a").map(|value| &value.kind),
+                Some(&Kind::String(decoded.into())),
+                "{escaped}"
+            );
+            assert_eq!(members(&root)[1].key, decoded, "{escaped}");
+            round_trip(&text, &[]);
+        }
+    }
+
+    #[test]
     fn replaces_a_value_in_the_members_layout() {
         let text = "{\n  \"k\": {\"old\": true}, // keep\n  \"a\": 1\n}";
         let root = parse(text).unwrap();
@@ -1105,7 +1134,12 @@ mod tests {
             "{ /* open }",
             "{\"a\": \"line\nbreak\"}",
             "{\"a\": \"\\x\"}",
-            "{\"a\": \"\\ud800\"}",
+            "{\"a\": \"\\uZZZZ\"}",
+            "{\"a\": \"\\ud8\"}",
+            "{\"a\": \"\\ud83d\\uZZZZ\"}",
+            "{\"a\": \"\\ud83d\\ud8\"}",
+            "{\"a\": \"\\ud83d\\x\"}",
+            "{\"a\": \"\\ud83d",
             "{\"a\": -}",
             "{a: 1}",
             "/ {}",

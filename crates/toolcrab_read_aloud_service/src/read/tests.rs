@@ -455,6 +455,26 @@ fn each_language_is_read_in_its_chosen_voice_else_its_recommended_one() {
     );
 }
 
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+#[test]
+fn an_unsure_sentence_is_read_in_the_voice_of_the_text_around_it() {
+    let rig = Rig::with("read-unsure", true, |deps| deps.max_chars = 1_000);
+    until("the start", || rig.model.status().state == State::Ready);
+    rig.gates.load.set(Some(0));
+    let id = rig.read_text(
+        "Die Mannschaft ist sehr gut und hat eine neue Trainerin. Angela Merkel besuchte 2019 \
+         Frankreichs Hauptstadt Paris. Danach war sie wieder in Berlin.",
+    );
+    until("the load", || rig.gates.load.waits());
+    let place = Model::place(&*rig.model).unwrap();
+    let languages: Vec<&str> = place.texts.iter().map(|unit| unit.language).collect();
+    rig.open();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.voices_used(), ["de-f1.rvq"; 3]);
+    assert_eq!(languages, ["de"; 3]);
+    assert!(rig.spoken()[1].contains("2019"), "the digits stay");
+}
+
 #[test]
 fn a_sample_without_the_model_is_refused_as_a_reading_is() {
     let rig = Rig::with("sample-no-model", false, |_| {});

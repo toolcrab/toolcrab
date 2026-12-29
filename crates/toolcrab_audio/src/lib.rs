@@ -506,6 +506,11 @@ impl AudioHandle {
         require_equalizer(&self.shared).is_ok()
     }
 
+    /// What the service offers in this session (in tests, the fake one).
+    pub(crate) fn capabilities(&self) -> toolcrab_platform::Capabilities {
+        self.shared.capabilities()
+    }
+
     /// The button slots the mixer's app rows have on this system.
     pub(crate) fn row_slots(&self) -> ui::logic::RowSlots {
         ui::logic::RowSlots::of(&self.shared.capabilities())

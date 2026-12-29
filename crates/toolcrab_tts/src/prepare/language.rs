@@ -559,7 +559,7 @@ impl Language {
 
 /// For each item, the value of the nearest other item before it that has one, else of the
 /// nearest after it.
-fn nearest<T: Copy>(values: &[Option<T>]) -> Vec<Option<T>> {
+pub(super) fn nearest<T: Copy>(values: &[Option<T>]) -> Vec<Option<T>> {
     let mut out = Vec::with_capacity(values.len());
     let mut last = None;
     for value in values {

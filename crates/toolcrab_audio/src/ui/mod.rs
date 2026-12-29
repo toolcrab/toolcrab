@@ -2565,7 +2565,8 @@ impl Render for OutputWidget {
         let default = handle.default_device(AudioSide::Output);
         let current = logic::CurrentDevice::of(&default, &handle.outputs().0);
         let icon = current.output_icon();
-        let choosable = toolcrab_platform::capabilities()
+        let choosable = handle
+            .capabilities()
             .offers(Some(toolcrab_platform::Capability::OutputChoice));
         let tooltip = logic::output_widget_tooltip(&current, choosable);
         let name = logic::output_name(&current);
@@ -2641,19 +2642,21 @@ impl QuickMuteButton {
 
 impl Render for QuickMuteButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mute = self.model.read(cx).handle.device_mute(self.side);
+        let handle = &self.model.read(cx).handle;
+        let mute = handle.device_mute(self.side);
+        let device = handle.default_device(self.side);
         let (id, icon_on, icon_off, (tooltip, muted, disabled)) = match self.side {
             AudioSide::Output => (
                 "quick-output-mute",
                 Lucide::VolumeX,
                 Lucide::Volume2,
-                logic::mute_all_button(&mute),
+                logic::mute_all_button(&mute, &device),
             ),
             AudioSide::Input => (
                 "quick-mic-mute",
                 Lucide::MicOff,
                 Lucide::Mic,
-                logic::mic_button(&mute),
+                logic::mic_button(&mute, &device),
             ),
         };
         #[cfg(test)]
@@ -3463,6 +3466,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui::test]
+    fn the_device_controls_follow_the_service_s_capabilities(cx: &mut gpui::TestAppContext) {
+        use crate::tests::{give_mutes_and_desk, native_boost, plug_in_mic, saved_setup};
+        use toolcrab_platform::{Capability, Support};
+        for (name, support) in [
+            ("au-ui-devices-absent", Support::Absent),
+            ("au-ui-devices-offered", Support::Available),
+        ] {
+            let offered = support == Support::Available;
+            let capabilities = native_boost()
+                .with(Capability::InputLevel, support)
+                .with(Capability::OutputChoice, support);
+            let setup = saved_setup(name, r#"{"version":1,"apps":{}}"#, capabilities);
+            give_mutes_and_desk(&setup);
+            let (setup, model) = running_model_of(setup, true, true, cx);
+            plug_in_mic(&setup);
+            model.update(cx, |model, cx| model.refresh(cx));
+
+            DEVICE_TEXTS.take();
+            let ids = ["master-mic-mute", "master-listen"];
+            let drawn = drawn_at(&model, Presentation::Popover, 548.0, &ids, cx);
+            assert!(drawn[0].is_some(), "{name}: the microphone's row");
+            assert_eq!(drawn[1].is_some(), offered, "{name}: the listen button");
+
+            let shown = model.clone();
+            let (_, cx) = cx.add_window_view(|_, cx| OutputWidget {
+                _model: cx.observe(&shown, |_, _, cx| cx.notify()),
+                model: shown,
+                show_section: Rc::new(|_, _, _| true),
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| window.remove_window());
+            let texts = DEVICE_TEXTS.take();
+            let handle = &setup.handle;
+            let default = handle.default_device(AudioSide::Output);
+            let current = logic::CurrentDevice::of(&default, &handle.outputs().0);
+            for (id, tooltip) in [
+                ("mixer-output", logic::output_tooltip(&current, offered)),
+                (
+                    "widget-output-device",
+                    logic::output_widget_tooltip(&current, offered),
+                ),
+            ] {
+                assert_eq!(texts[id].1, tooltip, "{name}: {id}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_quick_mute_button_tells_no_device_from_a_device_without_a_mute(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::{drained, plug_in_mic, scene};
+        use toolcrab_platform::{ControlState, DefaultDevice};
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (setup, model) = running_model("au-ui-quick-none", file, true, true, cx);
+        let sides = [AudioSide::Output, AudioSide::Input];
+        let mut shown = |missing: [bool; 2]| {
+            let handle = &setup.handle;
+            assert_eq!(
+                sides.map(|side| handle.default_device(side) == DefaultDevice::Missing),
+                missing
+            );
+            assert_eq!(
+                sides.map(|side| handle.device_mute(side)),
+                [ControlState::Absent, ControlState::Absent]
+            );
+            MUTE_TOOLTIPS.take();
+            for side in sides {
+                let model = model.clone();
+                let (_, cx) =
+                    cx.add_window_view(|_, cx| QuickMuteButton::new(model.clone(), side, cx));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|window, _| window.remove_window());
+            }
+            let texts = MUTE_TOOLTIPS.take();
+            ["quick-output-mute", "quick-mic-mute"].map(|id| texts[id].clone())
+        };
+        let no_output_mute = "This output device has no mute control";
+        let no_input_mute = "This input device has no mute control";
+        assert_eq!(shown([false, true]), [no_output_mute, "No input"]);
+        plug_in_mic(&setup);
+        assert_eq!(shown([false, false]), [no_output_mute, no_input_mute]);
+        setup.source.emit(scene(), None);
+        drained(&setup);
+        assert_eq!(shown([true, false]), ["No output", no_input_mute]);
     }
 
     #[gpui::test]

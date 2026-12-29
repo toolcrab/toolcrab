@@ -1,8 +1,8 @@
 //! The Homebrew section (gpui + gpui-component). In the main window (wide): "Updates N" with
 //! Upgrade all, Update Homebrew and Refresh, a filter and a search, every installed top-level
 //! package (dependencies on request), and a status card with the log. In the popover and the
-//! island (narrow): the outdated top-level packages only and a compact card. Every action
-//! asks first, inline, in the card's place.
+//! island (narrow): the outdated top-level packages only and a compact card, with the reason and
+//! the log under it after a failure. Every action asks first, inline, in the card's place.
 
 pub mod contract;
 pub mod logic;
@@ -138,6 +138,8 @@ pub struct HomebrewSection {
     refusal_height: f32,
     /// The height of the check's error as last drawn.
     error_height: f32,
+    /// The height of what stands under the narrow card of a failed operation, as last drawn.
+    failure_height: f32,
     log_open: bool,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
@@ -182,6 +184,7 @@ impl HomebrewSection {
             refusal: None,
             refusal_height: CARD_HEIGHT,
             error_height: FAILURE_LINE_HEIGHT,
+            failure_height: FAILURE_LINE_HEIGHT,
             log_open: false,
             focus: cx.focus_handle(),
             _tick: None,
@@ -189,8 +192,8 @@ impl HomebrewSection {
         }
     }
 
-    /// The model's height, with the room of the check's error and of a refusal, which stands in the
-    /// card's place.
+    /// The model's height, with the room of the check's error, of a refusal, which stands in the
+    /// card's place, and of what a failed operation shows under the card.
     ///
     /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn wanted_height(&self, cx: &App) -> f32 {
@@ -209,7 +212,14 @@ impl HomebrewSection {
                 (Some(_), None) => self.refusal_height + tokens::GAP,
                 (Some(_), Some(_)) => self.refusal_height - CARD_HEIGHT,
             };
-            height + error + refusal
+            let narrow_card = !self.wide && self.confirm.is_none() && self.refusal.is_none();
+            let failure = match &state.operation {
+                Some(operation) if narrow_card && explains_failure(operation) => {
+                    self.failure_height + tokens::ROW_GAP
+                }
+                _ => 0.0,
+            };
+            height + error + refusal + failure
         })
     }
 
@@ -510,18 +520,45 @@ impl HomebrewSection {
                 .font_family(theme.mono_font_family.clone()),
             )
             .children(self.card_buttons(operation, cx));
-        if !self.wide {
+        if !self.wide && !explains_failure(operation) {
             return Some(card.into_any_element());
         }
         let log = self.log_open.then(|| self.render_log(operation, cx));
+        let under = if self.wide {
+            log
+        } else {
+            Some(self.render_failure(operation, log, cx))
+        };
         Some(
             v_flex()
                 .flex_none()
                 .gap(px(tokens::ROW_GAP))
                 .child(card)
-                .children(log)
+                .children(under)
                 .into_any_element(),
         )
+    }
+
+    /// Under the narrow card of a failed operation: why brew could not run, the log's button and
+    /// the open `log`.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+    fn render_failure(
+        &self,
+        operation: &Operation,
+        log: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let reason = operation.failure.as_ref().map(failure_text);
+        v_flex()
+            .relative()
+            .flex_none()
+            .gap(px(tokens::ROW_GAP))
+            .child(Self::measure(|this| &mut this.failure_height, cx))
+            .children(reason.map(|text| failure_line("homebrew-failure", Tone::Error, text, cx)))
+            .child(h_flex().justify_end().child(self.log_button(cx)))
+            .children(log)
+            .into_any_element()
     }
 
     fn status_icon(&self, operation: &Operation, cx: &Context<Self>) -> AnyElement {
@@ -578,28 +615,7 @@ impl HomebrewSection {
             );
         }
         if self.wide {
-            buttons.push(
-                Button::new("homebrew-log")
-                    .debug_selector(|| "homebrew-log".into())
-                    .label(if self.log_open {
-                        t!("homebrew.log.hide")
-                    } else {
-                        t!("homebrew.log.show")
-                    })
-                    .icon(if self.log_open {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .ghost()
-                    .xsmall()
-                    .tab_stop(true)
-                    .on_first_click(cx.listener(|this, _, _, cx| {
-                        this.log_open = !this.log_open;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+            buttons.push(self.log_button(cx).into_any_element());
         }
         if operation.running() {
             buttons.push(
@@ -632,6 +648,26 @@ impl HomebrewSection {
             );
         }
         buttons
+    }
+
+    /// Opens and closes the operation's log.
+    fn log_button(&self, cx: &Context<Self>) -> Button {
+        let (label, icon) = if self.log_open {
+            (t!("homebrew.log.hide"), IconName::ChevronUp)
+        } else {
+            (t!("homebrew.log.show"), IconName::ChevronDown)
+        };
+        Button::new("homebrew-log")
+            .debug_selector(|| "homebrew-log".into())
+            .label(label)
+            .icon(icon)
+            .ghost()
+            .xsmall()
+            .tab_stop(true)
+            .on_first_click(cx.listener(|this, _, _, cx| {
+                this.log_open = !this.log_open;
+                cx.notify();
+            }))
     }
 
     fn render_log(&mut self, operation: &Operation, cx: &mut Context<Self>) -> AnyElement {
@@ -1135,6 +1171,98 @@ mod tests {
             click_at(ok.center(), 1, cx);
             let card = before + CARD_HEIGHT + tokens::GAP;
             assert_eq!(wanted(&section, cx), card, "OK gives the room back");
+        }
+    }
+
+    /// An "Upgrade all" that has ended, cancelled at its start with `cancel`, over a list with one
+    /// outdated package; `set` prepares the brew that runs it.
+    fn ended(set: impl Fn(&FakeRunner), cancel: bool) -> (Arc<Shared>, Worker) {
+        let (shared, runner) = shared();
+        set(&runner);
+        shared.start(Action::UpgradeAll).unwrap();
+        if cancel {
+            shared.cancel();
+        }
+        let worker = Worker::start(shared.clone()).unwrap();
+        wait_for("the end of the upgrade and its check", || {
+            let state = shared.state();
+            !state.busy() && state.checked_at.is_some()
+        });
+        (shared, worker)
+    }
+
+    fn not_allowed(runner: &FakeRunner) {
+        *runner.stream_error.lock().unwrap() = Some(std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[gpui::test]
+    fn a_failed_upgrade_says_why_in_the_narrow_section_and_opens_its_log(cx: &mut TestAppContext) {
+        let button = "homebrew-upgrade-formula-fetcher";
+        let (done, _done_worker) = ended(|_| (), false);
+        let (section, cx) = narrowest(done, cx);
+        let plain = wanted(&section, cx);
+        let row = place(button, cx);
+
+        let exits = |runner: &FakeRunner| *runner.code.lock().unwrap() = Some(1);
+        let (exit, _exit_worker) = ended(exits, false);
+        let (refused, _refused_worker) = ended(not_allowed, false);
+        for (shared, says_why) in [(exit, false), (refused, true)] {
+            let (section, cx) = narrowest(shared.clone(), cx);
+            let failure = shared.state().operation.unwrap().failure;
+            assert_eq!(failure.is_some(), says_why);
+            match &failure {
+                Some(failure) => {
+                    let lines = whole("homebrew-failure", &failure_text(failure), cx);
+                    assert!((2..=4).contains(&lines), "{lines} lines");
+                    let reason = place("homebrew-failure", cx);
+                    assert!(place("homebrew-dismiss", cx).bottom() <= reason.top());
+                    assert!(reason.bottom() <= place("homebrew-log", cx).top());
+                }
+                None => assert!(cx.debug_bounds("homebrew-failure").is_none()),
+            }
+            let grown = |section: &Entity<HomebrewSection>, cx: &mut VisualTestContext| {
+                let height = fit(section, cx);
+                let moved = place(button, cx);
+                assert_eq!(moved.top() - row.top(), px(height - plain));
+                assert_eq!((moved.left(), moved.size), (row.left(), row.size));
+                assert!(moved.bottom() <= px(height));
+                height
+            };
+            let closed = grown(&section, cx);
+            let log = place("homebrew-log", cx);
+            assert!(closed > plain && log.right() <= px(NARROWEST));
+            click_at(log.center(), 1, cx);
+            assert!(grown(&section, cx) > closed + LOG_HEIGHT);
+            let copy = place("homebrew-log-copy", cx);
+            assert!(log.bottom() <= copy.top() && copy.bottom() <= place(button, cx).top());
+            click_at(at("homebrew-log", cx), 1, cx);
+            assert_eq!(grown(&section, cx), closed);
+
+            section.update(cx, |section, cx| section.ask(Action::UpgradeAll, cx));
+            cx.run_until_parked();
+            let asked = wanted(&section, cx);
+            assert_eq!(asked, plain, "a question in the card's place");
+            click_at(at("homebrew-confirm-cancel", cx), 1, cx);
+            click_at(at("homebrew-dismiss", cx), 1, cx);
+            assert_eq!(wanted(&section, cx), plain - CARD_HEIGHT - tokens::GAP);
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_failed_operation_adds_to_the_narrow_card(cx: &mut TestAppContext) {
+        let (done, _done_worker) = ended(|_| (), false);
+        let (cancelled, _cancelled_worker) = ended(not_allowed, true);
+        let failure = cancelled.state().operation.unwrap().failure;
+        assert!(failure.is_some(), "a cancelled operation can keep one");
+        let running = with_outdated(&["fetcher"]);
+        running.start(Action::UpgradeAll).unwrap();
+        for shared in [done, cancelled, running] {
+            let (section, cx) = narrowest(shared, cx);
+            for absent in ["homebrew-failure", "homebrew-log"] {
+                assert!(cx.debug_bounds(absent).is_none(), "{absent}");
+            }
+            let plain = section.read_with(cx, |section, cx| section.model.read(cx).wanted_height());
+            assert_eq!(wanted(&section, cx), plain);
         }
     }
 

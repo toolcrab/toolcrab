@@ -97,6 +97,9 @@ the rest. The contract of each part is in
 - For the agents whose CLI adds the server, `connect::plan` decides it once for each agent and
   status. `connect` acts on the plan and the
   preview in the settings describes it, so the two cannot say different things.
+- `connect::replaced_scope` finds the scope of a Claude Code entry that needs an update, for Update and
+  for the preview: `check` reads Claude Code's file once more for it, and when Update would refuse (no
+  scope Toolcrab changes holds the entry, or the file cannot be read) the preview shows no commands.
 - A turned-off OpenCode entry is turned on in its file: only the value of the switch changes
   (`Plan::TurnOn`). Removing and adding it would drop the other fields of the entry. Our entry in the
   other place is turned on too, so that a change of the version does not turn the server off.
@@ -119,6 +122,8 @@ the rest. The contract of each part is in
 - Removing a member also removes its line break, unless code after the cut would then join a line
   that ends in a `//` comment. The comment would swallow that code.
 - Our parser ends a line comment at a lone CR too, because the agents' parsers do.
+- A lone surrogate escape (`"\ud83d"`) is read as U+FFFD and is no syntax error: JavaScript writes one
+  when it cuts a text in the middle of an emoji. Edits go by byte spans, so the file keeps the escape.
 
 ## Consequences
 
@@ -136,7 +141,8 @@ the rest. The contract of each part is in
 - `toolcrab/src/agents.rs`: `RealSystem::login_shell`.
 - `toolcrab/src/agents/detect.rs`: `login_shell_env`.
 - `toolcrab/src/agents/connect.rs`: `parse_status`, `opencode_add`, `Version`, `check`,
-  `opencode_reads`, `Plan`, `plan`, `turn_on`; tests `opencode_status_follows_the_installed_version`,
+  `opencode_reads`, `Plan`, `plan`, `turn_on`, `replaced_scope`; tests
+  `opencode_status_follows_the_installed_version`,
   `the_opencode_version_tells_the_command_that_adds`,
   `connect_runs_the_command_of_the_opencode_version_and_reads_what_it_writes`, `codex_status_json`,
   `codex_status_reads_the_switch`, `CODEX_BLOCKED`,
@@ -144,4 +150,4 @@ the rest. The contract of each part is in
 - `toolcrab/src/agents/config_file.rs`: `Reads`, `release`, `opencode_status`, `taken`, `turned_off`,
   `plan_turn_on`, `OPENCODE_PLACES`.
 - `toolcrab/src/settings_window/agent_rows.rs`: `offered`, `preview`, `error_text`.
-- `toolcrab/src/agents/jsonc.rs`: `remove`, `Parser::trivia`.
+- `toolcrab/src/agents/jsonc.rs`: `remove`, `Parser::trivia`, `Parser::escape`.

@@ -56,7 +56,7 @@ fn a_config_file_that_fails_a_row_is_logged_once() {
 
     let unread = unreadable(file(DESKTOP), DESKTOP);
     let read = format!("cannot read {DESKTOP}: ");
-    let (status, _) = look(Os::Linux, &unread, &desktop, Path::new(CLI));
+    let (status, _, _) = look(Os::Linux, &unread, &desktop, Path::new(CLI));
     assert!(matches!(status, Ok(Status::Unknown(Reason::File(_)))));
     logged_one(&read);
     for action in [Action::Connect, Action::Update, Action::Disconnect] {
@@ -74,7 +74,7 @@ fn a_config_file_that_fails_a_row_is_logged_once() {
     logged_one(&format!("cannot read {SETTINGS}: "));
 
     let good = file(DESKTOP);
-    let (status, _) = look(Os::Linux, &good, &desktop, Path::new(CLI));
+    let (status, _, _) = look(Os::Linux, &good, &desktop, Path::new(CLI));
     assert_eq!(status, Ok(Status::Connected));
     assert_eq!(run(&good, Action::Disconnect, &desktop), Ok(None));
     assert_eq!(logged_here().len(), 6, "nothing failed");

@@ -22,6 +22,9 @@ known only when it is read.
   mute Toolcrab sent last (`mute_sent`) and not only with the shown one, as a snapshot read before
   that mute landed can show the old state.
 - The mixer has the balance read again each time it comes on screen.
+- A master slider of a device whose volume is not known (it has no volume control, or it could not
+  be read) stands at 0, disabled and without a percent, as when the mixer opens on such a device.
+  The volume of the device before would look like the volume of this one.
 
 ## Consequences
 
@@ -34,3 +37,4 @@ known only when it is read.
 - `toolcrab_audio/src/service/mod.rs`: `Shared::set_device_volume`, `OutputBalance`,
   `Controller::run` (`SetMute`, `SetBalance`), `Controller::read_balance`.
 - `toolcrab_audio/src/ui/mod.rs`: `MixerSection::render`.
+- `toolcrab_audio/src/ui/master.rs`: `MixerSection::sync_master_sliders`.

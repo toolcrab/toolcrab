@@ -44,6 +44,9 @@ Send countdown:
   setting says.
 - A send preview that was hidden even once never sends by itself. Its test keeps the real order:
   the service enters `Sending` first, the panel's "hidden" comes after.
+- A text action, an undo or an edit of the previewed dictation from outside the panel (its row in the
+  window, the CLI, an agent) holds the send, as the panel's own controls do: a text that nobody saw in
+  the review is never sent by itself.
 
 Automatic actions without a panel:
 
@@ -62,13 +65,15 @@ Shutdown:
 
 ## Code
 
-- `crates/toolcrab_dictation_service/src/lib.rs`: `Controller::start`, `Controller::shutdown`.
+- `crates/toolcrab_dictation_service/src/lib.rs`: `Controller::start`, `Controller::shutdown`,
+  `DictationHandle::edit`.
 - `crates/toolcrab_dictation_service/src/deliver.rs`: `not_pasted`.
 - `crates/toolcrab_dictation_service/src/review.rs`: `Controller::delivery_due`,
   `Controller::keys_answered`.
 - `crates/toolcrab_dictation_service/src/running.rs`: `Controller::auto_ended`,
-  `Controller::rewritten`.
+  `Controller::rewritten`, `Controller::action_run`, `Controller::undo`.
 - `crates/toolcrab_dictation_service/src/testing/tests/auto_actions.rs`:
-  `a_send_preview_hidden_even_once_never_sends_by_itself`.
+  `a_send_preview_hidden_even_once_never_sends_by_itself`,
+  `an_action_from_outside_the_panel_holds_the_send_preview`.
 - `crates/toolcrab_dictation/src/ui/contract.rs`: `page_groups`.
 - `crates/toolcrab_dictation/src/ui/panel.rs`: `press`.

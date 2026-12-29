@@ -420,22 +420,35 @@ pub const AUDIBLE_HOLD: Duration = Duration::from_secs(5);
 pub const REGROUP_EVERY: Duration = Duration::from_secs(1);
 
 /// How the mute-all button looks for an output mute state: (tooltip, muted look, disabled).
-/// A device without a mute control, or with one that could not be read, gets a disabled button
-/// that says which of the two it is.
-pub fn mute_all_button(output_mute: &ControlState<bool>) -> (String, bool, bool) {
+/// Without an output device, for a device without a mute control and for one whose control could
+/// not be read the button is disabled and says which of the three it is.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn mute_all_button(
+    output_mute: &ControlState<bool>,
+    output: &DefaultDevice,
+) -> (String, bool, bool) {
     match output_mute {
         ControlState::Present(true) => (t!("audio.quick.unmute_all"), true, false),
         ControlState::Present(false) => (t!("audio.quick.mute_all"), false, false),
+        ControlState::Absent if *output == DefaultDevice::Missing => {
+            (t!("audio.output.none"), false, true)
+        }
         ControlState::Absent => (t!("audio.quick.no_mute_control"), false, true),
         ControlState::Failed(_) => (t!("audio.quick.unread_mute_control"), false, true),
     }
 }
 
 /// Like [`mute_all_button`], for the microphone.
-pub fn mic_button(input_mute: &ControlState<bool>) -> (String, bool, bool) {
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn mic_button(input_mute: &ControlState<bool>, input: &DefaultDevice) -> (String, bool, bool) {
     match input_mute {
         ControlState::Present(true) => (t!("audio.quick.mic_unmute"), true, false),
         ControlState::Present(false) => (t!("audio.quick.mic_mute_tooltip"), false, false),
+        ControlState::Absent if *input == DefaultDevice::Missing => {
+            (t!("audio.input.none"), false, true)
+        }
         ControlState::Absent => (t!("audio.quick.no_mic_control"), false, true),
         ControlState::Failed(_) => (t!("audio.quick.unread_mic_control"), false, true),
     }
@@ -2473,6 +2486,12 @@ pub(super) mod tests {
     #[test]
     fn mute_all_button_for_on_off_no_control_and_one_that_was_not_read() {
         assert_eq!(
+            mute_all_button(&ControlState::Absent, &DefaultDevice::Missing),
+            ("No output".to_string(), false, true)
+        );
+        let speakers = DefaultDevice::Present("speakers".into());
+        let mute_all_button = |mute: &ControlState<bool>| mute_all_button(mute, &speakers);
+        assert_eq!(
             mute_all_button(&ControlState::Present(false)),
             ("Mute all sound".to_string(), false, false)
         );
@@ -2508,6 +2527,12 @@ pub(super) mod tests {
 
     #[test]
     fn mic_button_for_on_off_no_control_and_one_that_was_not_read() {
+        assert_eq!(
+            mic_button(&ControlState::Absent, &DefaultDevice::Missing),
+            ("No input".to_string(), false, true)
+        );
+        let mic = DefaultDevice::Present("mic".into());
+        let mic_button = |mute: &ControlState<bool>| mic_button(mute, &mic);
         assert_eq!(
             mic_button(&ControlState::Present(false)),
             ("Mute the microphone".to_string(), false, false)

@@ -317,6 +317,7 @@ pub(super) fn sample_pieces(text: &str, language: Language, portuguese: Portugue
     let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language, portuguese));
     for piece in &mut pieces {
         piece.language = language;
+        piece.voice_language = language;
     }
     pieces
 }
@@ -1322,7 +1323,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 .iter()
                 .zip(shapes)
                 .map(|(piece, (kind, marker))| {
-                    let spoken = spoken(piece.language, reading.language);
+                    let spoken = spoken(piece.voice_language, reading.language);
                     UnitText {
                         text: piece.text.clone(),
                         language: crate::code_of(spoken).unwrap_or("en"),
@@ -1388,7 +1389,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 }
                 let unit = Unit {
                     text: piece.text.clone(),
-                    voice: self.voice(piece.language, &reading, &mut voices)?,
+                    voice: self.voice(piece.voice_language, &reading, &mut voices)?,
                     duration: piece.duration,
                     steps: self.steps,
                     seed: DEFAULT_SEED,

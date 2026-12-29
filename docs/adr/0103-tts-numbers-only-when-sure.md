@@ -36,6 +36,10 @@ Language:
     "Von der Leyen received 5 votes." would have two.
   - A part of one or two words ("Der 3." before "Oktober ist ein Feiertag.") has no room for a sign and
     may take it from the whole sentence. A longer part may not: it can be English after a German dot.
+- "Not sure" is only about the words for the numbers. The voice of an `Other` sentence is that of the
+  nearest sentence with a language of its own, an earlier one first (`Piece::voice_language`); only a
+  text without one is left to the default language. Else one German sentence with a year was read by
+  the English voice between two German ones.
 - One quoted word or name of another script does not cost a Latin text its language
   (`without_quoted_word`): "Das Wort «мир» hat 3 Buchstaben." has "drei". The check reads the text
   without that word. The text stays as written when a number may belong to the other script:
@@ -127,8 +131,11 @@ Grammar:
 - `crates/toolcrab_tts/src/prepare/language.rs`: tests `short_sentences_alone`,
   `unsure_latin_falls_back`, `german_shows_itself`, `a_quoted_word_is_left_out`;
   `more_english_than_german`, `shows_german`, `without_quoted_word`.
-- `crates/toolcrab_tts/src/prepare/mod.rs`: `evident_in`, test
-  `sentences_go_on_only_where_a_join_table_says`.
+- `crates/toolcrab_tts/src/prepare/mod.rs`: `evident_in`, `Piece::voice_language`, tests
+  `sentences_go_on_only_where_a_join_table_says`,
+  `an_unsure_sentence_has_the_voice_of_the_nearest_sure_one`.
+- `crates/toolcrab_read_aloud_service/src/read/tests.rs`: test
+  `an_unsure_sentence_is_read_in_the_voice_of_the_text_around_it`.
 - `crates/toolcrab_tts/src/prepare/split.rs`: `goes_on`.
 - `crates/toolcrab_tts/src/prepare/expand/mod.rs`: `number`.
 - `crates/toolcrab_tts/src/prepare/expand/romance.rs`: `amount`, `amount_at`, `phone`,

@@ -266,6 +266,20 @@ pub fn hold<T: Clone, K: Eq + Hash>(
         .collect()
 }
 
+/// The index in `shown` of the one row that shows the stop of `run` (pid, start time): the row of
+/// port `asked`, else the first row of the run. A row marked gone counts only when all rows of the
+/// run are gone. `None` when the run has no row.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+pub fn stop_row(shown: &[(Port, bool)], run: (i32, i64), asked: Option<u16>) -> Option<usize> {
+    shown
+        .iter()
+        .enumerate()
+        .filter(|(_, (port, _))| (port.pid, port.started_us) == run)
+        .min_by_key(|(_, (port, gone))| (*gone, Some(port.port) != asked))
+        .map(|(ix, _)| ix)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,6 +531,44 @@ mod tests {
         let shown = vec![((1, 10), false)];
         let held = hold(&shown, vec![(1, 11), (1, 12)], |row| row.0, true);
         assert_eq!(held, [((1, 11), false)]);
+    }
+
+    #[test]
+    fn a_stop_shows_in_the_row_it_was_asked_in_or_in_one_that_is_left() {
+        let shown = |rows: &[(u16, i32, i64, bool)]| -> Vec<(Port, bool)> {
+            let rows = rows.iter().map(|&(number, pid, started_us, gone)| {
+                let port = Port {
+                    port: number,
+                    pid,
+                    started_us,
+                    ..port(None)
+                };
+                (port, gone)
+            });
+            rows.collect()
+        };
+        let run = (11, 5);
+        let live = shown(&[
+            (80, 11, 4, false),
+            (3000, 11, 5, false),
+            (8080, 12, 5, false),
+            (9229, 11, 5, false),
+        ]);
+        assert_eq!(stop_row(&live, run, Some(3000)), Some(1));
+        assert_eq!(stop_row(&live, run, Some(9229)), Some(3));
+        assert_eq!(stop_row(&live, run, None), Some(1), "asked in no port row");
+        assert_eq!(stop_row(&live, run, Some(8080)), Some(1), "another's port");
+        assert_eq!(stop_row(&live, run, Some(80)), Some(1), "an older run");
+        assert_eq!(stop_row(&live[..3], run, Some(9229)), Some(1), "no row");
+        assert_eq!(stop_row(&live, (13, 5), Some(3000)), None);
+        assert_eq!(stop_row(&[], run, Some(3000)), None);
+        let closed = shown(&[(3000, 11, 5, false), (9229, 11, 5, true)]);
+        assert_eq!(stop_row(&closed, run, Some(9229)), Some(0), "one is left");
+        let first_closed = shown(&[(3000, 11, 5, true), (9229, 11, 5, false)]);
+        assert_eq!(stop_row(&first_closed, run, None), Some(1));
+        let ended = shown(&[(3000, 11, 5, true), (9229, 11, 5, true)]);
+        assert_eq!(stop_row(&ended, run, Some(9229)), Some(1), "it stays");
+        assert_eq!(stop_row(&ended, run, None), Some(0));
     }
 
     #[test]

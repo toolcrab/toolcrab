@@ -41,7 +41,13 @@ pub enum Portuguese {
 pub struct Piece {
     /// What the model gets: 1..=[`MAX_TEXT_CHARS`] characters, never blank.
     pub text: String,
+    /// Whose words the text is expanded with and whose budget it has; Other when not sure.
     pub language: Language,
+    /// Whose voice reads it: `language`, or for Other that of the nearest sentence in another one
+    /// (earlier first); Other when the text has none.
+    ///
+    /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+    pub voice_language: Language,
     /// The time budget in seconds, in (0, [`MAX_DURATION_SECS`]]. `None` in a language that is
     /// not budgeted: the engine estimates it.
     pub duration: Option<f64>,
@@ -110,13 +116,22 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut first = true;
     let paragraphs = clean::paragraphs(text);
-    let mut rest = sentences(&paragraphs, options.default_language, &expand::JOINS)
-        .into_iter()
-        .peekable();
-    while let Some((paragraph, _, _)) = rest.peek() {
+    let sentences = sentences(&paragraphs, options.default_language, &expand::JOINS);
+    let evident: Vec<Option<Language>> = (sentences.iter())
+        .map(|(_, _, language)| Some(*language).filter(|own| *own != Language::Other))
+        .collect();
+    let around = language::nearest(&evident);
+    let mut rest = sentences.into_iter().zip(around).peekable();
+    while let Some(((paragraph, _, _), _)) = rest.peek() {
         let paragraph = *paragraph;
         let mut items = Vec::new();
-        while let Some((_, chars, language)) = rest.next_if(|(index, _, _)| *index == paragraph) {
+        while let Some(((_, chars, language), around)) =
+            rest.next_if(|((index, _, _), _)| *index == paragraph)
+        {
+            let voice_language = match language {
+                Language::Other => around.unwrap_or(Language::Other),
+                own => own,
+            };
             let chars = clean::name_links(&chars, language);
             let clause = first.then(|| split::first_clause(&chars)).flatten();
             let halves = match clause {
@@ -131,8 +146,9 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
                     written
                 };
                 let mut parts = cut(&spoken, language, chars, first);
-                if clause.is_some() {
-                    parts.iter_mut().for_each(|part| part.whole = false);
+                for part in &mut parts {
+                    part.voice_language = voice_language;
+                    part.whole &= clause.is_none();
                 }
                 items.extend(parts);
             }
@@ -454,6 +470,7 @@ fn says_something(c: char) -> bool {
 struct Item {
     text: String,
     language: Language,
+    voice_language: Language,
     source: Range<usize>,
     /// May pair with a neighbour in [`group`]: a whole sentence, not the first of the text.
     open: bool,
@@ -607,6 +624,7 @@ fn cut(text: &str, language: Language, chars: &[Ch], first: bool) -> Vec<Item> {
         .map(|part| Item {
             text: text[part.clone()].to_owned(),
             language,
+            voice_language: language,
             source: source_at(part.start)..source_at(part.end),
             open: whole && !first,
             whole,
@@ -689,6 +707,7 @@ fn group(items: Vec<Item>, pieces: &mut Vec<Piece>) {
                 .map(|seconds| seconds.clamp(MIN_DURATION, MAX_DURATION_SECS)),
             text: draft.text,
             language: draft.language,
+            voice_language: draft.voice_language,
             paragraph_end: i == last,
             source: draft.source,
         }
@@ -745,6 +764,7 @@ fn merge(a: &Item, b: &Item) -> Option<Item> {
     fits.then_some(Item {
         text,
         language: a.language,
+        voice_language: a.voice_language,
         source: a.source.start..b.source.end,
         open: a.open && b.open,
         whole: a.whole && b.whole,
@@ -1441,6 +1461,59 @@ pub(crate) mod tests {
             pieces[0].duration.unwrap() > vowels + END_PAUSE + TAIL + 1.0,
             "{pieces:?}"
         );
+    }
+
+    /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+    #[test]
+    fn an_unsure_sentence_has_the_voice_of_the_nearest_sure_one() {
+        use Language::{De, En, Es, Other, Ru};
+        const DE1: &str = "Die Mannschaft ist sehr gut und hat eine neue Trainerin.";
+        const DE2: &str = "Danach war sie wieder in Berlin.";
+        const UNSURE: &str = "Angela Merkel besuchte 2019 Frankreichs Hauptstadt Paris.";
+        const ES: &str = "La reunión de mañana será en la oficina nueva del centro.";
+        const ES_UNSURE: &str = "Ayer compré 7 libros nuevos.";
+        const RU1: &str = "Мы закончили большую работу над этим проектом.";
+        type Case<'a> = (String, &'a [(Language, Language)]);
+        let cases: [Case; 8] = [
+            (
+                format!("{DE1} {UNSURE} {DE2}"),
+                &[(De, De), (Other, De), (De, De)],
+            ),
+            (format!("{UNSURE} {DE1}"), &[(Other, De), (De, De)]),
+            (format!("{DE1}\n\n{UNSURE}"), &[(De, De), (Other, De)]),
+            (
+                format!("{DE1} {UNSURE} {ES}"),
+                &[(De, De), (Other, De), (Es, Es)],
+            ),
+            (
+                format!("{ES} {ES_UNSURE} {DE1}"),
+                &[(Es, Es), (Other, Es), (De, De)],
+            ),
+            (
+                format!("{RU1} {DE1} {UNSURE}"),
+                &[(Ru, Ru), (De, De), (Other, De)],
+            ),
+            (UNSURE.to_owned(), &[(Other, Other)]),
+            (format!("{UNSURE}\n\n{UNSURE}"), &[(Other, Other); 2]),
+        ];
+        for (text, expected) in cases {
+            for default in [En, Ru] {
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                let pieces = prepared(&text, &options);
+                let languages: Vec<_> = (pieces.iter())
+                    .map(|piece| (piece.language, piece.voice_language))
+                    .collect();
+                assert_eq!(languages, expected, "{text:?} {default:?}");
+                assert_eq!(
+                    texts(&pieces).join(" "),
+                    text.replace("\n\n", " "),
+                    "the digits stay"
+                );
+            }
+        }
     }
 
     #[test]

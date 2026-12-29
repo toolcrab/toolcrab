@@ -69,7 +69,7 @@ impl AudioModel {
         let (_, output) = self.handle.outputs();
         let (inputs, input) = self.handle.inputs();
         logic::master_rows(
-            &toolcrab_platform::capabilities(),
+            &self.handle.capabilities(),
             output.is_some(),
             input.is_some(),
             !inputs.is_empty(),
@@ -137,19 +137,23 @@ impl MixerSection {
     }
 
     /// Moves the master sliders to the devices' volumes (changed by the volume keys too),
-    /// unless the pointer holds them.
+    /// unless the pointer holds them. Without a known volume a slider goes to 0 and its drag ends.
+    ///
+    /// Decision record: `docs/adr/0036-audio-shown-state.md`.
     pub(super) fn sync_master_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.model.read(cx).handle.clone();
         for side in [AudioSide::Output, AudioSide::Input] {
-            let Some(volume) = handle.device_volume(side) else {
-                continue;
-            };
-            let percent = f32::from(device_percent(volume));
+            let volume = handle.device_volume(side);
+            let percent = volume.map_or(0.0, |volume| f32::from(device_percent(volume)));
             let state = self.master.state(side).clone();
-            let dragged = self
+            let mut dragged = self
                 .master
                 .dragging
                 .is_some_and(|(dragged, _)| dragged == side);
+            if dragged && volume.is_none() {
+                self.master.dragging = None;
+                dragged = false;
+            }
             if !dragged && state.read(cx).value().end() != percent {
                 state.update(cx, |state, cx| state.set_value(percent, window, cx));
             }
@@ -210,10 +214,12 @@ impl MixerSection {
         id: &str,
         cx: &Context<Self>,
     ) -> (Button, String) {
-        let mute = self.model.read(cx).handle.device_mute(side);
+        let handle = &self.model.read(cx).handle;
+        let mute = handle.device_mute(side);
+        let device = handle.default_device(side);
         let (label, (tooltip, muted, disabled), icon) = match side {
             AudioSide::Output => {
-                let state = logic::mute_all_button(&mute);
+                let state = logic::mute_all_button(&mute, &device);
                 let icon = if state.1 {
                     Lucide::VolumeX
                 } else {
@@ -222,7 +228,7 @@ impl MixerSection {
                 (t!("audio.master.speakers"), state, icon)
             }
             AudioSide::Input => {
-                let state = logic::mic_button(&mute);
+                let state = logic::mic_button(&mute, &device);
                 let icon = if state.1 { Lucide::MicOff } else { Lucide::Mic };
                 (t!("audio.master.microphone"), state, icon)
             }
@@ -460,7 +466,8 @@ pub(super) fn device_picker(
     };
     let current = CurrentDevice::of(&handle.default_device(side), &list(&handle).0);
     let choosable = side == AudioSide::Input
-        || toolcrab_platform::capabilities()
+        || handle
+            .capabilities()
             .offers(Some(toolcrab_platform::Capability::OutputChoice));
     let (icon, tooltip, name) = match side {
         AudioSide::Output => (
@@ -507,4 +514,65 @@ pub(super) fn device_picker(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::running_model;
+    use super::*;
+    use crate::tests::plug_in_mic;
+    use toolcrab_platform::AudioSource as _;
+
+    const SIDES: [AudioSide; 2] = [AudioSide::Output, AudioSide::Input];
+
+    #[gpui::test]
+    fn a_master_slider_never_keeps_the_volume_of_the_device_before(cx: &mut gpui::TestAppContext) {
+        let file = r#"{"version":1,"apps":{}}"#;
+        let (with, model) = running_model("au-ui-master-volume", file, true, true, cx);
+        with.source.set_volume(AudioSide::Output, 0.4).unwrap();
+        plug_in_mic(&with);
+        let (without, _) = running_model("au-ui-master-no-volume", file, true, true, cx);
+        assert!(without.handle.outputs().1.is_some(), "a device is there");
+        assert_eq!(
+            SIDES.map(|side| without.handle.device_volume(side)),
+            [None; 2]
+        );
+
+        for layout in [MixerLayout::Rows, MixerLayout::Strips] {
+            let shown = model.clone();
+            model.update(cx, |model, _| model.handle = without.handle.clone());
+            let (section, cx) = cx.add_window_view(|window, cx| {
+                MixerSection::new(shown, 800.0, Presentation::Window, window, cx)
+            });
+            let mut values = |handle: &AudioHandle, dragging: Option<AudioSide>| {
+                section.update(cx, |section, cx| {
+                    section.master.dragging = dragging.map(|side| (side, None));
+                    section.model.update(cx, |model, cx| {
+                        model.layout = layout;
+                        model.handle = handle.clone();
+                        model.refresh(cx);
+                    });
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                section.read_with(cx, |section, cx| {
+                    let value = |side| section.master.state(side).read(cx).value().end();
+                    (SIDES.map(value), section.master.dragging.is_some())
+                })
+            };
+            let own = ([40.0, 50.0], false);
+            let none = ([0.0, 0.0], false);
+            assert_eq!(values(&without.handle, None), none, "none from the start");
+            assert_eq!(values(&with.handle, None), own, "{layout:?}");
+            assert_eq!(values(&without.handle, None), none, "{layout:?}");
+            assert_eq!(values(&with.handle, None), own, "{layout:?}: back again");
+            for side in SIDES {
+                let held = values(&without.handle, Some(side));
+                assert_eq!(held, none, "{layout:?}: gone while {side:?} is dragged");
+                assert_eq!(values(&with.handle, None), own, "{layout:?}: back again");
+            }
+            cx.update(|window, _| window.remove_window());
+        }
+        let volumes = SIDES.map(|side| with.handle.device_volume(side));
+        assert_eq!(volumes, [Some(0.4), Some(0.5)], "no device was changed");
+    }
 }

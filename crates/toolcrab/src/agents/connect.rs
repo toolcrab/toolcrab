@@ -113,7 +113,7 @@ enum Op {
 
 /// Where Claude Code's own file holds an entry that a run in the home folder uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub enum Scope {
     Local,
     User,
 }
@@ -341,15 +341,21 @@ fn args(id: AgentId, op: Op, cli: &Path) -> Option<Vec<OsString>> {
 
 /// The arguments [`connect`] gives `id`'s CLI to add the server with `cli` as its program; `None`
 /// for an agent whose route adds by editing its config file, and for OpenCode without the
-/// `opencode` form that [`check`] told.
-pub fn add_args(id: AgentId, opencode: Option<OpencodeAdd>, cli: &Path) -> Option<Vec<OsString>> {
-    args(id, opencode.map_or(Op::Add, Op::AddOpencode), cli)
+/// `opencode` form that [`check`] told. `scope` is Claude Code's; the other agents have only
+/// [`Scope::User`].
+pub fn add_args(
+    id: AgentId,
+    opencode: Option<OpencodeAdd>,
+    scope: Scope,
+    cli: &Path,
+) -> Option<Vec<OsString>> {
+    args(id, opencode.map_or(scope.add(), Op::AddOpencode), cli)
 }
 
-/// The arguments [`connect`] and [`disconnect`] give `id`'s CLI to remove the server; `None` for an
-/// agent whose route removes by editing its config file.
-pub fn remove_args(id: AgentId, cli: &Path) -> Option<Vec<OsString>> {
-    args(id, Op::Remove, cli)
+/// The arguments [`connect`] and [`disconnect`] give `id`'s CLI to remove the server from `scope`, as
+/// in [`add_args`]; `None` for an agent whose route removes by editing its config file.
+pub fn remove_args(id: AgentId, scope: Scope, cli: &Path) -> Option<Vec<OsString>> {
+    args(id, scope.remove(), cli)
 }
 
 /// What a status run of `id`'s CLI says, with `cli` as Toolcrab's command; `None` when the
@@ -647,17 +653,36 @@ pub fn status(
     check(os, system, detection, cli).0
 }
 
+/// What [`check`] tells, in its order.
+pub type Checked = (
+    Result<Status, Error>,
+    Option<Result<OpencodeAdd, Error>>,
+    Option<Scope>,
+);
+
 /// [`status`], and for an OpenCode that Connect or Update would add the server to
-/// ([`Status::NotConnected`], [`Status::Stale`]) how it does that, else why it cannot. Logs a run that
-/// did not start or end. Blocking, as [`status`].
-pub fn check(
-    os: Os,
-    system: &dyn System,
-    detection: &Detection,
-    cli: &Path,
-) -> (Result<Status, Error>, Option<Result<OpencodeAdd, Error>>) {
+/// ([`Status::NotConnected`], [`Status::Stale`]) how it does that, else why it cannot. Last, for a
+/// Claude Code entry that needs an update, the scope Update replaces it in; `None` when Update would
+/// change nothing, as no scope here holds the entry or the config file cannot be read, which Update
+/// then tells. Logs a run that did not start or end, and that file when it cannot be read. Blocking,
+/// as [`status`], with one more file read for such an entry.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
+pub fn check(os: Os, system: &dyn System, detection: &Detection, cli: &Path) -> Checked {
     let version = Version::of(os, system, detection);
-    let status = registration(os, system, detection, cli, &version).map(|(status, _)| status);
+    let registered = registration(os, system, detection, cli, &version);
+    let scope = match &registered {
+        Ok((status, program))
+            if detection.id == AgentId::ClaudeCode
+                && plan(detection.id, status) == Some(Plan::Replace) =>
+        {
+            replaced_scope(os, system, program.as_deref())
+                .inspect_err(FileError::log)
+                .unwrap_or_default()
+        }
+        _ => None,
+    };
+    let status = registered.map(|(status, _)| status);
     let adds = detection.id == AgentId::OpenCode
         && matches!(status, Ok(Status::NotConnected | Status::Stale));
     let add = adds.then(|| version.read(opencode_add));
@@ -669,7 +694,7 @@ pub fn check(
     if let Some(Err(error)) = &add {
         error.log_run();
     }
-    (status, add)
+    (status, add, scope)
 }
 
 /// The version of the installed OpenCode, asked of its program at most once and only when read.
@@ -830,14 +855,10 @@ fn add_or_update(
     let plan = plan(detection.id, &before);
     let scope = match plan {
         Some(Plan::Replace) if detection.id == AgentId::ClaudeCode => {
-            claude_entries(os, system, program.as_deref())?
-                .into_iter()
-                .find(|(_, held)| *held == program)
-                .map(|(scope, _)| scope)
-                .ok_or_else(|| Error::NotConfirmed {
-                    status: before.clone(),
-                    said: said(String::new()),
-                })?
+            replaced_scope(os, system, program.as_deref())?.ok_or_else(|| Error::NotConfirmed {
+                status: before.clone(),
+                said: said(String::new()),
+            })?
         }
         _ => Scope::User,
     };
@@ -1006,6 +1027,21 @@ fn claude_entries(
         }
     }
     Ok(entries)
+}
+
+/// The scope that holds the entry whose program Claude Code has `shown`; `None` when none here does,
+/// as for the entry of a project's file.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
+fn replaced_scope(
+    os: Os,
+    system: &dyn System,
+    shown: Option<&str>,
+) -> Result<Option<Scope>, FileError> {
+    Ok(claude_entries(os, system, shown)?
+        .into_iter()
+        .find(|(_, held)| held.as_deref() == shown)
+        .map(|(scope, _)| scope))
 }
 
 /// Removes the entries `owner` takes from Claude Code, each by its CLI from its own scope. The one
@@ -1542,7 +1578,7 @@ fn splits(text: &str, at: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::detect::{Found, Source};
-    use super::super::tests::{CLI, FakeSystem, unix_home, windows_home};
+    use super::super::tests::{CLI, FakeSystem, under, unix_home, windows_home};
     use super::*;
 
     use toolcrab_core::testing::{capture_logs, logged_here};
@@ -3421,9 +3457,88 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_surrogate_in_claude_codes_file_stops_nothing_and_stays_as_written() {
+        let cli = Path::new(CLI);
+        let path = Path::new("/home/me/.claude.json");
+        for cut in [
+            r"hi \ud83d",
+            r"\ude00 hi",
+            r"\ud83d\u0041",
+            r"\ud83d\ud83d\ude00",
+        ] {
+            let entry = |program: &str| {
+                format!(r#", "toolcrab": {{"command": "{program}", "args": ["mcp"]}}"#)
+            };
+            let text = |entry: &str| {
+                format!(
+                    "{{\n  \"tip\": \"{cut}\",\n  \"mcpServers\": {{\"a\": {{\"command\": \"{cut}\"}}{entry}}},\n  \"projects\": {{\"/work\": {{\"history\": [\"{cut}\"]}}}}\n}}\n"
+                )
+            };
+            let (ours, stale) = (text(&entry(CLI)), text(&entry(GONE_COPY)));
+            let absent = detection(AgentId::ClaudeCode, None);
+            let present = detection(AgentId::ClaudeCode, Some(CLAUDE));
+            let edited = machine(Vec::new()).file(path, &ours);
+            let removing = machine(vec![Ok(assumed_claude_get(CLI)), Ok(ok())]).file(path, &ours);
+            let updating = machine(vec![
+                Ok(assumed_claude_get(GONE_COPY)),
+                Ok(ok()),
+                Ok(ok()),
+                Ok(assumed_claude_get(CLI)),
+            ])
+            .file(path, &stale);
+            assert_eq!(
+                [
+                    disconnect(Os::Mac, &edited, &absent, cli),
+                    disconnect(Os::Mac, &removing, &present, cli),
+                    connect(Os::Mac, &updating, &present, cli),
+                ],
+                [Ok(()), Ok(()), Ok(())],
+                "{cut}"
+            );
+            assert_eq!(edited.text(path), Some(text("")), "{cut}");
+            assert_eq!(
+                edited.text(&config_file::backup_path(path)),
+                Some(ours.clone()),
+                "{cut}"
+            );
+            for (system, before) in [(&removing, &ours), (&updating, &stale)] {
+                assert_eq!(removed_scopes(system), ["user"], "{cut}");
+                assert_eq!(system.text(path).as_ref(), Some(before), "{cut}");
+            }
+
+            let system = machine(vec![Ok(assumed_claude_get(CLI))]).file(path, &ours);
+            assert_eq!(
+                status(Os::Mac, &system, &present, cli),
+                Ok(Status::Connected),
+                "{cut}"
+            );
+            assert_eq!(claude_may_differ(Os::Mac, &system), Ok(false), "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_lone_surrogate_in_opencodes_file_does_not_hide_the_status() {
+        let cli = Path::new(CLI);
+        let path = opencode_file();
+        let text = opencode_entry(CLI).replacen('{', r#"{"tip": "hi \ud83d", "#, 1);
+        let opencode = detection(AgentId::OpenCode, Some(OPENCODE));
+        let mut system = machine(Vec::new()).file(&path, &text);
+        system.version = version("opencode v2.4.0\n");
+        assert_eq!(
+            status(Os::Mac, &system, &opencode, cli),
+            Ok(Status::Connected)
+        );
+        assert_eq!(disconnect(Os::Mac, &system, &opencode, cli), Ok(()));
+        let left = system.text(&path).unwrap();
+        assert!(left.contains(r#""tip": "hi \ud83d""#), "{left}");
+        assert!(!left.contains("toolcrab"), "{left}");
+    }
+
+    #[test]
     fn claude_codes_file_that_cannot_be_edited_is_named_and_left_alone() {
         let cli = Path::new(CLI);
-        let path = PathBuf::from("/home/me/.claude.json");
+        let path = under("/home/me", &[".claude.json"]);
+        let named = path.display().to_string();
         let absent = detection(AgentId::ClaudeCode, None);
         let fails = |system: &FakeSystem| {
             let before = system.text(&path);
@@ -3436,7 +3551,7 @@ mod tests {
             let Err(Error::Removal(error)) = done else {
                 panic!("{done:?}");
             };
-            assert!(error.to_string().contains("/home/me/.claude.json"));
+            assert!(error.to_string().contains(&named), "{error}");
             error
         };
         let (mut system, _) = scoped_claude(Some(CLI), None, Vec::new());
@@ -3578,6 +3693,142 @@ mod tests {
             "a project's file wins"
         );
         assert_eq!(system.runs.borrow().len(), 1, "nothing is changed");
+    }
+
+    /// The row that `check` of the old Claude Code entry `shown` gives, and how Update then ends with
+    /// the command lines it gave the CLI to change the entry.
+    fn previewed_and_run(
+        system: &FakeSystem,
+        claude: &Detection,
+        shown: &str,
+    ) -> (
+        crate::settings_window::agent_rows::Row,
+        Result<(), Error>,
+        Vec<String>,
+    ) {
+        use crate::settings_window::agent_rows::{self, AgentState, command_line};
+        let get = || Ok(assumed_claude_get(shown));
+        let added = Ok(assumed_claude_get(CLI));
+        let replies = [get(), get(), Ok(ok()), Ok(ok()), added];
+        *system.replies.borrow_mut() = replies.into();
+        let (status, add, scope) = check(Os::Mac, system, claude, Path::new(CLI));
+        assert_eq!(status, Ok(Status::Stale), "{shown}");
+        let state = AgentState {
+            detection: Some(claude.clone()),
+            status: Some(status),
+            add,
+            scope,
+            ..AgentState::new(AgentId::ClaudeCode)
+        };
+        let row = agent_rows::row(&state, Os::Mac, CLI);
+        let done = connect(Os::Mac, system, claude, Path::new(CLI));
+        let ran = run_args(system)
+            .iter()
+            .filter(|args| args[1] != "get")
+            .map(|args| command_line(Os::Mac, &OsString::from(CLAUDE), args))
+            .collect();
+        (row, done, ran)
+    }
+
+    #[test]
+    fn the_preview_of_claude_codes_update_shows_the_scope_it_runs_in() {
+        for (local, user, shown, scope) in [
+            (None, Some(GONE_COPY), GONE_COPY, "user"),
+            (Some(GONE_COPY), None, GONE_COPY, "local"),
+            (Some(GONE_COPY), Some(OTHER_COPY), GONE_COPY, "local"),
+            (Some(OTHER_COPY), Some(CLI), OTHER_COPY, "local"),
+            (None, None, GONE_COPY, "user"),
+        ] {
+            let (system, claude) = scoped_claude(local, user, Vec::new());
+            let (row, done, ran) = previewed_and_run(&system, &claude, shown);
+            assert_eq!(done, Ok(()));
+            assert_eq!(ran.len(), 2, "{ran:?}");
+            let named = format!(" --scope {scope}");
+            assert!(ran.iter().all(|line| line.contains(&named)), "{ran:?}");
+            let text = row.preview.and_then(|preview| preview.text);
+            assert_eq!(text, Some(ran.join("\n")), "{local:?} {user:?}");
+        }
+    }
+
+    #[test]
+    fn an_update_of_claude_code_that_would_refuse_previews_no_command() {
+        let path = "/home/me/.claude.json";
+        let project = || scoped_claude(None, Some(CLI), Vec::new()).0;
+        let mut unreadable = scoped_claude(Some(GONE_COPY), None, Vec::new()).0;
+        unreadable.unreadable.insert(path.into());
+        let broken = project().file(path, "{\"mcpServers\": {,}}");
+        let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
+        for (system, in_a_file) in [(project(), false), (unreadable, true), (broken, true)] {
+            let (row, done, ran) = previewed_and_run(&system, &claude, GONE_COPY);
+            match done {
+                Err(Error::File(_)) => assert!(in_a_file),
+                Err(Error::NotConfirmed { .. }) => assert!(!in_a_file),
+                done => panic!("{done:?}"),
+            }
+            assert_eq!(ran, [""; 0]);
+            assert_eq!(row.preview, None);
+            assert_eq!(row.status, "Needs update: registered with another command");
+            let update = crate::settings_window::agent_rows::Action::Update;
+            assert_eq!(row.button, Some((update, true)));
+            assert_eq!((row.disconnect, row.note), (Some(true), None));
+        }
+    }
+
+    #[test]
+    fn a_check_reads_claude_codes_file_only_for_its_entry_that_needs_an_update() {
+        let path = under("/home/me", &[".claude.json"]);
+        let named = path.display().to_string();
+        capture_logs();
+        for (id, program, answer, expected, reads) in [
+            (
+                AgentId::ClaudeCode,
+                CLAUDE,
+                assumed_claude_get(GONE_COPY),
+                Status::Stale,
+                1,
+            ),
+            (
+                AgentId::ClaudeCode,
+                CLAUDE,
+                assumed_claude_get_args(CLI, "mcp --agent claude_code"),
+                Status::Connected,
+                0,
+            ),
+            (
+                AgentId::ClaudeCode,
+                CLAUDE,
+                assumed_claude_missing(),
+                Status::NotConnected,
+                0,
+            ),
+            (
+                AgentId::Codex,
+                "/bin/codex",
+                codex_get(GONE_COPY, "[]", ""),
+                Status::Stale,
+                0,
+            ),
+            (
+                AgentId::Hermes,
+                "/bin/hermes",
+                hermes_get(GONE_COPY, true),
+                Status::Stale,
+                0,
+            ),
+        ] {
+            let mut system = machine(vec![Ok(answer)]);
+            system.unreadable.insert(path.clone());
+            let found = detection(id, Some(program));
+            let before = logged_here().len();
+            let (status, _, scope) = check(Os::Mac, &system, &found, Path::new(CLI));
+            assert_eq!((status, scope), (Ok(expected.clone()), None), "{id:?}");
+            let failed_reads = logged_here().split_off(before);
+            assert_eq!(failed_reads.len(), reads, "{id:?} {expected:?}");
+            assert!(
+                failed_reads.iter().all(|line| line.contains(&named)),
+                "{failed_reads:?}"
+            );
+        }
     }
 
     #[test]
@@ -3887,8 +4138,9 @@ mod tests {
                 }
                 system.version = version(output);
                 system.run_writes = Some((opencode_file(), written.clone()));
-                let (_, add) = check(Os::Mac, &system, &opencode, cli);
-                let shown = add_args(AgentId::OpenCode, add.and_then(Result::ok), cli);
+                let (_, add, _) = check(Os::Mac, &system, &opencode, cli);
+                let add = add.and_then(Result::ok);
+                let shown = add_args(AgentId::OpenCode, add, Scope::User, cli);
                 assert_eq!(system.version_runs.borrow().len(), 1, "one check asks once");
                 assert_eq!(
                     connect(Os::Mac, &system, &opencode, cli),
@@ -3940,7 +4192,7 @@ mod tests {
                 system.version = Some(answer.clone());
                 assert_eq!(
                     check(Os::Mac, &system, &opencode, cli),
-                    (Ok(expected), Some(Err(error.clone())))
+                    (Ok(expected), Some(Err(error.clone())), None)
                 );
                 assert_eq!(
                     connect(Os::Mac, &system, &opencode, cli),
@@ -3966,7 +4218,7 @@ mod tests {
             };
             assert_eq!(
                 check(Os::Mac, &system, &opencode, cli),
-                (Ok(Status::Unknown(Reason::Run(error.clone()))), None)
+                (Ok(Status::Unknown(Reason::Run(error.clone()))), None, None)
             );
             assert_eq!(
                 connect(Os::Mac, &system, &opencode, cli),
@@ -3988,7 +4240,7 @@ mod tests {
             system.version = Some(Err("timed out".into()));
             assert_eq!(
                 check(Os::Mac, &system, &opencode, Path::new(CLI)),
-                (Ok(expected), None),
+                (Ok(expected), None, None),
                 "{text}"
             );
             assert!(system.version_runs.borrow().is_empty(), "{text}");
@@ -4348,7 +4600,7 @@ mod tests {
         system.version = Some(Err("raw detail".into()));
         capture_logs();
         let before = logged_here().len();
-        let (status, add) = check(Os::Mac, &system, &opencode, Path::new(CLI));
+        let (status, add, _) = check(Os::Mac, &system, &opencode, Path::new(CLI));
         assert_eq!(status, Ok(Status::NotConnected));
         assert!(matches!(add, Some(Err(Error::Run(_)))), "{add:?}");
         let expected = format!("`{OPENCODE}`: raw detail");

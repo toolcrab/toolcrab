@@ -1258,7 +1258,10 @@ impl DictationHandle {
     }
 
     /// Replaces the text of a Done dictation with `text` trimmed at both ends; whether it changed.
-    /// Its chunks keep the recognized text and [`Dictation::edited_at`] is set.
+    /// Its chunks keep the recognized text and [`Dictation::edited_at`] is set. Its send preview is
+    /// held, as [`Self::review_hold`] does.
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     pub fn edit(&self, id: &str, text: &str) -> Result<bool, Error> {
         self.call(|reply| Call::Edit(id.into(), text.into(), reply))
     }
@@ -1526,7 +1529,8 @@ impl DictationHandle {
     /// chain and keeps the results so far. Refused while another runs, without the language model,
     /// for an unknown action and for a dictation without text. `to` is the language code
     /// `translate` writes in this run; without it `[dictation] translate_to` decides, and a chain
-    /// with `translate` and no language to write is refused with [`Error::NoTargetLanguage`].
+    /// with `translate` and no language to write is refused with [`Error::NoTargetLanguage`]. The
+    /// send preview of `id` is held, as [`Self::review_hold`] does.
     pub fn action_run(
         &self,
         id: &str,
@@ -1553,7 +1557,8 @@ impl DictationHandle {
     }
 
     /// Gives dictation `id` the text before its last text action, or its last edit after one,
-    /// back; refused when there is none and while an action works on it.
+    /// back; refused when there is none and while an action works on it. Its send preview is held,
+    /// as [`Self::review_hold`] does.
     pub fn undo(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Undo(id.into(), reply))
     }
@@ -2254,6 +2259,9 @@ impl Controller {
                         Ok(())
                     })
                 });
+                if result.is_ok() {
+                    self.review_hold(&id).ok();
+                }
                 answer(reply, result.map(|()| changed))
             }
             Call::ReviewPaste(id, text, send, reply) => {

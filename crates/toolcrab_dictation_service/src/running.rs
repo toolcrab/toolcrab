@@ -139,6 +139,8 @@ impl Controller {
     /// Runs `chain` on dictation `id`; `text`, when given, is saved first as an edit. `to` is the
     /// language [`actions::TRANSLATE`] writes; a chain with [`actions::TRANSLATE`] that has none is
     /// refused.
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     pub(super) fn action_run(
         &mut self,
         id: &str,
@@ -166,6 +168,7 @@ impl Controller {
         if self.rewriter.ready() == RewriterState::Absent {
             return Err(Error::NoRewriter);
         }
+        self.review_hold(id).ok();
         if let Some(text) = text {
             let at = self.clock.now_ms();
             self.change(id, |d| d.edit(text, at).map(drop))?;
@@ -522,9 +525,12 @@ impl Controller {
         }
     }
 
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     pub(super) fn undo(&mut self, id: &str) -> Result<(), Error> {
         self.not_rewriting(id)?;
-        self.change(id, |d| d.undo())
+        self.change(id, |d| d.undo())?;
+        self.review_hold(id).ok();
+        Ok(())
     }
 
     fn new_action_id(&mut self) -> Result<String, Error> {

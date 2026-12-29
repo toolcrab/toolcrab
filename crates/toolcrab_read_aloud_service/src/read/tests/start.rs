@@ -96,6 +96,7 @@ fn a_unit_without_a_time_budget_is_judged_by_its_characters() {
     let piece = |text: &str, duration| toolcrab_tts::Piece {
         text: text.into(),
         language: toolcrab_tts::Language::Other,
+        voice_language: toolcrab_tts::Language::Other,
         duration,
         paragraph_end: true,
         source: 0..text.len(),

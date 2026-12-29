@@ -32,6 +32,9 @@ Narrow room:
 
 - A long "old → new" version of a Homebrew package gets its own line, so the name and the action
   keep their room.
+- Under the narrow card of a failed Homebrew operation stand the reason, if `brew` could not run, and
+  the button of the log. The button has its own line: in the narrowest island the card has no room for
+  it, and "Hide log" is long in some languages.
 - The controls and the time line of an open dictation row go under the buttons, across the whole
   row. The player and the learned lines get the full width.
 - The player of an open dictation row has no `min_w_0`. It never shrinks under Play, the shortest
@@ -39,6 +42,9 @@ Narrow room:
 - A row or a section grows with its failure sentence, and gives the room back when the sentence
   goes. The sentence says what to do, so it is never cut
   ([0140](0140-failures-say-why-in-the-apps-language.md)).
+- A process that listens on several ports has a row for each. Its stop shows in one of them only: the
+  row where Stop was clicked, or, when that port closes, another row of the process. The other rows
+  have no Stop meanwhile. The section grows by one sentence, and a click on an answer has one target.
 - The controls of an attention row, of a stopped process's row and of a settings row with a custom
   control go under the text when they leave it less than 100 points. The three rows share one
   constant, so they change over at the same text width. In the narrowest island the Ukrainian
@@ -72,9 +78,10 @@ Tests:
 - `crates/toolcrab_dictation/src/ui/replacements.rs`: `bounded`.
 - `crates/toolcrab_dictation/src/ui/voice_phrases.rs`: `render`.
 - `crates/toolcrab_homebrew/src/ui/mod.rs`: `HomebrewSection::render_row`,
-  `HomebrewSection::wanted_height`.
+  `HomebrewSection::wanted_height`, `HomebrewSection::render_failure`.
 - `crates/toolcrab_processes/src/ui/mod.rs`: `ProcessesSection::render_flow`,
-  `ProcessesSection::sentence_row`.
+  `ProcessesSection::render_row`, `ProcessesSection::sentence_row`.
+- `crates/toolcrab_processes/src/ui/logic.rs`: `stop_row`.
 - `crates/toolcrab_timer/src/ui/mod.rs`: `TimerSection::render_row`, `QuickTimer::render`.
 - `crates/toolcrab_text/src/window.rs`: test
   `the_right_group_fits_beside_the_left_group_in_every_locale`.

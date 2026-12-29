@@ -21,7 +21,8 @@ use toolcrab_ui::{fault, i18n, key, t};
 
 use crate::agents::config_file::{self, FileError, Unwritten};
 use crate::agents::connect::{
-    self, Error, OpencodeAdd, Plan, Problem, Reason, RunError, Running, Said, Seen, Server, Status,
+    self, Error, OpencodeAdd, Plan, Problem, Reason, RunError, Running, Said, Scope, Seen, Server,
+    Status,
 };
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
@@ -49,6 +50,8 @@ pub struct AgentState {
     /// How OpenCode adds the server, else why it cannot, as [`connect::check`] told it with
     /// `status`.
     pub add: Option<Result<OpencodeAdd, Error>>,
+    /// The scope Update replaces Claude Code's entry in, as [`connect::check`] told it with `status`.
+    pub scope: Option<Scope>,
     /// The operation running now.
     pub working: Option<Action>,
     /// How the last operation ended, until the next one or a refresh.
@@ -73,6 +76,7 @@ impl AgentState {
             detection: None,
             status: None,
             add: None,
+            scope: None,
             working: None,
             outcome: None,
             left: None,
@@ -431,7 +435,7 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
         .as_ref()
         .and_then(|add| add.as_ref().ok())
         .copied();
-    row.preview = preview(detection, os, cli, plan, opencode);
+    row.preview = preview(detection, os, cli, plan, opencode, state.scope);
     row.note = match &state.outcome {
         Some(Err(error)) => Some(error_note(state.id, error)),
         _ if let Some(error) = &state.left => Some(t!(
@@ -517,13 +521,17 @@ pub fn connect_bridge(
 /// A [`Plan::Replace`] of the CLI routes first removes the old entry: its command line before, or
 /// for OpenCode (which removes by editing its file) a sentence naming the file. A [`Plan::TurnOn`]
 /// is only a sentence naming the file. Without a `plan` it is what adding the entry takes. `None`
-/// for an OpenCode whose form of the add (`opencode`) is not known, when it takes one.
+/// for an OpenCode whose form of the add (`opencode`) is not known, when it takes one, and for a
+/// [`Plan::Replace`] of Claude Code without the `scope` of its entry.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 fn preview(
     detection: &Detection,
     os: Os,
     cli: &str,
     plan: Option<Plan>,
     opencode: Option<OpencodeAdd>,
+    scope: Option<Scope>,
 ) -> Option<Preview> {
     let agent = detection.id.agent();
     let place = |key: &str| {
@@ -550,8 +558,13 @@ fn preview(
             place: place(key!("settings.agents.connect.entry_in")),
         });
     }
-    let add = connect::add_args(detection.id, opencode, Path::new(cli)).map(line)?;
-    let remove = connect::remove_args(detection.id, Path::new(cli))
+    let scope = if replaces && detection.id == AgentId::ClaudeCode {
+        scope?
+    } else {
+        Scope::User
+    };
+    let add = connect::add_args(detection.id, opencode, scope, Path::new(cli)).map(line)?;
+    let remove = connect::remove_args(detection.id, scope, Path::new(cli))
         .filter(|_| replaces)
         .map(line);
     Some(Preview {
@@ -964,11 +977,13 @@ fn file_reason_of(name: &str, error: &FileError, reader: Reader) -> String {
 
 /// Why a config file was not read or changed, for the result window of the removal watcher: one or
 /// two sentences that never offer a second try; names the file, never its content.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn file_reason_in_watcher(error: &FileError, words: WatcherWords) -> String {
     file_reason_for(error, FileReader::Watcher(words))
 }
 
 /// How the result window of the removal watcher writes.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Copy)]
 pub struct WatcherWords<'a> {
     pub locale: &'a str,
@@ -987,6 +1002,7 @@ enum FileReader<'a> {
         name: Option<&'a str>,
         reader: Reader,
     },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Watcher(WatcherWords<'a>),
 }
 
@@ -994,6 +1010,7 @@ enum FileReader<'a> {
 fn file_reason_for(error: &FileError, reader: FileReader) -> String {
     let (locale, shown): (String, fn(&Path) -> String) = match reader {
         FileReader::Agents { reader, .. } => (reader.locale(), |path| path.display().to_string()),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         FileReader::Watcher(words) => (words.locale.into(), words.shown),
     };
     let locale = &locale;
@@ -1007,9 +1024,11 @@ fn file_reason_for(error: &FileError, reader: FileReader) -> String {
             FileReader::Agents {
                 name: Some(name), ..
             } => no_folder_in(locale, name, dir),
-            FileReader::Agents { name: None, .. } | FileReader::Watcher(_) => {
+            FileReader::Agents { name: None, .. } => {
                 with_path(key!("removal_result.no_folder"), dir)
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            FileReader::Watcher(_) => with_path(key!("removal_result.no_folder"), dir),
         },
         FileError::Unreadable { path, fault } => match reader {
             FileReader::Agents {
@@ -1024,6 +1043,7 @@ fn file_reason_for(error: &FileError, reader: FileReader) -> String {
                 path.display(),
                 fault.reason
             ),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             FileReader::Watcher(words) => {
                 let unreadable = with_path(key!("removal_result.unreadable"), path);
                 format!("{unreadable} {}", (words.cause)(locale, fault.cause))
@@ -1050,6 +1070,7 @@ fn file_reason_for(error: &FileError, reader: FileReader) -> String {
         FileError::Changed(path) => {
             let key = match reader {
                 FileReader::Agents { .. } => key!("settings.agents.connect.file.changed"),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 FileReader::Watcher(_) => key!("removal_result.changed"),
             };
             with_path(key, path)
@@ -1067,6 +1088,7 @@ fn file_reason_for(error: &FileError, reader: FileReader) -> String {
                 path.display(),
                 why.detail()
             ),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             FileReader::Watcher(words) => {
                 let unwritable = with_path(key!("removal_result.unwritable"), path);
                 let why = match why {

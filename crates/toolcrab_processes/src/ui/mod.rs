@@ -158,6 +158,9 @@ pub struct ProcessesSection {
     rows_scroll: ScrollHandle,
     /// Open stops, by process run.
     flows: Vec<StopFlow>,
+    /// The port of the row an open stop was asked in, by process run; none for a stop asked in the
+    /// Processes view.
+    asked_ports: HashMap<(i32, i64), u16>,
     /// The heights of the drawn rows that say why a stop is not done, by process run.
     sentence_heights: HashMap<(i32, i64), f32>,
     /// The pointer is over the list.
@@ -212,6 +215,7 @@ impl ProcessesSection {
             ports_held: false,
             rows_scroll: ScrollHandle::new(),
             flows: Vec::new(),
+            asked_ports: HashMap::new(),
             sentence_heights: HashMap::new(),
             hovered: false,
             _tick: None,
@@ -258,8 +262,14 @@ impl ProcessesSection {
     fn cancel(&mut self, pid: i32, started_us: i64, cx: &mut Context<Self>) {
         self.flows
             .retain(|flow| !(flow.pid == pid && flow.started_us == started_us));
+        self.asked_ports.remove(&(pid, started_us));
         self.forget_gone_sentences();
         cx.notify();
+    }
+
+    /// The index in `shown_ports` of the row that shows the stop of `run`.
+    fn stop_row(&self, run: (i32, i64)) -> Option<usize> {
+        stop_row(&self.shown_ports, run, self.asked_ports.get(&run).copied())
     }
 
     /// Drops the heights of the rows that show no sentence now.
@@ -293,8 +303,7 @@ impl ProcessesSection {
         }
         match self.model.read(cx).view {
             View::Ports => {
-                let mut ports = self.shown_ports.iter();
-                if let Some(ix) = ports.position(|(port, _)| (port.pid, port.started_us) == run) {
+                if let Some(ix) = self.stop_row(run) {
                     self.ports_rows.reveal(ix);
                 }
             }
@@ -316,6 +325,9 @@ impl ProcessesSection {
             flow.tick(now, handle.shared());
         }
         self.flows.retain(|flow| !flow.finished(now));
+        let flows = &self.flows;
+        self.asked_ports
+            .retain(|run, _| flows.iter().any(|flow| (flow.pid, flow.started_us) == *run));
         self.forget_gone_sentences();
         cx.notify();
     }
@@ -477,7 +489,11 @@ impl ProcessesSection {
         }
     }
 
-    /// A row: icon, title, values, and Stop (or why there is none).
+    /// A row: icon, title, values, and Stop (or why there is none). `port` is the index of a port's
+    /// row in `shown_ports`; `None` for a process's row. Of the port rows of a process that is
+    /// being stopped one shows the stop, and the others have no Stop.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     #[expect(
         clippy::too_many_arguments,
         reason = "a process and a port have different types, so each list passes the parts that both rows show"
@@ -486,6 +502,7 @@ impl ProcessesSection {
         &self,
         key: String,
         process: (i32, i64, String),
+        port: Option<usize>,
         title: String,
         tooltip: String,
         values: Option<String>,
@@ -494,13 +511,16 @@ impl ProcessesSection {
         cx: &Context<Self>,
     ) -> AnyElement {
         let (pid, started, name) = process;
-        if let Some(flow) = self
+        let flow = self
             .flows
             .iter()
-            .find(|flow| flow.pid == pid && flow.started_us == started)
+            .find(|flow| flow.pid == pid && flow.started_us == started);
+        if let Some(flow) = flow
+            && (port.is_none() || port == self.stop_row((pid, started)))
         {
             return self.render_flow(flow, cx);
         }
+        let asked_port = port.map(|ix| self.shown_ports[ix].0.port);
         let theme = cx.theme();
         let refusal = self
             .model
@@ -509,7 +529,7 @@ impl ProcessesSection {
             .shared()
             .refusal(pid, started, &name);
         let entity = cx.entity();
-        let stop: AnyElement = match (gone, refusal) {
+        let stop: AnyElement = match (gone || flow.is_some(), refusal) {
             (true, _) => div().into_any_element(),
             (false, Some(reason)) => {
                 let reason = reason_label(&reason);
@@ -533,6 +553,8 @@ impl ProcessesSection {
             .on_first_click(move |_, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.flows.push(StopFlow::ask(pid, started, name.clone()));
+                    this.asked_ports
+                        .extend(asked_port.map(|port| ((pid, started), port)));
                     cx.notify();
                 })
             })
@@ -598,6 +620,7 @@ impl ProcessesSection {
         let row = self.render_row(
             format!("{}-{}", port.port, port.pid),
             (port.pid, port.started_us, port.name.clone()),
+            Some(ix),
             port_title(port),
             port_tooltip(port),
             None,
@@ -799,6 +822,7 @@ impl Render for ProcessesSection {
                         self.render_row(
                             format!("{}-{}", row.pid, row.started_us),
                             (row.pid, row.started_us, row.name.clone()),
+                            None,
                             row_title(row),
                             tooltip,
                             Some(format!(
@@ -849,7 +873,7 @@ mod tests {
         VisualTestContext, size,
     };
     use std::cell::RefCell;
-    use toolcrab_platform::{ForceNeeded, Pid, StopMode};
+    use toolcrab_platform::{ForceNeeded, ListeningPort, Pid, StopMode};
     use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
 
     use crate::service::stop::Reason;
@@ -885,8 +909,28 @@ mod tests {
         Choices,
         &mut VisualTestContext,
     ) {
+        drawn_with_ports(error, &[], cx)
+    }
+
+    /// Such a section, with processes that listen on `more` (port, pid) too.
+    fn drawn_with_ports<'a>(
+        error: Option<fn() -> anyhow::Error>,
+        more: &[(u16, u32)],
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<ProcessesSection>,
+        Arc<FakeSource>,
+        Choices,
+        &'a mut VisualTestContext,
+    ) {
         let (shared, source) = shared();
         *source.polite_error.lock().unwrap() = error;
+        let more = more.iter().map(|&(port, pid)| ListeningPort {
+            port,
+            address: "127.0.0.1".into(),
+            pid: Pid(pid),
+        });
+        source.sockets.lock().unwrap().extend(more);
         freeze(&shared);
         let model = cx.update(|cx| {
             gpui_component::init(cx);
@@ -1207,5 +1251,128 @@ mod tests {
                 assert!(row.bottom() <= edge + px(1.0), "{at}");
             }
         }
+    }
+
+    /// From the top of a port row to the top of the next one.
+    const ROW_STEP: Pixels = px(ROW_HEIGHT + tokens::ROW_GAP);
+
+    /// Stops process 11 from the row at `stop` and returns the place of its sentence.
+    fn fail_to_stop(
+        section: &Entity<ProcessesSection>,
+        stop: Point<Pixels>,
+        cx: &mut VisualTestContext,
+    ) -> Bounds<Pixels> {
+        click_at(stop, 1, cx);
+        assert_eq!(place("processes-confirm", cx).center().y, stop.y, "asks");
+        click_at(place("processes-confirm", cx).center(), 1, cx);
+        let phases = phases(section, cx);
+        assert!(matches!(phases[..], [Phase::Failed(_)]), "{phases:?}");
+        let row = place("processes-failed", cx);
+        assert!(row.size.height > px(ROW_HEIGHT), "{row:?}");
+        row
+    }
+
+    #[gpui::test]
+    fn a_process_on_two_ports_says_its_sentence_once_under_the_clicked_row(
+        cx: &mut TestAppContext,
+    ) {
+        for clicked in [1, 0] {
+            let (section, _, _, cx) = drawn_with_ports(Some(denied), &[(3001, 11)], cx);
+            cx.simulate_resize(size(px(NARROWEST), px(600.0)));
+            cx.run_until_parked();
+            let height = |cx: &mut VisualTestContext| {
+                section.read_with(cx, |section, cx| section.wanted_height(cx))
+            };
+            let (before, next) = (height(cx), place("processes-stop-12", cx).top());
+            let mut stop = place("processes-stop-11", cx).center();
+            assert_eq!(place("processes-stop-12", cx).center().y - stop.y, ROW_STEP);
+            if clicked == 0 {
+                stop.y -= ROW_STEP;
+            }
+            let row = fail_to_stop(&section, stop, cx);
+            let top = stop.y - px(ROW_HEIGHT / 2.0);
+            assert!((row.top() - top).abs() < px(1.0), "{clicked}: {row:?}");
+            let extra = row.size.height - px(ROW_HEIGHT);
+            let pushed = place("processes-stop-12", cx).top() - next;
+            assert!((pushed - extra).abs() < px(1.0), "{clicked}: {pushed:?}");
+            let grown = height(cx) - before;
+            assert!((grown - f32::from(pushed)).abs() < 1.0, "{clicked}");
+            assert_eq!(section.read_with(cx, |section, _| section.flows.len()), 1);
+            click_at(place("processes-cancel", cx).center(), 1, cx);
+            assert_eq!(height(cx), before);
+            assert_eq!(place("processes-stop-12", cx).top(), next);
+        }
+    }
+
+    #[gpui::test]
+    fn a_stop_that_no_port_row_began_shows_once_and_its_room_is_counted_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (section, _, _, cx) = drawn_with_ports(None, &[(3001, 11)], cx);
+        cx.simulate_resize(size(px(NARROWEST), px(600.0)));
+        cx.run_until_parked();
+        let height = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, cx| section.wanted_height(cx))
+        };
+        let (before, next) = (height(cx), place("processes-stop-12", cx).top());
+        section.update(cx, |section, cx| {
+            let mut flow = StopFlow::ask(11, 1_011, "node");
+            flow.phase = Phase::StillRunning(Some(Reason::ForceNeeded));
+            section.flows.push(flow);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let row = place("processes-still-running", cx);
+        assert!(row.size.height > px(ROW_HEIGHT), "{row:?}");
+        let pushed = f32::from(place("processes-stop-12", cx).top() - next);
+        let grown = height(cx) - before;
+        assert!((grown - pushed).abs() < 1.0, "room {grown}, drawn {pushed}");
+        assert!(cx.debug_bounds("processes-stop-11").is_none(), "one stop");
+    }
+
+    #[gpui::test]
+    fn a_sentence_scrolls_to_the_clicked_row_of_its_process(cx: &mut TestAppContext) {
+        let between = (4000..4020).map(|port| (port, 12));
+        let more: Vec<_> = between.chain([(9229, 11)]).collect();
+        let (section, _, _, cx) = drawn_with_ports(Some(denied), &more, cx);
+        cx.simulate_resize(size(px(NARROWEST), px(260.0)));
+        section.update(cx, |section, cx| {
+            section.ports_rows.reveal(section.shown_ports.len() - 1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let stop = place("processes-stop-11", cx).center();
+        let row = fail_to_stop(&section, stop, cx);
+        assert!(row.bottom() <= px(261.0), "{row:?}");
+        assert!(row.top() > place("processes-stop-12", cx).top(), "{row:?}");
+    }
+
+    #[gpui::test]
+    fn a_sentence_moves_to_a_port_that_is_left_when_the_clicked_one_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let (section, source, _, cx) = drawn_with_ports(Some(denied), &[(9229, 11)], cx);
+        cx.simulate_resize(size(px(NARROWEST), px(600.0)));
+        cx.run_until_parked();
+        let height = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, cx| section.wanted_height(cx))
+        };
+        let stop = place("processes-stop-11", cx).center();
+        let row = fail_to_stop(&section, stop, cx);
+        let between = place("processes-stop-12", cx);
+        assert!(row.top() > between.bottom());
+        let grown = height(cx);
+        source.sockets.lock().unwrap().retain(|s| s.port != 9229);
+        section.update(cx, |section, cx| {
+            section.model.update(cx, |model, cx| {
+                freeze(model.handle.shared());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let moved = place("processes-failed", cx);
+        assert!(moved.bottom() <= place("processes-stop-12", cx).top());
+        assert_eq!(moved.size.height, row.size.height);
+        assert_eq!(height(cx), grown - ROW_HEIGHT, "a port less, one sentence");
     }
 }

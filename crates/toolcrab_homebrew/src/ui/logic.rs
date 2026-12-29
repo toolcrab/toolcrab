@@ -183,8 +183,15 @@ pub fn refusal_text(refusal: &Refusal) -> String {
     }
 }
 
-/// The line after the log when brew could not run, as the section says it; the log's Copy
-/// carries the English `Display` instead.
+/// Whether the narrow section shows the reason and the log's button under the card.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+pub fn explains_failure(operation: &Operation) -> bool {
+    matches!(operation.phase, Phase::Failed { .. })
+}
+
+/// Why brew could not run, as the section says it; the log's Copy carries the English `Display`
+/// instead.
 pub fn failure_text(failure: &RunFailure) -> String {
     failure_text_in(&i18n::locale(), failure)
 }
@@ -893,6 +900,33 @@ mod tests {
         ] {
             operation.phase = phase;
             assert_eq!(result_text(&operation), text);
+        }
+    }
+
+    #[test]
+    fn only_a_failed_operation_is_explained_with_or_without_a_kept_failure() {
+        let mut operation = Operation {
+            action: Action::Update,
+            started: Instant::now(),
+            ended: None,
+            phase: Phase::Running,
+            log: crate::service::Log::new(5),
+            failure: None,
+            cancelling: false,
+            needs_terminal: false,
+        };
+        for failure in [None, Some(RunFailure::NotFound)] {
+            operation.failure = failure;
+            for (phase, explained) in [
+                (Phase::Running, false),
+                (Phase::Succeeded, false),
+                (Phase::Cancelled, false),
+                (Phase::Failed { code: Some(1) }, true),
+                (Phase::Failed { code: None }, true),
+            ] {
+                operation.phase = phase;
+                assert_eq!(explains_failure(&operation), explained, "{operation:?}");
+            }
         }
     }
 
