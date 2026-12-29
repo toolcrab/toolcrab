@@ -194,8 +194,11 @@ fn a_failed_discard_during_a_live_job_ends_it_and_decodes_the_kept_recording_und
     let kept = keep(&rig, &id);
     failed_and_logged(handle.discard());
     let shown = find(&handle, &id);
-    assert_eq!((shown.state, shown.recovered), (State::Pending, true));
+    assert!(shown.recovered, "at once");
     assert!(shown.chunks.is_empty(), "nothing of the ended job");
+    let again = wait_state(&handle, &id, State::Transcribing);
+    assert!(again.recovered, "still while it is decoded again");
+    assert!(again.chunks.is_empty(), "from the start");
 
     rig.release_decode();
     let done = wait_state(&handle, &id, State::Done);
@@ -236,8 +239,9 @@ fn a_failed_delete_of_what_records_or_is_decoded_leaves_neither_state_behind() {
     });
     let kept = keep(&rig, &busy);
     failed(handle.delete(&busy));
-    let shown = find(&handle, &busy);
-    assert_eq!((shown.state, shown.recovered), (State::Pending, true));
+    assert!(find(&handle, &busy).recovered, "at once");
+    let again = wait_state(&handle, &busy, State::Transcribing);
+    assert!(again.recovered, "still while it is decoded again");
     assert_eq!(told(&rig).len(), 1, "its row says it");
     rig.release_decode();
     assert_eq!(wait_state(&handle, &busy, State::Done).text, "w7.");
