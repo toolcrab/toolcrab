@@ -262,6 +262,10 @@ const AFTER_STOP: &str = "dictation.after_stop";
 /// This session sends an Enter after the paste keys: what the "After stopping" setting offers
 /// paste-and-send by.
 pub(super) fn sends() -> bool {
+    #[cfg(test)]
+    if let Some(sends) = tests::SENDS.get() {
+        return sends;
+    }
     toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste))
 }
 
@@ -6216,6 +6220,24 @@ mod tests {
     }
 
     thread_local! {
+        /// What [`sends`] answers on this thread; the system's own answer while `None`.
+        pub(super) static SENDS: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// [`sends`] answers `sends` on this thread until the result is dropped.
+    #[must_use]
+    fn session_that_sends(sends: bool) -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SENDS.set(None);
+            }
+        }
+        SENDS.set(Some(sends));
+        Reset
+    }
+
+    thread_local! {
         /// What the panel asked its host for, oldest first.
         static ASKED: RefCell<Vec<String>> = RefCell::default();
     }
@@ -6332,6 +6354,7 @@ mod tests {
 
     #[gpui::test]
     fn a_double_click_on_a_button_of_the_review_counts_once(cx: &mut gpui::TestAppContext) {
+        let _session = session_that_sends(true);
         let review = reviewed(ReviewState::Open, true, Some("the words"));
         let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
         for (selector, command) in [
@@ -6342,12 +6365,12 @@ mod tests {
                 format!("{REVIEW_PASTE} send=false"),
             ),
             ("dictation-review-copy-tip", REVIEW_COPY.into()),
+            (
+                "dictation-review-send-tip",
+                format!("{REVIEW_PASTE} send=true"),
+            ),
         ] {
             asks_once(window, selector, &[command]);
-        }
-        if sends() {
-            let send = format!("{REVIEW_PASTE} send=true");
-            asks_once(window, "dictation-review-send-tip", &[send]);
         }
 
         let size = middle("dictation-review-size-tip", window);
@@ -6369,6 +6392,7 @@ mod tests {
 
     #[gpui::test]
     fn a_double_click_on_a_button_of_the_countdown_counts_once(cx: &mut gpui::TestAppContext) {
+        let _session = session_that_sends(true);
         let until_ms = now_ms() + 60_000;
         let review = reviewed(ReviewState::Sending { until_ms }, true, Some("the words"));
         let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
@@ -6380,6 +6404,37 @@ mod tests {
             ),
         ] {
             asks_once(window, selector, &[command]);
+        }
+    }
+
+    #[gpui::test]
+    fn the_countdown_buttons_are_drawn_only_where_the_session_sends(cx: &mut gpui::TestAppContext) {
+        let until_ms = now_ms() + 60_000;
+        for (sends, can_paste, drawn) in [
+            (true, true, ["dont-send", "send-now"].as_slice()),
+            (false, true, &["paste", "copy"]),
+            (false, false, &["copy"]),
+        ] {
+            let _session = session_that_sends(sends);
+            let review = reviewed(
+                ReviewState::Sending { until_ms },
+                can_paste,
+                Some("the words"),
+            );
+            let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+            for (button, selector) in [
+                ("dont-send", "dictation-review-dont-send-tip"),
+                ("send-now", "dictation-review-send-now-tip"),
+                ("send", "dictation-review-send-tip"),
+                ("paste", "dictation-review-paste-tip"),
+                ("copy", "dictation-review-copy-tip"),
+            ] {
+                assert_eq!(
+                    window.debug_bounds(selector).is_some(),
+                    drawn.contains(&button),
+                    "{button}: sends={sends} can_paste={can_paste}"
+                );
+            }
         }
     }
 

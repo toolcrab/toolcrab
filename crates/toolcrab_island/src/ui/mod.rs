@@ -2558,6 +2558,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::service::tuning::TOP_CLOSE_GRACE;
 
     #[test]
     fn the_blur_mask_follows_the_outline_and_is_hidden_without_a_shape() {
@@ -3046,20 +3047,47 @@ mod tests {
         click_count: usize,
         cx: &mut gpui::VisualTestContext,
     ) {
-        let button = gpui::MouseButton::Left;
+        press_at(position, click_count, cx);
+        release_at(position, click_count, cx);
+    }
+
+    /// The first half of [`click_at`].
+    fn press_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
         cx.simulate_event(gpui::MouseDownEvent {
-            button,
-            position,
-            click_count,
-            ..Default::default()
-        });
-        cx.simulate_event(gpui::MouseUpEvent {
-            button,
+            button: gpui::MouseButton::Left,
             position,
             click_count,
             ..Default::default()
         });
         cx.run_until_parked();
+    }
+
+    /// The second half of [`click_at`].
+    fn release_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// An island that takes this session for one with a global pointer watch, or without one,
+    /// whatever the system that runs the test has. Simulated events never reach the watch.
+    fn island_with(global_pointer: bool, cx: &mut gpui::TestAppContext) -> Island {
+        let island = probed(cx).island;
+        let view = island.view.upgrade().unwrap();
+        cx.update(|cx| view.update(cx, |view, _| view.global_pointer = global_pointer));
+        island
     }
 
     fn is_open(island: &Island, cx: &mut gpui::VisualTestContext) -> bool {
@@ -3071,12 +3099,30 @@ mod tests {
     fn the_close_button_takes_no_later_click_of_a_row_begun_elsewhere(
         cx: &mut gpui::TestAppContext,
     ) {
-        let island = probed(cx).island;
+        let island = island_with(true, cx);
         let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
         let close = opened_at(&island, "island-close", &mut window);
+        std::thread::sleep(TOP_CLOSE_GRACE);
         for (click_count, open) in [(2, true), (3, true), (1, false)] {
             click_at(close, click_count, &mut window);
             assert_eq!(is_open(&island, &mut window), open, "{click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn without_a_global_pointer_any_press_on_the_close_button_closes_the_island(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for click_count in [1, 2, 3] {
+            let island = island_with(false, cx);
+            let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+            let close = opened_at(&island, "island-close", &mut window);
+            std::thread::sleep(TOP_CLOSE_GRACE);
+            assert!(is_open(&island, &mut window), "{click_count}: before");
+            press_at(close, click_count, &mut window);
+            assert!(!is_open(&island, &mut window), "{click_count}: pressed");
+            release_at(close, click_count, &mut window);
+            assert!(!is_open(&island, &mut window), "{click_count}: released");
         }
     }
 

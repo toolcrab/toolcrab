@@ -4256,6 +4256,7 @@ mod tests {
     }
 
     const COPY_ROW: &str = "dictation-copy-20261120T000000-0001";
+    #[cfg(unix)]
     const RETRY_ROW: &str = "dictation-retry-20261120T000000-0001";
 
     /// Clicks `button` and waits for the answer; the reason under a row and the new log lines that

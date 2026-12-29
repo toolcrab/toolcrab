@@ -345,7 +345,9 @@ fn an_app_of_one_file_is_kept_under_a_fixed_name() {
     assert_eq!(setup.run(&app, &system).unwrap(), Action::Install);
     let kept = setup.kept(VERSION).join("toolcrab");
     assert_eq!(fs::read_to_string(&kept).unwrap(), "image");
-    assert!(setup.job().contains("-kept/toolcrab</string>"));
+    assert!(kept.ends_with("Toolcrab-0.5.0-kept/toolcrab"));
+    let wanted = launch_agent("test", &kept, ARGS, &[&app.program, &app.place]);
+    assert_eq!(setup.job(), wanted.unwrap());
     assert_eq!(setup.run(&app, &system).unwrap(), Action::Leave);
 }
 
@@ -453,12 +455,10 @@ fn a_new_version_a_new_place_and_new_arguments_renew_the_watcher() {
     let moved = app_at(&setup.dir.join("Other/Toolcrab.app"), "0.6.0");
     fs::write(&moved.program, "another build").unwrap();
     assert_eq!(setup.run(&moved, &system).unwrap(), Action::Renew);
-    assert!(setup.job().contains("/Other/Toolcrab.app</string>"));
-    assert!(!setup.job().contains("/Applications/"));
-    assert_eq!(
-        fs::read_to_string(setup.kept("0.6.0").join("bin/toolcrab")).unwrap(),
-        "another build"
-    );
+    let program = setup.kept("0.6.0").join("bin/toolcrab");
+    let wanted = launch_agent("test", &program, ARGS, &[&moved.program, &moved.place]);
+    assert_eq!(setup.job(), wanted.unwrap(), "only the new place");
+    assert_eq!(fs::read_to_string(&program).unwrap(), "another build");
 
     system.calls();
     let action = install_or_renew(Some(&moved), &["other"], &setup.places, &system);

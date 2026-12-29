@@ -705,6 +705,11 @@ fn three() -> [Detection; 3] {
     [AgentId::ClaudeCode, AgentId::ClaudeDesktop, AgentId::Codex].map(missing)
 }
 
+/// The text of the path `parts` under the home of [`unix_home`], with the separators of this host.
+fn shown(parts: &[&str]) -> String {
+    under("/home/me", parts).display().to_string()
+}
+
 #[test]
 fn a_dry_run_tells_the_plan_and_changes_nothing() {
     let system = connected();
@@ -712,6 +717,7 @@ fn a_dry_run_tells_the_plan_and_changes_nothing() {
     let mut out = Vec::new();
     let exit = previewed(&system, &three(), &mut out);
     assert_eq!(exit, EXIT_OK);
+    let desktop = shown(&[".config", "Claude", "claude_desktop_config.json"]);
     assert_eq!(
         String::from_utf8(out).unwrap(),
         format!(
@@ -719,7 +725,7 @@ fn a_dry_run_tells_the_plan_and_changes_nothing() {
              Claude Code status line and hooks: would be removed\n\
              Claude Code MCP server: nothing there\n\
              Claude Desktop MCP server: would be removed\n\
-             Backup {DESKTOP}.toolcrab-backup: would be removed once nothing of Toolcrab is left in \
+             Backup {desktop}.toolcrab-backup: would be removed once nothing of Toolcrab is left in \
              the file it was made of\n\
              Codex MCP server: kept, it runs another copy of Toolcrab\n"
         )
@@ -979,7 +985,9 @@ fn of_two_config_files_the_run_names_those_with_the_entry_and_does_what_the_prev
     use File::*;
     const CHECKED: &str = "would be checked: what can be removed shows only when it is done";
     const NOTHING: &str = "nothing there";
-    let (json, jsonc) = (OPENCODE_JSON, OPENCODE_JSONC);
+    let [json, jsonc] =
+        ["opencode.json", "opencode.jsonc"].map(|name| shown(&[".config", "opencode", name]));
+    let (json, jsonc) = (&*json, &*jsonc);
     let both = format!("{json} and {jsonc}");
     let entry =
         |cli: &str| format!("{{\"mcp\": {{\"toolcrab\": {{\"command\": [\"{cli}\", \"mcp\"]}}}}}}");

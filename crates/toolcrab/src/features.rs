@@ -772,6 +772,43 @@ mod tests {
         fn stop(&mut self) {}
     }
 
+    /// Keep awake under the id of no module of the app, so nobody asks the real session whether
+    /// it offers keep awake: a Windows test build never does.
+    struct AwakeAnywhere(toolcrab_awake::AwakeFeature);
+
+    impl AwakeAnywhere {
+        const ID: &str = "demo";
+        const SET: &str = "demo.set";
+    }
+
+    impl Feature for AwakeAnywhere {
+        fn id(&self) -> &'static str {
+            Self::ID
+        }
+
+        fn start(&mut self) -> anyhow::Result<()> {
+            self.0.start()
+        }
+
+        fn stop(&mut self) {
+            self.0.stop();
+        }
+
+        fn commands(&self) -> Vec<toolcrab_core::CommandSpec> {
+            let mut specs = self.0.commands();
+            specs.retain(|spec| spec.name == toolcrab_awake::SET);
+            for spec in &mut specs {
+                spec.name = Self::SET.into();
+            }
+            specs
+        }
+
+        fn handle(&mut self, command: Command) -> anyhow::Result<Value> {
+            self.0
+                .handle(Command::new(toolcrab_awake::SET, command.args))
+        }
+    }
+
     #[gpui::test]
     fn keep_awake_refused_leaves_one_line_whoever_asked(cx: &mut gpui::TestAppContext) {
         type Ask = fn(Command, &mut App) -> bool;
@@ -806,11 +843,12 @@ mod tests {
                     settings::store_for_test(cx, settings);
                     let mut registry = Registry::default();
                     let awake = toolcrab_awake::AwakeFeature::with_spawner(Box::new(start));
-                    registry.register(Box::new(awake));
+                    registry.register(Box::new(AwakeAnywhere(awake)));
                     assert!(registry.sync(&|_| true).is_empty());
+                    assert!(registry.is_running(AwakeAnywhere::ID));
                     cx.set_global(Features(registry));
                     let on = serde_json::json!({ "on": true });
-                    let command = Command::new(toolcrab_awake::SET, on);
+                    let command = Command::new(AwakeAnywhere::SET, on);
                     let logged = lines_of(|| {
                         assert_eq!(asks(command, cx), line.is_none(), "{start:?} by {who}");
                     });
