@@ -400,7 +400,13 @@ pub fn closed_shape_is_strip(top: &toolcrab_platform::TopOfScreen) -> bool {
 #[derive(Default)]
 pub struct IslandFeature {
     /// Where the debug command posts its notice.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    #[cfg_attr(
+        not(debug_assertions),
+        allow(
+            dead_code,
+            reason = "only the debug command reads it, and release builds have no such command"
+        )
+    )]
     notifier: Notifier,
 }
 

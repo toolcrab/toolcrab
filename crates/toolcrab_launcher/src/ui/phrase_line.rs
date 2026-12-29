@@ -171,10 +171,7 @@ impl LauncherSection {
         };
         let label = SharedString::from(line.label().to_string());
         let text = SharedString::from(line.text);
-        let full = match line.detail {
-            Some(detail) => format!("{text}\n{detail}").into(),
-            None => text.clone(),
-        };
+        let full = text.clone();
         let PhraseSize { lines, .. } = self.phrase_size;
         let button = line
             .button

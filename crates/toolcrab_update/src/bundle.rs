@@ -218,6 +218,80 @@ pub fn check(tools: &dyn Tools, app: &Path, announced: &Version) -> Result<(), R
     Ok(())
 }
 
+/// The hidden name that releases up to 0.5.0 gave every app they moved aside, whatever its own
+/// name: an app under it does not tell which bundle of the folder it was.
+pub const SHARED_HIDDEN_NAME: &str = ".toolcrab-update-old";
+const HIDDEN_PREFIX: &str = ".toolcrab-old-";
+
+/// Where the installed app bundle `target` is while a new one takes its place: in the same folder,
+/// hidden, under a name that belongs to `target` alone and does not end in `.app`, so that Finder
+/// and Launch Services pass it by.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn hidden(target: &Path) -> PathBuf {
+    let mut name = OsString::from(HIDDEN_PREFIX);
+    name.push(target.file_stem().unwrap_or_default());
+    target.with_file_name(name)
+}
+
+/// Where the stranded app of `target` is: nothing is at `target`, and an app is beside it at
+/// [`hidden`] or under [`SHARED_HIDDEN_NAME`]. `None` when the app is not stranded. Reads the disk.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn stranded_at(target: &Path) -> Option<PathBuf> {
+    if is_there(target) {
+        return None;
+    }
+    [hidden(target), target.with_file_name(SHARED_HIDDEN_NAME)]
+        .into_iter()
+        .find(|aside| is_real_dir(aside))
+}
+
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Removes what an earlier swap left at [`hidden`], but only while an app is at `target`.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn clear_leftover(target: &Path) {
+    let aside = hidden(target);
+    if !is_there(target) || !is_there(&aside) {
+        return;
+    }
+    let removed = if is_real_dir(&aside) {
+        std::fs::remove_dir_all(&aside)
+    } else {
+        std::fs::remove_file(&aside)
+    };
+    if let Err(error) = removed {
+        log::warn!("update: cannot remove {}: {error}", aside.display());
+    }
+}
+
+/// Puts the bundle `new` at `target` (same volume). An installed app there goes to [`hidden`]
+/// ([`swap`]), in place of an older leftover. When the app is stranded ([`stranded_at`]), `new`
+/// goes to the empty place and the hidden app stays; [`SwapError::Stranded`] when it cannot.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn put_in_place(
+    new: &Path,
+    target: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<(), SwapError> {
+    if let Some(aside) = stranded_at(target) {
+        return rename(new, target).map_err(|error| {
+            log::error!(
+                "update: cannot move the new app in, the installed one is at {}: {error}",
+                aside.display()
+            );
+            SwapError::Stranded
+        });
+    }
+    clear_leftover(target);
+    swap(new, target, &hidden(target), rename)
+}
+
 /// How a swap failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapError {
@@ -225,7 +299,8 @@ pub enum SwapError {
     Aside,
     /// The new bundle could not be moved in; the installed one is back at its path.
     RolledBack,
-    /// The new bundle could not be moved in and the installed one not back: it is at `aside`.
+    /// The new bundle could not be moved in and the installed one is not at its place: it is
+    /// beside it under a hidden name ([`stranded_at`]).
     Stranded,
 }
 

@@ -19,6 +19,8 @@ use toolcrab_text_service::prompt::{is_long, sentences};
 /// on the answer, compared in lower case: each `any` group needs one of its words, no `none` word
 /// may appear, and with `lines` the answer keeps a line break. `known`: the checks it is known to
 /// fail on a model, in the words of the report.
+///
+/// Decision record: `docs/adr/0123-known-failures-of-the-model-suite.md`.
 struct Case {
     text: &'static str,
     from: &'static str,

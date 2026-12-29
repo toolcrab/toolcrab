@@ -311,10 +311,12 @@ pub fn rules_from_config(table: Option<&BTreeMap<String, String>>, os: &OsWords)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::LazyLock;
+    use toolcrab_core::testing::{fake_private_key, fake_token};
     use toolcrab_platform::AppIdKind;
     use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
 
-    const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+    static TOKEN: LazyLock<String> = LazyLock::new(|| fake_token(&["gh", "p_"], 36));
 
     fn id(text: &str) -> AppId {
         AppId::parse(text)
@@ -812,7 +814,7 @@ mod tests {
         for mode in [PasswordMode::Skip, PasswordMode::Expire, PasswordMode::Mark] {
             for app in [&app, &vault] {
                 assert_eq!(
-                    verdict(TOKEN, app, mode),
+                    verdict(&TOKEN, app, mode),
                     Verdict::Copy {
                         keep_out_of_history: true
                     },
@@ -821,14 +823,23 @@ mod tests {
                 assert_eq!(verdict("plain words", app, mode), COPY, "{mode:?} {app}");
             }
         }
-        assert_eq!(verdict(TOKEN, &app, PasswordMode::Off), COPY);
-        assert_eq!(verdict(TOKEN, &vault, PasswordMode::Off), COPY);
+        assert_eq!(verdict(&TOKEN, &app, PasswordMode::Off), COPY);
+        assert_eq!(verdict(&TOKEN, &vault, PasswordMode::Off), COPY);
+    }
+
+    #[test]
+    fn the_fake_secrets_have_the_shapes_the_detector_knows() {
+        use toolcrab_secret::{Reason, TokenKind, Verdict, classify};
+        let github = Verdict::Likely(Reason::KnownToken(TokenKind::GitHub));
+        assert_eq!(classify(&TOKEN), github);
+        let key = Verdict::Likely(Reason::PrivateKey);
+        assert_eq!(classify(&fake_private_key()), key);
     }
 
     #[test]
     fn a_secret_still_skips_for_every_reason_a_text_does() {
         let skipped = plain(
-            TOKEN,
+            &TOKEN,
             on(),
             Current {
                 same_text: true,
@@ -837,7 +848,7 @@ mod tests {
         );
         assert_eq!(skipped, Verdict::Skip(Skip::Same));
         let field = Selection {
-            text: TOKEN,
+            text: &TOKEN,
             app: None,
             editability: Editability::Editable,
         };

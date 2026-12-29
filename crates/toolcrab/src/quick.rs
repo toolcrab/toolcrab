@@ -661,7 +661,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init)]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "a row with one container is a list of one range, not of its indices"
+    )]
     fn shapes_match_the_built_items() {
         use toolcrab_timer::ui::logic::{quick_item_width, quick_width};
         use toolcrab_ui::{QuickKind, quick_layout, tokens};
@@ -710,7 +713,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init)]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "a row with one container is a list of one range, not of its indices"
+    )]
     fn every_item_at_once_takes_three_rows_in_either_popover() {
         use toolcrab_ui::quick_layout;
         let shapes: Vec<QuickShape> = crate::features::uis()

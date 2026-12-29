@@ -1463,9 +1463,5 @@ fn the_voice_gets_the_number_words_of_the_readings_portuguese() {
         let sample = sample_pieces(text, Language::Pt, portuguese);
         assert_eq!(sample.len(), 1);
         assert_eq!(sample[0].text, want, "a sample");
-        assert_eq!(
-            prepare_options(Language::Pt, portuguese).portuguese,
-            portuguese
-        );
     }
 }

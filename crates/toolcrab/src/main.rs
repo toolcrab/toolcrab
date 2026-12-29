@@ -51,6 +51,7 @@ mod tray;
 mod ui_commands;
 #[cfg(test)]
 mod ui_contract;
+mod uninstall;
 mod update;
 mod widgets;
 

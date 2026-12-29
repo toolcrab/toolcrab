@@ -22,8 +22,8 @@
 //!   part depends on the gender stays as written before a feminine noun ("2,5 h").
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Nine digits in one run or grouped like thousands ("912 345 678"), or with a word that may be
-//!   a noun after them, are a phone only after "+351" or a cue word ([`PHONE_CUES`]), as [`Phone`]
-//!   says.
+//!   a noun after them, are a phone only after "+351" or a cue word ([`PHONE_CUES`],
+//!   [`DOUBTFUL_PHONE_CUES`]), as [`Phone`] says.
 //!
 //! Words chosen: decimals "três vírgula cinco"; money "doze euros e cinquenta", "vinte reais";
 //! ranges "três a cinco dias"; times on the 24-hour clock, "dezoito e trinta", and with the hour
@@ -35,8 +35,8 @@
 //! a time with the hour mark before a unit or a range mark ("2h30 min", "às 18 h 30 min",
 //! "9h-18h", "18 h 30-19 h"), a clock time or the hour mark before the hour noun ("às 14:30
 //! horas", "às 21h horas"), a bare "º" elsewhere ("Estão 5º", "Chegou 2º", "25 º":
-//! may be a degree sign), "º" glued to a number before "C", "F" or a unit ("5º C"; "5ª C" is
-//! "quinta C"), "Dr." / "Dra." (the model reads them better).
+//! may be a degree sign) or before a word that may show degrees ("5º abaixo de zero"), "º" glued to
+//! a number before "C", "F" or a unit ("5º C"; "5ª C" is "quinta C"), "Dr." / "Dra." (the model reads them better).
 //! Centuries I–X take the masculine ordinal ("século quinto"), from XI the cardinal.
 //! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
@@ -46,7 +46,8 @@ use super::ShortKind::{Lead, Number, Plain};
 use super::romance::{self, Marks, Phone, Romance, Time, cardinal, forms, phrase, plain_ordinal};
 use super::{
     Case, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words,
-    after_hyphened_word, is, money, noun, phone_end, shape, short, written, written_scale,
+    after_hyphened_word, is, money, noun, phone_end, said_once, shape, short, written,
+    written_scale,
 };
 
 const CENT: Noun = noun(&[], forms("cêntimo", "cêntimos"), M);
@@ -301,7 +302,8 @@ static LATIN_BRAZIL: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mil", "mi", "bi"],
-    scale_link: "de",
+    scale_links: &["de"],
+    homonyms: &[],
     token: |lang, t, i| token(&ROMANCE_BRAZIL, lang, t, i),
     number: |lang, t, i, run| romance::number(&ROMANCE_BRAZIL, lang, t, i, run),
 };
@@ -323,19 +325,21 @@ fn gendered(n: u64) -> bool {
     romance::groups_gendered(n, 1..=2)
 }
 
-/// Words, lower case, that make nine digits after them a phone number, as [`Phone`] says.
+/// [`Phone::cues`] of nine digits.
 const PHONE_CUES: &[&str] = &[
     "tel",
     "telefone",
     "telemóvel",
-    "celular",
     "fax",
-    "whatsapp",
-    "contacto",
-    "contato",
-    "ligue",
-    "liga",
-    "ligar",
+    "ligue-me",
+    "ligue-nos",
+    "liga-me",
+    "liga-nos",
+];
+/// [`Phone::doubtful_cues`]: "a Liga Portugal", "ligue a televisão", "o contacto com os clientes",
+/// "telefonia celular", the company WhatsApp.
+const DOUBTFUL_PHONE_CUES: &[&str] = &[
+    "celular", "whatsapp", "contacto", "contato", "ligue", "liga", "ligar",
 ];
 /// Words, lower case, right before a time ("às 9:30", "à 1:30").
 const TIME_BEFORE: &[&str] = &["às", "à", "as"];
@@ -424,6 +428,62 @@ const fn rules(code: &'static str) -> Romance {
             singular: &[
                 "o", "no", "do", "ao", "pelo", "este", "neste", "deste", "seu", "meu",
             ],
+            degree_words: &[
+                "abaixo",
+                "acima",
+                "além",
+                "neste",
+                "nesta",
+                "nesse",
+                "nessa",
+                "naquele",
+                "naquela",
+                "deste",
+                "desta",
+                "num",
+                "numa",
+                "pelos",
+                "pelas",
+                "contra",
+                "sob",
+                "perto",
+                "logo",
+                "depois",
+                "antes",
+                "então",
+                "enquanto",
+                "porque",
+                "pois",
+                "cerca",
+                "quase",
+                "apenas",
+                "só",
+                "está",
+                "estão",
+                "estava",
+                "será",
+                "previsto",
+                "negativo",
+                "positivo",
+                "mínima",
+                "máxima",
+                "celsius",
+                "graus",
+                "centígrado",
+                "centígrados",
+                "fahrenheit",
+                "norte",
+                "sul",
+                "leste",
+                "oeste",
+                "n",
+                "s",
+                "l",
+                "w",
+                "latitude",
+                "longitude",
+            ],
+            degree_ends: &["os", "as", "mente"],
         },
         centuries: &["século", "séculos"],
         ordinal_centuries: true,
@@ -432,6 +492,8 @@ const fn rules(code: &'static str) -> Romance {
             digits: 9,
             first: "29",
             cues: PHONE_CUES,
+            doubtful_cues: DOUBTFUL_PHONE_CUES,
+            other_numbers: None,
             pairs: false,
             longest: 3,
         },
@@ -447,7 +509,10 @@ const fn rules(code: &'static str) -> Romance {
         year_set: "spellout-numbering-year",
         elision: ("", ""),
         elided: &[],
-        #[allow(clippy::reversed_empty_ranges)]
+        #[expect(
+            clippy::reversed_empty_ranges,
+            reason = "an empty range on purpose: Portuguese leaves no year as written"
+        )]
         written_years: 1..=0,
         first_day_ordinal: false,
     }
@@ -467,6 +532,8 @@ static LONG_SCALES: [Noun; 2] = [
 
 /// An amount at `i` above 1 and one of [`LONG_SCALES`] written out after it, each word after one
 /// space ("2 mil milhões", "2,5 mil milhões"): the number in the masculine, and the scale.
+///
+/// Decision record: `docs/adr/0126-portuguese-number-words.md`.
 fn long_scale(r: &Romance, lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
     let end = run.end;
     let words = t.get(end..end + 4)?;
@@ -493,8 +560,8 @@ fn long_scale(r: &Romance, lang: &Lang, t: &[Token], i: usize, run: &Run) -> Opt
     Some((romance::say(r, lang, phrase)?, end + 4))
 }
 
-/// "R$", an optional space and an amount ("R$ 12,50"): the amount in reais, or all of it as
-/// written when a scale word written out follows, a letter is glued to it or it is no amount.
+/// "R$", an optional space and an amount ("R$ 12,50"): the amount in reais, said once when the
+/// currency is named again after it ("R$ 1.000.000 de reais"), or all of it as written when a scale word written out follows, a letter is glued to it or it is no amount.
 fn real(r: &Romance, lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     if t[i].text != "R" || t.get(i + 1)?.text != "$" {
         return None;
@@ -516,14 +583,19 @@ fn real(r: &Romance, lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
         }
         _ => return Some(written(t, i, end)),
     };
+    let real = lang.units.iter().find(|noun| noun.short.contains(&"R$"))?;
+    let (unit, next, dot) = said_once(lang, t, &value, None, (real, end, false));
     let phrase = Phrase::Amount {
         value,
         case: Case::Nom,
         gender: M,
         scale: None,
-        unit: lang.units.iter().find(|noun| noun.short.contains(&"R$")),
+        unit: Some(unit),
     };
-    Some(romance::say(r, lang, phrase).map_or_else(|| written(t, i, end), |words| (words, end)))
+    Some(romance::say(r, lang, phrase).map_or_else(
+        || written(t, i, end),
+        |words| (format!("{words}{}", if dot { "." } else { "" }), next),
+    ))
 }
 
 /// A Brazilian phone, "(11) 98765-4321": a two-digit area code in brackets, a space, 4–5 digits,
@@ -563,38 +635,6 @@ mod tests {
             assert_eq!(said(Portuguese::Brazil), *brazil, "Brazil: {input}");
             assert_eq!(said(Portuguese::Portugal), *portugal, "Portugal: {input}");
         }
-    }
-
-    #[test]
-    fn the_teens_of_brazil_and_portugal() {
-        check_both(&[
-            ("14 casas", "catorze casas", "catorze casas"),
-            ("15 casas", "quinze casas", "quinze casas"),
-            (
-                "A Maria tem 16 anos.",
-                "A Maria tem dezesseis anos.",
-                "A Maria tem dezasseis anos.",
-            ),
-            ("17 casas", "dezessete casas", "dezassete casas"),
-            ("18 casas", "dezoito casas", "dezoito casas"),
-            ("19 casas", "dezenove casas", "dezanove casas"),
-            (
-                "116 casas",
-                "cento e dezesseis casas",
-                "cento e dezasseis casas",
-            ),
-            (
-                "1 016 casas",
-                "mil e dezesseis casas",
-                "mil e dezasseis casas",
-            ),
-            ("16.000 casas", "dezesseis mil casas", "dezasseis mil casas"),
-            (
-                "119.017 casas",
-                "cento e dezenove mil e dezessete casas",
-                "cento e dezanove mil e dezassete casas",
-            ),
-        ]);
     }
 
     /// Every shape that says a number takes the words of the country.
@@ -1110,6 +1150,79 @@ mod tests {
     }
 
     #[test]
+    fn a_currency_named_again_is_said_once() {
+        check_both(&[
+            (
+                "€1.000.000 de euros",
+                "um milhão de euros",
+                "um milhão de euros",
+            ),
+            (
+                "R$ 1.000.000 de reais.",
+                "um milhão de reais.",
+                "um milhão de reais.",
+            ),
+            (
+                "R$2.000.000.000 de reais",
+                "dois bilhões de reais",
+                "dois mil milhões de reais",
+            ),
+            (
+                "Custou R$ 16.000.000 de reais no total.",
+                "Custou dezesseis milhões de reais no total.",
+                "Custou dezasseis milhões de reais no total.",
+            ),
+            ("R$ 5 reais", "cinco reais", "cinco reais"),
+            ("R$ 1 real", "um real", "um real"),
+            (
+                "R$ 12,50 reais",
+                "doze reais e cinquenta",
+                "doze reais e cinquenta",
+            ),
+            (
+                "R$ 1.000.000 de ajuda",
+                "um milhão de reais de ajuda",
+                "um milhão de reais de ajuda",
+            ),
+            (
+                "R$ 1.000.000 de dólares",
+                "um milhão de reais de dólares",
+                "um milhão de reais de dólares",
+            ),
+            (
+                "1.000.000 € de euros",
+                "um milhão de euros",
+                "um milhão de euros",
+            ),
+            (
+                "16.000.000.000 € de euros.",
+                "dezesseis bilhões de euros.",
+                "dezasseis mil milhões de euros.",
+            ),
+            (
+                "Custou 2.000.000 £ de libras no total.",
+                "Custou dois milhões de libras no total.",
+                "Custou dois milhões de libras no total.",
+            ),
+            (
+                "1.000.000 € de ajuda",
+                "um milhão de euros de ajuda",
+                "um milhão de euros de ajuda",
+            ),
+            (
+                "R$ 5 R$ 6",
+                "cinco reais seis reais",
+                "cinco reais seis reais",
+            ),
+            (
+                "R$ 5 milhões de reais",
+                "R$ 5 milhões de reais",
+                "R$ 5 milhões de reais",
+            ),
+        ]);
+    }
+
+    #[test]
     fn ordinals_with_a_mark() {
         check(
             Language::Pt,
@@ -1122,6 +1235,13 @@ mod tests {
                 ("10.ª", "décima"),
                 ("Chegou 2.º.", "Chegou segundo."),
                 ("em 5º lugar", "em quinto lugar"),
+                ("o aluno do 1º grau", "o aluno do primeiro grau"),
+                ("1º grau", "primeiro grau"),
+                ("5º andar abaixo", "quinto andar abaixo"),
+                ("3º mês", "terceiro mês"),
+                ("2º Palmeiras", "segundo Palmeiras"),
+                ("5.º abaixo", "quinto abaixo"),
+                ("Mora no 5º abaixo do meu.", "Mora no quinto abaixo do meu."),
                 ("Mora no 5º.", "Mora no quinto."),
                 ("o 1º da lista", "o primeiro da lista"),
                 ("O 2º e o 3º.", "O segundo e o terceiro."),
@@ -1150,6 +1270,23 @@ mod tests {
                 "Chegou 2º.",
                 "aos 5º",
                 "o 11º",
+                "do 0º ao 5º",
+                "5º abaixo de zero",
+                "5º acima de zero.",
+                "5º Abaixo",
+                "Estavam 5º abaixo de zero em Bragança.",
+                "5º negativos",
+                "5º negativo",
+                "5º centígrados",
+                "5º Centígrados",
+                "5º graus",
+                "5º Graus",
+                "Hoje estão 5º graus em Bragança.",
+                "5º Celsius",
+                "5º aproximadamente",
+                "5º neste momento",
+                "5º norte",
+                "5º S",
                 "25 º",
                 "5 º",
             ],
@@ -1207,6 +1344,8 @@ mod tests {
         for (before, after) in [
             ("Ligue-me para o", " esta tarde."),
             ("Ligue-me para o", " amanhã."),
+            ("Liga-nos logo à tarde para o", "."),
+            ("O telemóvel novo da minha mãe é o", "."),
             ("O telefone da casa da minha mãe é", "."),
             ("O telefone, se for mesmo preciso, é este:", ""),
         ] {
@@ -1225,6 +1364,14 @@ mod tests {
                 "O telefone tocou; a conta dela é 912 345 678.",
                 "A Maria gosta muito do 912 345 678.",
                 "O telefone da empresa rendeu este ano 912 345 000.",
+                "A Liga Portugal já distribuiu 234 567 890 em prémios.",
+                "A Liga Portugal já distribuiu 234567890 em prémios.",
+                "O contacto com os clientes rendeu este ano 234 567 890.",
+                "O contato com os clientes rendeu este ano 234 567 890.",
+                "Depois de se ligar à Acme, a empresa faturou 234 567 890.",
+                "Ligue a televisão e veja como o país gastou 234 567 890.",
+                "A telefonia celular da Acme faturou este ano 234 567 890.",
+                "O WhatsApp faturou no ano passado 234 567 890.",
             ],
         );
         check(

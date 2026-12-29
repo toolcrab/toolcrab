@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Global, Subscription};
-use toolcrab_core::{CommandSpec, Effect, Settings, validate_args};
+use toolcrab_core::{CommandError, CommandSpec, Effect, ErrorCode, Settings, validate_args};
 use toolcrab_platform::keeper::{Board, Earlier};
 use toolcrab_platform::{
     HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Pasteboard, PasteboardContent,
@@ -34,6 +34,12 @@ pub fn quiet_host() -> Host {
         update: |_, _| {},
         store: |_, _, _| {},
         dispatch: |_, _| false,
+        ask: |_, _| {
+            Err(CommandError::new(
+                ErrorCode::FeatureNotRunning,
+                "a quiet host",
+            ))
+        },
         leaves_panels: |_| false,
         is_running: |_, _| true,
         show_tool: |_, _| {},

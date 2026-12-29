@@ -37,6 +37,8 @@ pub struct Heard {
 impl Heard {
     /// Feeds the next samples, which may split frames anywhere; returns every new state they
     /// brought, oldest first (empty: no change).
+    ///
+    /// Decision record: `docs/adr/0124-speech-detector-reports-every-change.md`.
     pub fn push(&mut self, samples: &[f32]) -> Vec<bool> {
         let mut changes = Vec::new();
         for &v in samples {

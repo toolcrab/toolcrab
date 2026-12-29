@@ -13,13 +13,14 @@ use toolcrab_platform::Capability;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When};
+use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When, acting_agent};
 #[cfg(test)]
 use toolcrab_platform::AppIdKind;
 use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, RichText};
 
 use crate::service::{
-    AppRule, AppRules, ClipboardService, Entry, EntryKind, SelectAppRule, matches_shown,
+    AppRule, AppRules, ClipboardService, Entry, EntryKind, SelectAppRule, files_left_notice,
+    matches_shown, removed_until_restart_notice,
 };
 
 pub const LIST: &str = "clipboard.list";
@@ -178,14 +179,19 @@ pub fn specs() -> Vec<CommandSpec> {
         entry_spec(UNPIN, "Unpin a clipboard history entry.", Effect::Changes),
         entry_spec(
             DELETE,
-            "Delete one entry from the clipboard history.",
+            "Delete one entry from the clipboard history. `written` false = the history cannot be \
+             saved now, so the entry is deleted only until Toolcrab restarts. `damaged_files_left` = how many \
+             damaged history files are still on disk; they may hold the deleted text.",
             Effect::Destructive,
         ),
         CommandSpec {
             name: CLEAR.into(),
             description: "Clear the clipboard history: delete every unpinned entry. With --all, \
-                          pinned entries too. The user's clear also deletes the entries kept \
-                          aside when some could not be read; a whole history moved aside stays."
+                          pinned entries too. The user's clear also deletes the damaged history \
+                          files that were kept aside (`damaged_files_deleted`); an agent's clear leaves them. \
+                          `damaged_files_left` = how many are still there; they may hold deleted text. `written` false = \
+                          the history cannot be saved now, so the entries are deleted only until \
+                          Toolcrab restarts."
                 .into(),
             params: json!({
                 "type": "object",
@@ -314,11 +320,24 @@ pub fn handle(
             if !service.delete(&id)? {
                 bail!("no entry with id `{id}`");
             }
-            Ok(json!({ "id": id, "deleted": true }))
+            Ok(removal(service, json!({ "id": id, "deleted": true }), 1))
         }
         CLEAR => {
             let all = command.args["all"].as_bool().unwrap_or(false);
-            Ok(json!({ "removed": service.clear(all)? }))
+            let cleared = service.clear(all)?;
+            let mut answer = json!({ "removed": cleared.removed });
+            if cleared.damaged_files > 0 {
+                answer["damaged_files_deleted"] = json!(cleared.damaged_files);
+            }
+            let answer = removal(service, answer, cleared.removed);
+            let told = answer.get("written").is_some();
+            if let Some(left) = answer["damaged_files_left"].as_u64()
+                && !told
+                && acting_agent().is_none()
+            {
+                service.notice(files_left_notice(left as usize));
+            }
+            Ok(answer)
         }
         APPS => Ok(apps(&service.app_rules())),
         APP_RULE => {
@@ -340,6 +359,26 @@ pub fn handle(
         }
         other => bail!("unknown command `{other}`"),
     }
+}
+
+/// `answer` to a command that removed `count` entries, with `"written": false` when a restart
+/// brings them back ([`ClipboardService::saving_off`]); a user, not an agent, gets a notice too.
+/// `"damaged_files_left"` counts the damaged history files that may still hold a deleted text
+/// ([`ClipboardService::damaged_files_left`]); absent when there is none.
+///
+/// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
+fn removal(service: &ClipboardService, mut answer: Value, count: usize) -> Value {
+    if count > 0 && service.saving_off() {
+        answer["written"] = json!(false);
+        if acting_agent().is_none() {
+            service.notice(removed_until_restart_notice());
+        }
+    }
+    let left = service.damaged_files_left();
+    if left > 0 {
+        answer["damaged_files_left"] = json!(left);
+    }
+    answer
 }
 
 /// `apps`: one `{ app, rule }` per rule, the app as [`AppId`] text (a bundle id on macOS).

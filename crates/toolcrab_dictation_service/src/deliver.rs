@@ -101,6 +101,8 @@ pub enum NotPasted {
 /// session offers it). `None` when it pastes, when no paste is wanted, and for a dictation without
 /// an app ([`Dictation::app`]) while Toolcrab is in front: there is nothing to paste into. Without
 /// an app it is never [`NotPasted::NoAccess`]: the access would not make it paste.
+///
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
 pub fn not_pasted(dictation: &Dictation, auto_paste: bool, now: &Moment) -> Option<NotPasted> {
     if !auto_paste {
         return None;

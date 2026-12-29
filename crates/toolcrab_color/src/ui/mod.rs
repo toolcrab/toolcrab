@@ -15,6 +15,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::feature::Done;
 use toolcrab_ui::{
     Lucide, Presentation, QuickItem, QuickShape, Section, host, icon_button, t, tokens,
@@ -438,6 +439,14 @@ impl Render for ColorSection {
                         (self.dispatch.clone(), self.dispatch.clone());
                     let compare_entity = entity.clone();
                     let (pick_hex, remove_hex) = (hex.clone(), hex.clone());
+                    let remove = first_click(move |_, _, cx| {
+                        remove_dispatch(
+                            Command::new(crate::REMOVE, json!({ "color": remove_hex })),
+                            cx,
+                        );
+                    });
+                    let remove_id = format!("remove-{hex}");
+                    let selector = remove_id.clone();
                     div()
                         .id(group.clone())
                         .group(group.clone())
@@ -469,7 +478,8 @@ impl Render for ColorSection {
                         .child(swatch(Some(color), SWATCH, border))
                         .child(
                             div()
-                                .id(SharedString::from(format!("remove-{remove_hex}")))
+                                .id(SharedString::from(remove_id))
+                                .debug_selector(move || selector)
                                 .absolute()
                                 .top(px(-4.0))
                                 .right(px(-4.0))
@@ -484,12 +494,9 @@ impl Render for ColorSection {
                                 .opacity(0.0)
                                 .group_hover(group, |style| style.opacity(1.0))
                                 .child("×")
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |click, window, cx| {
                                     cx.stop_propagation();
-                                    remove_dispatch(
-                                        Command::new(crate::REMOVE, json!({ "color": remove_hex })),
-                                        cx,
-                                    );
+                                    remove(click, window, cx);
                                 }),
                         )
                 }))
@@ -536,5 +543,68 @@ impl Render for QuickPick {
             let done = Box::new(|_, _: &mut App| {});
             pick_from(host::QUICK_STRIP, dispatch.clone(), done, cx);
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    };
+
+    use super::*;
+
+    /// The press and the release number `click_count` of a row of clicks, at `position`.
+    fn click_at(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_colours_cross_removes_one_and_sets_none(cx: &mut TestAppContext) {
+        let shared = std::sync::Arc::new(crate::service::Shared::default());
+        shared.load([1, 2, 3].map(|level| Rgb::new(level, level, level)).into());
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            ColorModel::new(
+                ColorHandle {
+                    shared: shared.clone(),
+                },
+                cx,
+            )
+        });
+        let colors = shared.clone();
+        let dispatch: Dispatch = Rc::new(move |command, _| {
+            assert_eq!(command.name, crate::REMOVE);
+            colors.remove(parse(command.args["color"].as_str().unwrap()).unwrap())
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            ColorSection::new(model, dispatch, Presentation::Window, window, cx)
+        });
+        cx.run_until_parked();
+        let cross = |cx: &mut VisualTestContext| {
+            let hex = print(shared.history()[0], Format::Hex, Style::default());
+            let selector: &'static str = format!("remove-{hex}").leak();
+            cx.debug_bounds(selector).expect(selector)
+        };
+        let position = cross(cx).center();
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert_eq!(shared.history().len(), 2, "{click_count}");
+            assert!(cross(cx).contains(&position), "the next colour's cross");
+        }
+        click_at(position, 1, cx);
+        assert_eq!(shared.history().len(), 1);
     }
 }

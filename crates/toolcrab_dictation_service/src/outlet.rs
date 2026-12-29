@@ -140,7 +140,13 @@ pub(crate) use fake::Call;
 pub(crate) use fake::FakeOutlet;
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "with `test-support` alone nothing reads the recorded calls; only the tests of this crate do"
+    )
+)]
 mod fake {
     use std::sync::{Arc, Mutex};
 

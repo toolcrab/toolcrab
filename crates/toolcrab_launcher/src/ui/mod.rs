@@ -40,6 +40,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::{AppId, utc_offset};
+use toolcrab_ui::clicks::is_first;
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::phrase::{self, Mic, Phrase, SetupButton};
 use toolcrab_ui::rows::Rows;
@@ -1272,7 +1273,7 @@ impl LauncherSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.click_count() <= 1 {
+        if is_first(event.click_count()) {
             self.open(tile.clone(), file_use, window, cx);
         }
     }

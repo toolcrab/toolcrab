@@ -319,11 +319,16 @@ pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
 pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
 pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
 pub const ACTION_CUT: &str = key!("dictation.action.cut");
+pub const ACTION_OUT_OF_MEMORY: &str = key!("dictation.action.out_of_memory");
+pub const ACTION_UNKNOWN: &str = key!("dictation.action.unknown");
+pub const ACTION_DROPPED: &str = key!("dictation.action.dropped");
 pub const ACTION_FAILED: &str = key!("dictation.action.failed");
 pub const ACTION_NO_ROOM: &str = key!("dictation.action.no_room");
 
 /// The sentence for a text action that gave no text or a cut one, in `locale`; `None` for a
-/// cancel.
+/// cancel. The English reason of [`RewriteError::Failed`] is not in it.
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
 pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| text_in(locale, key, args);
     Some(match error {
@@ -336,7 +341,10 @@ pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
             ACTION_NO_ROOM,
             &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
         ),
-        RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
+        RewriteError::OutOfMemory => text(ACTION_OUT_OF_MEMORY, &[]),
+        RewriteError::UnknownAction(_) => text(ACTION_UNKNOWN, &[]),
+        RewriteError::Dropped => text(ACTION_DROPPED, &[]),
+        RewriteError::Failed(_) => text(ACTION_FAILED, &[]),
     })
 }
 
@@ -796,7 +804,7 @@ mod tests {
         assert_eq!(failure_text("en", &RewriteError::Cancelled), None);
         assert_eq!(
             failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
-            Some("The text action failed: boom")
+            Some("The text action failed. Try again; the log says why.")
         );
         let refused =
             |needs, busy| RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs, busy });
@@ -842,20 +850,22 @@ mod tests {
             (RewriteError::Empty, ACTION_EMPTY_RESULT),
             (RewriteError::Cut("half".into()), ACTION_CUT),
             (room, ACTION_NO_ROOM),
+            (RewriteError::OutOfMemory, ACTION_OUT_OF_MEMORY),
+            (RewriteError::UnknownAction("a7f3a".into()), ACTION_UNKNOWN),
+            (RewriteError::Dropped, ACTION_DROPPED),
             (RewriteError::Failed("boom".into()), ACTION_FAILED),
         ] {
-            for locale in ["en", "de"] {
-                let text = failure_text(locale, &error).unwrap();
+            let english = failure_text("en", &error).unwrap();
+            for language in crate::i18n::LANGUAGES {
+                let code = language.code;
+                let text = failure_text(code, &error).unwrap();
+                assert!(!text.trim().is_empty() && text != key, "{code}: {text}");
                 assert!(
-                    !text.trim().is_empty() && text != key,
-                    "{locale} {error}: {text}"
+                    !text.contains("%{") && !text.contains("boom") && !text.contains("a7f3a"),
+                    "{code}: {text}"
                 );
+                assert!(code == "en" || text != english, "{code} {key} untranslated");
             }
-            assert_ne!(
-                failure_text("en", &error),
-                failure_text("de", &error),
-                "{error} translated"
-            );
         }
     }
 }

@@ -34,8 +34,8 @@ const NO_ID: &str = "Name the text model to delete; the ids are";
 /// deletion.
 fn status(text: &TextModels) -> Value {
     let mut answer = text_model_status(text);
-    if let Some((kind, reason)) = &text.delete_error {
-        answer["delete_error"] = json!({ "id": kind.id(), "reason": reason });
+    if let Some((kind, why)) = &text.delete_error {
+        answer["delete_error"] = json!({ "id": kind.id(), "reason": why.detail });
     }
     answer
 }
@@ -183,7 +183,9 @@ impl Feature for TextFeature {
                 std::thread::Builder::new()
                     .name("toolcrab-text-model-delete".into())
                     .spawn(move || {
-                        let _ = service.delete(kind);
+                        if let Err(why) = service.delete(kind) {
+                            log::warn!("text model {}: not deleted: {why}", kind.id());
+                        }
                     })
                     .map_err(|error| anyhow!("cannot start the deletion: {error}"))?;
                 Ok(json!({ "id": kind.id(), "deleting": true }))
@@ -411,10 +413,10 @@ mod tests {
         );
         let service = rig.feature.service();
         rig.until("the failure", || service.status().delete_error.is_some());
-        let (_, reason) = service.status().delete_error.unwrap();
+        let (_, why) = service.status().delete_error.unwrap();
         assert_eq!(
             run(&mut registry, STATUS, json!({})).unwrap()["delete_error"],
-            json!({ "id": "gemma-4-e2b", "reason": reason })
+            json!({ "id": "gemma-4-e2b", "reason": why.detail })
         );
         registry.sync(&|_| false);
     }

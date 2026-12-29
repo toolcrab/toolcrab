@@ -15,7 +15,7 @@ use crate::agents::connect::Owner;
 use crate::agents::status_bridge::{self, Bridge, Found, SAVED_FILE};
 use crate::agents::{Os, RealSystem};
 use crate::settings_window::AgentsModel;
-use crate::settings_window::agent_rows::file_text;
+use crate::settings_window::agent_rows::{bridge_removal_text, file_text};
 use crate::settings_window::agents_page::cli_path;
 
 /// How often the live status drops what expired and redraws its "resets in".
@@ -167,7 +167,12 @@ impl ClaudeLink {
                 if done.is_ok() {
                     super::store_usage_choice(install, cx);
                 }
-                link.error = done.err().map(|error| file_text(&error));
+                let text = if install {
+                    file_text
+                } else {
+                    bridge_removal_text
+                };
+                link.error = done.err().map(|error| text(&error));
                 if install {
                     link.preview_open = false;
                 }

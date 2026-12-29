@@ -14,7 +14,7 @@ use toolcrab_platform::Permission;
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::MODELS;
 use toolcrab_text_service::commands::{model_state_word, text_model_ids, text_model_status};
-use toolcrab_ui::action_row::ACTION_NO_MODEL;
+use toolcrab_ui::action_row::{ACTION_NO_MODEL, ACTION_UNKNOWN};
 use toolcrab_ui::key;
 
 #[cfg(test)]
@@ -106,6 +106,8 @@ pub const ACTION_EMPTY_INSTRUCTION: &str = key!("dictation.action.empty_instruct
 pub const ACTION_INSTRUCTION_TOO_LONG: &str = key!("dictation.action.instruction_too_long");
 pub const ACTION_TOO_MANY: &str = key!("dictation.action.too_many");
 pub const ACTION_BUILTIN: &str = key!("dictation.action.builtin");
+pub const ACTION_NOT_BUILTIN: &str = key!("dictation.action.not_builtin");
+pub const ACTION_TOO_SMALL_MODEL: &str = key!("dictation.action.too_small_model");
 pub const ACTION_RUNNING: &str = key!("dictation.action.running");
 pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo");
 
@@ -113,6 +115,7 @@ pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo"
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
 pub const TAG_TOO_LONG: &str = key!("dictation.tag.too_long");
 pub const TAG_TAKEN: &str = key!("dictation.tag.taken");
+pub const TAG_UNKNOWN: &str = key!("dictation.tag.unknown");
 
 /// The UI texts of a refused replacement ([`EntryError`]).
 pub const REPLACEMENT_EMPTY: &str = key!("dictation.replacement.empty");
@@ -133,18 +136,32 @@ pub const VOICE_COMMAND_NAME_TOO_LONG: &str = key!("dictation.voice_command.name
 pub const VOICE_COMMAND_NO_PHRASE: &str = key!("dictation.voice_command.no_phrase");
 pub const VOICE_COMMAND_EMPTY_TEXT: &str = key!("dictation.voice_command.empty_text");
 pub const VOICE_COMMAND_TEXT_TOO_LONG: &str = key!("dictation.voice_command.text_too_long");
+pub const VOICE_COMMAND_UNKNOWN: &str = key!("dictation.voice_command.unknown");
 
 /// The UI text of a start refused while the system asks for microphone access.
 pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
 /// The UI text of a start refused while microphone access is off.
 pub const MIC_BLOCKED: &str = key!("dictation.refusal.mic_blocked");
 
-/// The UI texts of a refused edit or playback and of a failed output ([`refusal_text`]).
+/// The UI texts of a refused change ([`refusal_text`]) or playback and of a failed output.
 pub const EDIT_EMPTY: &str = key!("dictation.refusal.edit_empty");
 pub const PLAY_RECORDING: &str = key!("dictation.refusal.play_recording");
 pub const AUDIO_GONE: &str = key!("dictation.refusal.audio_gone");
 pub const NO_OUTPUT: &str = key!("dictation.refusal.no_output");
 pub const OUTPUT_FAILED: &str = key!("dictation.refusal.output_failed");
+pub const DICTATION_GONE: &str = key!("dictation.refusal.gone");
+pub const TEXT_LOCKED: &str = key!("dictation.refusal.text_locked");
+pub const FAILED: &str = key!("dictation.refusal.failed");
+pub const NO_PERMISSION: &str = key!("dictation.refusal.no_permission");
+pub const DISK_FULL: &str = key!("dictation.refusal.disk_full");
+pub const FILE_GONE: &str = key!("dictation.refusal.file_gone");
+pub const NO_TEXT: &str = key!("dictation.refusal.no_text");
+pub const NO_LANGUAGE: &str = key!("dictation.refusal.no_language");
+pub const MODEL_CHOSEN: &str = key!("dictation.refusal.model_chosen");
+pub const MODEL_DOWNLOADING: &str = key!("dictation.refusal.model_downloading");
+pub const NEEDS_MODEL: &str = key!("dictation.section.needs_model");
+pub const RECORDING_BUSY: &str = key!("settings.dictation.voice_phrase_busy");
+pub const NOT_RUNNING: &str = key!("dictation.section.not_running");
 
 /// What a start does about the microphone permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1278,7 +1295,8 @@ pub fn actions(snapshot: &Snapshot) -> Value {
     })
 }
 
-/// The sentence for a refused change of the text actions, in `locale`.
+/// The sentence for a refused change of the text actions, in `locale`. It names no action id;
+/// [`reason`] does.
 pub fn action_refusal(locale: &str, error: &ActionError) -> String {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
         toolcrab_ui::i18n::text_in(locale, key, args)
@@ -1296,14 +1314,9 @@ pub fn action_refusal(locale: &str, error: &ActionError) -> String {
         ),
         ActionError::TooMany => text(ACTION_TOO_MANY, &[("max", &actions::MAX_OWN)]),
         ActionError::Builtin => text(ACTION_BUILTIN, &[]),
-        ActionError::NotBuiltin => "Only a built-in action has a shipped instruction.".into(),
-        ActionError::Unknown(id) => {
-            format!("No text action `{id}`; see {ACTIONS} for the ids.")
-        }
-        ActionError::TooSmallModel(id) => format!(
-            "The chosen text model is too small for the text action `{id}`; choose a larger one \
-             in the setting text.model."
-        ),
+        ActionError::NotBuiltin => text(ACTION_NOT_BUILTIN, &[]),
+        ActionError::Unknown(_) => text(ACTION_UNKNOWN, &[]),
+        ActionError::TooSmallModel(_) => text(ACTION_TOO_SMALL_MODEL, &[]),
     }
 }
 
@@ -1410,7 +1423,8 @@ pub fn voice_phrase_refusal(locale: &str, error: &PhraseError) -> String {
     }
 }
 
-/// The sentence for a refused own voice command, in `locale`.
+/// The sentence for a refused own voice command, in `locale`. It names no command id;
+/// [`reason`] does.
 pub fn voice_command_refusal(locale: &str, error: &CommandError) -> String {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
         toolcrab_ui::i18n::text_in(locale, key, args)
@@ -1430,9 +1444,7 @@ pub fn voice_command_refusal(locale: &str, error: &CommandError) -> String {
             VOICE_COMMAND_TEXT_TOO_LONG,
             &[("max", &voice::MAX_TEXT_CHARS)],
         ),
-        CommandError::Unknown(id) => {
-            format!("No voice command `{id}`; see {VOICE_COMMANDS} for them.")
-        }
+        CommandError::Unknown(_) => text(VOICE_COMMAND_UNKNOWN, &[]),
     }
 }
 
@@ -1448,29 +1460,77 @@ pub fn name_refusal(locale: &str, error: &NameError) -> String {
 
 /// The sentence for an output that is missing or failed ([`Snapshot::speaker`]), in `locale`.
 pub fn speaker_text(locale: &str, problem: &SpeakerProblem) -> String {
-    match problem {
-        SpeakerProblem::NoDevice => toolcrab_ui::i18n::text_in(locale, NO_OUTPUT, &[]),
-        SpeakerProblem::Failed(why) => {
-            toolcrab_ui::i18n::text_in(locale, OUTPUT_FAILED, &[("reason", why)])
-        }
-    }
+    let key = match problem {
+        SpeakerProblem::NoDevice => NO_OUTPUT,
+        SpeakerProblem::Failed(_) => OUTPUT_FAILED,
+    };
+    toolcrab_ui::i18n::text_in(locale, key, &[])
 }
 
-/// The sentence for a refused edit or playback, in `locale`; `None` for the errors whose [`reason`]
-/// the views show as it is. [`Refusal::AlreadyRecording`] reads as a refused playback, the only
-/// call of the two that a recording refuses.
-pub fn refusal_text(locale: &str, error: &Error) -> Option<String> {
+/// The sentence for a microphone that does not give what it should, in `locale`.
+pub fn mic_text(locale: &str, problem: &MicProblem) -> String {
+    let key = match problem {
+        MicProblem::Silent => key!("dictation.section.mic_silent"),
+        MicProblem::NoDevice => key!("dictation.section.mic_no_device"),
+        MicProblem::Failed(_) => key!("dictation.section.mic_failed"),
+        MicProblem::DiskFull => key!("dictation.section.mic_disk_full"),
+    };
+    toolcrab_ui::i18n::text_in(locale, key, &[])
+}
+
+/// The sentence for a refused change, in `locale`: "not running" for [`Error::Stopped`] only. It
+/// has no English in it: the [`reason`] of an error that it does not explain goes to the log.
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
+pub fn refusal_text(locale: &str, error: &Error) -> String {
     let text = |key| toolcrab_ui::i18n::text_in(locale, key, &[]);
+    let logged = |key| {
+        log::warn!("a change was refused: {}", reason(error));
+        text(key)
+    };
     match error {
-        Error::Refused(Refusal::EmptyText) => Some(text(EDIT_EMPTY)),
-        Error::Refused(Refusal::AlreadyRecording) => Some(text(PLAY_RECORDING)),
-        Error::Refused(Refusal::NoAudio) => Some(text(AUDIO_GONE)),
-        Error::Speaker(problem) => Some(speaker_text(locale, problem)),
-        Error::Refused(Refusal::NothingToUndo) => Some(text(ACTION_NOTHING_TO_UNDO)),
-        Error::Action(error) => Some(action_refusal(locale, error)),
-        Error::NoRewriter => Some(text(ACTION_NO_MODEL)),
-        Error::ActionRunning => Some(text(ACTION_RUNNING)),
-        _ => None,
+        Error::Stopped => text(NOT_RUNNING),
+        Error::Refused(refusal) => match refusal {
+            Refusal::EmptyText => text(EDIT_EMPTY),
+            Refusal::NothingToUndo => text(ACTION_NOTHING_TO_UNDO),
+            Refusal::Wrong { .. } => text(TEXT_LOCKED),
+            Refusal::NoAudio => text(AUDIO_GONE),
+            Refusal::AlreadyRecording => text(RECORDING_BUSY),
+            Refusal::IdTaken | Refusal::Backwards { .. } | Refusal::BadChunk => logged(FAILED),
+        },
+        Error::Unknown(_) => text(DICTATION_GONE),
+        Error::UnknownTag(_) => text(TAG_UNKNOWN),
+        Error::TagName(error) => name_refusal(locale, error),
+        Error::Replacement(error) => replacement_refusal(locale, error),
+        Error::VoicePhrase(error) => voice_phrase_refusal(locale, error),
+        Error::VoiceCommand(error) => voice_command_refusal(locale, error),
+        Error::Action(error) => action_refusal(locale, error),
+        Error::NoRewriter => text(ACTION_NO_MODEL),
+        Error::ActionRunning => text(ACTION_RUNNING),
+        Error::NoText => text(NO_TEXT),
+        Error::NoTargetLanguage => text(NO_LANGUAGE),
+        Error::Model(refusal) => match refusal {
+            ModelRefusal::Chosen => text(MODEL_CHOSEN),
+            ModelRefusal::Downloading => text(MODEL_DOWNLOADING),
+            ModelRefusal::Unknown(_) => logged(FAILED),
+        },
+        Error::Mic(problem) => mic_text(locale, problem),
+        Error::Speaker(problem) => speaker_text(locale, problem),
+        Error::Busy => text(RECORDING_BUSY),
+        Error::NoModel => text(NEEDS_MODEL),
+        Error::Failed(fault) => logged(fault.cause.text()),
+        Error::NotRecording
+        | Error::SystemTag
+        | Error::UntaggedWithTags
+        | Error::UnknownBuiltin(_)
+        | Error::HeardAndWritten
+        | Error::PastEnd { .. }
+        | Error::NoReview(_)
+        | Error::Pasting
+        | Error::Continuing
+        | Error::Sending
+        | Error::NoActionGiven
+        | Error::TextOff => logged(FAILED),
     }
 }
 
@@ -1522,6 +1582,8 @@ fn text_en(key: &str) -> String {
 }
 
 /// Why a call changed nothing, for the CLI and agents.
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
 pub fn reason(error: &Error) -> String {
     match error {
         Error::Refused(Refusal::AlreadyRecording) => {
@@ -1538,6 +1600,9 @@ pub fn reason(error: &Error) -> String {
         Error::HeardAndWritten => "Give `heard` or `written`, not both.".into(),
         Error::Replacement(error) => replacement_refusal("en", error),
         Error::VoicePhrase(error) => voice_phrase_refusal("en", error),
+        Error::VoiceCommand(CommandError::Unknown(id)) => {
+            format!("No voice command `{id}`; see {VOICE_COMMANDS} for them.")
+        }
         Error::VoiceCommand(error) => voice_command_refusal("en", error),
         Error::UnknownBuiltin(heard) => {
             format!("No built-in replacement of `{heard}`; see builtin in {REPLACEMENTS} for them.")
@@ -1568,7 +1633,7 @@ pub fn reason(error: &Error) -> String {
         Error::PastEnd { duration_ms } => {
             format!("The recording is only {duration_ms} ms long; start before its end.")
         }
-        Error::Failed(why) => why.clone(),
+        Error::Failed(fault) => fault.reason.clone(),
         Error::Busy => {
             "A dictation or another phrase check is under way; try again after it.".into()
         }
@@ -1579,6 +1644,13 @@ pub fn reason(error: &Error) -> String {
             "More words are being recorded into this text; stop or cancel that first.".into()
         }
         Error::Sending => "The text is about to be sent; hold it first.".into(),
+        Error::Action(ActionError::Unknown(id)) => {
+            format!("No text action `{id}`; see {ACTIONS} for the ids.")
+        }
+        Error::Action(ActionError::TooSmallModel(id)) => format!(
+            "The chosen text model is too small for the text action `{id}`; choose a larger one \
+             in the setting text.model."
+        ),
         Error::Action(error) => action_refusal("en", error),
         Error::NoActionGiven => format!("Give the id of at least one action; see {ACTIONS}."),
         Error::NoTargetLanguage => "No language to translate into: pass `to`, or set a language \
@@ -1623,6 +1695,7 @@ mod tests {
         Audio, Chunk, DictationHandle, Keep, ModelKind, RewriteError, State, TextModelState,
         TextModels,
     };
+    use crate::service::{Cause, Failure, Fault};
     use toolcrab_speech::LangCode;
 
     fn spec(name: &str) -> CommandSpec {
@@ -1811,7 +1884,6 @@ mod tests {
         );
         let own = CommandError::Phrase("x y".into(), PhraseError::TakenByOwn("Sig".into()));
         assert_eq!(en(&own), "“x y”: This phrase already does “Sig”.");
-        assert!(en(&CommandError::Unknown("v1".into())).contains(VOICE_COMMANDS));
         for error in [
             CommandError::EmptyName,
             CommandError::NameTooLong,
@@ -1893,9 +1965,7 @@ mod tests {
             says(ActionError::TooMany),
             "You can have at most 20 actions of your own."
         );
-        assert!(says(ActionError::Unknown("x".into())).contains(ACTIONS));
-        assert!(says(ActionError::TooSmallModel("as_prompt".into())).contains("`as_prompt`"));
-        let ui = |error: Error| refusal_text("uk", &error).unwrap();
+        let ui = |error: Error| refusal_text("uk", &error);
         assert_eq!(
             ui(Error::NoRewriter),
             toolcrab_ui::i18n::text_in("uk", ACTION_NO_MODEL, &[])
@@ -1976,6 +2046,7 @@ mod tests {
             audio: Audio::Kept,
             gaps: Vec::new(),
             error: None,
+            failure: None,
             versions: Vec::new(),
             continued: None,
             stopped_by: None,
@@ -2213,7 +2284,7 @@ mod tests {
             Error::Mic(MicProblem::NoDevice),
             Error::Mic(MicProblem::Failed("gone".into())),
             Error::Mic(MicProblem::Silent),
-            Error::Failed("disk".into()),
+            Error::Failed(Fault::other("disk")),
             Error::Stopped,
             Error::TextOff,
             Error::UnknownTag("x".into()),
@@ -2604,6 +2675,103 @@ mod tests {
         }
     }
 
+    fn assert_reads_in_every_language(what: &str, says: impl Fn(&str) -> String) {
+        let english = says("en");
+        for locale in toolcrab_ui::i18n::LANGUAGES.map(|language| language.code) {
+            let text = says(locale);
+            assert!(
+                !text.is_empty() && !text.contains("%{") && !text.contains("dictation."),
+                "{what} {locale}: {text}"
+            );
+            if locale != "en" {
+                assert_ne!(text, english, "{what} {locale}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_refused_text_action_reads_in_every_language() {
+        for error in [
+            ActionError::EmptyName,
+            ActionError::NameTooLong,
+            ActionError::NameTaken("X".into()),
+            ActionError::EmptyInstruction,
+            ActionError::InstructionTooLong,
+            ActionError::TooMany,
+            ActionError::Builtin,
+            ActionError::NotBuiltin,
+            ActionError::Unknown("a7f3a".into()),
+            ActionError::TooSmallModel(actions::AS_PROMPT.into()),
+        ] {
+            assert_reads_in_every_language(&format!("{error:?}"), |locale| {
+                action_refusal(locale, &error)
+            });
+        }
+        let uk = |error: ActionError| action_refusal("uk", &error);
+        assert_eq!(
+            uk(ActionError::NotBuiltin),
+            "Початкова інструкція є лише у вбудованої дії."
+        );
+        assert_eq!(
+            uk(ActionError::Unknown("a7f3a".into())),
+            "Цієї дії вже немає."
+        );
+        assert_eq!(
+            uk(ActionError::TooSmallModel(actions::AS_PROMPT.into())),
+            "Вибрана текстова модель замала для цієї дії. Виберіть більшу в Налаштуваннях → \
+             Текстова модель."
+        );
+    }
+
+    #[test]
+    fn every_refused_own_voice_command_reads_in_every_language() {
+        for error in [
+            CommandError::EmptyName,
+            CommandError::NameTooLong,
+            CommandError::NoPhrase,
+            CommandError::Phrase("x".into(), PhraseError::TooShort),
+            CommandError::EmptyText,
+            CommandError::TextTooLong,
+            CommandError::Unknown("v7f3a".into()),
+        ] {
+            assert_reads_in_every_language(&format!("{error:?}"), |locale| {
+                voice_command_refusal(locale, &error)
+            });
+        }
+        let unknown = CommandError::Unknown("v7f3a".into());
+        assert_eq!(
+            voice_command_refusal("en", &unknown),
+            "This voice command does not exist any more."
+        );
+        assert_eq!(
+            voice_command_refusal("uk", &unknown),
+            "Цієї голосової команди вже немає."
+        );
+    }
+
+    #[test]
+    fn a_call_refused_for_an_id_answers_with_the_id_and_what_to_do_next() {
+        assert_eq!(
+            reason(&Error::Action(ActionError::Unknown("a7f3a".into()))),
+            "No text action `a7f3a`; see dictation.actions for the ids."
+        );
+        assert_eq!(
+            reason(&Error::Action(ActionError::TooSmallModel(
+                actions::AS_PROMPT.into()
+            ))),
+            "The chosen text model is too small for the text action `as_prompt`; choose a larger \
+             one in the setting text.model."
+        );
+        assert_eq!(
+            reason(&Error::Action(ActionError::NotBuiltin)),
+            "Only a built-in action has a shipped instruction."
+        );
+        assert_eq!(
+            reason(&Error::VoiceCommand(CommandError::Unknown("v7f3a".into()))),
+            "No voice command `v7f3a`; see dictation.voice_commands for them."
+        );
+    }
+
     #[test]
     fn a_refused_tag_name_reads_in_every_language() {
         for locale in ["en", "ru", "uk", "ja"] {
@@ -2623,38 +2791,118 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_refused_edit_or_playback_reads_in_every_language() {
-        let errors = [
+    /// The system's words, in every place an error keeps them.
+    const RAW: &str = "os error 13";
+
+    fn every_error() -> Vec<Error> {
+        let state = crate::service::State::Pending;
+        let action = crate::service::dictation::Action::Edit;
+        let mut all = vec![
+            Error::Stopped,
             Error::Refused(Refusal::EmptyText),
-            Error::Refused(Refusal::AlreadyRecording),
+            Error::Refused(Refusal::NothingToUndo),
+            Error::Refused(Refusal::Wrong { action, state }),
             Error::Refused(Refusal::NoAudio),
-            Error::Speaker(SpeakerProblem::NoDevice),
-            Error::Speaker(SpeakerProblem::Failed("unplugged".into())),
-        ];
-        for locale in [
-            "en", "de", "es-419", "es-ES", "fr-CA", "fr-FR", "it", "ja", "pt-BR", "ru", "tr", "uk",
-        ] {
-            for error in &errors {
-                let text = refusal_text(locale, error).unwrap();
-                assert!(
-                    !text.contains("%{") && !text.starts_with("dictation."),
-                    "{locale} {text}"
-                );
-            }
-            let failed = Error::Speaker(SpeakerProblem::Failed("unplugged".into()));
-            assert!(refusal_text(locale, &failed).unwrap().contains("unplugged"));
-        }
-        assert_eq!(
-            refusal_text("en", &Error::Refused(Refusal::EmptyText)).as_deref(),
-            Some("The text is empty. To remove the dictation, delete it.")
-        );
-        for other in [
+            Error::Refused(Refusal::AlreadyRecording),
+            Error::Refused(Refusal::IdTaken),
+            Error::Refused(Refusal::Backwards { consumed: 5, at: 3 }),
+            Error::Refused(Refusal::BadChunk),
+            Error::NotRecording,
             Error::Unknown("x".into()),
-            Error::PastEnd { duration_ms: 5 },
+            Error::UnknownTag("x".into()),
+            Error::TagName(NameError::Taken("X".into())),
+            Error::SystemTag,
+            Error::UntaggedWithTags,
+            Error::HeardAndWritten,
+            Error::Replacement(EntryError::Same),
+            Error::UnknownBuiltin("x".into()),
+            Error::VoicePhrase(PhraseError::TooShort),
+            Error::VoiceCommand(CommandError::NoPhrase),
+            Error::Model(ModelRefusal::Unknown("x".into())),
+            Error::Model(ModelRefusal::Chosen),
+            Error::Model(ModelRefusal::Downloading),
             Error::NoText,
+            Error::Mic(MicProblem::Silent),
+            Error::Mic(MicProblem::NoDevice),
+            Error::Mic(MicProblem::Failed(RAW.into())),
+            Error::Mic(MicProblem::DiskFull),
+            Error::Speaker(SpeakerProblem::NoDevice),
+            Error::Speaker(SpeakerProblem::Failed(RAW.into())),
+            Error::PastEnd { duration_ms: 5 },
+            Error::Busy,
+            Error::NoModel,
+            Error::NoReview("x".into()),
+            Error::Pasting,
+            Error::Continuing,
+            Error::Sending,
+            Error::Action(ActionError::TooSmallModel(actions::AS_PROMPT.into())),
+            Error::NoActionGiven,
+            Error::NoTargetLanguage,
+            Error::ActionRunning,
+            Error::NoRewriter,
+            Error::TextOff,
+        ];
+        all.extend(Cause::ALL.map(|cause| {
+            let reason = RAW.into();
+            Error::Failed(Fault { cause, reason })
+        }));
+        all
+    }
+
+    #[test]
+    fn no_refusal_shows_its_english_reason_in_another_language() {
+        for error in every_error() {
+            assert_reads_in_every_language(&format!("{error:?}"), |locale| {
+                refusal_text(locale, &error)
+            });
+            let english = reason(&error);
+            for locale in toolcrab_ui::i18n::LANGUAGES.map(|language| language.code) {
+                let text = refusal_text(locale, &error);
+                assert!(!text.contains(RAW), "{locale}: {text}");
+                if locale != "en" {
+                    assert!(!text.contains(&english), "{locale}: {text}");
+                }
+            }
+            let not_running = refusal_text("en", &error) == refusal_text("en", &Error::Stopped);
+            assert_eq!(not_running, error == Error::Stopped, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_error_says_what_to_do_and_keeps_its_reason_for_the_cli() {
+        let failed = |cause| {
+            let reason = "cannot save dictation 7f3a: os error 13".into();
+            Error::Failed(Fault { cause, reason })
+        };
+        for (cause, says) in [
+            (Cause::NoPermission, "permissions"),
+            (Cause::DiskFull, "Free some space"),
+            (Cause::FileGone, "moved or deleted"),
+            (Cause::Other, "Try again"),
         ] {
-            assert_eq!(refusal_text("en", &other), None, "{other:?}");
+            let text = refusal_text("en", &failed(cause));
+            assert!(text.contains(says), "{cause:?}: {text}");
+            assert_eq!(
+                reason(&failed(cause)),
+                "cannot save dictation 7f3a: os error 13"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_device_keeps_its_reason_for_the_cli_only() {
+        let mic = Error::Mic(MicProblem::Failed(RAW.into()));
+        assert_eq!(reason(&mic), "The microphone failed: os error 13.");
+        let speaker = Error::Speaker(SpeakerProblem::Failed(RAW.into()));
+        assert_eq!(reason(&speaker), "The audio output failed: os error 13.");
+    }
+
+    #[test]
+    fn a_failed_dictation_reads_in_every_language() {
+        for failure in Failure::ALL {
+            assert_reads_in_every_language(&format!("{failure:?}"), |locale| {
+                toolcrab_ui::i18n::text_in(locale, failure.text(), &[])
+            });
         }
     }
 

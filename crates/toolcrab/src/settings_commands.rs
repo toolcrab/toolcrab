@@ -267,16 +267,18 @@ fn run_as(
     if command.name == crate::crash::agent_report::OPEN {
         return crate::crash::agent_report::run(&command, call.map(|call| call.key), cx);
     }
-    if crate::ui_commands::handles(&command.name) {
-        return crate::ui_commands::run(command, caller, cx);
-    }
-    if crate::update::handles(&command.name) {
+    let ui = crate::ui_commands::handles(&command.name);
+    if ui || crate::update::handles(&command.name) {
         if caller != Caller::Cli
             && let Some(refusal) = user_only_refusal(declared(&command.name), &command.args)
         {
             return Err(failed(refusal));
         }
-        return crate::update::run(&command, cx);
+        return if ui {
+            crate::ui_commands::run(command, caller, cx)
+        } else {
+            crate::update::run(&command, cx)
+        };
     }
     if let Some(error) = unsupported(&command.name, &toolcrab_platform::capabilities()) {
         return Err(error);
@@ -3814,7 +3816,10 @@ pub(crate) mod tests {
     }
 
     /// [`agent_call`] while the command's feature is `running` or not.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the call, the time, the permission, the config and the history are separate inputs of the decision, and each test varies its own"
+    )]
     fn agent_call_running(
         running: bool,
         once: &mut Once,

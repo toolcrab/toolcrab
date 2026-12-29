@@ -22,6 +22,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{Lucide, Presentation, Section, icon_button, t, tokens};
 
@@ -644,7 +645,10 @@ impl HomebrewSection {
                 upgrade(format!("homebrew-upgrade-{key}"))
                     .tab_stop(true)
                     .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.ask(wanted.clone(), cx)))
+                    .debug_selector(|| format!("homebrew-upgrade-{key}"))
+                    .on_click(first_click(
+                        cx.listener(move |this, _, _, cx| this.ask(wanted.clone(), cx)),
+                    ))
                     .into_any_element(),
             )
         } else {
@@ -859,5 +863,59 @@ impl HomebrewSection {
             .children(self.wide.then(|| self.render_filters(cx)))
             .child(list)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    };
+
+    use super::*;
+
+    /// The press and the release number `click_count` of a row of clicks, at `position`.
+    fn click_at(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_upgrade_asks_about_one_package(cx: &mut TestAppContext) {
+        let shared = crate::service::tests::with_outdated(&["a", "b", "c", "d"]);
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            HomebrewModel::new(HomebrewHandle { shared }, cx)
+        });
+        let (section, cx) =
+            cx.add_window_view(|window, cx| HomebrewSection::new(model, true, window, cx));
+        cx.run_until_parked();
+        let position = cx
+            .debug_bounds("homebrew-upgrade-formula-c")
+            .expect("the button of c")
+            .center();
+        let asked = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, _| match &section.confirm {
+                Some(Action::Upgrade { name, .. }) => name.clone(),
+                _ => String::new(),
+            })
+        };
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert_eq!(asked(cx), "c", "{click_count}");
+            let own = cx.debug_bounds("homebrew-upgrade-formula-c").unwrap();
+            assert!(!own.contains(&position), "the question moved the rows");
+        }
     }
 }

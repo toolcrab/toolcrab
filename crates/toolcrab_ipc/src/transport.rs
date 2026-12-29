@@ -40,7 +40,13 @@ pub(crate) enum Trust {
     /// Each request is taken as the caller it claims to be.
     Trusted,
     /// Each request counts as an unnamed agent, whatever it claims.
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(unix, windows)),
+        allow(
+            dead_code,
+            reason = "only `judge` gives it, and `judge` needs the peer facts that Unix and Windows tell"
+        )
+    )]
     Untrusted,
     /// Closed without an answer.
     Close,
@@ -63,7 +69,13 @@ pub(crate) struct Peer {
 pub(crate) enum SameContent {
     Yes,
     /// Other bytes, or a file that could not be read to the end.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        expect(
+            dead_code,
+            reason = "only Linux compares the bytes, for an AppImage; elsewhere the content is never checked"
+        )
+    )]
     No,
     NotChecked,
 }
@@ -157,7 +169,13 @@ pub(crate) struct FileKey {
 
 /// The key of the open `file`, read from that same handle.
 #[cfg(unix)]
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    expect(
+        dead_code,
+        reason = "only Linux compares the bytes of program files, for an AppImage"
+    )
+)]
 pub(crate) fn file_key(file: &std::fs::File) -> io::Result<FileKey> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
@@ -176,7 +194,13 @@ pub(crate) fn file_key(file: &std::fs::File) -> io::Result<FileKey> {
 pub(crate) struct ContentCache(std::sync::Mutex<std::collections::VecDeque<(FileKey, bool)>>);
 
 #[cfg(any(unix, test))]
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    expect(
+        dead_code,
+        reason = "only Linux compares the bytes of program files; the other Unixes hand an unused cache through"
+    )
+)]
 impl ContentCache {
     /// How many files it remembers; the oldest goes first.
     const SIZE: usize = 8;

@@ -247,10 +247,30 @@ impl Store {
         Ok(found)
     }
 
-    /// Removes the folder of `id` with everything in it; a missing folder is fine.
+    /// `dictation` as [`Store::scan`] would find it, with its audio as it is on the disk now.
+    pub fn left_of(&self, dictation: &Dictation) -> Found {
+        let wav = match self.audio_path(&dictation.id) {
+            Ok(path) => read_wav(&path),
+            Err(error) => Wav::Broken(format!("{error:#}")),
+        };
+        Found {
+            id: dictation.id.clone(),
+            dictation: Some(dictation.clone()),
+            error: None,
+            broken_copy: false,
+            wav,
+        }
+    }
+
+    /// Removes the folder of `id` with everything in it; a missing folder is fine, and so is one
+    /// that stays but is empty.
     pub fn delete(&self, id: &str) -> Result<()> {
         let dir = self.session_dir(id)?;
         match fs::remove_dir_all(&dir) {
+            Err(error) if is_empty(&dir) => {
+                log::warn!("the empty folder {} stays: {error}", dir.display());
+                Ok(())
+            }
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 Err(error).with_context(|| format!("cannot remove {}", dir.display()))
             }
@@ -372,6 +392,10 @@ impl Store {
     }
 }
 
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 fn read_wav(path: &Path) -> Wav {
     match wav::sample_count(path) {
         Ok(samples) => Wav::Samples(samples),
@@ -422,6 +446,7 @@ mod tests {
     use super::*;
     use crate::dictation::{self, Gap, Quiet, Waiting};
     use crate::testing::chunk;
+    use crate::worker::Failure;
     use toolcrab_core::testing::{TempDir, assert_mode};
     use toolcrab_platform::AppId;
     use toolcrab_speech::wav::WavSink;
@@ -588,10 +613,15 @@ mod tests {
         assert!(loaded.edited_at.is_some() && loaded.continued.is_some());
         assert!(loaded.stopped_by.is_some() && !loaded.learned.is_empty());
         assert_eq!(loaded.quiet, None, "a file from before it was kept");
+        assert_eq!(loaded.failure, None, "a file from before it was kept");
         assert_eq!(store.scan().unwrap().len(), 1);
         assert_none_broken(path.parent().unwrap());
-        store.save(&loaded).unwrap();
-        assert_eq!(store.load(ID).unwrap(), Some(loaded));
+        for failure in Failure::ALL.map(Some).into_iter().chain([None]) {
+            let mut kept = loaded.clone();
+            kept.failure = failure;
+            store.save(&kept).unwrap();
+            assert_eq!(store.load(ID).unwrap(), Some(kept));
+        }
         assert_written_back(&path, FIXTURE);
     }
 

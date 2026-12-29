@@ -5,10 +5,11 @@
 
 ## Context
 
-`rbnf.rs` reads the number rules of Unicode CLDR. Its contract is that the words equal those of
-ICU for the shipped rules, and that a language with an unsupported construct is rejected whole
-([ARCHITECTURE.md, section 8](../../ARCHITECTURE.md#8-dictation-speech-and-text-models), "Numbers
-from CLDR rules"). In a few places ICU behaves in a way that a plain reader would not copy.
+`rbnf.rs` reads the number rules of Unicode CLDR. Its contract is that the words equal those of ICU
+for the shipped rules but one (10^9 in `pt-PT`, [0126](0126-portuguese-number-words.md)), and that a
+language with an unsupported construct is rejected whole ([ARCHITECTURE.md, section
+8](../../ARCHITECTURE.md#8-dictation-speech-and-text-models), "Numbers from CLDR rules"). In a few
+places ICU behaves in a way that a plain reader would not copy.
 
 ## Decision
 

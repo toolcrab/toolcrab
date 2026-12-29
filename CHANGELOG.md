@@ -20,6 +20,87 @@ pre-release.
 - Agents: connecting Hermes Agent now works; before, Connect always ended without a connection. It
   needs Hermes 1.0 or newer, and Toolcrab says so for an older one. When Hermes refuses, its reason
   is shown. An entry turned off in Hermes is shown as turned off, and Connect replaces it.
+- Agents: an entry turned off in Codex or OpenCode is shown as turned off; before, it was shown as
+  connected. Connect turns it on again. In OpenCode its other settings stay; in Codex the entry is
+  removed and added anew. When Codex gives a reason why it keeps the entry off, the row shows it and
+  Toolcrab leaves the entry as it is.
+- Agents: an entry that asks for an update can also be disconnected from its row; before, the row
+  offered only Update. The Agents tab offers Disconnect for such an entry and for one that is turned
+  off.
+- Agents: the status that asks for an update now says “registered with another command” instead of
+  “another path”, as the arguments may differ too.
+- Claude Code: when the saved copy of your own status line cannot be read, Toolcrab's status line
+  and hooks are no longer removed without putting yours back. Nothing is changed, and the message
+  names the file to repair.
+- Update (macOS): when Toolcrab can neither put a new version in place nor put the installed one
+  back, About says so and under which hidden name the installed one is, until the app is back in
+  its place. An app left hidden in an Applications folder by a failed move to Applications is told in
+  the same way. `toolcrab update status` tells both in the new field `stranded`.
+- Update (macOS): two Toolcrab apps in one folder no longer delete each other's hidden copy.
+- Clipboard: when a damaged history file could be read only in part and no copy of it could be kept,
+  deleting or clearing entries no longer deletes images and formatting that the saved history still
+  needs. Before, those entries came back at the next start without them.
+- Clipboard: a deleted entry brought back with Undo, or a password kept with “Keep”, no longer lands
+  above copies you made after it.
+- Dictation: when a change to a text action, a voice command, a replacement, a tag or the text of a
+  dictation is refused, the form stays open with what you typed and says why, in the language of the
+  app. Before, it closed as if the change was saved. Until the answer is there, the form takes no
+  typing. The row of a dictation says why a text action was refused, too.
+- Dictation: when removing a phrase, a voice command or a replacement is refused, the reason shows
+  under that command or under the list of replacements.
+- Dictation: when “Always” is refused on the offer to always write a word in a certain way, the
+  reason shows and the offer is there again. Before, the offer was gone.
+- Dictation: removing two phrases of your own voice command quickly no longer brings the first one
+  back, and a phrase that is being added is no longer lost when you remove another.
+- Dictation: a double click on a remove button in the settings or in the row of a dictation removes
+  one entry. Before, the second click could remove the next one, or press Add after the last
+  replacement was gone.
+- Dictation and Text: a double click on a text action no longer cancels it at once, and one on its
+  Cancel no longer starts an action again.
+- Dictation: a dictation you start and finish in Toolcrab itself is copied without the wrong reason
+  “another app is in front” or “pasting is not allowed yet”.
+- Dictation: a corrected name with a letter such as “ł”, “ő” or “ў” is learned only when it sounds
+  like the words that were heard, as other names are. Before, an unrelated one was learned too.
+- Read aloud: an amount that names its currency twice, such as “5 € euros” or “R$ 5 reais”, is read
+  with the currency once.
+- Read aloud: French short forms before a currency are read in full: “5 M€” is “cinq millions
+  d'euros”, “3 Mds €” “trois milliards d'euros” and “200 k€” “deux cent mille euros”.
+- Read aloud: Italian ordinals are read after an article with no noun: “al 3º” is “al terzo”, and
+  “l'8º” is “l'ottavo”.
+- Read aloud: Italian and Portuguese temperatures such as “5º stasera” and “5º abaixo de zero” are
+  no longer read as “fifth”.
+- Read aloud: Italian articles are shortened before a number that starts with a vowel: “il 8 dicembre”
+  is “l'otto dicembre”.
+- Read aloud: an Italian number before “mila” is read as one word: “21 mila” is “ventunmila”.
+- Read aloud: the years of an Italian range such as “1990-1995” are read as years, not as two long
+  number words.
+- Read aloud: a phone number written without spaces is read as a phone number in Italian, Spanish,
+  French and Portuguese when a word before it tells that it is one, as in “Chiamami al 3456789012”.
+  Before, Italian read it as billions.
+- Read aloud: in the same languages, a word that always means a phone, such as “teléfono”, may stand
+  further before the number: “El teléfono de la casa de mi madre es el 612 345 678.”
+- Read aloud: French “M.” is read as “monsieur” also after a greeting and other common openers, as in
+  “Bonjour M. Dupont”.
+- Read aloud: German no longer reads half of an amount such as “US$ 5” (“USfünf Dollar”); it stays
+  as written.
+- Read aloud: English sentences such as “Turn left after 200 meters.” next to German text no longer
+  get German number words, and neither does a Russian “3 кг”.
+- Text: Kazakh text is no longer taken for Belarusian when it is translated or summarized.
+- Per-app audio (Windows): a boosted app can no longer stay silent for up to 3 seconds because
+  another app closed just as Toolcrab started to control it.
+- Per-app audio (Windows): in a window of certain widths, the play button of an app no longer
+  makes its volume slider too short; the row takes two lines there.
+- Per-app audio: with “Playing apps first” on, an app that only follows the master equalizer is no
+  longer sorted as if you had changed it.
+- Linux: when Toolcrab cannot ask the file manager to show a file because the system gives it no new
+  thread, the file's folder opens at once. Before, nothing opened.
+- Linux: when showing a kept copy of the settings file opens its folder instead, as without a file
+  manager service, the notice goes away only once the folder opened. Before, it went away even when
+  nothing opened.
+- Linux: when files in several folders are shown and the program that opens one folder cannot start,
+  the other folders are still opened.
+- Tooltips: a word too long for one line is no longer cut inside the key hint after it, and Korean
+  text breaks only at spaces.
 
 ## [0.5.0] - 2026-12-27
 

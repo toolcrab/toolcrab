@@ -50,12 +50,9 @@ pub const AFTER_UPDATE_ARG: &str = "--after-update";
 pub const INSTALL_LOG: &str = "install.log";
 /// A new AppImage waits for the restart beside the running one as `<this><release file>`, its
 /// download as that plus `.part`; a new macOS app waits unpacked in the folder
-/// `<this><release file without .zip>` beside the installed one, which the swap renames to
-/// [`OLD_BUNDLE`]. Every other entry beside them is left alone.
+/// `<this><release file without .zip>` beside the installed one. Entries with this prefix are
+/// removed at the start, but for [`bundle::SHARED_HIDDEN_NAME`].
 pub const PREPARED_PREFIX: &str = ".toolcrab-update-";
-/// The hidden name, in the folder of the installed macOS app, that the app replaced by an update
-/// has until the next start.
-pub const OLD_BUNDLE: &str = ".toolcrab-update-old";
 
 /// Where the releases are listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +169,8 @@ pub enum Failure {
     Damaged,
     /// Writing, unpacking or putting in place the download failed.
     Disk,
-    /// The AppImage changed since Toolcrab started; it was left as it is.
+    /// The AppImage's content changed since Toolcrab started, or it cannot be read; it was left as
+    /// it is.
     FileChanged,
     /// The new version or its installer could not be started.
     StartFailed,
@@ -182,7 +180,7 @@ pub enum Failure {
     /// The installed macOS app could not be swapped for the new one and was left as it is.
     NotReplaced,
     /// The new macOS app could not be put in place and the installed one not back: nothing is at
-    /// its place, it is in the same folder under the name [`OLD_BUNDLE`].
+    /// its place, it is in the same folder under a hidden name ([`bundle::stranded_at`]).
     Stranded,
 }
 
@@ -222,6 +220,8 @@ pub struct Config {
     pub arch: Arch,
     pub source: Source,
     pub settings: Settings,
+    /// This process was started with [`AFTER_UPDATE_ARG`].
+    pub after_update: bool,
 }
 
 struct Shared {
@@ -276,6 +276,7 @@ struct Core {
     arch: Arch,
     list_url: String,
     settings: Settings,
+    after_update: bool,
     http: Arc<dyn Http + Send + Sync>,
     system: Box<dyn System>,
     shared: Arc<Shared>,
@@ -326,6 +327,7 @@ impl Core {
             arch: config.arch,
             list_url: config.source.list_url(),
             settings: config.settings,
+            after_update: config.after_update,
             http: http.into(),
             system,
             shared,
@@ -353,12 +355,16 @@ impl Core {
         self.install == Install::Unmanaged
     }
 
+    /// Settles a pending update and removes what earlier runs left behind.
+    ///
+    /// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
     fn start(&mut self) {
         if self.unmanaged() {
             self.publish();
             return;
         }
         let pending = self.saved.pending.as_deref().and_then(Version::parse);
+        let by_older_release = !self.saved.own_hidden_name;
         let updated = match pending {
             Some(version) => {
                 self.machine = State::Pending { version };
@@ -399,6 +405,12 @@ impl Core {
             && let Some(dir) = target.parent()
         {
             clean(dir, |name| is_prepared(name) && !kept(name));
+            if matches!(self.install, Install::MacApp(_)) {
+                bundle::clear_leftover(target);
+                if updated && self.after_update && by_older_release {
+                    clean(dir, |name| name == bundle::SHARED_HIDDEN_NAME);
+                }
+            }
         }
         self.publish();
     }
@@ -570,8 +582,14 @@ impl Core {
                     until: now.saturating_add(SNOOZE),
                 })
             }
-            Record::Pending(version) => self.saved.pending = Some(version.to_string()),
-            Record::PendingCleared => self.saved.pending = None,
+            Record::Pending(version) => {
+                self.saved.pending = Some(version.to_string());
+                self.saved.own_hidden_name = true;
+            }
+            Record::PendingCleared => {
+                self.saved.pending = None;
+                self.saved.own_hidden_name = false;
+            }
         }
         self.system.save(&self.saved);
     }
@@ -807,13 +825,13 @@ impl Core {
                 log::warn!("update: the new app of {version} is refused: {refusal:?}");
                 Err(Failure::Unverified)
             }
-            Ok(()) => match old_bundle(target) {
-                Some(aside) => match self.swap_bundle(new, target, &aside) {
+            Ok(()) => {
+                let mut rename = |from: &Path, to: &Path| self.system.rename(from, to);
+                match bundle::put_in_place(new, target, &mut rename) {
                     Err(SwapError::Stranded) => return Err(Failure::Stranded),
                     swapped => swapped.map_err(|_| Failure::NotReplaced),
-                },
-                None => Err(Failure::NotReplaced),
-            },
+                }
+            }
         };
         if let Some(stage) = new.parent() {
             let _ = fs::remove_dir_all(stage);
@@ -821,33 +839,17 @@ impl Core {
         swapped
     }
 
-    /// [`bundle::swap`], where a leftover at `aside` is removed first, unless it is the only
-    /// installed app: then `new` goes to the empty `target` and `aside` stays.
-    fn swap_bundle(&self, new: &Path, target: &Path, aside: &Path) -> Result<(), SwapError> {
-        if fs::symlink_metadata(target).is_err() && aside.is_dir() {
-            return self.system.rename(new, target).map_err(|error| {
-                log::error!(
-                    "update: cannot move the new app in, the installed one is at {}: {error}",
-                    aside.display()
-                );
-                SwapError::Stranded
-            });
-        }
-        let _ = fs::remove_dir_all(aside);
-        bundle::swap(new, target, aside, &mut |from, to| {
-            self.system.rename(from, to)
-        })
-    }
-
-    /// Puts the prepared AppImage in place of `target`, unless `target` changed since the start
-    /// or the prepared file no longer has the checked size and hash.
+    /// Puts the prepared AppImage in place of `target`, unless the content of `target` changed since
+    /// the start or the prepared file no longer has the checked size and hash.
+    ///
+    /// Decision record: `docs/adr/0120-appimage-identity-content-hash.md`.
     fn replace(&self, new: &Prepared, target: &Path) -> Result<(), Failure> {
+        if !toolcrab_fetch::matches(&new.path, new.bytes, &new.sha256) {
+            return Err(Failure::Damaged);
+        }
         let now = self.system.identity(target);
         if now.is_none() || now != self.appimage_id {
             return Err(Failure::FileChanged);
-        }
-        if !toolcrab_fetch::matches(&new.path, new.bytes, &new.sha256) {
-            return Err(Failure::Damaged);
         }
         self.system
             .rename(&new.path, target)
@@ -930,6 +932,8 @@ impl Core {
 
 /// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex. The list is trusted
 /// as the server sends it: it carries no signature.
+///
+/// Decision record: `docs/adr/0112-known-limit-update-list-unsigned.md`.
 fn sha256_of(http: &dyn Http, url: &str, name: &str) -> Result<String, Failure> {
     let answer = http.get_text(url, None).map_err(|_| Failure::Offline)?;
     if answer.status != 200 {
@@ -955,15 +959,11 @@ fn staging_dir(target: &Path, zip_name: &str) -> Option<PathBuf> {
     Some(target.parent()?.join(prepared_name(stem)))
 }
 
-/// Where the swap puts the installed app bundle `target`: beside it, hidden, not named `.app`
-/// so that Finder and Launch Services pass it by.
-fn old_bundle(target: &Path) -> Option<PathBuf> {
-    Some(target.parent()?.join(OLD_BUNDLE))
-}
-
 fn is_prepared(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.starts_with(PREPARED_PREFIX))
+    name != bundle::SHARED_HIDDEN_NAME
+        && name
+            .to_str()
+            .is_some_and(|name| name.starts_with(PREPARED_PREFIX))
 }
 
 /// Gives `new` the mode of `old`.

@@ -13,13 +13,16 @@
 //! Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use toolcrab_core::{COMMANDS_COMMAND, Command, CommandSpec};
 
+use crate::agents::detect::{self, Detection};
+use crate::agents::{Os, RealSystem, connect, status_bridge};
 use crate::settings_commands::CAPABILITIES;
+use crate::uninstall::{self, Stopped};
 use toolcrab_ipc::{Endpoint, NotRunning, Request, Response};
 
 pub const EXIT_OK: i32 = 0;
@@ -77,6 +80,9 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(call) = disconnect_agents_call(args) {
         return run_local(call.map(|()| false), |_| disconnect_agents());
     }
+    if let Some(call) = uninstall::call(args) {
+        return run_local(call, uninstall_here);
+    }
     let endpoint = match crate::ipc::endpoint() {
         Ok(endpoint) => endpoint,
         Err(error) => {
@@ -114,10 +120,10 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Runs a call answered without the app ([`local_call`]) with its flag, or explains its misuse.
-fn run_local(call: Result<bool, String>, run: fn(bool) -> i32) -> i32 {
+/// Runs a call answered without the app with its flags, or explains its misuse.
+fn run_local<Flags>(call: Result<Flags, String>, run: fn(Flags) -> i32) -> i32 {
     match call {
-        Ok(flag) => run(flag),
+        Ok(flags) => run(flags),
         Err(message) => {
             eprintln!("toolcrab: {message}");
             EXIT_USAGE
@@ -242,7 +248,51 @@ const DISCONNECT_AGENTS: &str = "disconnect-agents";
 /// own status line back; the Windows uninstaller runs it. One line per agent
 /// ([`disconnect_report`]); exit 1 when one failed.
 fn disconnect_agents() -> i32 {
-    use crate::agents::{Os, RealSystem, connect, detect, status_bridge};
+    with_agents(|os, detections, cli, saved| {
+        let results = connect::disconnect_all(os, &RealSystem, detections, cli, saved);
+        disconnect_report(&results, &mut io::stdout(), &mut io::stderr())
+    })
+}
+
+/// Runs `toolcrab uninstall`: [`uninstall::dry_run`], or [`uninstall::remove`] after a question when
+/// `yes` is not given.
+fn uninstall_here(flags: uninstall::Flags) -> i32 {
+    let (scope, terminal) = (flags.scope, io::stdin().is_terminal());
+    if !flags.dry_run {
+        let (answer, prompt) = (&mut io::stdin().lock(), &mut io::stderr());
+        let consent = uninstall::consent(scope, flags.yes, terminal, answer, prompt);
+        if let Err(Stopped { exit, why }) = consent {
+            eprintln!("toolcrab: {why}");
+            return exit;
+        }
+    }
+    let endpoint = match crate::ipc::endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            eprintln!("toolcrab: {error:#}");
+            return EXIT_COMMAND_ERROR;
+        }
+    };
+    with_agents(|os, detections, cli, saved| {
+        let mut real = uninstall::Real {
+            os,
+            system: &RealSystem,
+            detections,
+            cli,
+            saved,
+            outside: &uninstall::Here { endpoint },
+        };
+        if flags.dry_run {
+            uninstall::dry_run(scope, &real, &mut io::stdout())
+        } else {
+            uninstall::remove(scope, &mut real, &mut io::stdout(), &mut io::stderr())
+        }
+    })
+}
+
+/// Runs `run` with this system, the agents found on it, this program's path and the file that keeps
+/// the user's status line ([`status_bridge::SAVED_FILE`]).
+fn with_agents(run: impl FnOnce(Os, &[Detection], &Path, &Path) -> i32) -> i32 {
     let os = Os::CURRENT;
     let saved = match toolcrab_platform::app_dirs() {
         Ok(dirs) => dirs.data.join(status_bridge::SAVED_FILE),
@@ -252,9 +302,7 @@ fn disconnect_agents() -> i32 {
         }
     };
     let cli = Path::new(crate::settings_window::agents_page::cli_path());
-    let detections = detect::detect(os, &RealSystem);
-    let results = connect::disconnect_all(os, &RealSystem, &detections, cli, &saved);
-    disconnect_report(&results, &mut io::stdout(), &mut io::stderr())
+    run(os, &detect::detect(os, &RealSystem), cli, &saved)
 }
 
 /// Writes one line per agent of `results`: `<agent>: disconnected` or `not installed` to `out`,
@@ -585,7 +633,7 @@ pub fn render(result: &Value) -> String {
     }
 }
 
-/// `"written": false` of a preset command in plain words.
+/// `"written": false` of a command in plain words.
 const NOT_WRITTEN: &str =
     "The change could not be saved to disk, so a restart of Toolcrab may undo it.";
 
@@ -710,6 +758,12 @@ Usage:
   toolcrab report [--print]                 print the last error's details, open an issue form
                                             (--print: show the report and the link)
   toolcrab disconnect-agents                take Toolcrab out of every agent, without the app
+  toolcrab uninstall [--integrations-only] [--dry-run] [--yes]
+                                            the same for the time you remove Toolcrab: Claude
+                                            Code's status line goes also when your own cannot
+                                            be put back, and the app quits
+                                            (--integrations-only: the app runs on; --dry-run:
+                                            only show what would be done; --yes: do not ask)
   toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
@@ -1833,6 +1887,22 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_runs_here_and_wrong_use_exits_2_before_anything_is_looked_at() {
+        assert!(
+            USAGE.contains("toolcrab uninstall [--integrations-only] [--dry-run] [--yes]"),
+            "in the usage"
+        );
+        assert_eq!(app_start(&args(&["uninstall"])), None);
+        for wrong in [
+            &["uninstall", "--bogus"][..],
+            &["uninstall", "--integrations-only", "--yes", "--bogus"],
+            &["uninstall", "--integrations-only", "--dry-run", "--bogus"],
+        ] {
+            assert_eq!(run(&args(wrong)), EXIT_USAGE, "{wrong:?}");
+        }
+    }
+
+    #[test]
     fn doctor_runs_here_with_only_an_optional_json_flag() {
         let call = |words: &[&str]| doctor_call(&args(words));
         assert_eq!(call(&["doctor"]), Some(Ok(false)));
@@ -2049,6 +2119,10 @@ mod tests {
             render(&json!({ "deleted": "Night", "master": false, "written": false })),
             "deleted: Night\nmaster: false\nThe change could not be saved to disk, so a restart \
              of Toolcrab may undo it."
+        );
+        assert_eq!(
+            render(&json!({ "removed": 3, "written": false })),
+            "removed: 3\nThe change could not be saved to disk, so a restart of Toolcrab may undo it."
         );
         assert_eq!(render(&json!({ "written": "Claude" })), "written: Claude");
     }

@@ -67,13 +67,17 @@ plan.
 - A part that meets a limit waits for the owner's answer.
 - No check can prove that code is weak but silent. The rule rests on review, tests and the final
   report.
-- Planned for a later commit: the workspace clippy lints `todo`, `unimplemented`, `dbg_macro`,
-  `allow_attributes_without_reason` and `ignore_without_reason`. Until then only review catches
-  these forms.
+- The workspace clippy lints `todo`, `unimplemented`, `dbg_macro`, `allow_attributes_without_reason`
+  and `ignore_without_reason` catch the forms that a tool can see. Their level is `warn`, and CI runs
+  clippy with `-D warnings`, so each is an error there.
 
 ## Code
 
-No code. The docs that carry the rule:
+No Rust code. The docs and settings that carry the rule:
 
 - `CLAUDE.md`, section "No shortcuts": the rule for agents that start a session here.
 - `docs/adr/README.md`: when to write a known-limit ADR, and its four parts.
+- `Cargo.toml` at the root, `[workspace.lints.clippy]`: the five lints. Each crate takes them with
+  `[lints] workspace = true`.
+- `.github/workflows/ci.yml`, jobs `linux`, `windows` and `macos`: the clippy step with
+  `-D warnings`.

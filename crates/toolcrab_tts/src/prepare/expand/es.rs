@@ -20,9 +20,10 @@
 //!   libros"). "%" and the first end of a range of a masculine noun take the bare number
 //!   ("veintiuno por ciento", "uno a dos euros").
 //! - `None` from the CLDR rules leaves the token as written.
-//! - Nine digits grouped like thousands ("912 345 678"), or with a word that may be a noun after
-//!   them, are a phone only after "+34" or a cue word ([`PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale word after them they are an amount; else as
-//!   written.
+//! - Nine digits in one run or grouped like thousands ("912 345 678"), or with a word that may be
+//!   a noun after them, are a phone only after "+34" or a cue word ([`PHONE_CUES`],
+//!   [`DOUBTFUL_PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale word after them
+//!   they are an amount; else as written.
 //! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "de … a …") or a two-digit
 //!   hour, never with a ratio or score word ([`RATIOS`]) among the three words before it ("venció
 //!   por 21:15" stays).
@@ -314,7 +315,8 @@ static LATIN: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mil"],
-    scale_link: "de",
+    scale_links: &["de"],
+    homonyms: &[],
     token,
     number,
 };
@@ -338,22 +340,20 @@ fn gendered(n: u64) -> bool {
     romance::groups_gendered(n, 1..=1)
 }
 
-/// Words, lower case, that make nine digits after them a phone number, as [`Phone`] says.
+/// [`Phone::cues`] of nine digits.
 const PHONE_CUES: &[&str] = &[
     "tel",
     "teléfono",
     "telf",
-    "móvil",
     "fax",
-    "whatsapp",
-    "llama",
-    "llame",
-    "llamen",
     "llámanos",
     "llámenos",
     "llámame",
-    "llamar",
+    "llama gratis",
+    "llame gratis",
 ];
+/// [`Phone::doubtful_cues`]: "se llama Acme", "telefonía móvil", the company WhatsApp.
+const DOUBTFUL_PHONE_CUES: &[&str] = &["móvil", "whatsapp", "llama", "llame", "llamen", "llamar"];
 /// Words, lower case, right before a time ("a las 9:30", "desde las", "a la 1:30").
 const TIME_BEFORE: &[&str] = &["la", "las"];
 /// What may follow a time.
@@ -438,6 +438,8 @@ static ES: Romance = Romance {
         neutral: &[],
         glued: &[],
         singular: &[],
+        degree_words: &[],
+        degree_ends: &[],
     },
     centuries: &["siglo", "siglos"],
     ordinal_centuries: false,
@@ -446,6 +448,8 @@ static ES: Romance = Romance {
         digits: 9,
         first: "6789",
         cues: PHONE_CUES,
+        doubtful_cues: DOUBTFUL_PHONE_CUES,
+        other_numbers: None,
         pairs: false,
         longest: 3,
     },
@@ -461,7 +465,10 @@ static ES: Romance = Romance {
     year_set: "spellout-numbering-year",
     elision: ("", ""),
     elided: &[],
-    #[allow(clippy::reversed_empty_ranges)]
+    #[expect(
+        clippy::reversed_empty_ranges,
+        reason = "an empty range on purpose: Spanish leaves no year as written"
+    )]
     written_years: 1..=0,
     first_day_ordinal: false,
 };
@@ -480,7 +487,7 @@ fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{as_written, check};
+    use super::super::{as_written, check, sentence};
     use crate::prepare::Language;
 
     #[test]
@@ -657,6 +664,9 @@ mod tests {
                 ("€1.000.000 de euros", "un millón de euros"),
                 ("$5 mill. dólares", "cinco millones de dólares"),
                 ("€5 euros", "cinco euros"),
+                ("1.000.000 € de euros.", "un millón de euros."),
+                ("5 mill. $ de dólares", "cinco millones de dólares"),
+                ("5 € de dólares", "cinco euros de dólares"),
                 ("€5 mill. de dólares", "cinco millones de euros de dólares"),
                 ("$5 mill. de ayuda", "cinco millones de dólares de ayuda"),
                 ("$5 mill. de", "cinco millones de dólares de"),
@@ -1085,6 +1095,10 @@ mod tests {
                 "Gira 5º a la derecha.",
                 "25 º",
                 "Vive en el 5º piso.",
+                "Hace 5º grados.",
+                "5º Grados",
+                "5º centígrados",
+                "5º Centígrados",
                 "5º C",
                 "5ºC",
                 "5º km",
@@ -1205,6 +1219,43 @@ mod tests {
                 "+34 512 345 678",
                 "(91) 234 56 78",
                 "Tengo 2 3",
+            ],
+        );
+    }
+
+    /// A cue that always means a phone counts anywhere before it in the clause; one with another
+    /// meaning ("se llama", "telefonía móvil") only among the three words before the number.
+    #[test]
+    fn a_phone_far_from_its_cue() {
+        const DIGITS: &str = "seis uno dos, tres cuatro cinco, seis siete ocho";
+        for (before, after) in [
+            ("El teléfono de la casa de mi madre es el", "."),
+            ("Llámanos para reservar mesa al", " esta tarde."),
+            ("Llámame mejor después de comer al", ""),
+            ("Llama ya al", "."),
+            ("Llame gratis ahora mismo y sin esperas al", "."),
+        ] {
+            for phone in ["612 345 678", "612345678"] {
+                let text = format!("{before} {phone}{after}");
+                assert_eq!(
+                    sentence(&text, Language::Es),
+                    format!("{before} {DIGITS}{after}")
+                );
+            }
+        }
+        as_written(
+            Language::Es,
+            &[
+                "Llama la atención que la empresa factura este año 612 345 678.",
+                "La empresa se llama Acme y este año factura 612 345 678, un récord.",
+                "La empresa se llama Acme y este año factura 612345678, un récord.",
+                "Aunque la empresa se llame Acme, este año factura 612 345 678.",
+                "Aunque se llamen Acme y Beta, este año facturan 612 345 678.",
+                "Se va a llamar Acme y este año factura 612 345 678.",
+                "El negocio móvil de Acme facturó este año 612 345 678.",
+                "WhatsApp ingresó el año pasado 612 345 678, un récord.",
+                "El teléfono sonó; la empresa factura este año 612 345 678.",
+                "El teléfono de la empresa generó este año 612 345 000.",
             ],
         );
     }

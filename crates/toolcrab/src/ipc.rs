@@ -136,6 +136,20 @@ pub fn stop(cx: &mut App) {
     }
 }
 
+/// How long the answer of a command that ends the app has to reach its caller.
+const ANSWER_FIRST: Duration = Duration::from_millis(200);
+
+/// Runs `end` once the answer of the command that is handled now had time to reach its caller.
+///
+/// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+pub fn after_the_answer(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(ANSWER_FIRST).await;
+        cx.update(end);
+    })
+    .detach();
+}
+
 /// How long a start after an update waits for the instance it replaces to quit: its features
 /// stop before it frees the socket, and a start that gave up too early would leave no app.
 pub const AFTER_UPDATE_WAIT: Duration = Duration::from_secs(60);
@@ -465,6 +479,21 @@ mod tests {
             stop(cx);
             Server::start(&endpoint, handler).expect("the socket is free");
         });
+    }
+
+    #[gpui::test]
+    fn what_ends_the_app_runs_only_after_the_answer_had_its_time(cx: &mut gpui::TestAppContext) {
+        let ended = std::rc::Rc::new(Cell::new(0));
+        let end = ended.clone();
+        cx.update(|cx| after_the_answer(cx, move |_| end.set(end.get() + 1)));
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(ANSWER_FIRST - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(ended.get(), 0, "the caller still reads");
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(ended.get(), 1);
     }
 
     #[test]

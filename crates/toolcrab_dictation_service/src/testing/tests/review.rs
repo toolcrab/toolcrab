@@ -1135,7 +1135,7 @@ fn a_close_before_the_text_that_cannot_be_written_ends_the_review_and_says_so_on
         let file = unwritable(&rig, &id);
         let failed = handle.review_close(&id, None);
         assert!(
-            matches!(&failed, Err(Error::Failed(why)) if why.contains(&id)),
+            matches!(&failed, Err(Error::Failed(why)) if why.reason.contains(&id)),
             "{name}: {failed:?}"
         );
         assert_eq!(review(&handle), None, "{name}: closed all the same");

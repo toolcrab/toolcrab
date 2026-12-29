@@ -33,6 +33,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{
@@ -3019,11 +3020,11 @@ impl MixerSection {
         let toggle = |extra: AppExtra| {
             let model = self.model.clone();
             let open_key = key.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            first_click(move |_, _, cx| {
                 model.update(cx, |model, cx| {
                     model.toggle_extra(ExtraRow::App(open_key.clone(), extra), cx);
                 });
-            }
+            })
         };
         let empty_slot = || {
             div()
@@ -3418,7 +3419,7 @@ mod tests {
             assert_eq!(slots.count(), count);
             assert_eq!(logic::wide_row_min_width(slots), threshold);
             for (width, layout) in [
-                (logic::min_narrow_width(slots), RowLayout::Narrow),
+                (logic::tests::min_narrow_width(slots), RowLayout::Narrow),
                 (threshold - 1.0, RowLayout::Narrow),
                 (threshold, RowLayout::Wide),
                 (threshold + 40.0, RowLayout::Wide),

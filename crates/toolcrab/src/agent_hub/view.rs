@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
@@ -22,7 +23,7 @@ use super::usage::{self, Bar, Level, Show, Usage};
 use crate::agents::AgentId;
 use crate::main_window;
 use crate::settings_window::agent_rows::Action;
-use crate::settings_window::agents_page::{action_label, copy_block};
+use crate::settings_window::agents_page::{action_label, copy_block, row_button};
 use crate::settings_window::{AgentsModel, SettingsPage};
 
 pub(super) struct AgentHubView {
@@ -97,7 +98,7 @@ impl AgentHubView {
         }
     }
 
-    /// An agent: its icon, name and status with its button at the edge, then its notes below
+    /// An agent: its icon, name and status with its buttons at the edge, then its notes below
     /// at the full width, so a narrow window wraps them by words.
     fn entry_row(&self, entry: &Entry, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -153,7 +154,16 @@ impl AgentHubView {
                             .child(Icon::from(Lucide::Bot).small()),
                     )
                     .child(details)
-                    .children(self.button(entry).map(|button| button.flex_none())),
+                    .children(
+                        entry.disconnect.map(|enabled| {
+                            self.button(entry, Action::Disconnect, enabled).flex_none()
+                        }),
+                    )
+                    .children(
+                        entry.button.map(|(action, enabled)| {
+                            self.button(entry, action, enabled).flex_none()
+                        }),
+                    ),
             )
             .when(!notes.is_empty(), |this| {
                 this.child(
@@ -167,22 +177,14 @@ impl AgentHubView {
             .into_any_element()
     }
 
-    /// Connect or Update, busy while it runs.
-    fn button(&self, entry: &Entry) -> Option<Button> {
-        let (action, enabled) = entry.button?;
+    /// The button for `action` on `entry`, busy while it runs.
+    fn button(&self, entry: &Entry, action: Action, enabled: bool) -> Button {
         let (model, index) = (self.model.clone(), entry.index);
-        let button = Button::new(SharedString::from(format!("agent-hub-{action:?}-{index}")))
-            .label(action_label(action))
-            .small()
-            .loading(entry.busy)
-            .disabled(!enabled)
-            .on_click(move |_, _, cx| {
-                model.update(cx, |model, cx| model.run(index, action, cx));
-            });
-        Some(match action {
-            Action::Update => button.warning(),
-            Action::Connect | Action::Disconnect => button.primary(),
+        action_button(index, action, move |cx| {
+            model.update(cx, |model, cx| model.run(index, action, cx));
         })
+        .loading(entry.working == Some(action))
+        .disabled(!enabled)
     }
 
     /// A connected agent: its row, whether it may read the clipboard history, its newest calls,
@@ -196,7 +198,7 @@ impl AgentHubView {
                 .when_some(card.usage.as_ref(), |this, usage| {
                     this.child(self.usage_block(usage, cx))
                 })
-                .child(self.try_block(card, cx))
+                .child(try_block(card, cx))
                 .into_any_element();
         }
         let theme = cx.theme();
@@ -229,84 +231,7 @@ impl AgentHubView {
             .when_some(card.usage.as_ref(), |this, usage| {
                 this.child(self.usage_block(usage, cx))
             })
-            .child(self.try_block(card, cx))
-            .into_any_element()
-    }
-
-    /// "Try asking": a header that opens and closes the block on every card, and when open
-    /// example requests and the tour line, each copied by a click.
-    fn try_block(&self, card: &Card, cx: &App) -> AnyElement {
-        if card.examples.is_empty() {
-            return div().into_any_element();
-        }
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
-        let line = || {
-            h_flex()
-                .h(px(page::SMALL_LINE))
-                .min_w_0()
-                .items_center()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(muted)
-        };
-        let index = card.entry.index;
-        let open = card.try_open;
-        let header = line()
-            .id(SharedString::from(format!("agent-hub-try-{index}")))
-            .gap_1()
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .on_click(move |_, _, cx| super::set_try_open(!open, cx))
-            .child(
-                Icon::from(if open {
-                    Lucide::ChevronUp
-                } else {
-                    Lucide::ChevronDown
-                })
-                .xsmall(),
-            )
-            .child(t!("agent_hub.try.title"));
-        let row = |suffix: String, shown: String, copied: String| {
-            line()
-                .id(SharedString::from(format!(
-                    "agent-hub-try-{index}-{suffix}"
-                )))
-                .gap_1()
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .tooltip(|window, cx| {
-                    Tooltip::new(toolcrab_ui::tooltip::text(t!("settings.agents.copy")))
-                        .build(window, cx)
-                })
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                })
-                .child(
-                    Icon::from(Lucide::Copy)
-                        .xsmall()
-                        .text_color(muted)
-                        .flex_none(),
-                )
-                .child(div().truncate().child(shown))
-        };
-        let examples = card
-            .examples
-            .iter()
-            .enumerate()
-            .map(|(n, text)| row(n.to_string(), text.clone(), text.clone()));
-        v_flex()
-            .w_full()
-            .pt(px(4.0))
-            .pb(px(4.0))
-            .child(header)
-            .when(open, |this| this.children(examples))
-            .when(open, |this| {
-                this.children(
-                    card.tour
-                        .clone()
-                        .map(|text| row("tour".into(), text, page::TOUR_COMMAND.into())),
-                )
-            })
+            .child(try_block(card, cx))
             .into_any_element()
     }
 
@@ -318,13 +243,9 @@ impl AgentHubView {
         let link = self.link.clone();
         let remove = {
             let link = link.clone();
-            Button::new("agent-hub-claude-remove")
-                .label(t!("agent_hub.claude.remove"))
-                .ghost()
-                .small()
-                .loading(usage.busy)
-                .disabled(usage.busy)
-                .on_click(move |_, _, cx| link.update(cx, |link, cx| link.run(false, cx)))
+            remove_button(usage.busy, move |cx| {
+                link.update(cx, |link, cx| link.run(false, cx));
+            })
         };
         let block = v_flex().w_full().gap_1().pt_2();
         let block = match &usage.show {
@@ -337,22 +258,9 @@ impl AgentHubView {
                 let open = preview.is_some();
                 let toggle = link.clone();
                 let install = link.clone();
-                let label = if *update {
-                    action_label(Action::Update)
-                } else {
-                    t!("agent_hub.claude.install")
-                };
-                let button = Button::new("agent-hub-claude-install")
-                    .label(label)
-                    .small()
-                    .loading(usage.busy)
-                    .disabled(usage.busy)
-                    .on_click(move |_, _, cx| install.update(cx, |link, cx| link.run(true, cx)));
-                let button = if *update {
-                    button.warning()
-                } else {
-                    button.primary()
-                };
+                let button = install_button(*update, usage.busy, move |cx| {
+                    install.update(cx, |link, cx| link.run(true, cx));
+                });
                 let preview_button = Button::new("agent-hub-claude-preview")
                     .label(t!("settings.agents.connect.show"))
                     .icon(Icon::from(if open {
@@ -402,6 +310,124 @@ impl AgentHubView {
             })
             .into_any_element()
     }
+}
+
+/// The button for `action` on agent `index`, which `run` does.
+fn action_button(index: usize, action: Action, run: impl Fn(&mut App) + 'static) -> Button {
+    let id = format!("agent-hub-{action:?}-{index}");
+    let button = row_button(id, action_label(action), run);
+    match action {
+        Action::Update => button.warning(),
+        Action::Connect => button.primary(),
+        Action::Disconnect => button,
+    }
+}
+
+/// Install of the usage bridge, or Update when `update`; `busy` while an operation runs.
+fn install_button(update: bool, busy: bool, run: impl Fn(&mut App) + 'static) -> Button {
+    let label = if update {
+        action_label(Action::Update)
+    } else {
+        t!("agent_hub.claude.install")
+    };
+    let button = row_button("agent-hub-claude-install", label, run)
+        .loading(busy)
+        .disabled(busy);
+    if update {
+        button.warning()
+    } else {
+        button.primary()
+    }
+}
+
+/// Remove of the usage bridge; `busy` while an operation runs.
+fn remove_button(busy: bool, run: impl Fn(&mut App) + 'static) -> Button {
+    row_button(
+        "agent-hub-claude-remove",
+        t!("agent_hub.claude.remove"),
+        run,
+    )
+    .ghost()
+    .loading(busy)
+    .disabled(busy)
+}
+
+/// "Try asking": a header that opens and closes the block on every card, and when open
+/// example requests and the tour line, each copied by a click.
+fn try_block(card: &Card, cx: &App) -> AnyElement {
+    if card.examples.is_empty() {
+        return div().into_any_element();
+    }
+    let theme = cx.theme();
+    let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+    let line = || {
+        h_flex()
+            .h(px(page::SMALL_LINE))
+            .min_w_0()
+            .items_center()
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(muted)
+    };
+    let index = card.entry.index;
+    let open = card.try_open;
+    let header = line()
+        .id(SharedString::from(format!("agent-hub-try-{index}")))
+        .gap_1()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .debug_selector(move || format!("agent-hub-try-{index}"))
+        .on_click(first_click(move |_, _, cx| super::set_try_open(!open, cx)))
+        .child(
+            Icon::from(if open {
+                Lucide::ChevronUp
+            } else {
+                Lucide::ChevronDown
+            })
+            .xsmall(),
+        )
+        .child(t!("agent_hub.try.title"));
+    let row = |suffix: String, shown: String, copied: String| {
+        let id = format!("agent-hub-try-{index}-{suffix}");
+        line()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
+            .gap_1()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .tooltip(|window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(t!("settings.agents.copy")))
+                    .build(window, cx)
+            })
+            .on_click(first_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            }))
+            .child(
+                Icon::from(Lucide::Copy)
+                    .xsmall()
+                    .text_color(muted)
+                    .flex_none(),
+            )
+            .child(div().truncate().child(shown))
+    };
+    let examples = card
+        .examples
+        .iter()
+        .enumerate()
+        .map(|(n, text)| row(n.to_string(), text.clone(), text.clone()));
+    v_flex()
+        .w_full()
+        .pt(px(4.0))
+        .pb(px(4.0))
+        .child(header)
+        .when(open, |this| this.children(examples))
+        .when(open, |this| {
+            this.children(
+                card.tour
+                    .clone()
+                    .map(|text| row("tour".into(), text, page::TOUR_COMMAND.into())),
+            )
+        })
+        .into_any_element()
 }
 
 /// One usage window: its name, percent and reset above a slim bar in the level's colour.
@@ -573,3 +599,6 @@ fn small_body(text: String, color: Hsla, one_line: bool) -> gpui::Div {
         .when(one_line, |this| this.truncate())
         .child(text)
 }
+
+#[cfg(test)]
+mod tests;

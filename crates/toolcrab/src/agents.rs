@@ -6,6 +6,7 @@
 //! goes through [`System`], so the rules are tested with a fake for macOS, Linux and Windows on any
 //! machine.
 
+pub mod backups;
 pub mod config_file;
 pub mod connect;
 pub mod detect;
@@ -184,6 +185,8 @@ pub trait System {
     /// Writes `bytes` to `path` as an owner-only file through a temp file and a rename; a link
     /// at `path` is replaced, not followed.
     fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// Removes the file at `path` (a link itself, not its target); `Ok(false)` when there is none.
+    fn remove_file(&self, path: &Path) -> io::Result<bool>;
     /// Whether the file at `path` (its target, when a link) exists and is read-only.
     fn is_read_only(&self, path: &Path) -> bool;
     /// Replaces the file at `path` (its target, when a link) by `bytes`: a temp file in the same
@@ -225,12 +228,14 @@ pub struct Ran {
     pub stderr: String,
 }
 
-/// The most bytes [`System::run`] gives a program on stdin: what every OS's pipe holds before
-/// anybody reads it.
+/// The most bytes [`System::run`] gives a program on stdin; chosen to be below what any OS's pipe
+/// holds unread.
 pub const INPUT_CAP: usize = 512;
 
 /// A stdin that gives `input`, then the end of input; the null device when `input` is empty.
 /// Never waits for a reader. `Err` for more than [`INPUT_CAP`] bytes or when no pipe can be made.
+///
+/// Decision record: `docs/adr/0125-hermes-status-and-confirmation.md`.
 fn stdin_of(input: &[u8]) -> Result<Stdio, String> {
     if input.is_empty() {
         return Ok(Stdio::null());
@@ -358,6 +363,14 @@ impl System for RealSystem {
             .map_err(|error| io::Error::other(format!("{error:#}")))
     }
 
+    fn remove_file(&self, path: &Path) -> io::Result<bool> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn is_read_only(&self, path: &Path) -> bool {
         fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
     }
@@ -475,18 +488,7 @@ fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
                 .join("Claude"),
         ),
         Os::Windows => {
-            let classic = env_dir(system, os, "APPDATA")?.join("Claude");
-            let packaged = env_dir(system, os, "LOCALAPPDATA")
-                .map(|local| system.folders(&local.join("Packages")))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|package| {
-                    package
-                        .file_name()
-                        .and_then(|name| name.to_str()?.get(..7))
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Claude_"))
-                })
-                .map(|package| package.join("LocalCache").join("Roaming").join("Claude"));
+            let (classic, packaged) = windows_desktop_dirs(system)?;
             let facts = |dir: PathBuf| {
                 let config = dir.join(CLAUDE_DESKTOP_CONFIG);
                 DesktopDir {
@@ -498,11 +500,30 @@ fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
             };
             Some(pick_desktop_dir(
                 facts(classic),
-                packaged.map(facts).collect(),
+                packaged.into_iter().map(facts).collect(),
             ))
         }
         Os::Linux => Some(xdg_config(system, os)?.join("Claude")),
     }
+}
+
+/// Every folder Claude Desktop may use on Windows, existing or not: the classic one, then the
+/// Store packages'. `None` when `%APPDATA%` is unknown.
+fn windows_desktop_dirs(system: &dyn System) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let classic = env_dir(system, Os::Windows, "APPDATA")?.join("Claude");
+    let packaged = env_dir(system, Os::Windows, "LOCALAPPDATA")
+        .map(|local| system.folders(&local.join("Packages")))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|package| {
+            package
+                .file_name()
+                .and_then(|name| name.to_str()?.get(..7))
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Claude_"))
+        })
+        .map(|package| package.join("LocalCache").join("Roaming").join("Claude"))
+        .collect();
+    Some((classic, packaged))
 }
 
 const CLAUDE_DESKTOP_CONFIG: &str = "claude_desktop_config.json";
@@ -561,6 +582,28 @@ impl Agent {
             AgentId::Hermes => Some(moved.or_else(|| in_home(".hermes"))?.join("config.yaml")),
         }
     }
+
+    /// Every file that may hold Toolcrab's entry, existing or not: [`Agent::config_file`], and also
+    /// the ones it did not choose (OpenCode's other extension, Claude Desktop's other folders on
+    /// Windows). Empty when it is `None`.
+    ///
+    /// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+    pub fn config_files(&self, os: Os, system: &dyn System) -> Vec<PathBuf> {
+        let Some(chosen) = self.config_file(os, system) else {
+            return Vec::new();
+        };
+        match self.id {
+            AgentId::OpenCode => ["json", "jsonc"]
+                .map(|extension| chosen.with_extension(extension))
+                .into(),
+            AgentId::ClaudeDesktop if os == Os::Windows => windows_desktop_dirs(system)
+                .into_iter()
+                .flat_map(|(classic, packaged)| std::iter::once(classic).chain(packaged))
+                .map(|dir| dir.join(CLAUDE_DESKTOP_CONFIG))
+                .collect(),
+            _ => vec![chosen],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -590,7 +633,11 @@ pub(crate) mod tests {
         pub shell_calls: RefCell<Vec<(PathBuf, String)>>,
         /// The answers to `run`, in order; a run with none left panics.
         pub replies: RefCell<VecDeque<Result<Ran, String>>>,
-        /// Every run, in order.
+        /// The answer to a `--version` run; `None`: that of OpenCode 2.4.0.
+        pub version: Option<Result<Ran, String>>,
+        /// Every `--version` run, in order.
+        pub version_runs: RefCell<Vec<RunCall>>,
+        /// Every other run, in order.
         pub runs: RefCell<Vec<RunCall>>,
         /// The stdin bytes of every run, in order.
         pub inputs: RefCell<Vec<Vec<u8>>>,
@@ -601,6 +648,10 @@ pub(crate) mod tests {
         /// A file every run writes, as an agent CLI that changes its config.
         pub run_writes: Option<(PathBuf, String)>,
         pub read_only: HashSet<PathBuf>,
+        /// Files whose removal fails, as in a read-only folder.
+        pub unremovable: HashSet<PathBuf>,
+        /// What another program writes to a file just before `replace_file` looks at it.
+        pub meanwhile: HashMap<PathBuf, String>,
         /// What `processes` lists; `None`: the listing fails.
         pub processes: Option<Vec<ProcessSample>>,
         /// What `process_args` gives per pid; a pid not here is unreadable.
@@ -692,12 +743,23 @@ pub(crate) mod tests {
             input: &[u8],
             timeout: Duration,
         ) -> Result<Ran, String> {
-            self.runs.borrow_mut().push((
+            let call = (
                 program.to_path_buf(),
                 args.to_vec(),
                 dir.to_path_buf(),
                 timeout,
-            ));
+            );
+            if args == ["--version"] {
+                self.version_runs.borrow_mut().push(call);
+                return self.version.clone().unwrap_or_else(|| {
+                    Ok(Ran {
+                        code: Some(0),
+                        stdout: "opencode v2.4.0\n".into(),
+                        stderr: String::new(),
+                    })
+                });
+            }
+            self.runs.borrow_mut().push(call);
             self.inputs.borrow_mut().push(input.to_vec());
             if let Some((path, text)) = &self.run_writes {
                 self.files
@@ -724,6 +786,13 @@ pub(crate) mod tests {
             Ok(())
         }
 
+        fn remove_file(&self, path: &Path) -> io::Result<bool> {
+            if self.unremovable.contains(path) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(self.files.borrow_mut().remove(path).is_some())
+        }
+
         fn is_read_only(&self, path: &Path) -> bool {
             self.read_only.contains(path)
         }
@@ -738,6 +807,9 @@ pub(crate) mod tests {
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
             }
             let mut files = self.files.borrow_mut();
+            if let Some(text) = self.meanwhile.get(path) {
+                files.insert(path.to_path_buf(), text.as_bytes().to_vec());
+            }
             if files.get(path).map(Vec::as_slice) != expected {
                 return Err(ReplaceError::Changed);
             }
@@ -1163,6 +1235,59 @@ pub(crate) mod tests {
         );
         let neither = unix_home();
         assert_eq!(config(AgentId::OpenCode, Os::Linux, &neither), Some(json));
+    }
+
+    #[test]
+    fn every_file_an_entry_may_be_in_is_listed_also_the_ones_not_chosen() {
+        let folder = under("/home/me", &[".config", "opencode"]);
+        let both = vec![folder.join("opencode.json"), folder.join("opencode.jsonc")];
+        for home in [unix_home(), unix_home().path(&both[1])] {
+            let files = AgentId::OpenCode.agent().config_files(Os::Linux, &home);
+            assert_eq!(files, both);
+        }
+        for id in [AgentId::ClaudeCode, AgentId::ClaudeDesktop, AgentId::Codex] {
+            let home = unix_home();
+            assert_eq!(
+                id.agent().config_files(Os::Linux, &home),
+                vec![config(id, Os::Linux, &home).unwrap()],
+                "{id:?}"
+            );
+        }
+        let local = r"C:\Users\me\AppData\Local";
+        let package = under(local, &["Packages", "Claude_abc"]);
+        let windows = windows_home()
+            .env("LOCALAPPDATA", local)
+            .path(package.clone());
+        assert_eq!(
+            AgentId::ClaudeDesktop
+                .agent()
+                .config_files(Os::Windows, &windows),
+            vec![
+                under(
+                    r"C:\Users\me\AppData\Roaming",
+                    &["Claude", CLAUDE_DESKTOP_CONFIG]
+                ),
+                ["LocalCache", "Roaming", "Claude", CLAUDE_DESKTOP_CONFIG]
+                    .iter()
+                    .fold(package, |path, part| path.join(part)),
+            ]
+        );
+        for agent in AGENTS {
+            let none = agent.config_files(Os::Windows, &FakeSystem::default());
+            assert_eq!(none, Vec::<PathBuf>::new(), "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_removed_once_and_a_folder_in_its_place_is_an_error() {
+        let dir = toolcrab_core::testing::TempDir::new("agents-remove-file");
+        let file = dir.path().join("a.toolcrab-backup");
+        fs::write(&file, "{}").unwrap();
+        assert!(RealSystem.remove_file(&file).unwrap());
+        assert!(!RealSystem.remove_file(&file).unwrap(), "already gone");
+        fs::create_dir(&file).unwrap();
+        assert!(RealSystem.remove_file(&file).is_err());
+        assert!(file.is_dir());
     }
 
     /// Runs `script` in `sh` with `input` as [`System::run`] gives it.

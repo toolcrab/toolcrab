@@ -3,29 +3,164 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::AwakeGuard;
 
-/// Starts `command` without waiting; a small thread waits for it so no zombie process stays,
-/// and logs a failure, naming the program by its file name.
+/// Starts `command` without waiting; an error only when it cannot start. Its end is waited for in
+/// the background, so no zombie process stays, and a failure is logged with the program's file
+/// name. Where no thread can start for that, a later start reaps it.
 pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
     let name = program_name(&command);
-    reap(command.spawn()?, name)
+    let child = command.spawn()?;
+    reap(Started { child, name }, |_| {});
+    Ok(())
 }
 
-/// Waits for `child` on a small thread, which logs its failure.
-fn reap(mut child: Child, name: String) -> anyhow::Result<()> {
-    std::thread::Builder::new()
-        .name(format!("toolcrab-{name}"))
-        .spawn(move || match child.wait() {
+/// [`spawn_and_reap`]; `worked` runs on another thread once the program ended with success, or
+/// still runs after `within`. It is dropped without a call after a failure, and where no thread
+/// can start to watch the program.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn spawn_and_tell(
+    mut command: Command,
+    within: Duration,
+    worked: impl FnOnce() + Send + 'static,
+) -> anyhow::Result<()> {
+    let name = program_name(&command);
+    let child = command.spawn()?;
+    reap(Started { child, name }, tell(within, worked));
+    Ok(())
+}
+
+/// The watch of [`spawn_and_tell`], for [`reap_on`].
+#[cfg(any(target_os = "linux", test))]
+fn tell(
+    within: Duration,
+    worked: impl FnOnce() + Send + 'static,
+) -> impl FnOnce(&mut Started) + Send + 'static {
+    move |started| {
+        if started.ends_well(within).is_ok() {
+            worked();
+        }
+    }
+}
+
+/// A program this process started and has to reap.
+struct Started {
+    child: Child,
+    name: String,
+}
+
+impl Started {
+    /// Waits up to `within` for the end: true once it ended with success, false when it still
+    /// runs then; an error, which names the program, after a failure.
+    fn ends_well(&mut self, within: Duration) -> anyhow::Result<bool> {
+        use anyhow::Context;
+
+        let name = &self.name;
+        let started = Instant::now();
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(true),
+                Ok(Some(status)) => anyhow::bail!("`{name}` ended with {status}"),
+                Ok(None) if started.elapsed() < within => std::thread::sleep(EXIT_POLL),
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("cannot wait for `{name}`"));
+                }
+            }
+        }
+    }
+
+    /// Waits for the end and logs a failure.
+    fn reap(mut self) {
+        let ended = self.child.wait();
+        self.log_end(ended);
+    }
+
+    /// Whether it still runs; one that ended is reaped, and its failure logged.
+    fn still_runs(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                self.log_end(Ok(status));
+                false
+            }
+            Err(error) => {
+                self.log_end(Err(error));
+                false
+            }
+        }
+    }
+
+    fn log_end(&self, ended: std::io::Result<ExitStatus>) {
+        let name = &self.name;
+        match ended {
             Ok(status) if status.success() => {}
             Ok(status) => log::warn!("`{name}` ended with {status}"),
             Err(error) => log::warn!("cannot wait for `{name}`: {:?}", error.kind()),
-        })?;
-    Ok(())
+        }
+    }
+}
+
+/// The programs no thread could start for.
+type Left = Mutex<Vec<Started>>;
+
+/// Runs `watch` on `started` and then reaps it, on a small thread.
+fn reap(started: Started, watch: impl FnOnce(&mut Started) + Send + 'static) {
+    static LEFT: Left = Mutex::new(Vec::new());
+    let thread = std::thread::Builder::new().name(format!("toolcrab-{}", started.name));
+    reap_on(|work| thread.spawn(work).map(drop), &LEFT, started, watch);
+}
+
+/// [`reap`] on the thread that `start` gives the work to, which then reaps what is `left` too.
+/// When `start` fails, `watch` is dropped and `started` joins `left`, of which every program that
+/// ended is reaped at once.
+///
+/// Decision record: `docs/adr/0134-known-limit-unwaited-program-stays-zombie.md`.
+fn reap_on(
+    start: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    left: &'static Left,
+    started: Started,
+    watch: impl FnOnce(&mut Started) + Send + 'static,
+) {
+    let (give, given) = mpsc::channel::<Started>();
+    let work = Box::new(move || {
+        if let Ok(mut started) = given.recv() {
+            watch(&mut started);
+            started.reap();
+        }
+        while let Some(started) = take_one(left) {
+            started.reap();
+        }
+    });
+    match start(work) {
+        Ok(()) => {
+            let _ = give.send(started);
+        }
+        Err(error) => {
+            log::warn!(
+                "cannot start a thread to wait for `{}`: {:?}",
+                started.name,
+                error.kind()
+            );
+            let mut left = lock(left);
+            left.push(started);
+            left.retain_mut(Started::still_runs);
+        }
+    }
+}
+
+/// One of `left`, which is free again while the caller waits for it.
+fn take_one(left: &Left) -> Option<Started> {
+    lock(left).pop()
+}
+
+fn lock(left: &Left) -> MutexGuard<'_, Vec<Started>> {
+    left.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Starts `command` so that it outlives this process: stdin, stdout and stderr are null, and the
@@ -43,24 +178,18 @@ pub fn spawn_detached_and_check(command: Command, timeout: Duration) -> anyhow::
     use anyhow::Context;
 
     let name = program_name(&command);
-    let mut child = detached(command)
+    let child = detached(command)
         .spawn()
         .with_context(|| format!("cannot start `{name}`"))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => anyhow::bail!("`{name}` ended with {status}"),
-            Ok(None) if started.elapsed() < timeout => std::thread::sleep(EXIT_POLL),
-            Ok(None) => {
-                log::info!("`{name}` still runs after {timeout:?}; it counts as started");
-                return reap(child, name);
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot wait for `{name}`"));
-            }
-        }
+    let mut started = Started { child, name };
+    if !started.ends_well(timeout)? {
+        log::info!(
+            "`{}` still runs after {timeout:?}; it counts as started",
+            started.name
+        );
+        reap(started, |_| {});
     }
+    Ok(())
 }
 
 /// How long opening a file waits for `open` or `xdg-open` to end. `open` tells in milliseconds that
@@ -334,6 +463,140 @@ mod tests {
     fn a_program_that_starts_is_reaped_in_the_background() {
         spawn_and_reap(Command::new("true")).unwrap();
         spawn_and_reap(Command::new("false")).unwrap();
+    }
+
+    /// A program that runs until its stdin, given too, is dropped.
+    #[cfg(unix)]
+    fn held() -> (Started, std::process::ChildStdin) {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let name = "cat".into();
+        (Started { child, name }, stdin)
+    }
+
+    #[cfg(unix)]
+    fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+
+    /// Whether `pid` is no child of this process any more.
+    #[cfg(unix)]
+    fn reaped(pid: u32) -> bool {
+        // SAFETY: a null status is allowed; WNOHANG never blocks.
+        let answer =
+            unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+        answer == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+    }
+
+    /// Waits for the end of the child `pid` and leaves it to be reaped.
+    #[cfg(unix)]
+    fn wait_for_end(pid: u32) {
+        // SAFETY: an all-zero `siginfo_t` is valid.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is valid and writable; WNOWAIT leaves the child waitable.
+        let answer = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(answer, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_no_thread_could_wait_for_is_reaped_by_the_thread_of_the_next_one() {
+        static LEFT: Left = Mutex::new(Vec::new());
+        let (first, first_stdin) = held();
+        let (second, second_stdin) = held();
+        let pids = [first.child.id(), second.child.id()];
+        reap_on(no_thread, &LEFT, first, |_| {});
+        reap_on(no_thread, &LEFT, second, |_| {});
+        assert_eq!(lock(&LEFT).len(), 2, "both still run and are kept");
+
+        let (third, third_stdin) = held();
+        let third_pid = third.child.id();
+        let mut thread = None;
+        let start = |work: Box<dyn FnOnce() + Send>| {
+            thread = Some(std::thread::spawn(work));
+            Ok(())
+        };
+        reap_on(start, &LEFT, third, |_| {});
+        drop((first_stdin, second_stdin, third_stdin));
+        thread.unwrap().join().unwrap();
+        assert!(lock(&LEFT).is_empty());
+        assert!(reaped(third_pid));
+        assert!(pids.into_iter().all(reaped));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ended_is_reaped_by_the_next_start_even_without_a_thread() {
+        static LEFT: Left = Mutex::new(Vec::new());
+        let (first, first_stdin) = held();
+        let first_pid = first.child.id();
+        reap_on(no_thread, &LEFT, first, |_| {});
+        drop(first_stdin);
+        wait_for_end(first_pid);
+
+        let (second, second_stdin) = held();
+        let second_pid = second.child.id();
+        reap_on(no_thread, &LEFT, second, |_| {});
+        assert!(reaped(first_pid));
+        let kept: Vec<u32> = lock(&LEFT).iter().map(|left| left.child.id()).collect();
+        assert_eq!(kept, [second_pid], "the one that still runs");
+
+        drop(second_stdin);
+        take_one(&LEFT).unwrap().reap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_program_that_works_is_told() {
+        let limit = Duration::from_secs(30);
+        let told = |program: &str| {
+            let (send, told) = mpsc::channel();
+            spawn_and_tell(Command::new(program), limit, move || {
+                send.send(()).unwrap();
+            })
+            .unwrap();
+            told.recv()
+        };
+        assert_eq!(told("true"), Ok(()));
+        assert_eq!(told("false"), Err(mpsc::RecvError), "a failure");
+
+        static LEFT: Left = Mutex::new(Vec::new());
+        let (runs, stdin) = held();
+        let (send, told) = mpsc::channel();
+        let watch = tell(Duration::ZERO, move || send.send(()).unwrap());
+        let mut thread = None;
+        let start = |work: Box<dyn FnOnce() + Send>| {
+            thread = Some(std::thread::spawn(work));
+            Ok(())
+        };
+        reap_on(start, &LEFT, runs, watch);
+        assert_eq!(told.recv(), Ok(()), "still runs after the limit");
+        drop(stdin);
+        thread.unwrap().join().unwrap();
+
+        let (unwatched, stdin) = held();
+        let (send, told) = mpsc::channel::<()>();
+        let watch = tell(limit, move || send.send(()).unwrap());
+        reap_on(no_thread, &LEFT, unwatched, watch);
+        assert_eq!(told.recv(), Err(mpsc::RecvError), "nobody watched it");
+        drop(stdin);
+        take_one(&LEFT).unwrap().reap();
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_never_told() {
+        let missing = Command::new("/nonexistent/toolcrab-test-no-such-program");
+        let (send, told) = mpsc::channel::<()>();
+        let limit = Duration::from_secs(30);
+        assert!(spawn_and_tell(missing, limit, move || send.send(()).unwrap()).is_err());
+        assert_eq!(told.recv(), Err(mpsc::RecvError));
     }
 
     #[cfg(unix)]

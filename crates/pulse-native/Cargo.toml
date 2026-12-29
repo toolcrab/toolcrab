@@ -8,4 +8,7 @@ keywords = ["pulseaudio", "pipewire", "audio", "protocol", "linux"]
 categories = ["multimedia::audio", "network-programming", "os::linux-apis"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [dependencies]

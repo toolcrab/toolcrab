@@ -97,6 +97,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Shows `colors`, newest first, as the history.
+    #[cfg(test)]
+    pub(crate) fn load(&self, colors: Vec<Rgb>) {
+        let limit = lock(&self.state).settings.history_limit();
+        lock(&self.state).history = History::new(colors, limit);
+    }
+
     pub fn set_notifier(&self, notifier: Notifier) {
         *lock(&self.notifier) = notifier;
     }

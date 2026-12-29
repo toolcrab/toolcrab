@@ -298,7 +298,13 @@ pub fn on_capabilities_changed(seen: Capabilities, on_change: OnChange) {
 
 /// Replaces the probed capabilities with `change` of them, and tells the watchers when that
 /// changed anything.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only on Linux can a desktop service, such as the tray host, first answer after the probe"
+    )
+)]
 pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilities) {
     let watchers = ON_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
     let before = capabilities();
@@ -318,10 +324,15 @@ pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilit
 static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
 const _: () = assert!(Capability::ALL.len() <= u64::BITS as usize);
 
-/// Takes `capability` away for the rest of this run: a function that turned out not to work here
-/// (an undocumented system interface that changed) is hidden from then on, like one the probe did
-/// not find.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// Takes `capability` away for the rest of this run: a function the probe found and that turned
+/// out not to work here is hidden from then on, like one the probe did not find.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only Windows has functions that can turn out not to work after the probe"
+    )
+)]
 pub(crate) fn withdraw(capability: Capability) {
     WITHDRAWN.fetch_or(bit(capability), Ordering::SeqCst);
 }
@@ -348,6 +359,7 @@ fn without(capabilities: Capabilities, withdrawn: u64) -> Capabilities {
 ///
 /// Decision record: `docs/adr/0011-macos-absent-audio-functions.md`.
 /// Decision record: `docs/adr/0017-test-builds-touch-no-system.md`.
+/// Decision record: `docs/adr/0113-known-limit-linux-selection-and-drag-out.md`.
 fn probe() -> Capabilities {
     #[cfg(target_os = "macos")]
     return Capabilities::ALL
@@ -438,7 +450,13 @@ fn probe() -> Capabilities {
 
 /// The functions a Windows app gets only through its boost, each offered as far as `boost`
 /// itself, and nothing else.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only the Windows probe asks it; it is built everywhere so that its test runs on every OS"
+    )
+)]
 fn windows_boost(boost: Support) -> Capabilities {
     Capabilities {
         app_boost: boost,
@@ -1097,6 +1115,30 @@ mod tests {
             let error = crate::set_launch_at_login(enabled, &command).unwrap_err();
             assert!(is_unsupported(&error), "{error:#}");
         }
+        assert!(is_unsupported(&crate::login_entry_program().unwrap_err()));
+        match crate::remove_login_entry(&command.program) {
+            crate::EntryRemoval::Failed(error) => assert!(is_unsupported(&error), "{error:#}"),
+            outcome => panic!("{outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn a_test_build_never_reads_or_removes_the_menu_entry() {
+        assert!(is_unsupported(
+            &crate::menu_entry_program(crate::APP_ID).unwrap_err()
+        ));
+        match crate::remove_menu_entry(crate::APP_ID, std::path::Path::new("/usr/bin/toolcrab")) {
+            crate::EntryRemoval::Failed(error) => assert!(is_unsupported(&error), "{error:#}"),
+            outcome => panic!("{outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn a_test_build_never_resets_the_permissions() {
+        assert!(matches!(
+            crate::reset_permissions(),
+            crate::PermissionsReset::Unsupported
+        ));
     }
 
     #[test]

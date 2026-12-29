@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription,
-    Window, div,
+    AnyElement, App, Context, Div, Entity, Global, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::button::Button;
-use gpui_component::{Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::PanelPlace;
 use toolcrab_core::setting::SettingSpec;
@@ -36,6 +36,7 @@ use super::language_picker::{self, applied_codes};
 use super::logic::{Advice, LanguageHint, advice, removable};
 use super::quick::{self, QUICK_ID, quick_item};
 use super::replacements;
+use super::sending::{Change, send_detached};
 use super::text_actions;
 use super::voice_phrases;
 use super::{DictationModel, model_view};
@@ -44,10 +45,11 @@ use crate::service::{
     AfterStop, AudioDays, Failure, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, MicGate, Shared};
+use toolcrab_ui::clicks::first_click;
 
 /// The texts of the service's notices and of its island activity; the service names them by
 /// these keys.
-pub const NOTICE_TEXTS: [&str; 16] = [
+pub const NOTICE_TEXTS: [&str; 24] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
@@ -55,6 +57,7 @@ pub const NOTICE_TEXTS: [&str; 16] = [
     key!("dictation.notice.copy_failed"),
     key!("dictation.notice.paste_failed"),
     key!("dictation.notice.save_failed"),
+    key!("dictation.notice.delete_failed"),
     key!("dictation.notice.not_pasted_access"),
     key!("dictation.notice.not_pasted_app"),
     key!("dictation.notice.not_pasted_elevated"),
@@ -64,6 +67,13 @@ pub const NOTICE_TEXTS: [&str; 16] = [
     key!("dictation.notice.actions_busy"),
     key!("dictation.notice.still_paused"),
     key!("dictation.island.paused"),
+    key!("dictation.failure.model"),
+    key!("dictation.failure.audio"),
+    key!("dictation.failure.decoder"),
+    key!("dictation.refusal.no_permission"),
+    key!("dictation.refusal.disk_full"),
+    key!("dictation.refusal.file_gone"),
+    key!("dictation.refusal.failed"),
 ];
 
 /// What the app shows of the dictation, as a GPUI global.
@@ -245,9 +255,14 @@ fn apply(cx: &mut App) {
 }
 
 /// The feature's shared state, for the settings' live apply.
-struct SharedGlobal(Arc<Shared>);
+pub(super) struct SharedGlobal(pub(super) Arc<Shared>);
 
 impl Global for SharedGlobal {}
+
+pub(super) fn shared(cx: &App) -> Option<Arc<Shared>> {
+    cx.try_global::<SharedGlobal>()
+        .map(|shared| shared.0.clone())
+}
 
 impl FeatureUi for DictationFeatureUi {
     fn id(&self) -> &'static str {
@@ -532,45 +547,89 @@ fn model_state_row(advice: Option<Advice>) -> Row {
 
 /// The downloaded models other than the chosen one, each with a button that deletes its file.
 fn other_models_field() -> Control {
-    Control::custom("dictation_other_models", |_, _, cx| {
-        let chosen = dictation_settings(cx).model().id;
-        let others = cx
-            .try_global::<DictationUi>()
-            .map(|ui| removable(&ui.0.read(cx).downloaded, chosen))
-            .unwrap_or_default();
-        let lines = others.into_iter().enumerate().map(|(i, id)| {
-            h_flex()
-                .w_full()
-                .min_h_6()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .child(model_label(id)),
-                )
-                .child(
-                    icon_button(
-                        ("dictation-model-delete", i),
-                        Lucide::Trash,
-                        t!("settings.dictation.other_model_delete"),
-                    )
-                    .flex_none()
-                    .on_click(move |_, _, cx| {
-                        host::dispatch(Command::new(MODEL_DELETE, json!({ "id": id })), cx);
-                    }),
-                )
-        });
-        v_flex().w_full().gap_1().children(lines).into_any_element()
+    Control::custom("dictation_other_models", |_, window, cx| {
+        other_models(window, cx)
     })
 }
 
+/// The Delete of a downloaded model.
+#[derive(Default)]
+struct ModelDelete {
+    /// The one under way; until it ends no other one is sent.
+    change: Change,
+    /// Why the last one was refused.
+    refused: Option<String>,
+}
+
+impl ModelDelete {
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
+    fn send(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.change.under_way() {
+            return;
+        }
+        self.refused = None;
+        let command = Command::new(MODEL_DELETE, json!({ "id": id }));
+        self.change = send_detached(command, cx, |delete: &mut Self, reason, _| {
+            delete.refused = Some(reason);
+        });
+    }
+}
+
+fn other_models(window: &mut Window, cx: &mut App) -> AnyElement {
+    let delete =
+        window.use_keyed_state("dictation-model-delete", cx, |_, _| ModelDelete::default());
+    let deleting = delete.read(cx).change.under_way();
+    let refused = delete.read(cx).refused.clone().map(|reason| {
+        div()
+            .debug_selector(|| "dictation-model-delete-refused".into())
+            .text_xs()
+            .text_color(cx.theme().danger)
+            .child(reason)
+    });
+    let chosen = dictation_settings(cx).model().id;
+    let others = cx
+        .try_global::<DictationUi>()
+        .map(|ui| removable(&ui.0.read(cx).downloaded, chosen))
+        .unwrap_or_default();
+    let lines = others.into_iter().map(|id| {
+        let delete = delete.clone();
+        h_flex()
+            .w_full()
+            .min_h_6()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .child(model_label(id)),
+            )
+            .child(
+                icon_button(
+                    SharedString::from(format!("dictation-model-delete-{id}")),
+                    Lucide::Trash,
+                    t!("settings.dictation.other_model_delete"),
+                )
+                .debug_selector(move || format!("dictation-model-delete-{id}"))
+                .flex_none()
+                .disabled(deleting)
+                .on_click(first_click(move |_, _, cx| {
+                    delete.update(cx, |delete, cx| delete.send(id, cx));
+                })),
+            )
+    });
+    v_flex()
+        .w_full()
+        .gap_1()
+        .children(lines)
+        .children(refused)
+        .into_any_element()
+}
+
 /// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and the
-/// button that fits (Download, Cancel, Try again); a failure's raw error is in the text's tooltip,
-/// under the whole text.
+/// button that fits (Download, Cancel, Try again).
 pub(super) fn model_state(row: Div, cx: &App) -> Div {
     let state = cx
         .try_global::<DictationUi>()
@@ -1085,7 +1144,11 @@ fn page_groups(
 
 #[cfg(test)]
 mod tests {
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
+
+    use super::super::sending::testing;
     use super::*;
+    use crate::service::testing::{rig, wait_for};
     use crate::service::{self, DownloadFailure, FailureCause};
     use toolcrab_platform::Capabilities;
 
@@ -1287,8 +1350,11 @@ mod tests {
 
     #[test]
     fn the_notice_texts_are_the_services_keys() {
+        let details = Failure::ALL.map(Failure::text).into_iter();
+        let details = details.chain(service::Cause::ALL.map(service::Cause::text));
+        assert_eq!(NOTICE_TEXTS[17..], details.collect::<Vec<_>>());
         assert_eq!(
-            NOTICE_TEXTS,
+            NOTICE_TEXTS[..17],
             [
                 service::COPIED,
                 service::SAVED,
@@ -1297,6 +1363,7 @@ mod tests {
                 service::COPY_FAILED,
                 service::PASTE_FAILED,
                 service::SAVE_FAILED,
+                service::DELETE_FAILED,
                 service::NOT_PASTED_ACCESS,
                 service::NOT_PASTED_APP,
                 service::NOT_PASTED_ELEVATED,
@@ -2243,5 +2310,92 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             declared
         );
+    }
+
+    #[derive(Default)]
+    struct Sent(Vec<Command>);
+
+    impl Global for Sent {}
+
+    #[gpui::test]
+    fn a_double_click_deletes_one_model(cx: &mut gpui::TestAppContext) {
+        const FIRST: &str = "dictation-model-delete-one";
+        const SECOND: &str = "dictation-model-delete-two";
+        for (button, id) in [(FIRST, "one"), (SECOND, "two")] {
+            testing::install(rig(&format!("ui-models-{id}")), cx);
+            cx.update(|cx| {
+                cx.set_global(Sent::default());
+                cx.set_global(host::Host {
+                    ask: |command, cx| {
+                        cx.global_mut::<Sent>().0.push(command);
+                        Ok(json!({}))
+                    },
+                    ..quiet_host()
+                });
+            });
+            let list = |cx: &mut App| {
+                let gone = |id: &str| cx.global::<Sent>().0.iter().any(|c| c.args["id"] == id);
+                let left = ["one", "two", "six"].into_iter().filter(|id| !gone(id));
+                let left: Vec<_> = left.collect();
+                let model = cx.global::<DictationUi>().0.clone();
+                model.update(cx, |model, _| model.downloaded = left);
+            };
+            cx.update(list);
+            let (_, cx) = cx.add_window_view(|_, _| testing::Page::new(other_models));
+            let at = testing::middle(button, cx);
+            for click_count in [1, 2] {
+                testing::click_at(at, click_count, cx);
+                cx.run_until_parked();
+                cx.update(|_, cx| list(cx));
+            }
+            let sent = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0));
+            assert_eq!(sent, [Command::new(MODEL_DELETE, json!({ "id": id }))]);
+        }
+    }
+
+    /// The service has the model chosen that the page lists as another one, until its settings
+    /// follow.
+    #[gpui::test]
+    fn a_refused_delete_of_a_model_says_why_under_the_list(cx: &mut gpui::TestAppContext) {
+        const TRASH: &str = "dictation-model-delete-small-q5_1";
+        const REFUSED: &str = "dictation-model-delete-refused";
+        let rig = rig("ui-model-refused");
+        rig.install();
+        let shared = testing::install(rig, cx);
+        wait_for("the model", || {
+            shared.read_snapshot(|s| s.downloaded.contains(&SMALL_Q5)) == Some(true)
+        });
+        testing::follow(&shared, cx);
+        cx.update(|cx| {
+            let mut page = Settings::default();
+            page.set_key(ID, "model", TURBO_Q5);
+            cx.set_global(TestSettings(page));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| testing::Page::new(other_models));
+        for _ in 0..2 {
+            let gate = testing::hold(&shared);
+            testing::click(TRASH, cx);
+            assert!(cx.debug_bounds(REFUSED).is_none(), "no answer yet");
+            let waiting = testing::fill(TRASH, cx);
+            testing::click(TRASH, cx);
+            drop(gate);
+            cx.run_until_parked();
+            testing::draw(cx);
+            let reason = cx.debug_bounds(REFUSED).expect("drawn");
+            let trash = cx.debug_bounds(TRASH).expect("the model is still listed");
+            assert!(reason.top() >= trash.bottom());
+            assert_ne!(testing::fill(TRASH, cx), waiting, "looked disabled");
+        }
+        let chosen = DictationSettings {
+            model: TURBO_Q5.into(),
+            ..crate::service::testing::settings()
+        };
+        shared.set_settings(chosen);
+        testing::click(TRASH, cx);
+        cx.run_until_parked();
+        testing::draw(cx);
+        assert!(cx.debug_bounds(TRASH).is_none(), "deleted on a retry");
+        assert!(cx.debug_bounds(REFUSED).is_none());
+        assert_eq!(shared.read_snapshot(|s| s.downloaded.len()), Some(0));
     }
 }

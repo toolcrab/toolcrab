@@ -856,7 +856,7 @@ impl Rig {
     fn saved_failed(&self, samples: &[f32]) -> &'static str {
         let id = "20261120T000000-0001";
         let mut d = saved(&self.store(), id, State::Transcribing, Some(samples));
-        d.fail("boom".into()).unwrap();
+        d.fail("boom".into(), Failure::Decoder).unwrap();
         self.store().save(&d).unwrap();
         id
     }
@@ -1018,14 +1018,11 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
         panic!("a notice last")
     };
     assert_eq!(notice.text, Label::key(COPY_FAILED));
-    assert_eq!(
-        notice.detail,
-        Some(Detail::Text("the fake outlet fails".into()))
-    );
+    assert_eq!(notice.detail, None, "the system's words are in the log");
     assert_eq!(troubles(&handle), [(failing.clone(), Why::Copy)]);
     assert_eq!(
         handle.paste(&failing),
-        Err(Error::Failed("the fake outlet fails".into()))
+        Err(Error::Failed(Fault::other("the fake outlet fails")))
     );
     *lock(&rig.outlet.failing) = false;
     handle.copy(&kept).unwrap();
@@ -1347,7 +1344,7 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
     let store = rig.store();
     let id = "20261120T000000-0001";
     let mut d = saved(&store, id, State::Transcribing, Some(&one(4)));
-    d.fail("boom".into()).unwrap();
+    d.fail("boom".into(), Failure::Decoder).unwrap();
     store.save(&d).unwrap();
     let handle = rig.start();
     assert_eq!(find(&handle, id).state, State::Failed);
@@ -2241,7 +2238,7 @@ fn an_edit_that_cannot_be_written_is_an_error_and_leaves_the_dictation_as_it_was
     rig.clock.advance(1_000);
     let refused = handle.edit(&id, "Not saved.");
     assert!(
-        matches!(&refused, Err(Error::Failed(why)) if why.contains(&id)),
+        matches!(&refused, Err(Error::Failed(why)) if why.reason.contains(&id)),
         "{refused:?}"
     );
     assert_eq!(
@@ -2288,7 +2285,7 @@ fn an_edit_is_refused_until_the_text_is_done_for_empty_text_and_for_an_unknown_i
     let store = rig.store();
     let failed = "20261120T000000-0001";
     let mut d = saved(&store, failed, State::Transcribing, Some(&one(4)));
-    d.fail("boom".into()).unwrap();
+    d.fail("boom".into(), Failure::Decoder).unwrap();
     store.save(&d).unwrap();
     let handle = rig.start();
     assert_eq!(
@@ -3473,10 +3470,11 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 
 #[test]
 fn a_failure_notice_is_an_error() {
-    let notice = failure_notice(PASTE_FAILED, "why".into());
+    let notice = failure_notice(SAVE_FAILED, &Fault::other("why"));
     assert_eq!((notice.kind, notice.tone), (NOTICE, Some(Tone::Error)));
-    assert_eq!(notice.text, Label::key(PASTE_FAILED));
-    assert_eq!(notice.detail, Some(Detail::Text("why".into())));
+    assert_eq!(notice.text, Label::key(SAVE_FAILED));
+    let told = Label::key("dictation.refusal.failed");
+    assert_eq!(notice.detail, Some(Detail::Text(told)), "not the reason");
 }
 
 fn troubles(handle: &DictationHandle) -> Vec<(String, Why)> {
@@ -3501,6 +3499,15 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
         [None],
         "the attention item marks it, not the notice"
     );
+    let details: Vec<_> = lock(&rig.glances.0)
+        .iter()
+        .filter_map(|glance| match glance {
+            Glance::Notice(notice) => notice.detail.clone(),
+            _ => None,
+        })
+        .collect();
+    let says = Label::key("dictation.failure.decoder");
+    assert_eq!(details, [Detail::Text(says)], "not the decoder's own words");
     let second = rig.dictate(&handle, &one(4));
     wait_state(&handle, &second, State::Failed);
     assert_eq!(
@@ -3538,6 +3545,7 @@ mod quiet_stop;
 mod review;
 mod text_actions;
 mod text_model;
+mod undeleted;
 
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {

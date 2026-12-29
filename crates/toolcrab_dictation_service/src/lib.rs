@@ -19,6 +19,7 @@ mod call_mode;
 pub mod deliver;
 pub mod dictation;
 pub mod drafts;
+mod fault;
 pub mod filter;
 pub mod model_files;
 pub mod note;
@@ -48,6 +49,7 @@ pub use call_mode::AskedAside;
 pub use deliver::{Delivery, Moment, NotPasted};
 use deliver::{Pending, Phase};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Quiet, Refusal, State, Version, Waiting};
+pub use fault::{Cause, Fault};
 pub use filter::Filter;
 pub use holder::{Held, TextHolder};
 pub use model_files::ModelRefusal;
@@ -87,7 +89,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use toolcrab_core::duck::{DuckHold, Ducking};
 use toolcrab_core::notice::{
     Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
@@ -164,6 +166,8 @@ pub const COPY_FAILED: &str = "dictation.notice.copy_failed";
 pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
 /// The notice when an edit in review cannot be saved; the review stays open with it.
 pub const SAVE_FAILED: &str = "dictation.notice.save_failed";
+/// The notice when a discarded recording, or the cancelled part of one, is still on the disk.
+pub const DELETE_FAILED: &str = "dictation.notice.delete_failed";
 /// The details of [`COPIED`] when a paste was wanted but did not happen.
 pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
@@ -275,7 +279,10 @@ impl Speaker for CpalSpeaker {
 
 /// Loads the recognizer from a model file and the speech detector from the VAD file.
 pub trait Engines: Send + Sync {
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the recognizer and its speech detector load in one step and stay a pair behind one lock"
+    )]
     fn load(&self, model: &Path, vad: &Path)
     -> Result<(Box<dyn Recognizer>, Box<dyn Vad>), String>;
 }
@@ -467,8 +474,9 @@ pub enum ProbeFailure {
     /// The speech model is not there.
     NoModel,
     Mic(MicProblem),
-    /// The decode or a file failed, with its reason.
-    Error(String),
+    /// A file failed.
+    Fault(Fault),
+    Decode(Failure),
 }
 
 /// A probe ends this long after its start at the latest: 6 s. Ours.
@@ -646,7 +654,7 @@ pub enum Error {
         duration_ms: u64,
     },
     /// The system refused (a file, the pasteboard).
-    Failed(String),
+    Failed(Fault),
     /// A probe while a dictation records or is being decoded, or while another probe runs.
     Busy,
     /// A probe without the speech model.
@@ -755,7 +763,7 @@ impl fmt::Display for Error {
             Self::PastEnd { duration_ms } => {
                 write!(f, "the recording is only {duration_ms} ms long")
             }
-            Self::Failed(why) => f.write_str(why),
+            Self::Failed(fault) => fault.fmt(f),
             Self::Busy => f.write_str("a dictation or another probe is under way"),
             Self::NoModel => f.write_str("the speech model is not there"),
             Self::NoReview(id) => write!(f, "dictation {id} is not in review"),
@@ -787,7 +795,7 @@ impl From<toolcrab_text_service::service::Refused> for Error {
         match refused {
             Refused::Stopped => Self::TextOff,
             Refused::Downloading => Self::Model(ModelRefusal::Downloading),
-            Refused::Failed(why) => Self::Failed(why),
+            Refused::Failed(why) => Self::Failed(Fault::other(why.detail)),
         }
     }
 }
@@ -1190,7 +1198,9 @@ impl DictationHandle {
     }
 
     /// Stops the recording and deletes the dictation with its folder; of a continuation only the
-    /// new part goes.
+    /// new part goes. What cannot be deleted is [`Error::Failed`] and shows [`DELETE_FAILED`]: the
+    /// recording has ended all the same, and its dictation is as the next start would make it
+    /// ([`recovery::decide`]), to be deleted again.
     pub fn discard(&self) -> Result<(), Error> {
         self.call(Call::Discard)
     }
@@ -1208,7 +1218,8 @@ impl DictationHandle {
     }
 
     /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
-    /// aborted.
+    /// aborted. When its folder cannot be deleted, both end as [`Self::discard`] says; only one that
+    /// recorded shows the notice.
     pub fn delete(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Delete(id.into(), reply))
     }
@@ -2068,7 +2079,8 @@ impl Controller {
         change(&mut next)?;
         self.store
             .save(&next)
-            .map_err(|error| Error::Failed(format!("cannot save dictation {id}: {error:#}")))?;
+            .with_context(|| format!("cannot save dictation {id}"))
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.list[i] = next;
         self.dirty = true;
         Ok(())
@@ -2435,12 +2447,16 @@ impl Controller {
         let audio = self
             .store
             .audio_path(&d.id)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.store
             .save(&d)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         if let Err(error) = self.record(&d.id, &audio, capture, on_air, None, in_toolcrab) {
-            let _ = self.store.delete(&d.id);
+            let id = d.id.clone();
+            self.list.push(d);
+            if let Err(error) = self.remove(&id) {
+                log::error!("dictation {id}: not started, and it stays: {error}");
+            }
             return Err(error);
         }
         let id = d.id.clone();
@@ -2721,14 +2737,26 @@ impl Controller {
     }
 
     /// Drops the recording: a new dictation goes whole, a continuation only its new part.
+    ///
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
     fn discard(&mut self) -> Result<(), Error> {
         let (id, _) = self.end_recording().ok_or(Error::NotRecording)?;
         let from = self
             .index(&id)
             .and_then(|i| self.list[i].continued.as_ref().map(|c| c.from));
-        match from {
+        let dropped = match from {
             Some(from) => self.cancel_continuation(&id, from),
             None => self.remove(&id),
+        };
+        self.not_deleted(&dropped);
+        dropped
+    }
+
+    /// Shows [`DELETE_FAILED`] when `dropped`, the end of a recording to be deleted, failed.
+    fn not_deleted(&self, dropped: &Result<(), Error>) {
+        if let Err(Error::Failed(fault)) = dropped {
+            let notice = failure_notice(DELETE_FAILED, fault);
+            self.glances.notice(notice);
         }
     }
 
@@ -2737,7 +2765,10 @@ impl Controller {
         self.microphone.open().map_err(|error| {
             let problem = match error {
                 CaptureError::NoDevice => MicProblem::NoDevice,
-                CaptureError::Device(why) => MicProblem::Failed(why),
+                CaptureError::Device(why) => {
+                    log::warn!("the microphone does not open: {why}");
+                    MicProblem::Failed(why)
+                }
             };
             self.mic = Some(problem.clone());
             Error::Mic(problem)
@@ -2759,6 +2790,7 @@ impl Controller {
             None => Recorder::start(audio, capture, events),
         };
         let recorder = started.map_err(|error| {
+            log::warn!("the recorder does not start: {error}");
             let problem = MicProblem::Failed(error.to_string());
             self.mic = Some(problem.clone());
             Error::Mic(problem)
@@ -2806,7 +2838,11 @@ impl Controller {
                     Error::Busy => ProbeFailure::Busy,
                     Error::NoModel => ProbeFailure::NoModel,
                     Error::Mic(problem) => ProbeFailure::Mic(problem.clone()),
-                    other => ProbeFailure::Error(other.to_string()),
+                    Error::Failed(fault) => {
+                        log::warn!("the probe does not start: {fault}");
+                        ProbeFailure::Fault(fault.clone())
+                    }
+                    other => ProbeFailure::Fault(Fault::other(other.to_string())),
                 };
                 (ProbeState::Failed(failure), None, Err(error))
             }
@@ -2843,7 +2879,8 @@ impl Controller {
         let audio = self.store.probe_path();
         if let Some(dir) = audio.parent() {
             fs::create_dir_all(dir).map_err(|error| {
-                Error::Failed(format!("cannot make {}: {error}", dir.display()))
+                let what = format!("cannot make {}", dir.display());
+                Error::Failed(Fault::of(anyhow::Error::from(error).context(what)))
             })?;
         }
         let recorder = self
@@ -2979,7 +3016,10 @@ impl Controller {
         }
         let problem = match event {
             RecEvent::Silent => MicProblem::Silent,
-            RecEvent::Failed(why) => MicProblem::Failed(why),
+            RecEvent::Failed(why) => {
+                log::warn!("the microphone failed: {why}");
+                MicProblem::Failed(why)
+            }
             RecEvent::DiskFull => MicProblem::DiskFull,
             RecEvent::Gap { .. } | RecEvent::Flushed | RecEvent::Heard(_) => return,
         };
@@ -3019,9 +3059,10 @@ impl Controller {
                     });
                 }
             }
-            Report::Failed { error, .. } => {
+            Report::Failed { error, failure, .. } => {
                 if self.take_current(PROBE).is_some() {
-                    self.probe_end(ProbeState::Failed(ProbeFailure::Error(error)));
+                    log::warn!("the probe was not decoded: {error}");
+                    self.probe_end(ProbeState::Failed(ProbeFailure::Decode(failure)));
                 }
             }
             Report::Aborted { .. } => drop(self.take_current(PROBE)),
@@ -3055,13 +3096,20 @@ impl Controller {
     fn delete(&mut self, id: &str) -> Result<(), Error> {
         if self.recording.as_ref().is_some_and(|r| r.id == id) {
             self.end_recording();
-        } else if self.index(id).is_none() {
+            let removed = self.remove(id);
+            self.not_deleted(&removed);
+            return removed;
+        }
+        if self.index(id).is_none() {
             return Err(Error::Unknown(id.into()));
         }
         self.remove(id)
     }
 
-    /// Aborts the job and the playback of `id`, then deletes its folder and forgets it.
+    /// Aborts the job and the playback of `id`, then deletes its folder and forgets it. One whose
+    /// folder stays is kept ([`Self::interrupted`]).
+    ///
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
     fn remove(&mut self, id: &str) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
             current.abort();
@@ -3070,9 +3118,10 @@ impl Controller {
             rewriting.cancel();
         }
         self.stop_playback_of(id);
-        self.store
-            .delete(id)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        if let Err(error) = self.store.delete(id) {
+            self.interrupted(id);
+            return Err(Error::Failed(Fault::of(error)));
+        }
         self.list.retain(|d| d.id != id);
         self.troubles.retain(|t| t.id != id);
         self.notes_closed.remove(id);
@@ -3085,6 +3134,26 @@ impl Controller {
         Ok(())
     }
 
+    /// Makes of `id`, whose recording or decoding was ended to delete it, what the next start would
+    /// ([`recovery::decide`]); one in another state stays as it is.
+    fn interrupted(&mut self, id: &str) {
+        let Some(i) = self.index(id) else { return };
+        if !matches!(self.list[i].state, State::Recording | State::Transcribing) {
+            return;
+        }
+        let left = self.store.left_of(&self.list[i]);
+        if let Decision::Keep(d) | Decision::Save(d) = recovery::decide(left) {
+            self.save(&d);
+            self.list[i] = d;
+        }
+        self.resume.take_if(|r| r.id == id);
+        if self.review.as_ref().is_some_and(|r| r.id == id) {
+            self.end_review();
+        }
+        self.dirty = true;
+        self.rewait();
+    }
+
     /// Copies the text of `id`; the text. `for_paste` as in [`Self::put_text`].
     fn copy(&mut self, id: &str, for_paste: bool) -> Result<String, Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
@@ -3093,7 +3162,7 @@ impl Controller {
             return Err(Error::NoText);
         }
         self.put_text(&text, for_paste)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::other(format!("{error:#}"))))?;
         self.handled(id, false);
         Ok(text)
     }
@@ -3170,16 +3239,15 @@ impl Controller {
         let path = self
             .store
             .audio_path(id)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         let samples = match wav::sample_count(&path) {
             Ok(samples) => samples,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Err(Refusal::NoAudio.into());
             }
             Err(error) => {
-                return Err(Error::Failed(format!(
-                    "the recording cannot be read: {error}"
-                )));
+                let error = anyhow::Error::from(error).context("the recording cannot be read");
+                return Err(Error::Failed(Fault::of(error)));
             }
         };
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
@@ -3225,6 +3293,9 @@ impl Controller {
     }
 
     fn speaker_failed(&mut self, problem: SpeakerProblem) -> Error {
+        if let SpeakerProblem::Failed(why) = &problem {
+            log::warn!("the audio output failed: {why}");
+        }
         self.speaker_problem = Some(problem.clone());
         self.dirty = true;
         Error::Speaker(problem)
@@ -3259,6 +3330,7 @@ impl Controller {
         }
         self.stop_playback();
         if let PlayEnd::Failed(why) = end {
+            log::warn!("the playback stopped: {why}");
             self.speaker_problem = Some(SpeakerProblem::Failed(why));
         }
     }
@@ -3290,7 +3362,7 @@ impl Controller {
         };
         self.store
             .save_replacements(&saved)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.replacements = saved.replacements;
         self.builtin_off = saved.builtin_off;
         self.dirty = true;
@@ -3359,7 +3431,7 @@ impl Controller {
     fn save_voice_phrases(&mut self, phrases: Vec<UserPhrase>) -> Result<(), Error> {
         self.store
             .save_voice_phrases(&phrases)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.voice_phrases = phrases;
         self.dirty = true;
         Ok(())
@@ -3369,7 +3441,7 @@ impl Controller {
     fn save_voice_commands(&mut self, commands: Vec<OwnCommand>) -> Result<(), Error> {
         self.store
             .save_voice_commands(&commands)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.voice_commands = commands;
         self.dirty = true;
         Ok(())
@@ -3398,7 +3470,7 @@ impl Controller {
         let id = (0..ID_TRIES)
             .map(|_| voice::new_id((self.random)()))
             .find(|id| !self.voice_commands.iter().any(|c| c.id == *id))
-            .ok_or_else(|| Error::Failed("no free voice command id; try again".into()))?;
+            .ok_or_else(|| Error::Failed(Fault::other("no free voice command id; try again")))?;
         let mut next = self.voice_commands.clone();
         let made = voice::command_add(&mut next, &self.voice_phrases, id, name, phrases, effect)
             .map_err(Error::VoiceCommand)?;
@@ -3447,7 +3519,7 @@ impl Controller {
     fn save_tags(&mut self, tags: Vec<Tag>) -> Result<(), Error> {
         self.store
             .save_tags(&tags::stored(&tags))
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.tags = tags;
         self.dirty = true;
         Ok(())
@@ -3460,7 +3532,7 @@ impl Controller {
         tags::prune(&self.tags, &mut d);
         self.store
             .save(&d)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.list[i] = d;
         self.dirty = true;
         Ok(())
@@ -3473,7 +3545,7 @@ impl Controller {
                 return Ok(id);
             }
         }
-        Err(Error::Failed("no free tag id; try again".into()))
+        Err(Error::Failed(Fault::other("no free tag id; try again")))
     }
 
     /// The tags file is written before the dictation, so a crash between them leaves at most
@@ -3576,7 +3648,10 @@ impl Controller {
             RecEvent::Flushed => {}
             RecEvent::DiskFull | RecEvent::Failed(_) => {
                 self.mic = Some(match event {
-                    RecEvent::Failed(why) => MicProblem::Failed(why),
+                    RecEvent::Failed(why) => {
+                        log::warn!("the microphone failed: {why}");
+                        MicProblem::Failed(why)
+                    }
                     _ => MicProblem::DiskFull,
                 });
                 if let Err(error) = self.stop(StopWith::default()) {
@@ -4071,11 +4146,12 @@ impl Controller {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.end_review();
         }
-        let why = error.clone();
-        if self.step(id, |d| d.fail(why)).is_ok() {
+        log::warn!("dictation {id}: not decoded: {error}");
+        if self.step(id, |d| d.fail(error, failure)).is_ok() {
             self.trouble(id, Why::Decode(failure));
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED));
-            self.glances.notice(notice.detail(error));
+            self.glances
+                .notice(notice.detail(Label::key(failure.text())));
         }
     }
 
@@ -4201,8 +4277,8 @@ impl Controller {
         match (copied, delivery) {
             (Err(error), _) => {
                 self.trouble(id, Why::Copy);
-                self.glances
-                    .notice(notice(COPY_FAILED).detail(format!("{error:#}")));
+                log::warn!("dictation {id}: not copied: {error:#}");
+                self.glances.notice(notice(COPY_FAILED));
             }
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.deliver_later(Pending {
@@ -4443,10 +4519,12 @@ fn recording_activity(paused: Option<bool>) -> Activity {
     }
 }
 
-/// [`NOTICE`] for the failure `key` with its `detail`, as an error.
-fn failure_notice(key: &'static str, detail: String) -> Notice {
+/// [`NOTICE`] for the failure `key` with what the user can do about `fault`, as an error; its
+/// reason goes to the log.
+fn failure_notice(key: &'static str, fault: &Fault) -> Notice {
+    log::warn!("{key}: {fault}");
     Notice::new(NOTICE, Glyph::Dictation, Label::key(key))
-        .detail(detail)
+        .detail(Label::key(fault.cause.text()))
         .tone(Tone::Error)
 }
 

@@ -15,6 +15,7 @@ use crate::APP_ID;
 use crate::login_item::{
     ENTRY_ID, LoginCommand, LoginEntry, read_entry, remove_entry, write_entry,
 };
+use crate::os_entry::EntryProgram;
 
 fn path() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
@@ -36,6 +37,10 @@ pub(crate) fn read() -> Result<Option<LoginEntry>> {
         enabled: allowed(status(&path)),
         ..entry
     }))
+}
+
+pub(crate) fn read_program() -> Result<Option<EntryProgram>> {
+    read_entry(&path()?, program)
 }
 
 /// The `SMAppServiceStatus` of the LaunchAgent at `path`; `None` when it cannot be asked.
@@ -118,6 +123,31 @@ fn parse(text: &str) -> LoginEntry {
         },
         enabled: true,
     }
+}
+
+/// The program that the LaunchAgent `text` starts: its `Program`, which launchd prefers, else the
+/// first of its `ProgramArguments`. Not understood when neither is there as XML text, one is there
+/// twice, or the text has a comment or a `CDATA` section, which may hide either.
+fn program(text: &str) -> EntryProgram {
+    let count = |part: &str| text.matches(part).count();
+    if text.contains("<!--")
+        || text.contains("<![CDATA[")
+        || count("<key>Program</key>") > 1
+        || count("<key>ProgramArguments</key>") > 1
+    {
+        return EntryProgram::NotUnderstood;
+    }
+    let named = match text.split_once("<key>Program</key>") {
+        Some((_, rest)) => rest
+            .trim_start()
+            .strip_prefix("<string>")
+            .and_then(|rest| rest.split_once("</string>"))
+            .map(|(program, _)| unescape(program).into()),
+        None => Some(parse(text).command.program),
+    };
+    named
+        .filter(|program| !program.as_os_str().is_empty())
+        .map_or(EntryProgram::NotUnderstood, EntryProgram::Path)
 }
 
 /// The text of each `<string>` in `array`, unescaped.
@@ -283,6 +313,58 @@ mod tests {
         ] {
             let entry = parse(broken);
             assert_eq!(entry.command, command("", &[]), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn the_program_is_read_back_from_every_agent_written() {
+        for path in [
+            "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+            "/Applications/Tom & Jerry's \"tools\"/<!-- new -->/100%/toolcrab",
+            "/Applications/<key>Program</key>/Інструменти/toolcrab",
+        ] {
+            for args in [&["--background"][..], &[], &["<key>Program</key>"]] {
+                let text = render(&command(path, args), ID, ID).unwrap();
+                assert_eq!(program(&text), EntryProgram::Path(path.into()), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_program_key_wins_over_the_arguments_as_in_launchd() {
+        let arguments =
+            "<key>ProgramArguments</key><array><string>/opt/x</string><string>-b</string></array>";
+        let program_key = "<key>Program</key>\n\t<string>/opt/a &amp; b</string>";
+        for text in [
+            format!("{arguments}{program_key}"),
+            format!("{program_key}{arguments}"),
+            program_key.to_string(),
+        ] {
+            assert_eq!(
+                program(&text),
+                EntryProgram::Path("/opt/a & b".into()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_whose_program_cannot_be_told_is_not_understood() {
+        let arguments = "<key>ProgramArguments</key><array><string>/opt/x</string></array>";
+        for text in [
+            "",
+            "bplist00\u{1}\u{2}",
+            "<key>ProgramArguments</key><array></array>",
+            "<key>ProgramArguments</key><array><string></string></array>",
+            "<key>ProgramArguments</key><array><string>/opt/x",
+            "<key>ProgramArguments</key><string>/opt/x</string>",
+            &format!("<key>Program</key><true/>{arguments}"),
+            &format!("<!-- {arguments} -->"),
+            &format!("{arguments}<!-- edited -->"),
+            &format!("{arguments}{arguments}"),
+            "<key>Program</key><string><![CDATA[/opt/x]]></string>",
+        ] {
+            assert_eq!(program(text), EntryProgram::NotUnderstood, "{text:?}");
         }
     }
 

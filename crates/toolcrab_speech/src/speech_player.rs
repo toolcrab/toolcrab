@@ -405,7 +405,10 @@ impl SpeechPlayer {
 /// [`SpeechEvent::End`] too, so the floor is free. `on_event` must not call [`Arbiter::take`],
 /// [`Arbiter::record`] or [`Arbiter::hush`], nor wait for the dictation service thread, which may
 /// wait in those for this speech's drop: a deadlock.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of `SpeechPlayer::start` and the three that take the floor, passed on unchanged"
+)]
 pub fn read_aloud(
     arbiter: &Arbiter,
     since: Era,

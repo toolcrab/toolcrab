@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::login_item::{LoginCommand, LoginEntry};
+use crate::os_entry::EntryProgram;
 
 /// The autostart entry in the config home `config_home` (`$XDG_CONFIG_HOME`).
 pub fn autostart_file(config_home: &Path, app_id: &str) -> PathBuf {
@@ -31,6 +32,11 @@ fn path() -> Result<PathBuf> {
 #[cfg(target_os = "linux")]
 pub(crate) fn read() -> Result<Option<LoginEntry>> {
     crate::login_item::read_entry(&path()?, parse)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_program() -> Result<Option<EntryProgram>> {
+    crate::login_item::read_entry(&path()?, program)
 }
 
 #[cfg(target_os = "linux")]
@@ -65,16 +71,8 @@ pub fn render(command: &LoginCommand, name: &str, icon: &str) -> Result<String> 
 pub fn parse(text: &str) -> LoginEntry {
     let mut exec = None;
     let mut enabled = true;
-    let mut in_entry = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=').filter(|_| in_entry) else {
-            continue;
-        };
-        match (key.trim_end(), value.trim_start()) {
+    for pair in main_group(text) {
+        match pair {
             ("Exec", value) => exec = Some(parse_exec(value)),
             ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false") => enabled = false,
             _ => {}
@@ -87,6 +85,34 @@ pub fn parse(text: &str) -> LoginEntry {
         }),
         enabled,
     }
+}
+
+/// The keys and values of the `[Desktop Entry]` group, in order.
+fn main_group(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut in_entry = false;
+    text.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            return None;
+        }
+        let (key, value) = line.split_once('=').filter(|_| in_entry)?;
+        Some((key.trim_end(), value.trim_start()))
+    })
+}
+
+/// The program that the desktop entry `text` starts. Stricter than [`parse`]: not understood when
+/// the entry has no `Exec`, a quote is left open, or the program's word has a field code or an
+/// unquoted reserved character, which desktops read in different ways.
+pub fn program(text: &str) -> EntryProgram {
+    main_group(text)
+        .filter(|(key, _)| *key == "Exec")
+        .last()
+        .map(|(_, value)| split_exec(value))
+        .filter(|exec| exec.clear)
+        .and_then(|exec| exec.words.into_iter().next())
+        .map_or(EntryProgram::NotUnderstood, |word| {
+            EntryProgram::Path(word.into())
+        })
 }
 
 /// `command` as an `Exec` value: each word quoted where the desktop-entry rules ask, `%`
@@ -105,9 +131,11 @@ pub fn exec_line(command: &LoginCommand) -> Result<String> {
     Ok(string_value(&line))
 }
 
+/// The characters that stand for themselves only inside double quotes.
+const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+
 /// A word, in double quotes when it has a reserved character or is empty.
 fn quote(word: &str) -> String {
-    const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
     if !word.is_empty() && !word.contains(|c| RESERVED.contains(c)) {
         return word.to_string();
     }
@@ -139,11 +167,28 @@ fn string_value(text: &str) -> String {
 /// The command in an `Exec` value: string escapes undone first, then the quoting; `%%` is `%`
 /// and a field code (`%U`) is dropped.
 pub fn parse_exec(value: &str) -> LoginCommand {
+    let mut words = split_exec(value).words.into_iter();
+    LoginCommand {
+        program: words.next().unwrap_or_default().into(),
+        args: words.collect(),
+    }
+}
+
+/// An `Exec` value split into its words.
+struct ExecWords {
+    words: Vec<String>,
+    /// False when a quote is left open, or the first word has a field code or an unquoted
+    /// reserved character.
+    clear: bool,
+}
+
+fn split_exec(value: &str) -> ExecWords {
     let text = unescape_string(value);
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
     let mut chars = text.chars().peekable();
     let mut quoted = false;
+    let mut clear = true;
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -158,17 +203,21 @@ pub fn parse_exec(value: &str) -> LoginCommand {
             '%' => {
                 if chars.next() == Some('%') {
                     word.get_or_insert_default().push('%');
+                } else {
+                    clear &= !words.is_empty();
                 }
             }
             ' ' | '\t' | '\n' if !quoted => words.extend(word.take()),
-            c => word.get_or_insert_default().push(c),
+            c => {
+                clear &= quoted || !words.is_empty() || !RESERVED.contains(c);
+                word.get_or_insert_default().push(c);
+            }
         }
     }
     words.extend(word);
-    let mut words = words.into_iter();
-    LoginCommand {
-        program: words.next().unwrap_or_default().into(),
-        args: words.collect(),
+    ExecWords {
+        words,
+        clear: clear && !quoted,
     }
 }
 
@@ -337,6 +386,79 @@ X-GNOME-Autostart-enabled=true
         assert_eq!(parse_exec("x %"), command("x", &[]));
         assert_eq!(parse_exec("tail\\"), command("tail\\", &[]));
         assert_eq!(parse_exec(""), command("", &[]));
+    }
+
+    fn program_of(exec: &str) -> EntryProgram {
+        program(&format!("[Desktop Entry]\nExec={exec}\n"))
+    }
+
+    #[test]
+    fn the_program_is_read_back_from_every_entry_written() {
+        for path in [
+            "/usr/bin/toolcrab",
+            "/home/ann/My Apps/toolcrab",
+            "/opt/Tom & Jerry's \"tools\"/<new>/100%/%U/toolcrab",
+            "/opt/$HOME/`cmd`/a\\b/~/|;*?#()/Інструменти",
+            "/opt/tab\there/new\nline",
+        ] {
+            for args in [&["--background"][..], &[], &["a b", "", "%f", "it's", "\""]] {
+                let text = render(&command(path, args), "Toolcrab", "icon").unwrap();
+                assert_eq!(
+                    program(&text),
+                    EntryProgram::Path(path.into()),
+                    "{path:?} {args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_program_of_a_sane_entry_written_by_hand_is_read() {
+        for (exec, path) in [
+            ("  /usr/bin/toolcrab   --background %U", "/usr/bin/toolcrab"),
+            ("\"/opt/My Tools/toolcrab\" %F", "/opt/My Tools/toolcrab"),
+            ("/opt/\"My Tools\"/toolcrab", "/opt/My Tools/toolcrab"),
+            ("/usr/bin/toolcrab --name=~/x;y", "/usr/bin/toolcrab"),
+            ("/usr/bin/env A=1 /opt/toolcrab", "/usr/bin/env"),
+            ("env A=1 /opt/toolcrab", "env"),
+        ] {
+            assert_eq!(program_of(exec), EntryProgram::Path(path.into()), "{exec}");
+        }
+        assert_eq!(
+            program("[Desktop Entry]\nExec=/first\n[Desktop Action x]\nExec=/action\n"),
+            EntryProgram::Path("/first".into())
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_told_for_sure_is_not_understood() {
+        for exec in [
+            "",
+            "   ",
+            "%U",
+            "%U /opt/toolcrab",
+            "/opt/100%/toolcrab",
+            "\"/opt/%Utools/toolcrab\"",
+            "/opt/toolcrab%",
+            "\"/opt/My Tools/toolcrab",
+            "/opt/toolcrab \"open",
+            "/opt/My\\\\ Tools/toolcrab",
+            "/opt/My\\ Tools/toolcrab",
+            "'/opt/My Tools/toolcrab'",
+            "/opt/'My Tools'/toolcrab",
+            "$HOME/toolcrab",
+            "~/toolcrab",
+        ] {
+            assert_eq!(program_of(exec), EntryProgram::NotUnderstood, "{exec:?}");
+        }
+        for text in [
+            "",
+            "[Desktop Entry]\nType=Application\n",
+            "Exec=/outside/a/group",
+            "[Desktop Action x]\nExec=/action\n",
+        ] {
+            assert_eq!(program(text), EntryProgram::NotUnderstood, "{text:?}");
+        }
     }
 
     #[test]

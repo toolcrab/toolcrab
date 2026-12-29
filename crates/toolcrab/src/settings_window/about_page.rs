@@ -2,6 +2,7 @@
 //! with a link to the release notes, and, on a copy that updates, the update panel
 //! ([`update::view::Panel`]) and the `[update]` settings.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -18,10 +19,11 @@ use toolcrab_ui::{Lucide, i18n, key, t, tn};
 use toolcrab_update::notes::Line;
 use toolcrab_update::service::Request;
 
+use super::agents_page::row_button;
 use crate::crash::{self, Report, view::Notice};
 use crate::update::view::{self, Action, Panel};
 use crate::update::{self, Reach, UpdateSettings};
-use crate::{app_log, doctor};
+use crate::{app_log, doctor, move_app};
 
 /// The page of the releases, whose notes say what each version brought.
 const RELEASES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
@@ -58,7 +60,7 @@ pub(super) fn about_groups(reach: Reach, settings: &Settings, reports: &[Report]
     app = app.row(
         Row::new(
             Text::Key(key!("settings.about.updates")),
-            Control::custom("update", |_, _, cx| update_panel(cx)),
+            Control::custom("update", |_, window, cx| update_panel(window, cx)),
         )
         .vertical(),
     );
@@ -358,7 +360,7 @@ fn now_unix() -> u64 {
 
 /// The update panel as the worker's status reads now; drawing it counts as seeing the latest
 /// notice, whose attention item then goes.
-fn update_panel(cx: &mut App) -> AnyElement {
+fn update_panel(window: &mut Window, cx: &mut App) -> AnyElement {
     let Some(status) = update::status(cx) else {
         return div().into_any_element();
     };
@@ -372,11 +374,42 @@ fn update_panel(cx: &mut App) -> AnyElement {
     if update::see_notice(cx) {
         cx.defer(|cx| cx.refresh_windows());
     }
-    draw_panel(panel, warns_agents, cx)
+    let repair = panel
+        .move_folder()
+        .filter(|folder| can_repair(folder, window, cx))
+        .map(|folder| {
+            let folder = folder.to_path_buf();
+            Box::new(move |cx: &mut App| move_app::repair(folder.clone(), cx)) as Repair
+        });
+    draw_panel(panel, warns_agents, repair, cx)
 }
 
-/// `warns_agents`: the state line is followed by [`view::AGENTS_WARNING`].
-fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
+/// What the button "Move to Applications" of the stranded app's notice does.
+type Repair = Box<dyn Fn(&mut App)>;
+
+/// [`move_app::can_repair`] for `folder`, asked once while the page is shown; false until the
+/// answer is there.
+fn can_repair(folder: &Path, window: &mut Window, cx: &mut App) -> bool {
+    let key = SharedString::from(format!("about-stranded-{}", folder.display()));
+    let folder = folder.to_path_buf();
+    let answer = window.use_keyed_state(key, cx, |_, cx| {
+        let probe = move_app::can_repair(folder, cx);
+        cx.spawn(async move |answer, cx| {
+            let can = probe.await;
+            let _ = answer.update(cx, |answer, cx| {
+                *answer = can;
+                cx.notify();
+            });
+        })
+        .detach();
+        false
+    });
+    *answer.read(cx)
+}
+
+/// `warns_agents`: the state line is followed by [`view::AGENTS_WARNING`]. `repair`: the stranded
+/// app's notice has the button "Move to Applications", which runs it.
+fn draw_panel(panel: Panel, warns_agents: bool, repair: Option<Repair>, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let failed = matches!(panel.detail, Some(view::Detail::Failure(_)));
     let state = v_flex()
@@ -394,6 +427,20 @@ fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
                     .text_color(cx.theme().danger)
                     .child(stranded),
             )
+        })
+        .when_some(repair, |this, repair| {
+            this.child(div().text_sm().child(t!("settings.about.stranded_move")))
+                .child(
+                    h_flex().pt_1().child(
+                        div().debug_selector(|| "about-stranded-move".into()).child(
+                            Button::new("about-stranded-move")
+                                .label(t!("move_app.move"))
+                                .small()
+                                .disabled(move_app::moving(cx))
+                                .on_click(move |_, _, cx| repair(cx)),
+                        ),
+                    ),
+                )
         })
         .when(warns_agents, |this| {
             this.child(
@@ -461,14 +508,15 @@ fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
     }
     if !panel.actions.is_empty() {
         let page_url = panel.offer.as_ref().map(|offer| offer.page_url.clone());
-        body =
-            body.child(
-                h_flex().gap_2().flex_wrap().children(
-                    panel.actions.iter().enumerate().map(|(index, action)| {
-                        action_button(*action, index == 0, page_url.clone())
-                    }),
-                ),
-            );
+        body = body.child(h_flex().gap_2().flex_wrap().children(
+            panel.actions.iter().enumerate().map(|(index, action)| {
+                let (request, page_url) = (action.request(), page_url.clone());
+                action_button(*action, index == 0, move |cx| match request {
+                    Some(request) => ask(request, cx),
+                    None => page_url.iter().for_each(|url| open(url)),
+                })
+            }),
+        ));
     }
     body.into_any_element()
 }
@@ -504,7 +552,8 @@ fn notes(lines: &[Line], muted: gpui::Hsla) -> impl IntoElement + use<> {
         .scrollbar()
 }
 
-fn action_button(action: Action, first: bool, page_url: Option<String>) -> Button {
+/// The button for `action`, which `run` does; the primary one when `first`.
+fn action_button(action: Action, first: bool, run: impl Fn(&mut App) + 'static) -> Button {
     let id = match action {
         Action::Update => "about-update",
         Action::OpenPage => "about-open-page",
@@ -514,16 +563,8 @@ fn action_button(action: Action, first: bool, page_url: Option<String>) -> Butto
         Action::Restart => "about-restart",
         Action::TryAgain => "about-try-again",
     };
-    let button = Button::new(id).label(action.label()).small();
-    let button = if first { button.primary() } else { button };
-    button.on_click(move |_, _, cx| match action.request() {
-        Some(request) => ask(request, cx),
-        None => {
-            if let Some(url) = &page_url {
-                open(url);
-            }
-        }
-    })
+    let button = row_button(id, action.label(), run);
+    if first { button.primary() } else { button }
 }
 
 fn ask(request: Request, cx: &mut App) {
@@ -534,7 +575,134 @@ fn ask(request: Request, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext, size};
+    use toolcrab_update::machine::State;
+    use toolcrab_update::service::Status;
+
+    use super::super::agents_page::tests::{click, draw};
     use super::*;
+    use crate::update::Stranded;
+
+    /// The update panel while an app is stranded in an Applications folder, or while none is.
+    struct Shown {
+        stranded: bool,
+        repairs: bool,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let status = Status {
+                state: State::UpToDate,
+                offer: None,
+                page_only: None,
+                snoozed: false,
+                last_check: None,
+                error: None,
+                notice: None,
+            };
+            let stranded = self.stranded.then(|| Stranded {
+                hidden: "/Users/me/Applications/.toolcrab-old-Toolcrab".into(),
+                own: false,
+            });
+            let clicks = self.clicks.clone();
+            let repair = self
+                .repairs
+                .then(|| Box::new(move |_: &mut App| clicks.set(clicks.get() + 1)) as Repair);
+            let panel = view::panel(&status, true, 0, stranded);
+            div()
+                .size_full()
+                .child(draw_panel(panel, false, repair, cx))
+        }
+    }
+
+    fn show(
+        stranded: bool,
+        repairs: bool,
+        cx: &mut TestAppContext,
+    ) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let clicks = Rc::new(Cell::new(0));
+        let shown = Shown {
+            stranded,
+            repairs,
+            clicks: clicks.clone(),
+        };
+        let (_, window) = cx.add_window_view(|_, _| shown);
+        window.simulate_resize(size(px(700.0), px(500.0)));
+        window.run_until_parked();
+        (clicks, window)
+    }
+
+    #[gpui::test]
+    fn the_notice_of_a_stranded_app_has_a_button_that_runs_the_move(cx: &mut TestAppContext) {
+        let (clicks, window) = show(true, true, cx);
+        let button = window.debug_bounds("about-stranded-move").expect("drawn");
+        window.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn the_button_takes_no_click_while_a_move_runs(cx: &mut TestAppContext) {
+        cx.update(move_app::set_moving_for_test);
+        let (clicks, window) = show(true, true, cx);
+        let button = window.debug_bounds("about-stranded-move").expect("drawn");
+        window.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(clicks.get(), 0);
+    }
+
+    #[gpui::test]
+    fn without_a_move_that_repairs_there_is_no_button(cx: &mut TestAppContext) {
+        for stranded in [true, false] {
+            let (_, window) = show(stranded, false, cx);
+            assert!(window.debug_bounds("about-stranded-move").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_update_or_cancel_does_not_press_the_button_that_replaced_it(
+        cx: &mut TestAppContext,
+    ) {
+        for (first, id, next, next_id) in [
+            (
+                Action::Update,
+                "about-update",
+                Action::Cancel,
+                "about-cancel",
+            ),
+            (
+                Action::Cancel,
+                "about-cancel",
+                Action::Update,
+                "about-update",
+            ),
+        ] {
+            let runs = Rc::new(RefCell::new(Vec::new()));
+            let noted = runs.clone();
+            let window = draw(cx, move |_| {
+                let action = if noted.borrow().is_empty() {
+                    first
+                } else {
+                    next
+                };
+                let noted = noted.clone();
+                let button = action_button(action, true, move |cx| {
+                    noted.borrow_mut().push(action);
+                    cx.refresh_windows();
+                });
+                h_flex().child(button).into_any_element()
+            });
+            let place = window.debug_bounds(id).expect("drawn").center();
+            click(window, place, 1);
+            assert!(window.debug_bounds(next_id).unwrap().contains(&place));
+            click(window, place, 2);
+            assert_eq!(*runs.borrow(), [first]);
+            click(window, place, 1);
+            assert_eq!(*runs.borrow(), [first, next], "a click of its own");
+        }
+    }
 
     fn described(reach: Reach, settings: &Settings) -> Vec<String> {
         described_with(reach, settings, &[])

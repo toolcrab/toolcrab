@@ -11,6 +11,7 @@ use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::{Lucide, host, i18n, icon_button, key, t, tn};
 
 use super::card::{is_undecided, name, turn_on};
@@ -275,6 +276,8 @@ fn line(
     let label = SharedString::from(path.display().to_string());
     let full = label.clone();
     let stopped = path.clone();
+    let stop_id = SharedString::from(format!("launcher-folder-stop-{label}"));
+    let remove_id = SharedString::from(format!("launcher-folder-remove-{label}"));
     h_flex()
         .w_full()
         .gap_2()
@@ -306,7 +309,7 @@ fn line(
         )
         .when(stops, |line| {
             line.child(
-                Button::new(("launcher-folder-stop", i))
+                Button::new(stop_id)
                     .debug_selector(move || format!("launcher-folder-stop-{i}"))
                     .small()
                     .flex_none()
@@ -319,18 +322,10 @@ fn line(
             )
         })
         .child(
-            icon_button(
-                ("launcher-folder-remove", i),
-                Lucide::X,
-                t!("settings.launcher.remove_folder"),
-            )
-            .debug_selector(move || format!("launcher-folder-remove-{i}"))
-            .flex_none()
-            .on_click(move |event, _, cx| {
-                if event.click_count() <= 1 {
-                    remove(&path, cx);
-                }
-            }),
+            icon_button(remove_id, Lucide::X, t!("settings.launcher.remove_folder"))
+                .debug_selector(move || format!("launcher-folder-remove-{i}"))
+                .flex_none()
+                .on_click(first_click(move |_, _, cx| remove(&path, cx))),
         )
         .into_any_element()
 }
@@ -938,6 +933,35 @@ pub(super) mod tests {
             let left = cx.update(|_, cx| chosen(cx));
             assert_eq!(left, [PathBuf::from("/second")], "{click_count}");
         }
+        click("launcher-folder-remove-0", cx);
+        assert!(cx.update(|_, cx| chosen(cx)).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_press_on_one_folder_and_a_release_over_another_removes_none(cx: &mut TestAppContext) {
+        let (_rig, cx) = Rig::open("folders-press", &[], &["/first", "/second"], cx);
+        assert!(shows("launcher-folder-remove-0", cx));
+        let position = cx
+            .debug_bounds("launcher-folder-remove-0")
+            .unwrap()
+            .center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.update(|_, cx| remove(Path::new("/first"), cx));
+        assert!(shows("launcher-folder-remove-0", cx));
+        let place = cx.debug_bounds("launcher-folder-remove-0").unwrap();
+        assert!(place.contains(&position), "the next folder's button");
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        assert_eq!(cx.update(|_, cx| chosen(cx)), [PathBuf::from("/second")]);
         click("launcher-folder-remove-0", cx);
         assert!(cx.update(|_, cx| chosen(cx)).is_empty());
     }

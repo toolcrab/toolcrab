@@ -871,8 +871,7 @@ fn without_the_panel_a_cut_first_answer_is_dropped_and_the_dictated_text_is_deli
             1,
             "{after:?}: the chain stops"
         );
-        let failed = RewriteError::Failed(RewriteError::Cut(String::new()).to_string());
-        delivered_unseen(&case, after, "w1.", 0, (CLEAN_UP, failed));
+        delivered_unseen(&case, after, "w1.", 0, (CLEAN_UP, RewriteError::Dropped));
         case.handle.shutdown();
     }
 }
@@ -883,8 +882,13 @@ fn without_the_panel_a_cut_second_answer_delivers_the_first_steps_result() {
         let name = format!("auto-cut-second-{after:?}");
         let answers = vec![Answer::text("Step one."), cut("Half of it")];
         let case = ended_with(&name, after, answers, false);
-        let failed = RewriteError::Failed(RewriteError::Cut(String::new()).to_string());
-        delivered_unseen(&case, after, "Step one.", 1, (SUMMARIZE, failed));
+        delivered_unseen(
+            &case,
+            after,
+            "Step one.",
+            1,
+            (SUMMARIZE, RewriteError::Dropped),
+        );
         case.handle.shutdown();
     }
 }

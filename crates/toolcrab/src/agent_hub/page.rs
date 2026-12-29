@@ -39,11 +39,14 @@ pub(crate) struct Entry {
     pub chatgpt: Option<String>,
     /// `None` for an agent not installed: its note says so.
     pub status: Option<String>,
-    /// Connect or Update and whether it can be pressed now; the tab offers no Disconnect. An
-    /// agent not installed keeps a disabled Connect, its note saying why.
+    /// The button at the row's edge and whether it can be pressed now: Connect or Update, or
+    /// Disconnect for an entry the agent keeps off; none on a connected agent. An agent not
+    /// installed keeps a disabled Connect, its note saying why.
     pub button: Option<(Action, bool)>,
-    /// An operation runs for it.
-    pub busy: bool,
+    /// As [`agent_rows::Row::disconnect`].
+    pub disconnect: Option<bool>,
+    /// The operation that runs for it.
+    pub working: Option<Action>,
     /// The last operation's error or what to do after it, else why the status is unknown or
     /// that the agent was not found.
     pub note: Option<String>,
@@ -109,7 +112,8 @@ pub(crate) struct Inputs<'a> {
     pub try_open: bool,
 }
 
-/// Connected for the tab: registered, also with an old path (its row offers Update).
+/// Connected for the tab: registered and on, also with another command or other arguments (its row
+/// offers Update).
 pub(crate) fn linked(state: &AgentState) -> bool {
     matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
 }
@@ -129,7 +133,9 @@ pub(crate) fn connected(agents: &[AgentState]) -> Option<bool> {
             && (!state.installed()
                 || matches!(
                     state.status,
-                    Some(Ok(Status::NotConnected | Status::Disabled))
+                    Some(Ok(Status::NotConnected
+                        | Status::Disabled
+                        | Status::Blocked(_)))
                 ))
     });
     known.then_some(false)
@@ -165,9 +171,10 @@ pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entr
             Some((Action::Connect, false))
         } else {
             row.button
-                .filter(|(action, _)| *action != Action::Disconnect)
+                .filter(|(action, _)| *action != Action::Disconnect || !linked(state))
         },
-        busy: state.working.is_some(),
+        disconnect: row.disconnect,
+        working: state.working,
         note: if absent {
             Some(t!("agent_hub.not_found", name = state.id.agent().name))
         } else {
@@ -248,10 +255,11 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
 }
 
 impl Entry {
-    /// The row with its button, the status under the name (on the name's line when
-    /// `compact`), then the notes below at the full width.
+    /// The row with its buttons, the status under the name (on the name's line when
+    /// `compact`; two lines beside two buttons), then the notes below at the full width.
     fn height(&self, compact: bool) -> f32 {
-        let status = usize::from(!compact && self.status.is_some()) as f32;
+        let lines = 1 + usize::from(self.disconnect.is_some());
+        let status = (usize::from(!compact && self.status.is_some()) * lines) as f32;
         let notes = usize::from(self.chatgpt.is_some()) + usize::from(self.note.is_some());
         tokens::ROW_HEIGHT.max(LINE + SMALL_LINE * status) + SMALL_LINE * notes as f32
     }
@@ -382,7 +390,7 @@ mod tests {
             entry.note,
             Some(format!("{} was not found on this computer.", entry.name))
         );
-        assert!(!entry.busy && !entry.failed && entry.chatgpt.is_none());
+        assert!(entry.working.is_none() && !entry.failed && entry.chatgpt.is_none());
     }
 
     #[test]
@@ -482,6 +490,7 @@ mod tests {
         let page = page_of(&all);
         assert_eq!(card_names(&page), ["Claude Code"]);
         assert_eq!(page.cards[0].entry.button, Some((Action::Update, true)));
+        assert_eq!(page.cards[0].entry.disconnect, Some(true));
         assert!(!page.intro && page.rows.is_empty());
         assert_eq!(
             names(&page.more),
@@ -498,8 +507,65 @@ mod tests {
         assert!(page.cards.is_empty(), "it starts no server");
         assert_eq!(names(&page.rows)[0], "Hermes Agent");
         assert_eq!(page.rows[0].button, Some((Action::Connect, true)));
+        assert_eq!(page.rows[0].disconnect, Some(true));
         assert_eq!(connected(&all), Some(false));
         assert!(wants_mark(&all));
+    }
+
+    #[test]
+    fn an_entry_the_agent_keeps_off_says_why_and_offers_only_disconnect() {
+        let all = agents(&[(AgentId::Codex, Some(Status::Blocked("a rule".into())))]);
+        let page = page_of(&all);
+        assert!(page.cards.is_empty(), "it starts no server");
+        let codex = &page.rows[0];
+        assert_eq!(codex.status.as_deref(), Some("Turned off in Codex"));
+        assert!(codex.note.as_deref().unwrap().ends_with(": a rule"));
+        assert_eq!(codex.button, Some((Action::Disconnect, true)));
+        assert_eq!(codex.disconnect, None);
+        assert_eq!(connected(&all), Some(false));
+    }
+
+    #[test]
+    fn only_a_registered_agent_that_is_not_simply_connected_offers_disconnect_in_the_tab() {
+        let shown = |status: Status, working| {
+            let mut all = agents(&[(AgentId::Codex, Some(status))]);
+            all[2].working = working;
+            let entry = entry(2, &all[2], Os::Mac, CLI);
+            (entry.button, entry.disconnect)
+        };
+        let update = Some((Action::Update, true));
+        assert_eq!(shown(Status::Stale, None), (update, Some(true)));
+        assert_eq!(shown(Status::Connected, None), (None, None));
+        assert_eq!(shown(unknown(), None), (None, None));
+        let connect = |enabled| Some((Action::Connect, enabled));
+        assert_eq!(shown(Status::NotConnected, None), (connect(true), None));
+        assert_eq!(shown(Status::Disabled, None), (connect(true), Some(true)));
+        for working in [Action::Connect, Action::Disconnect] {
+            assert_eq!(
+                shown(Status::Disabled, Some(working)),
+                (connect(false), Some(false)),
+                "both buttons stay in place while {working:?} runs"
+            );
+        }
+        assert_eq!(
+            shown(Status::Connected, Some(Action::Disconnect)),
+            (None, None),
+            "started on the Agents page"
+        );
+    }
+
+    #[test]
+    fn a_row_with_two_buttons_leaves_its_status_a_second_line() {
+        let height = |status, compact| {
+            let all = agents(&[(AgentId::Codex, Some(status))]);
+            entry(2, &all[2], Os::Mac, CLI).height(compact)
+        };
+        assert!(height(Status::Disabled, false) > height(Status::NotConnected, false));
+        assert_eq!(
+            height(Status::Disabled, true),
+            height(Status::NotConnected, true),
+            "the island cuts the status to one line"
+        );
     }
 
     #[test]
@@ -554,7 +620,7 @@ mod tests {
                 (AgentId::OpenCode, None),
             ])),
             Some(true),
-            "an old path still starts a server, whatever the others are"
+            "a stale entry still starts a server, whatever the others are"
         );
         let mut heard = fresh;
         heard[AGENTS.len() - 1].heard = Some(std::time::SystemTime::UNIX_EPOCH);
@@ -646,7 +712,7 @@ mod tests {
         all[2].working = Some(Action::Connect);
         let page = page_of(&all);
         let codex = &page.rows[0];
-        assert!(codex.busy);
+        assert_eq!(codex.working, Some(Action::Connect));
         assert_eq!(codex.button, Some((Action::Connect, false)));
         assert_eq!(codex.status.as_deref(), Some("Connecting…"));
 
@@ -654,7 +720,7 @@ mod tests {
         all[2].outcome = Some(Err(Error::CliUnknown));
         let page = page_of(&all);
         let codex = &page.rows[0];
-        assert!(!codex.busy && codex.failed);
+        assert!(codex.working.is_none() && codex.failed);
         assert_eq!(
             codex.note.as_deref(),
             Some("Connecting needs the installed app.")

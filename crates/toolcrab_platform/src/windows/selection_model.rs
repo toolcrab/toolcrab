@@ -298,7 +298,10 @@ impl std::fmt::Display for Decided {
 /// `enclosing` and its `parents` nearest parents that answers decides. When none answers, or
 /// `in_time` fails before one does, [`editability`] of `enclosing` without one, by its `kind`
 /// (control, browser); without an enclosing element, `found`. Returns what decided with it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each closure is one UI Automation question asked only when the answers before it do not decide, and the tests answer each on its own"
+)]
 pub fn selection_editability<E>(
     range_read_only: impl FnOnce() -> Option<bool>,
     enclosing: impl FnOnce() -> Option<E>,

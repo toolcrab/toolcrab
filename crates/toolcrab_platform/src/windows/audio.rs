@@ -576,7 +576,7 @@ fn start_worker() -> Result<mpsc::Sender<Message>, String> {
             match enumerator {
                 Ok(enumerator) => {
                     let _ = ready.send(Ok(()));
-                    run(State::new(enumerator, events), &messages);
+                    run(State::new(enumerator, events, ledger_file()), &messages);
                 }
                 Err(error) => {
                     let _ = ready.send(Err(format!("the audio devices cannot be read: {error}")));
@@ -989,6 +989,26 @@ struct Hold {
 }
 
 impl Hold {
+    fn new(pids: Vec<u32>, hush: Hush, meter: Arc<TapMeter>, volume: bool) -> Self {
+        Self {
+            pids,
+            hush: Arc::new(hush),
+            meter,
+            volume,
+            own: 1.0,
+            applied: None,
+            boost: None,
+            boost_retry_at: None,
+            boost_problem: None,
+            routed: None,
+            moved_at: None,
+            unsettled: None,
+            last_played: LastPlayed::default(),
+            sampling: None,
+            sampling_failed: None,
+        }
+    }
+
     /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
         let TapGain { gain, relative, .. } = self.meter.level();
@@ -1174,8 +1194,12 @@ struct State {
 }
 
 impl State {
-    fn new(enumerator: IMMDeviceEnumerator, events: mpsc::Sender<Message>) -> Self {
-        let ledger_file = ledger_file();
+    /// Starts with the ledger kept in `ledger_file`; `None`: an empty one that is never saved.
+    fn new(
+        enumerator: IMMDeviceEnumerator,
+        events: mpsc::Sender<Message>,
+        ledger_file: Option<PathBuf>,
+    ) -> Self {
         let ledger = ledger_file
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
@@ -1712,6 +1736,17 @@ impl State {
         self.catching_up.add(taken);
     }
 
+    /// Applies the volumes of every tap again if a taken hush waits for that, then lets the hushed
+    /// copies play. The sessions must have been read since the hush was taken.
+    ///
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
+    fn catch_up(&mut self) {
+        if !self.catching_up.is_empty() {
+            self.reapply();
+            self.caught_up();
+        }
+    }
+
     /// Lets the hushed copies play again, from the blocks that carry the volumes just applied.
     fn caught_up(&mut self) {
         std::mem::take(&mut self.catching_up).release(
@@ -2230,7 +2265,9 @@ impl State {
 
     /// Starts a volume tap (`volume`), which plays `equalizer`, or a passive meter on `pids`; a
     /// tap whose `output` is not the default output sends its apps there. A volume tap plays at
-    /// `level` from its first pass on.
+    /// `level` from its first pass on. The apps that were hushed play again when it returns, except
+    /// after a failed read of the sessions: they stay silent until their volumes, which are not
+    /// known then, were applied again.
     ///
     /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
@@ -2253,6 +2290,7 @@ impl State {
             .values()
             .any(|session| pids.contains(&session.pid))
         {
+            self.catch_up();
             return Err(TapError::ProcessesGone);
         }
         self.next_id += 1;
@@ -2264,26 +2302,8 @@ impl State {
             &self.catching_up,
             self.holds.values().map(|hold| &*hold.hush),
         );
-        self.holds.insert(
-            id,
-            Hold {
-                pids,
-                hush: Arc::new(hush),
-                meter: meter.clone(),
-                volume,
-                own: 1.0,
-                applied: None,
-                boost: None,
-                boost_retry_at: None,
-                boost_problem: None,
-                routed: None,
-                moved_at: None,
-                unsettled: None,
-                last_played: LastPlayed::default(),
-                sampling: None,
-                sampling_failed: None,
-            },
-        );
+        self.holds
+            .insert(id, Hold::new(pids, hush, meter.clone(), volume));
         self.publish_pids();
         if volume {
             match output.filter(|output| self.sends_away(output)) {
@@ -2297,10 +2317,8 @@ impl State {
         if self.catching_up.is_empty() {
             self.claim(id);
             self.apply(id, Instant::now(), true);
-        } else {
-            self.reapply();
         }
-        self.caught_up();
+        self.catch_up();
         Ok((id, meter))
     }
 
@@ -3216,5 +3234,207 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
         ask_tap(move |state| state.start_level(side)).map(tap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use ::windows::Win32::Foundation::E_FAIL;
+    use ::windows::Win32::Media::Audio::{
+        IMMDeviceCollection, IMMDeviceCollection_Impl, IMMDeviceEnumerator_Impl,
+    };
+
+    use super::*;
+
+    const MUSIC: u32 = 10;
+    const CHAT: u32 = 20;
+    const GONE_APP: u32 = 30;
+
+    #[::windows::core::implement(IMMDeviceCollection)]
+    struct NoEndpoints;
+
+    impl IMMDeviceCollection_Impl for NoEndpoints_Impl {
+        fn GetCount(&self) -> ::windows::core::Result<u32> {
+            Ok(0)
+        }
+
+        fn Item(&self, _: u32) -> ::windows::core::Result<IMMDevice> {
+            Err(E_FAIL.into())
+        }
+    }
+
+    /// An audio system without endpoints, whose list can be read while `readable`.
+    #[::windows::core::implement(IMMDeviceEnumerator)]
+    struct Silent {
+        readable: Arc<AtomicBool>,
+    }
+
+    impl IMMDeviceEnumerator_Impl for Silent_Impl {
+        fn EnumAudioEndpoints(
+            &self,
+            _: EDataFlow,
+            _: DEVICE_STATE,
+        ) -> ::windows::core::Result<IMMDeviceCollection> {
+            if self.readable.load(Ordering::SeqCst) {
+                Ok(NoEndpoints.into())
+            } else {
+                Err(E_FAIL.into())
+            }
+        }
+
+        fn GetDefaultAudioEndpoint(
+            &self,
+            _: EDataFlow,
+            _: ERole,
+        ) -> ::windows::core::Result<IMMDevice> {
+            Err(E_FAIL.into())
+        }
+
+        fn GetDevice(&self, _: &PCWSTR) -> ::windows::core::Result<IMMDevice> {
+            Err(E_FAIL.into())
+        }
+
+        fn RegisterEndpointNotificationCallback(
+            &self,
+            _: Ref<IMMNotificationClient>,
+        ) -> ::windows::core::Result<()> {
+            Err(E_FAIL.into())
+        }
+
+        fn UnregisterEndpointNotificationCallback(
+            &self,
+            _: Ref<IMMNotificationClient>,
+        ) -> ::windows::core::Result<()> {
+            Err(E_FAIL.into())
+        }
+    }
+
+    /// A worker that holds one tap on the music app and one on the chat app. The pending hushes are
+    /// one static of the process, so only one worker exists at a time.
+    struct Worker {
+        state: State,
+        readable: Arc<AtomicBool>,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Worker {
+        fn new() -> Self {
+            static ALONE: Mutex<()> = Mutex::new(());
+            let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+            audio_boost::take_hush([]);
+            let readable = Arc::new(AtomicBool::new(true));
+            let enumerator = Silent {
+                readable: readable.clone(),
+            };
+            let mut state = State::new(enumerator.into(), mpsc::channel().0, None);
+            for pid in [MUSIC, CHAT] {
+                let hush = Hush::new(&[pid], &ChangedApps::default(), []);
+                let meter = Arc::new(TapMeter::at(TapGain::centred(1.0)));
+                let mut hold = Hold::new(vec![pid], hush, meter, true);
+                hold.applied = Some(Playing {
+                    gain: 1.0,
+                    balance: 0.0,
+                    relative: false,
+                    boosted: false,
+                    resting: false,
+                    own: 1.0,
+                });
+                state.holds.insert(u64::from(pid), hold);
+            }
+            state.next_id = 100;
+            Self {
+                state,
+                readable,
+                _alone: alone,
+            }
+        }
+
+        fn start(&mut self) -> Option<TapError> {
+            self.state
+                .start_hold(
+                    &[crate::Pid(GONE_APP)],
+                    TapGain::centred(1.0),
+                    EqCurve::flat(),
+                    true,
+                    None,
+                )
+                .err()
+        }
+
+        /// Whether the copy of `pid` plays the blocks captured once the volumes settled.
+        fn plays(&self, pid: u32) -> bool {
+            let settled = audio_boost::clock() + audio_boost::ticks(SETTLE);
+            !self.state.holds[&u64::from(pid)]
+                .hush
+                .hushes(&sessions::Changed::new(), settled)
+        }
+
+        /// Whether the volumes of `pid`'s tap were applied since the worker started: without
+        /// sessions that forgets what was applied before.
+        fn applied_again(&self, pid: u32) -> bool {
+            self.state.holds[&u64::from(pid)].applied.is_none()
+        }
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_app_applies_the_volumes_and_lets_the_hushed_copy_play() {
+        let mut worker = Worker::new();
+        audio_boost::hush(Some(MUSIC));
+
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+
+        assert!(worker.applied_again(MUSIC));
+        assert!(worker.plays(MUSIC));
+        assert!(worker.plays(CHAT));
+        assert!(worker.state.catching_up.is_empty());
+        assert!(!audio_boost::hush_pending());
+        assert_eq!(worker.state.holds.len(), 2);
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_app_lets_every_copy_play_after_a_change_of_an_unknown_app() {
+        let mut worker = Worker::new();
+        audio_boost::hush(None);
+
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+
+        for pid in [MUSIC, CHAT] {
+            assert!(worker.applied_again(pid));
+            assert!(worker.plays(pid));
+        }
+        assert!(worker.state.catching_up.is_empty());
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_app_applies_nothing_again_without_a_hush() {
+        let mut worker = Worker::new();
+
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+
+        for pid in [MUSIC, CHAT] {
+            assert!(!worker.applied_again(pid));
+            assert!(worker.plays(pid));
+        }
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_changed_copy_silent_until_a_read_succeeds() {
+        let mut worker = Worker::new();
+        worker.readable.store(false, Ordering::SeqCst);
+        audio_boost::hush(Some(MUSIC));
+
+        assert!(matches!(worker.start(), Some(TapError::Failed { .. })));
+        assert!(!worker.plays(MUSIC));
+        assert!(worker.plays(CHAT));
+
+        worker.state.refresh();
+        assert!(!worker.plays(MUSIC));
+
+        worker.readable.store(true, Ordering::SeqCst);
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+        assert!(worker.applied_again(MUSIC));
+        assert!(worker.plays(MUSIC));
     }
 }

@@ -13,8 +13,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Context, Entity, SharedString, Subscription, SystemNotification, Task, Window,
-    div, px, relative,
+    AnyView, App, ClickEvent, Context, Entity, SharedString, Subscription, SystemNotification,
+    Task, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -23,6 +23,7 @@ use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_core::notice::{Detail, Notice};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::i18n::label_text;
 use toolcrab_ui::permission::AskNotifications;
 use toolcrab_ui::scroll::ChainScroll as _;
@@ -330,15 +331,19 @@ impl TimerSection {
                       action: &'static str,
                       args: serde_json::Value| {
             let dispatch = self.dispatch.clone();
-            icon_button(
-                SharedString::from(format!("timer-{name}-{id}")),
-                icon,
-                tooltip,
-            )
-            .tab_stop(true)
-            .on_click(move |_, _, cx| {
+            let run = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 dispatch(command(action, args.clone()), cx);
-            })
+            };
+            let element = SharedString::from(format!("timer-{name}-{id}"));
+            let selector = element.to_string();
+            let button = icon_button(element, icon, tooltip)
+                .debug_selector(move || selector)
+                .tab_stop(true);
+            if [crate::CANCEL, crate::DISMISS].contains(&action) {
+                button.on_click(first_click(run))
+            } else {
+                button.on_click(run)
+            }
         };
         let target = json!({ "id": id });
         let mut buttons: Vec<gpui::AnyElement> = match timer.state {
@@ -733,12 +738,12 @@ impl Render for QuickTimer {
                 toolcrab_ui::sortable::with_drag_hint(&tooltip),
             ))
             .when(!text.is_empty(), |this| this.label(text))
-            .on_click(move |_, window, cx| {
+            .on_click(first_click(move |_, window, cx| {
                 if opens_tab && show_section(crate::ID, window, cx) {
                     return;
                 }
                 dispatch(action_command(action, default), cx);
-            });
+            }));
         let buttons = group.map(|group| {
             let target = json!({ "id": group.id });
             let toggle = group.toggle.map(|toggle| {
@@ -747,22 +752,24 @@ impl Render for QuickTimer {
                     _ => (Lucide::Pause, t!("timer.action.pause")),
                 };
                 let dispatch = self.dispatch.clone();
-                toolcrab_ui::quick_toggle("quick-timer-toggle", icon, false, false, tip).on_click(
-                    move |_, _, cx| {
+                let toggle_id = SharedString::from(format!("quick-timer-toggle-{}", group.id));
+                toolcrab_ui::quick_toggle(toggle_id, icon, false, false, tip)
+                    .debug_selector(|| "quick-timer-toggle".into())
+                    .on_click(first_click(move |_, _, cx| {
                         dispatch(action_command(toggle, default), cx);
-                    },
-                )
+                    }))
             });
             let (name, tip) = match group.close {
                 QuickClose::Cancel => (crate::CANCEL, t!("timer.action.cancel")),
                 QuickClose::Dismiss => (crate::DISMISS, t!("timer.action.dismiss")),
             };
             let dispatch = self.dispatch.clone();
-            let close =
-                toolcrab_ui::quick_toggle("quick-timer-close", Lucide::X, false, false, tip)
-                    .on_click(move |_, _, cx| {
-                        dispatch(command(name, target.clone()), cx);
-                    });
+            let close_id = SharedString::from(format!("quick-timer-close-{}", group.id));
+            let close = toolcrab_ui::quick_toggle(close_id, Lucide::X, false, false, tip)
+                .debug_selector(|| "quick-timer-close".into())
+                .on_click(first_click(move |_, _, cx| {
+                    dispatch(command(name, target.clone()), cx);
+                }));
             (toggle, close)
         });
         let buttons = buttons.map(|(toggle, close)| {
@@ -797,7 +804,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use gpui::TestAppContext;
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    };
     use toolcrab_core::notice::{Glance, Notifier};
     use toolcrab_core::testing::TempDir;
 
@@ -846,6 +855,151 @@ mod tests {
         }
         rig.clock.set(at(5));
         rig.shared.change(|_, _| Ok(())).unwrap();
+    }
+
+    /// The press and the release number `click_count` of a row of clicks, at `position`.
+    fn click_at(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// Double-clicks the button that `selector` names for the timer in front, in the view that
+    /// `view` makes over three timers of 5 s, `done` or running: it takes one timer, though the
+    /// next one's button lies there then, and a click of its own takes the next one.
+    fn double_click_takes_one(
+        dir: &TempDir,
+        done: bool,
+        selector: fn(u32) -> String,
+        view: fn(Entity<TimerModel>, Dispatch, &mut Window, &mut App) -> AnyView,
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig();
+        let handle = TimerHandle {
+            shared: rig.shared.clone(),
+        };
+        rig.shared.load(Store::new(dir.path().to_path_buf()));
+        for label in ["a", "b", "c"] {
+            rig.shared
+                .change(|timers, now| timers.start(Duration::from_secs(5), Some(label.into()), now))
+                .unwrap();
+        }
+        if done {
+            rig.clock.set(at(5));
+            rig.shared.change(|_, _| Ok(())).unwrap();
+        }
+        let shared = rig.shared.clone();
+        let dispatch: Dispatch = Rc::new(move |command, _| {
+            let expected = if done { crate::DISMISS } else { crate::CANCEL };
+            assert_eq!(command.name, expected);
+            let id = u32::try_from(command.args["id"].as_u64().unwrap()).unwrap();
+            let taken = shared.change(|timers, _| match done {
+                true => timers.dismiss(id),
+                false => timers.cancel(id),
+            });
+            taken.is_ok()
+        });
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            TimerModel::with_permission(handle, false, |answer| answer(true, None), cx)
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| Shown(view(model, dispatch, window, cx)));
+        cx.run_until_parked();
+        let button = |cx: &mut VisualTestContext| {
+            let front = rig.shared.timers()[0].id;
+            let selector: &'static str = selector(front).leak();
+            cx.debug_bounds(selector).expect(selector)
+        };
+        let position = button(cx).center();
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert_eq!(rig.shared.timers().len(), 2, "{click_count}");
+            assert!(button(cx).contains(&position), "the next timer's button");
+        }
+        click_at(position, 1, cx);
+        assert_eq!(rig.shared.timers().len(), 1);
+    }
+
+    struct Shown(AnyView);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_cancel_or_dismiss_takes_one_timer(cx: &mut TestAppContext) {
+        let view = |model, dispatch, window: &mut Window, cx: &mut App| {
+            AnyView::from(cx.new(|cx| TimerSection::new(model, dispatch, window, cx)))
+        };
+        let dir = TempDir::new("timer-double-click-cancel");
+        double_click_takes_one(&dir, false, |id| format!("timer-cancel-{id}"), view, cx);
+        let dir = TempDir::new("timer-double-click-dismiss");
+        double_click_takes_one(&dir, true, |id| format!("timer-dismiss-{id}"), view, cx);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_quick_close_takes_one_timer(cx: &mut TestAppContext) {
+        for (done, name) in [(false, "timer-quick-cancel"), (true, "timer-quick-dismiss")] {
+            double_click_takes_one(
+                &TempDir::new(name),
+                done,
+                |_| "quick-timer-close".into(),
+                |model, dispatch, _, cx| widget(model, dispatch, Rc::new(|_, _, _| false), cx),
+                cx,
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_quick_pause_pauses_one_timer(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-quick-pause");
+        let rig = rig();
+        let handle = TimerHandle {
+            shared: rig.shared.clone(),
+        };
+        rig.shared.load(Store::new(dir.path().to_path_buf()));
+        for seconds in [5, 6, 7] {
+            let time = Duration::from_secs(seconds);
+            let start =
+                |timers: &mut crate::service::timers::Timers, now| timers.start(time, None, now);
+            rig.shared.change(start).unwrap();
+        }
+        let shared = rig.shared.clone();
+        let dispatch: Dispatch = Rc::new(move |command, _| {
+            assert_eq!(command.name, crate::PAUSE);
+            let id = u32::try_from(command.args["id"].as_u64().unwrap()).unwrap();
+            shared.change(|timers, now| timers.pause(id, now)).is_ok()
+        });
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            TimerModel::with_permission(handle, false, |answer| answer(true, None), cx)
+        });
+        let (_, cx) = cx
+            .add_window_view(|_, cx| Shown(widget(model, dispatch, Rc::new(|_, _, _| false), cx)));
+        cx.run_until_parked();
+        let position = cx.debug_bounds("quick-timer-toggle").unwrap().center();
+        let running = || {
+            let timers = rig.shared.timers();
+            timers.iter().filter(|timer| timer.is_running()).count()
+        };
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert_eq!(running(), 2, "{click_count}");
+        }
+        click_at(position, 1, cx);
+        assert_eq!(running(), 1);
     }
 
     #[gpui::test]

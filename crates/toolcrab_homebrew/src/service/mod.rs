@@ -966,6 +966,22 @@ pub(crate) mod tests {
         (Arc::new(Shared::new(Box::new(runner.clone()))), runner)
     }
 
+    /// A checked state that lists the outdated formulae `names`.
+    pub(crate) fn with_outdated(names: &[&str]) -> Arc<Shared> {
+        let (shared, _) = shared();
+        {
+            let state = &mut lock(&shared.inner).state;
+            state.brew = Brew::Found("brew".into());
+            state.checking = false;
+            state.checked_at = Some(SystemTime::now());
+            state.packages = names
+                .iter()
+                .map(|name| package(name, true, false, false))
+                .collect();
+        }
+        shared
+    }
+
     pub(crate) fn wait_for(what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !done() {

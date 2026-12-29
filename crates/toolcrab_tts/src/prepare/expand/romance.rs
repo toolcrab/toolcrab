@@ -41,9 +41,9 @@
 use std::ops::RangeInclusive;
 
 use super::{
-    Found, Gender, Kind, Lang, Noun, Phrase, Run, Said, Shape, Token, Value, after_hyphened_word,
-    after_word, date, is, noun_at, one_by_one, phone_end, rbnf, shape, time_at, word_before,
-    written,
+    APOSTROPHES, Found, Gender, Kind, Lang, Noun, Phrase, Run, Said, Shape, Token, Value,
+    after_hyphened_word, after_word, date, is, noun_at, one_by_one, phone_end, rbnf, said_once,
+    shape, time_at, word_before, written,
 };
 
 /// The words of a language with CLDR number rules that the rules here put around the numbers.
@@ -160,24 +160,43 @@ pub(super) struct Marks {
     /// written with one.
     pub(super) neutral: &'static [&'static str],
     /// Marks, also signs, that are an ordinal's only glued to the number and before a word that
-    /// may be a noun, any case ("3° piano"), before a month ("1º de maio") or after a word of
-    /// `singular`; else the number stays as written with the mark ("5°"), or starts a unit ("5°C").
+    /// may be a noun, any case, and shows no degrees by `degree_words` or `degree_ends` ("3° piano",
+    /// not "5º abaixo"), before a month ("1º de maio") or after a word of `singular` with no "0º"
+    /// before it; else the number stays as written with the mark ("5°"), or starts a unit ("5°C").
     pub(super) glued: &'static [&'static str],
-    /// Words, lower case, right before a number that show it counts nothing ("o 3º").
+    /// Words, lower case, right before a number that show it counts nothing ("o 3º"); an elided
+    /// one ends in "'" ("l'8º").
     pub(super) singular: &'static [&'static str],
+    /// Words, lower case, beyond [`Romance::not_nouns`], right after a mark of `glued` that may
+    /// show a temperature or an angle ("abaixo", "stasera", "norte"). A word that may also be the
+    /// ordinal's noun belongs here: the number then stays as written.
+    pub(super) degree_words: &'static [&'static str],
+    /// Endings of a lower-case word that is no masculine singular noun, as the ordinal's noun must
+    /// be ("5º negativos", "5º esterni", "5º aproximadamente").
+    pub(super) degree_ends: &'static [&'static str],
 }
 
 /// The shape of a phone number: `digits` in all, in groups of 2 to `longest` digits or in one run,
 /// the first digit one of `first`; `country`: the code after `+`. In one run, grouped like
 /// thousands (spaces, then groups of 3), or with a word that may be a noun after it, it is a phone
-/// only after the country code or with one of `cues` (lower case) among the three words before it;
-/// with no such noun and an end other than "000", also with a cue anywhere before it, up to
-/// another number or a semicolon.
+/// only after the country code or with one of `cues` or `doubtful_cues` among the three words
+/// before it; with no such noun and an end other than "000", also with one of `cues`, or of
+/// `doubtful_cues` as `other_numbers` says, anywhere before it, up to another number or a semicolon.
 pub(super) struct Phone {
     pub(super) country: &'static str,
     pub(super) digits: usize,
     pub(super) first: &'static str,
+    /// Words, lower case, that always mean a phone; also two words with a hyphen or a space between
+    /// ("ligue-me", "llama gratis").
     pub(super) cues: &'static [&'static str],
+    /// Words, lower case, that may also mean another thing ("se llama", "a Liga", "telefonía
+    /// móvil").
+    pub(super) doubtful_cues: &'static [&'static str],
+    /// `Some` only where no amount has a phone's shape, as its first digit is always 0: one of
+    /// `doubtful_cues` then also counts anywhere before the number, unless "00" starts the number or
+    /// one of these words, lower case, comes between them: things with such a number of their own
+    /// ("la facture 0612345678").
+    pub(super) other_numbers: Option<&'static [&'static str]>,
     /// Groups of two digits are said as a number, one with a leading zero digit by digit; else
     /// every group is said digit by digit. One run is cut into groups of two, else of three with
     /// what is left in the last.
@@ -454,7 +473,7 @@ fn after_elided(r: &Romance, t: &[Token], i: usize) -> bool {
 
 /// `said` for the number (or the sign before it) at `i`; as written up to the same end when a word
 /// of [`Romance::elided`] stands before `i` and the words start with the words for 1 ("de 1 %").
-fn elision(r: &Romance, t: &[Token], i: usize, said: Said) -> Said {
+pub(super) fn elision(r: &Romance, t: &[Token], i: usize, said: Said) -> Said {
     let first = said.0.split(' ').next().unwrap_or("");
     let one = [Gender::M, Gender::F].map(|gender| cardinal(r.code, 1, Some(gender)));
     if after_elided(r, t, i) && one.iter().flatten().any(|words| words == first) {
@@ -541,13 +560,43 @@ fn among_three_before(t: &[Token], at: usize, words: &[&str]) -> bool {
         .any(|token| words.contains(&token.text.to_lowercase().as_str()))
 }
 
-/// Whether one of `words` (lower case) comes before `at`, after the last number or semicolon there.
-fn in_clause_before(t: &[Token], at: usize, words: &[&str]) -> bool {
-    t[..at]
+/// The tokens before `at`, after the last number or semicolon there.
+fn clause_before<'a, 't>(t: &'a [Token<'t>], at: usize) -> &'a [Token<'t>] {
+    let start = t[..at]
         .iter()
-        .rev()
-        .take_while(|token| token.kind != Kind::Num && token.text != ";")
-        .any(|token| words.contains(&token.text.to_lowercase().as_str()))
+        .rposition(|token| token.kind == Kind::Num || token.text == ";")
+        .map_or(0, |k| k + 1);
+    &t[start..at]
+}
+
+/// Whether one of `words` (lower case), a word or two with a hyphen or a space between, is in
+/// [`clause_before`] `at`.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+fn in_clause_before(t: &[Token], at: usize, words: &[&str]) -> bool {
+    let clause = clause_before(t, at);
+    let listed = |tokens: &[Token]| {
+        let text: String = tokens.iter().map(|token| token.text).collect();
+        words.contains(&text.to_lowercase().as_str())
+    };
+    clause.iter().any(|token| listed(&[*token])) || clause.windows(3).any(listed)
+}
+
+/// Whether one of [`Phone::doubtful_cues`] is in [`clause_before`] `at` and counts there by
+/// [`Phone::other_numbers`].
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+fn doubtful_in_clause_before(r: &Romance, t: &[Token], at: usize) -> bool {
+    let Some(others) = r.phone.other_numbers else {
+        return false;
+    };
+    !t[at].text.starts_with("00")
+        && clause_before(t, at)
+            .iter()
+            .rev()
+            .map(|token| token.text.to_lowercase())
+            .take_while(|word| !others.contains(&word.as_str()))
+            .any(|word| r.phone.doubtful_cues.contains(&word.as_str()))
 }
 
 /// Whether one of `cues` (as written) starts at `j`, not glued to a letter after it.
@@ -619,6 +668,8 @@ fn time(
 /// when it equals the feminine. A number with a dot and a word glued after it
 /// that has no words stays as written with them ("11.º", "1.os", "5.abc"). `None` when no word is
 /// glued after the number or its dot, or a word glued to the number with no dot is no mark.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn ordinal(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Option<Said> {
     let k = end + usize::from(is(t.get(end), Kind::Space));
     if t.get(k).is_some_and(|token| {
@@ -646,11 +697,13 @@ fn ordinal(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Optio
         return Some(written(t, i, after));
     }
     let shown = || {
-        noun_follows(r, t, end + 1, true)
+        noun_follows(r, t, end + 1, true) && !degrees_shown(r, t, end + 1)
             || month_after(r, lang, t, end + 1)
-            || marks
-                .singular
-                .contains(&word_before(t, i).to_lowercase().as_str())
+            || !after_zero_degrees(r, t, i)
+                && (marks
+                    .singular
+                    .contains(&word_before(t, i).to_lowercase().as_str())
+                    || after_elided_singular(r, t, i))
     };
     if t.get(end).is_some_and(glued) && !shown() {
         return noun_at(lang, lang.units, t, end)
@@ -690,6 +743,41 @@ fn ordinal(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Optio
         }
     });
     Some(words.map_or_else(|| written(t, i, at + 1), |words| (words.to_owned(), at + 1)))
+}
+
+/// Whether the word after a space at `j` shows that a mark of [`Marks::glued`] before it may be a
+/// degree sign: one of [`Marks::degree_words`], or a lower-case word with an ending of
+/// [`Marks::degree_ends`] or an elided word in front ("all'ombra").
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+fn degrees_shown(r: &Romance, t: &[Token], j: usize) -> bool {
+    t.get(j + 1).is_some_and(|token| {
+        let word = token.text;
+        r.marks.degree_words.contains(&word.to_lowercase().as_str())
+            || word.starts_with(char::is_lowercase)
+                && (word.contains(|c| APOSTROPHES.contains(c))
+                    || r.marks.degree_ends.iter().any(|end| word.ends_with(end)))
+    })
+}
+
+/// Whether an elided word of [`Marks::singular`] is glued before `i`, with any apostrophe ("l'8º").
+pub(super) fn after_elided_singular(r: &Romance, t: &[Token], i: usize) -> bool {
+    let Some([word, apostrophe]) = i.checked_sub(2).and_then(|k| t.get(k..i)) else {
+        return false;
+    };
+    word.kind == Kind::Word
+        && APOSTROPHES.contains(apostrophe.text)
+        && r.marks
+            .singular
+            .contains(&format!("{}'", word.text.to_lowercase()).as_str())
+}
+
+/// Whether a 0 with a mark of [`Marks::glued`] comes before `i`: a range of temperatures, since no
+/// ordinal is 0 ("do 0º ao 5º").
+fn after_zero_degrees(r: &Romance, t: &[Token], i: usize) -> bool {
+    t[..i]
+        .windows(2)
+        .any(|pair| pair[0].text == "0" && r.marks.glued.contains(&pair[1].text))
 }
 
 /// The index after a unit's short form or a "C" / "F" at `j`, glued or after one space: after a
@@ -864,8 +952,8 @@ fn year_range(r: &Romance, t: &[Token], i: usize, run: &Run, (a, b): (u64, u64))
 /// An amount at `i` with its run: a year ([`year_shape`]) with nothing counted after it, nor after
 /// a link and a second number; 4 digits of [`Romance::written_years`] with a year's shape and no
 /// unit or scale word after them, as written; a range of years ([`year_range`]); a day before its
-/// month; else the amount with the scale and the unit after it. A unit or scale word written out
-/// fixes the gender and stays.
+/// month; else the amount with the scale and the unit after it, a currency named again after its
+/// sign said once ([`said_once`]). A unit or scale word written out fixes the gender and stays.
 ///
 /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn amount_at(
@@ -920,13 +1008,17 @@ fn amount_at(
     } else {
         units
     };
-    let unit = match after_scale {
+    let mut unit = match after_scale {
         Some(Found::Short(noun, after, ends)) => {
             (next, dot) = (after, ends);
             Some(noun)
         }
         _ => None,
     };
+    if let Some(said) = unit {
+        let (named, after, ends) = said_once(lang, t, &value, scale, (said, next, dot));
+        (unit, next, dot) = (Some(named), after, ends);
+    }
     let gender = scale.or(unit).map(|noun| noun.gender).or(written);
     let mut words = amount(r, lang, value, gender, scale, unit)?;
     if !dot && ends_with_scale(lang, &words) {
@@ -1007,9 +1099,10 @@ fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Optio
     let counted = noun_follows(r, t, end, false);
     let sure = coded
         || among_three_before(t, at, r.phone.cues)
+        || among_three_before(t, at, r.phone.doubtful_cues)
         || !counted
             && !groups.last().is_some_and(|group| group.ends_with("000"))
-            && in_clause_before(t, at, r.phone.cues);
+            && (in_clause_before(t, at, r.phone.cues) || doubtful_in_clause_before(r, t, at));
     if one_run && !sure && groups[0].ends_with("000") {
         return None;
     }

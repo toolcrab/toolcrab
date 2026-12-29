@@ -629,13 +629,14 @@ settings:
     progress: "%{done} di %{total}"
     ready: "Scaricato"
     failed: "Download non riuscito: %{reason}"
+    delete_failed: "Impossibile eliminare i file: %{reason}"
     failure:
-      network: "nessuna connessione a Internet, oppure si è interrotta"
-      server: "il server ha risposto con l'errore %{status}"
-      disk_full: "il disco è pieno"
-      disk: "impossibile leggere o scrivere la cartella dei modelli"
-      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
-      unexpected: "si è verificato un errore imprevisto"
+      network: "nessuna connessione a Internet, oppure si è interrotta. Controlla la connessione, poi riprova."
+      server: "il server ha risposto con l'errore %{status}. Riprova più tardi."
+      disk_full: "il disco è pieno. Libera spazio, poi riprova."
+      disk: "impossibile leggere o scrivere la cartella dei modelli. Controlla i suoi permessi, poi riprova."
+      corrupt: "il file scaricato era danneggiato ed è stato rimosso. Riprova."
+      unexpected: "si è verificato un errore imprevisto. Riprova; il registro dice perché."
     download: "Scarica"
     cancel: "Annulla"
     retry: "Riprova"
@@ -662,7 +663,7 @@ settings:
     portuguese_auto: "Automatico (%{country})"
     portuguese_brazil: "Brasile"
     portuguese_portugal: "Portogallo"
-    portuguese_numbers_description: "16 si dice «dezesseis» in Brasile e «dezasseis» in Portogallo. Automatico segue la lingua del sistema."
+    portuguese_numbers_description: "16 si dice «dezesseis» in Brasile e «dezasseis» in Portogallo. Automatico segue il primo portoghese tra le lingue del sistema, altrimenti il Brasile."
     voice_female: "Femminile %{number}"
     voice_male: "Maschile %{number}"
     voice_child: "Infantile"
@@ -699,7 +700,7 @@ settings:
     voice_phrase_nothing: "Non si è sentito nulla. Ripeti la frase, un po’ più vicino al microfono."
     voice_phrase_busy: "Non mentre una dettatura registra o viene trascritta."
     voice_phrase_no_model: "Il modello vocale non è ancora scaricato."
-    voice_phrase_failed: "Impossibile riconoscere la frase: %{reason}"
+    voice_phrase_failed: "Impossibile riconoscere la frase. Ripetila."
     voice_phrase_mic_asked: "Consenti a Toolcrab l’accesso al microfono, poi ripeti la frase."
     voice_phrase_mic_blocked:
       macos: "Accesso al microfono disattivato. Consentilo in Impostazioni di Sistema → Privacy e sicurezza."
@@ -909,6 +910,8 @@ settings:
       unverified: "La nuova versione non è l’app firmata e autenticata di Toolcrab, quindi è stata rimossa e non è cambiato nulla."
       not_replaced: "Toolcrab non è riuscito a mettere al suo posto la nuova versione, quindi quella installata è rimasta com’era."
       stranded: "Toolcrab non è riuscito né a mettere al suo posto la nuova versione né a rimettere quella installata. Quella installata è ancora nella sua cartella, con il nome nascosto %{name}. Aggiorna di nuovo o rinominala Toolcrab.app nel Finder (Cmd+Maiusc+. mostra i file nascosti)."
+    stranded_elsewhere: "Non è stato possibile né sostituire l’app Toolcrab in %{folder} né rimetterla al suo posto. È ancora lì, con il nome nascosto %{name}. Rinomina l’app nascosta Toolcrab.app nel Finder (Cmd+Maiusc+. mostra i file nascosti)."
+    stranded_move: "Oppure sposta lì questa copia di Toolcrab."
     page:
       manual: "Questo tipo di installazione si aggiorna dalla pagina di download."
       no_asset: "Questa release non ha un download per questo computer; scaricala dalla pagina di download."
@@ -969,7 +972,7 @@ settings:
       not_installed: "Non installato"
       not_connected: "Non collegato"
       connected: "Collegato"
-      stale: "Da aggiornare: registrato con un altro percorso"
+      stale: "Da aggiornare: registrato con un altro comando"
       turned_off: "Disattivato in %{name}"
       unknown: "Sconosciuto"
       connecting: "Collegamento…"
@@ -982,11 +985,16 @@ settings:
       entry_in: "Toolcrab aggiunge questa voce a %{path}."
       command_writes: "Il comando scrive in %{path}."
       removes_then_command: "Toolcrab rimuove prima la sua vecchia voce da %{path}; poi il comando vi scrive quella nuova."
+      turns_on: "Toolcrab riattiva la sua voce in %{path}; il resto della voce rimane com’è."
       error:
         not_installed: "Il programma dell’agente non è stato trovato."
         cli_unknown: "Per collegare serve l’app installata."
+        blocked: "È l’agente stesso a tenere Toolcrab disattivato: %{reason}"
         not_confirmed: "L’agente non ha confermato il collegamento; riprova o collega a mano."
+        still_off: "Toolcrab è registrato, ma l’agente lo tiene ancora disattivato. La causa può essere un altro file di configurazione dell’agente, come quello di un amministratore."
         not_removed: "L’agente elenca ancora Toolcrab dopo la rimozione; riprova o rimuovilo a mano."
+        entry_left: "Il programma dell’agente non è stato trovato e senza di esso Toolcrab non può modificare %{path}. Elimina lì a mano la tabella [mcp_servers.toolcrab] e tutte le tabelle il cui nome inizia con mcp_servers.toolcrab."
+        may_be_left: "Il programma dell’agente non è stato trovato e Toolcrab non può leggere il formato di %{path}, che nomina Toolcrab. Se il server toolcrab è ancora lì sotto mcp_servers, eliminalo a mano."
         not_run: "%{program} non è stato eseguito: %{reason}."
         not_understood: "La risposta di %{program} non è stata capita; potrebbe essere una versione più recente."
         too_old: "Questa versione di %{program} è troppo vecchia; aggiornala alla %{version} o a una più recente."
@@ -997,14 +1005,17 @@ settings:
         no_folder: "%{path} non esiste; avvia l’agente una volta, poi riprova."
         unreadable: "Impossibile leggere %{path}: %{reason}. Controlla i permessi."
         unwritable: "Impossibile scrivere %{path}: %{reason}. Controlla i permessi."
-        not_utf8: "%{path} non è testo UTF-8; correggilo o collega a mano."
-        syntax: "%{path} ha un errore di sintassi alla riga %{line}, colonna %{column}; correggilo o collega a mano."
-        top_not_object: "Il livello superiore di %{path} non è un oggetto; correggilo o collega a mano."
-        not_object: "In %{path}, %{key} non è un oggetto; correggilo o collega a mano."
-        duplicate: "In %{path}, %{key} compare più di una volta; rimuovi quello in più o collega a mano."
-        not_array: "In %{path}, %{key} non è un elenco; correggilo o collega a mano."
-        unsafe: "Toolcrab non è riuscito a pianificare una modifica sicura di %{path}; non è cambiato nulla. Collega a mano."
+        not_utf8: "%{path} non è testo UTF-8."
+        syntax: "%{path} ha un errore di sintassi alla riga %{line}, colonna %{column}."
+        top_not_object: "Il livello superiore di %{path} non è un oggetto."
+        not_object: "In %{path}, %{key} non è un oggetto."
+        duplicate: "In %{path}, %{key} compare più di una volta."
+        not_array: "In %{path}, %{key} non è un elenco."
+        unsafe: "Toolcrab non è riuscito a pianificare una modifica sicura di %{path}; non è cambiato nulla."
         changed: "%{path} è cambiato mentre Toolcrab lo modificava; non è stato scritto nulla, riprova."
+        connect_by_hand: "Correggi il problema o collega a mano."
+        remove_by_hand: "Correggi il problema e riprova, oppure elimina a mano il server toolcrab dal file di configurazione dell’agente."
+        bridge_by_hand: "Correggi il problema e riprova, oppure elimina a mano la riga di stato e gli hook di Toolcrab dal file settings.json di Claude Code."
     # Claude Code's status line and hooks bridge, with Remove.
     bridge:
       title: "Utilizzo e sessioni di Claude Code"
@@ -1171,7 +1182,7 @@ move_app:
   hidden: "macOS esegue questa copia da una posizione nascosta, quindi Toolcrab non può spostarla. Trascina Toolcrab.app in Applicazioni nel Finder, poi aprilo da lì."
   unverified: "La copia non è l’app firmata di Toolcrab, quindi è stata rimossa. Questa copia resta aperta."
   copy_failed: "Non è stato possibile copiare Toolcrab in %{folder}. Questa copia resta aperta."
-  stranded: "Non è stato possibile mettere la copia in %{folder} né rimettere al suo posto l’app che c’era. Quell’app è ancora in %{folder}, con il nome nascosto %{name}. Questa copia resta aperta. Riaprila per riprovare, oppure rinomina l’app nascosta Toolcrab.app nel Finder (Cmd+Maiusc+. mostra i file nascosti)."
+  stranded: "Non è stato possibile mettere la copia in %{folder} né rimettere al suo posto l’app che c’era. Quell’app è ancora in %{folder}, con il nome nascosto %{name}. Questa copia resta aperta. Riprova in Impostazioni → Informazioni, oppure rinomina l’app nascosta Toolcrab.app nel Finder (Cmd+Maiusc+. mostra i file nascosti)."
   start_failed: "Toolcrab è stato copiato in %{folder} ma non si è aperto lì. Aprilo da lì."
 home:
   title: Home
@@ -1240,11 +1251,11 @@ attention:
       one: "%{count} copia sembra una password"
       many: "%{count} copie sembrano password"
       other: "%{count} copie sembrano password"
-    history_reset: "Impossibile leggere la cronologia degli appunti, che è stata azzerata; il vecchio file è conservato in %{file}"
+    history_reset: "Impossibile leggere la cronologia degli appunti, che è stata azzerata; il vecchio file è conservato in %{file}. Può ancora contenere testo che hai eliminato; “Svuota tutto” lo elimina"
     history_damaged:
-      one: "Impossibile leggere %{count} voce degli appunti, che è stata esclusa; è conservata in %{file}"
-      many: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; sono conservate in %{file}"
-      other: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; sono conservate in %{file}"
+      one: "Impossibile leggere %{count} voce degli appunti, che è stata esclusa; è conservata in %{file}. Questo file può ancora contenere testo che hai eliminato; “Svuota tutto” lo elimina"
+      many: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; sono conservate in %{file}. Questo file può ancora contenere testo che hai eliminato; “Svuota tutto” lo elimina"
+      other: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; sono conservate in %{file}. Questo file può ancora contenere testo che hai eliminato; “Svuota tutto” lo elimina"
     agent_delete:
       one: "Un agente ha eliminato %{count} voce degli appunti: puoi recuperarla"
       many: "Un agente ha eliminato %{count} voci degli appunti: puoi recuperarle"
@@ -1556,6 +1567,7 @@ awake:
     "off": "Mantieni attivo: no"
 
 clipboard:
+  saving_off: "un riavvio può annullare l'operazione: il salvataggio è disattivato"
   section:
     title: Cronologia appunti
     search: Cerca nella cronologia
@@ -1565,6 +1577,10 @@ clipboard:
     clear_tooltip: Svuota le voci non fissate
     clear_confirm: "Conferma"
     clear_confirm_tooltip: "Fai di nuovo clic per svuotare le voci non fissate"
+    clear_damaged:
+      one: "verrà eliminato anche %{count} file danneggiato della cronologia"
+      many: "verranno eliminati anche %{count} file danneggiati della cronologia"
+      other: "verranno eliminati anche %{count} file danneggiati della cronologia"
     previous: "Schede precedenti"
     next: "Schede successive"
     privacy_on: "Modalità privacy attiva: passa sopra una voce per leggerla"
@@ -1663,6 +1679,15 @@ clipboard:
     password: Password
     deleted: eliminata
     not_saved: non salvata
+    removed: "Eliminato"
+    until_restart: "fino al riavvio"
+    not_restored: "Non ripristinato"
+    not_all_deleted: "Non è stato eliminato tutto"
+    files_left:
+      one: "%{count} file rimasto"
+      many: "%{count} file rimasti"
+      other: "%{count} file rimasti"
+    history_full: "cronologia piena"
 
 color:
   hint:
@@ -1728,7 +1753,7 @@ dictation:
     hint_save_key: "Premi il pulsante o %{key}, parla, poi premilo di nuovo. Il testo viene elencato qui sotto."
     mic_silent: "Il microfono non sente nulla. Controlla il dispositivo di ingresso nelle impostazioni audio del sistema."
     mic_no_device: "Nessun microfono. Collegane uno o scegli un dispositivo di ingresso nelle impostazioni audio del sistema."
-    mic_failed: "Il microfono non funziona: %{reason}"
+    mic_failed: "Il microfono non funziona. Controlla il dispositivo di ingresso nelle impostazioni audio del sistema."
     mic_disk_full: "Il disco è pieno; la registrazione si è fermata."
     setup: "Prima della prima dettatura"
     step_model: "Modello vocale"
@@ -1787,6 +1812,7 @@ dictation:
     empty: "Un’etichetta deve avere un nome."
     too_long: "Il nome di un’etichetta ha al massimo %{max} caratteri."
     taken: "L’etichetta «%{name}» esiste già."
+    unknown: "Questa etichetta non esiste più."
   replacement:
     empty: "Una sostituzione deve avere le parole sentite."
     heard_too_long: "Le parole sentite hanno al massimo %{max} caratteri."
@@ -1804,6 +1830,7 @@ dictation:
     no_phrase: "Un comando vocale ha bisogno di almeno una frase."
     empty_text: "Scrivi il testo da inserire."
     text_too_long: "Il testo da inserire ha al massimo %{max} caratteri."
+    unknown: "Questo comando vocale non esiste più."
   action:
     empty_name: "Un’azione deve avere un nome."
     name_too_long: "Il nome di un’azione ha al massimo %{max} caratteri."
@@ -1812,13 +1839,18 @@ dictation:
     instruction_too_long: "Un’istruzione ha al massimo %{max} caratteri."
     too_many: "Puoi avere al massimo %{max} azioni tue."
     builtin: "Un’azione integrata non si può rinominare né eliminare."
+    not_builtin: "Solo un’azione integrata ha un’istruzione originale."
+    unknown: "Questa azione non esiste più."
     no_model: "Le azioni sul testo richiedono il modello di testo; scaricalo prima."
+    too_small_model: "Il modello di testo scelto è troppo piccolo per questa azione. Scegline uno più grande in Impostazioni → Modello di testo."
     running: "È in corso un’azione sul testo; attendi che finisca o annullala."
     nothing_to_undo: "Non c’è niente da annullare."
     too_long: "Il testo è troppo lungo per il modello di testo."
     empty_result: "Il modello di testo non ha restituito testo."
     cut: "La risposta era troppo lunga ed è tagliata: il testo mostra la parte scritta. Annulla riporta il testo di prima."
-    failed: "L’azione sul testo non è riuscita: %{reason}"
+    failed: "L’azione sul testo non è riuscita. Riprova; il registro dice perché."
+    out_of_memory: "Non c’è abbastanza memoria per il modello di testo. Chiudi altre app, poi riprova."
+    dropped: "La risposta era troppo lunga, quindi il testo è rimasto com’era. Prova con un testo più breve."
     no_room: "Memoria insufficiente: il modello di testo richiede %{needs} MB e altri modelli in uso occupano %{busy} MB. Riprova quando hanno finito."
   notice:
     copied: "Dettatura copiata"
@@ -1828,6 +1860,7 @@ dictation:
     copy_failed: "Impossibile copiare la dettatura"
     paste_failed: "Impossibile incollare la dettatura"
     save_failed: "Impossibile salvare la dettatura"
+    delete_failed: "Impossibile eliminare la registrazione"
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
     not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
@@ -1913,7 +1946,21 @@ dictation:
     play_recording: "È in corso la registrazione di una dettatura. Fermala, poi riproduci la registrazione."
     audio_gone: "La registrazione di questa dettatura è stata rimossa; il suo testo resta."
     no_output: "Nessuna uscita audio. Collega altoparlanti o cuffie, oppure scegli un dispositivo di uscita nelle impostazioni audio."
-    output_failed: "L’uscita audio non ha funzionato: %{reason}"
+    output_failed: "L’uscita audio non ha funzionato. Controlla il dispositivo di uscita nelle impostazioni audio del sistema."
+    gone: "Questa dettatura non esiste più."
+    text_locked: "Il testo di questa dettatura non può essere modificato ora."
+    failed: "Non ha funzionato. Riprova; il registro dice perché."
+    no_permission: "Toolcrab non può aprire o modificare i suoi file. Controlla i permessi della sua cartella dei dati, poi riprova."
+    disk_full: "Il disco è pieno. Libera spazio, poi riprova."
+    file_gone: "Un file delle dettature non c’è più. Forse è stato spostato o eliminato."
+    no_text: "Questa dettatura non ha ancora un testo."
+    no_language: "Scegli prima la lingua di traduzione."
+    model_chosen: "Questo modello vocale è in uso. Scegline prima un altro."
+    model_downloading: "Questo modello è in fase di download. Annulla prima il download."
+  failure:
+    model: "Il modello vocale non si è caricato. Riprova o scegli un altro modello in Impostazioni."
+    audio: "La registrazione manca o non può essere letta."
+    decoder: "Impossibile trascrivere il parlato. Riprova."
 
 homebrew:
   section:

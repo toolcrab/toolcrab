@@ -627,12 +627,12 @@ fn reveal_in_file_manager(
     toolcrab_platform::reveal_in_file_manager_answered(path, shown_late)
 }
 
-/// Whether a reveal's `result` lets the copy's item go: the file manager answered that it showed
-/// it, or this OS shows no files and the item's text, which names the file, is all the user
-/// gets. A failed reveal, or one still waiting for the file manager, keeps it for another try.
+/// Whether a reveal's `result` lets the copy's item go: the copy counts as shown, or this OS shows
+/// no files and the item's text, which names the file, is all the user gets. A failed reveal, or
+/// one not known to have shown the copy yet, keeps it for another try.
 fn copy_seen(result: &anyhow::Result<bool>) -> bool {
     match result {
-        Ok(answered) => *answered,
+        Ok(shown) => *shown,
         Err(error) => toolcrab_platform::is_unsupported(error),
     }
 }

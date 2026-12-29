@@ -1,16 +1,17 @@
 //! What the update shows to people: the About page's update panel and the attention items, as pure
 //! functions of the worker's [`Status`], so every state is testable without a window.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use toolcrab_ui::attention::{self, Item, Target, Tone};
 use toolcrab_ui::{i18n, key, t};
 use toolcrab_update::install::PageReason;
 use toolcrab_update::machine::{Notice, State};
-use toolcrab_update::service::{Failure, OLD_BUNDLE, Offer, Request, Status};
+use toolcrab_update::service::{Failure, Offer, Request, Status};
 use toolcrab_update::version::Version;
 
-use super::fits;
+use super::{Stranded, current_error, fits};
 
 /// The attention source of the update.
 pub const SOURCE: &str = "update";
@@ -86,8 +87,8 @@ pub struct Panel {
     /// Timed checks are on (the idle line says when the next look happens).
     pub checks: bool,
     pub detail: Option<Detail>,
-    /// The installed app is not at its place but beside it, as after [`Failure::Stranded`].
-    pub stranded: bool,
+    /// The installed app that is out of its place now.
+    pub stranded: Option<Stranded>,
     /// "Check now" can be pressed.
     pub check_now: bool,
     /// Seconds since the last check; `None` before the first.
@@ -101,7 +102,7 @@ pub struct Panel {
 
 /// The panel for `status`; `checks`: the `[update] check` setting; `now` in Unix seconds;
 /// `stranded`: [`Panel::stranded`].
-pub fn panel(status: &Status, checks: bool, now: u64, stranded: bool) -> Panel {
+pub fn panel(status: &Status, checks: bool, now: u64, stranded: Option<Stranded>) -> Panel {
     let offered = status.offer.is_some();
     let later = !status.snoozed;
     let candidates: Vec<Action> = match &status.state {
@@ -131,7 +132,7 @@ pub fn panel(status: &Status, checks: bool, now: u64, stranded: bool) -> Panel {
         .collect();
     let detail = match &status.state {
         State::CheckFailed | State::DownloadFailed { .. } | State::InstallFailed { .. } => {
-            status.error.map(Detail::Failure)
+            current_error(status, stranded.as_ref()).map(Detail::Failure)
         }
         State::Available { .. } => status.page_only.map(Detail::Page),
         _ => None,
@@ -205,21 +206,28 @@ impl Panel {
     }
 
     pub fn detail_text(&self) -> Option<String> {
-        self.detail.map(|detail| match detail {
+        Some(match self.detail? {
             Detail::Failure(Failure::Server(status)) => {
                 t!(key!("settings.about.failure.server"), status = status)
             }
-            Detail::Failure(Failure::Stranded) => stranded_text(),
+            Detail::Failure(Failure::Stranded) => stranded_text(self.stranded.as_ref()?),
             Detail::Failure(failure) => t!(failure_key(failure)),
             Detail::Page(reason) => t!(page_key(reason)),
         })
     }
 
-    /// Where the installed app is while it is not at its place, in every state; `None` when it is
-    /// at its place or [`Panel::detail_text`] says it already.
+    /// Where the stranded app is and how to repair it, in every state; `None` when no app is
+    /// stranded or [`Panel::detail_text`] says it already.
     pub fn stranded_text(&self) -> Option<String> {
         let told = self.detail == Some(Detail::Failure(Failure::Stranded));
-        (self.stranded && !told).then(stranded_text)
+        self.stranded.as_ref().filter(|_| !told).map(stranded_text)
+    }
+
+    /// The Applications folder of the stranded app, when it is not the app this copy runs from: a
+    /// move there repairs it ([`crate::move_app::repairs`]).
+    pub fn move_folder(&self) -> Option<&Path> {
+        let app = self.stranded.as_ref().filter(|app| !app.own)?;
+        app.hidden.parent()
     }
 
     /// "Last checked 5 min ago"; `None` before the first check.
@@ -250,8 +258,18 @@ impl Progress {
     }
 }
 
-fn stranded_text() -> String {
-    t!(failure_key(Failure::Stranded), name = OLD_BUNDLE)
+fn stranded_text(app: &Stranded) -> String {
+    let name = app.hidden.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    if app.own {
+        return t!(failure_key(Failure::Stranded), name = name);
+    }
+    let folder = app.hidden.parent().unwrap_or(Path::new(""));
+    t!(
+        "settings.about.stranded_elsewhere",
+        folder = folder.display(),
+        name = name
+    )
 }
 
 /// The key of the sentence for `failure` ([`Failure::Server`] takes `%{status}`,

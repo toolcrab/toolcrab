@@ -303,6 +303,8 @@ fn sentences(
 /// One table's pass over the parts not yet taken: a chain with a part `alone` in another language
 /// is left to its parts (each judged alone later); one whose joined text is in the table's
 /// language and whose parts are [`evident`] is kept; any other chain is unsure.
+///
+/// Decision record: `docs/adr/0115-known-limit-german-dots-join-spanish.md`.
 fn table_pass(
     parts: &Parts,
     (language, joins): (Language, &split::Joins),
@@ -326,10 +328,11 @@ fn table_pass(
             clean::text(&parts.paragraphs[paragraph][range])
         })
         .collect();
-    let joined: Vec<(usize, Language)> = cut
+    let joined: Vec<(usize, &String, Language)> = cut
         .iter()
-        .map(|run| run[0])
+        .zip(&cut_texts)
         .zip(language::resolve(&cut_texts, default))
+        .map(|((run, text), joined)| (run[0], text, joined))
         .collect();
     for run in runs.into_iter().filter(|run| run.len() > 1) {
         if run
@@ -338,11 +341,13 @@ fn table_pass(
         {
             continue;
         }
-        let joined = joined
-            .iter()
-            .find(|(first, _)| *first == run[0])
-            .map(|&(_, joined)| joined);
-        if joined == Some(language) && run.iter().all(|&k| evident(&parts.texts[k], language)) {
+        let joined = joined.iter().find(|(first, ..)| *first == run[0]);
+        if joined.is_some_and(|(_, whole, joined)| {
+            *joined == language
+                && run
+                    .iter()
+                    .all(|&k| evident_in(&parts.texts[k], whole, language))
+        }) {
             for &k in &run {
                 choice.taken[k] = true;
             }
@@ -357,43 +362,64 @@ fn table_pass(
 /// lower-case to be [`evident`].
 const WORDS_LEFT: usize = 2;
 
+/// Words with a letter up to which a part of a sentence may take the sign that it is German from
+/// the whole sentence: "Der 3." and "1234567 erreichbar." have no room for one.
+const NO_ROOM_FOR_A_SIGN: usize = 2;
+
+/// Whether the sentence `text` is [`evident_in`] `language` by itself.
+fn evident(text: &str, language: Language) -> bool {
+    evident_in(text, text, language)
+}
+
 /// Whether a sentence or a part of one, `text`, may be expanded in `language`: `language` joins
 /// none in [`expand::JOINS`], or `text` has no ASCII digit and none of `€ $ £ % ° ² ³`, or it is
 /// Latin text that passes the check: the detector guesses it as `language`, and `language` beats
-/// each of its [`expand::rivals`] alone by [`language::PART_OVER_RIVAL`], and it holds no
-/// [`language::foreign_letter`] (a Cyrillic clause joined to it by a short form). For a language
-/// whose nouns are lower-case (not [`expand::capital_nouns`]) `text` [`without_names`] must pass
+/// each of its [`expand::rivals`] alone by [`language::PART_OVER_RIVAL`]. Of another script it may
+/// hold one quoted word or name, which is left out of the check
+/// ([`language::without_quoted_word`]). For a language whose nouns are lower-case (not [`expand::capital_nouns`]) `text` [`without_names`] must pass
 /// too and keep at least [`WORDS_LEFT`] words with a letter, so a foreign sentence full of names or
-/// in Title Case is not evident in it; for German, `text` must not be
-/// [`language::more_english_than_german`].
-fn evident(text: &str, language: Language) -> bool {
+/// in Title Case is not evident in it. For German, `text` must show it
+/// ([`language::shows_german`]) and not be [`language::more_english_than_german`]; a `text` of at
+/// most [`NO_ROOM_FOR_A_SIGN`] words may show it by `whole`, the sentence it is a part of.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+fn evident_in(text: &str, whole: &str, language: Language) -> bool {
     let passes = |judged: &str| {
         language::likely(judged) == Some(language)
             && (expand::rivals(language).iter())
                 .all(|&rival| language::beats(judged, language, rival, language::PART_OVER_RIVAL))
     };
-    let names_aside = || {
-        let rest = without_names(text);
-        let words = rest
-            .split_whitespace()
+    let words = |text: &str| {
+        text.split_whitespace()
             .filter(|word| word.chars().any(char::is_alphabetic))
-            .count();
-        words >= WORDS_LEFT && passes(&rest)
+            .count()
+    };
+    let names_aside = |text: &str| {
+        let rest = without_names(text);
+        words(&rest) >= WORDS_LEFT && passes(&rest)
+    };
+    let shows_german = |text: &str| {
+        language::shows_german(text)
+            || words(text) <= NO_ROOM_FOR_A_SIGN && language::shows_german(whole)
     };
     !expand::JOINS
         .iter()
         .any(|(joining, _)| *joining == language)
-        || !text
-            .chars()
-            .any(|c| c.is_ascii_digit() || "€$£%°²³".contains(c))
+        || !text.chars().any(number_mark)
         || language::latin_script(text)
-            && !text.chars().any(language::foreign_letter)
-            && passes(text)
-            && if expand::capital_nouns(language) {
-                !language::more_english_than_german(text)
-            } else {
-                names_aside()
-            }
+            && language::without_quoted_word(text).is_some_and(|text| {
+                passes(&text)
+                    && if expand::capital_nouns(language) {
+                        shows_german(&text) && !language::more_english_than_german(&text)
+                    } else {
+                        names_aside(&text)
+                    }
+            })
+}
+
+/// A character that a language's words may replace: an ASCII digit or one of `€ $ £ % ° ² ³`.
+fn number_mark(c: char) -> bool {
+    c.is_ascii_digit() || "€$£%°²³".contains(c)
 }
 
 /// `text` without its capitalised words: words whose first letter is upper-case and that have a
@@ -2461,10 +2487,10 @@ pub(crate) mod tests {
     }
 
     /// A Russian or Ukrainian sentence joined to a Spanish or German one after a short form, and a
-    /// sentence with a Greek or Cyrillic word, stay as written; Greek "μ" / "Ω" typed as units are
-    /// no such letter.
+    /// number next to a word of another script, stay as written; Greek "μ" / "Ω" typed as units
+    /// are no such letter.
     #[test]
-    fn a_letter_of_another_script_keeps_a_part_as_written() {
+    fn a_number_near_another_script_stays_as_written() {
         use Language::{De, En, Es, Ru};
         for text in [
             "Встреча в 2020 г. La reunión fue el 5 de mayo de 2020 en Madrid.",
@@ -2473,10 +2499,11 @@ pub(crate) mod tests {
             "Компания заработала $5 млн. La empresa ganó 3 millones de euros en 2024.",
             "Компанія заробила 5 млн. La empresa ganó 3 millones de euros en 2024.",
             "El símbolo π vale 3,14.",
-            "La palabra «мир» tiene 3 letras.",
+            "Модель BMW 3 GT стоит дорого и т. д. Das neue Auto gefällt unserer Familie sehr gut.",
+            "Wir haben in Москва 3 Tage verbracht.",
+            "Wir kaufen heute 3 кг Äpfel auf dem Markt.",
             "Купил 3 кг яблок и т. д. Ich kaufte 3 kg Äpfel und 2 Liter Milch.",
             "Зарплата 100 тыс. Die Firma zahlte 3.000 Euro an jeden Mitarbeiter.",
-            "Das Wort «мир» hat 3 Buchstaben.",
         ] {
             for default in [Ru, En, Es, De] {
                 assert_eq!(spoken(text, default), text, "{default:?}");
@@ -2504,6 +2531,101 @@ pub(crate) mod tests {
             spoken("Der Wirkstoff wird mit 50 μg am Tag dosiert.", De),
             "Der Wirkstoff wird mit fünfzig μg am Tag dosiert."
         );
+    }
+
+    /// One quoted word or name of another script does not cost a sentence its language.
+    #[test]
+    fn a_quoted_word_of_another_script_keeps_the_language() {
+        use Language::{De, En, Es, Ru};
+        for (text, said) in [
+            (
+                "Die Zahl π ist ungefähr 3,14.",
+                "Die Zahl π ist ungefähr drei Komma eins vier.",
+            ),
+            (
+                "Das Wort «мир» hat 3 Buchstaben.",
+                "Das Wort «мир» hat drei Buchstaben.",
+            ),
+            (
+                "Die Stadt Қарағанды hat 500.000 Einwohner.",
+                "Die Stadt Қарағанды hat fünfhunderttausend Einwohner.",
+            ),
+            (
+                "Der Name 김민준 hat 3 Silben und klingt schön.",
+                "Der Name 김민준 hat drei Silben und klingt schön.",
+            ),
+            (
+                "La palabra «мир» tiene 3 letras.",
+                "La palabra «мир» tiene tres letras.",
+            ),
+        ] {
+            for default in [Ru, En, Es, De] {
+                assert_eq!(spoken(text, default), said, "{default:?}");
+            }
+        }
+    }
+
+    /// English that the detector rates German has no sign of German: no German number words,
+    /// alone or after a German sentence.
+    #[test]
+    fn english_without_a_sign_of_german_gets_no_german_words() {
+        use Language::{De, En, Ru};
+        for text in [
+            "Water freezes under 32 Fahrenheit.",
+            "Internet users reached 5 billion.",
+            "Garden center sells 40 kinds.",
+            "Newer version needs 16 GB.",
+            "Der Spiegel and Die Zeit have 5 million readers.",
+            "Von der Leyen received 5 votes.",
+        ] {
+            assert!(!super::evident(text, De), "{text}");
+            for before in ["", "Der Umsatz stieg auf 5 Mio. "] {
+                for default in [De, Ru, En] {
+                    let whole = format!("{before}{text}");
+                    assert!(
+                        sentences_of(&whole, default)
+                            .iter()
+                            .all(|(said, own)| *own != De || !said.contains(text)),
+                        "{whole} {default:?}"
+                    );
+                }
+            }
+        }
+        for text in [
+            "Restlaufzeit 20 Minuten.",
+            "Regen, Wind, 12 Grad.",
+            "Polizei stoppt Fahrer mit 180 km/h.",
+        ] {
+            assert!(super::evident(text, De), "{text}");
+        }
+    }
+
+    /// A part of one or two words may take the sign of German from its whole sentence, a longer
+    /// one may not.
+    #[test]
+    fn a_short_part_takes_the_sign_from_its_sentence() {
+        use Language::De;
+        let whole = "Der 3. Oktober ist ein Feiertag.";
+        assert!(super::evident_in("Der 3.", whole, De));
+        assert!(!super::evident("Der 3.", De));
+        assert!(!super::evident_in("Der 3.", "Der 3. Winter", De));
+        assert!(!super::evident_in(
+            "Water freezes under 32 Fahrenheit.",
+            whole,
+            De
+        ));
+        for (part, evident) in [
+            ("Kinderbetten 40.", true),
+            ("Kinderbetten Kinderbetten Kinderbetten 40.", false),
+        ] {
+            assert!(language::beats(
+                part,
+                De,
+                Language::En,
+                language::PART_OVER_RIVAL
+            ));
+            assert_eq!(super::evident_in(part, whole, De), evident, "{part}");
+        }
     }
 
     /// Known ceilings with a Spanish default: a Spanish first word, Spanish names that leave German

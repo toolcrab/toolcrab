@@ -5,12 +5,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use toolcrab_platform::AppId;
+use toolcrab_speech::SAMPLE_RATE;
 use toolcrab_speech::filter;
 use toolcrab_speech::language::Source;
 use toolcrab_speech::pipeline::ChunkText;
 
 use super::replacements::Replacement;
 use super::voice::{Command, StopWith};
+use super::worker::Failure;
 
 /// Where a dictation is. [`Dictation::recovered`] is a flag beside it, not a state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,8 +185,9 @@ pub struct Dictation {
     pub state: State,
     /// Only with [`State::Pending`].
     pub waiting: Option<Waiting>,
-    /// Interrupted by a quit or a crash and picked up at the next start: never delivered. Stays
-    /// until a continuation of it is stopped ([`Dictation::stop`]).
+    /// Interrupted by a quit or a crash and picked up at the next start, or by a delete that
+    /// failed: never delivered. Stays until a continuation of it is stopped
+    /// ([`Dictation::stop`]).
     pub recovered: bool,
     /// Samples already decoded; the next job starts here.
     pub consumed: u32,
@@ -208,8 +211,11 @@ pub struct Dictation {
     pub labels: Vec<String>,
     pub audio: Audio,
     pub gaps: Vec<Gap>,
-    /// Why it failed.
+    /// Why it failed, in English.
     pub error: Option<String>,
+    /// What it failed on; `None` too for a failure from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
     /// The texts before each text action or continuation and each edit after one, oldest first;
     /// [`Dictation::undo`] steps back through them. The first is the text before the first of
     /// them, kept when the stack is capped ([`MAX_VERSIONS`]).
@@ -380,6 +386,7 @@ pub fn start(
         audio: Audio::Kept,
         gaps: Vec::new(),
         error: None,
+        failure: None,
         versions: Vec::new(),
         continued: None,
         stopped_by: None,
@@ -667,6 +674,7 @@ impl Dictation {
         let words = self.added();
         self.state = State::Done;
         self.error = None;
+        self.failure = None;
         if let Some(c) = self.continued.take() {
             let merged = insert(&c.text, c.at, &words);
             if merged != c.text {
@@ -675,6 +683,14 @@ impl Dictation {
             }
         }
         Ok(())
+    }
+
+    /// The most samples its audio can hold, by [`Self::duration_ms`] (whole milliseconds). What a
+    /// file holds after them is the part of a cancelled continuation that could not be cut off.
+    pub fn audio_end(&self) -> u32 {
+        let per_ms = u64::from(SAMPLE_RATE) / 1000;
+        let end = self.duration_ms.saturating_add(1).saturating_mul(per_ms) - 1;
+        u32::try_from(end).unwrap_or(u32::MAX)
     }
 
     /// Done → Recording again: more audio goes after the first `samples` samples of its file,
@@ -716,11 +732,12 @@ impl Dictation {
         Ok(())
     }
 
-    /// Transcribing → Failed with `error`; the chunks so far stay.
-    pub fn fail(&mut self, error: String) -> Result<(), Refusal> {
+    /// Transcribing → Failed on `failure` with `error`; the chunks so far stay.
+    pub fn fail(&mut self, error: String, failure: Failure) -> Result<(), Refusal> {
         self.only_in(Action::Fail, &[State::Transcribing])?;
         self.state = State::Failed;
         self.error = Some(error);
+        self.failure = Some(failure);
         Ok(())
     }
 
@@ -733,6 +750,7 @@ impl Dictation {
         self.state = State::Pending;
         self.waiting = None;
         self.error = None;
+        self.failure = None;
         Ok(())
     }
 
@@ -812,7 +830,7 @@ impl Dictation {
         Ok(())
     }
 
-    /// At start: an interrupted dictation (Recording or Transcribing) → Pending and
+    /// At start, or after a delete that failed: an interrupted dictation (Recording or Transcribing) → Pending and
     /// `recovered`, its chunks kept.
     pub fn recover(&mut self) -> Result<(), Refusal> {
         self.only_in(Action::Recover, &[State::Recording, State::Transcribing])?;
@@ -919,7 +937,9 @@ mod tests {
         });
         only_in(Action::Gap, &[Recording], |d| d.gap(Gap { at: 1, ms: 2 }));
         only_in(Action::Done, &[Transcribing], |d| d.done(0));
-        only_in(Action::Fail, &[Transcribing], |d| d.fail("x".into()));
+        only_in(Action::Fail, &[Transcribing], |d| {
+            d.fail("x".into(), Failure::Decoder)
+        });
         only_in(Action::Retry, &[Failed], |d| d.retry());
         only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
         only_in(Action::Edit, &[Done], |d| d.edit("New.", 5).map(drop));
@@ -1201,16 +1221,21 @@ mod tests {
     fn a_failed_dictation_keeps_its_chunks_and_retries_from_where_it_stopped() {
         let mut d = in_state(State::Transcribing);
         d.append(chunk(0, 10, "Kept.")).unwrap();
-        d.fail("whisper: out of memory".into()).unwrap();
+        d.fail("whisper: out of memory".into(), Failure::Decoder)
+            .unwrap();
         assert_eq!(
-            (d.state, d.error.as_deref()),
-            (State::Failed, Some("whisper: out of memory"))
+            (d.state, d.error.as_deref(), d.failure),
+            (
+                State::Failed,
+                Some("whisper: out of memory"),
+                Some(Failure::Decoder)
+            )
         );
         assert_eq!((d.text.as_str(), d.consumed), ("Kept.", 10));
         d.retry().unwrap();
         assert_eq!(
-            (d.state, d.error.clone(), d.waiting),
-            (State::Pending, None, None)
+            (d.state, d.error.clone(), d.failure, d.waiting),
+            (State::Pending, None, None, None)
         );
         d.take("turbo").unwrap();
         assert_eq!(

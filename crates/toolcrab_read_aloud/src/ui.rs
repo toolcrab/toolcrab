@@ -1091,6 +1091,7 @@ mod tests {
             (&["pt-PT"][..], "Automatic (Portugal)"),
             (&["pt-AO", "pt-BR"], "Automatic (Portugal)"),
             (&["pt-BR", "pt-PT"], "Automatic (Brazil)"),
+            (&["en-US", "pt-PT"], "Automatic (Portugal)"),
             (&["en-US"], "Automatic (Brazil)"),
             (&[], "Automatic (Brazil)"),
         ] {
@@ -1298,7 +1299,7 @@ mod tests {
                     Reason::DownloadFailed(failure()),
                     ModelState::Failed(failure()),
                 )),
-                "Download failed: no internet connection, or it broke",
+                "Download failed: no internet connection, or it broke. Check the connection, then try again.",
                 Some(("Try again", MODEL_DOWNLOAD)),
                 true,
             ),
@@ -1325,7 +1326,7 @@ mod tests {
                     Reason::EngineFailed("no threads".into()),
                     ModelState::Failed(failure()),
                 )),
-                "Download failed: no internet connection, or it broke",
+                "Download failed: no internet connection, or it broke. Check the connection, then try again.",
                 Some(("Try again", MODEL_DOWNLOAD)),
                 true,
             ),
@@ -1361,7 +1362,7 @@ mod tests {
             Reason::DownloadFailed(failure()),
             ModelState::Failed(failure()),
         )));
-        assert_eq!(failed.detail.as_deref(), Some("connection reset"));
+        assert_eq!(failed.detail, None);
         for (state, model) in [
             (State::Unready(Reason::NoModel), ModelState::Missing),
             (State::Ready, ModelState::Ready),

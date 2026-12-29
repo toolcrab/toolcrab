@@ -856,6 +856,16 @@ struct WindowRect {
 /// `kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements`.
 const ON_SCREEN_APP_WINDOWS: u32 = 1 | 16;
 
+/// What the window server tells of one window; a part it leaves out is `None`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowEntry {
+    /// The window level; 0 is the normal one.
+    layer: Option<i64>,
+    owner_pid: Option<i64>,
+    number: Option<i64>,
+    bounds: Option<ScreenRect>,
+}
+
 /// The app windows on screen now (the normal window level, not Toolcrab's), front to back,
 /// from the window server: no app is asked, nothing can hang.
 fn on_screen_windows() -> Vec<WindowFrame> {
@@ -864,11 +874,47 @@ fn on_screen_windows() -> Vec<WindowFrame> {
     else {
         return Vec::new();
     };
-    let own = i64::from(std::process::id());
-    // SAFETY: `list` is a live CFArray of CFDictionaries.
+    // SAFETY: the window server's list is a CFArray of CFDictionaries.
+    let entries = unsafe { window_entries(&list) };
+    app_windows(&entries, i64::from(std::process::id()))
+}
+
+/// The windows of `entries` at the normal level that `own_pid` does not own, in order. An entry
+/// without one of its parts is left out.
+fn app_windows(entries: &[WindowEntry], own_pid: i64) -> Vec<WindowFrame> {
+    entries
+        .iter()
+        .filter(|entry| entry.layer == Some(0))
+        .filter(|entry| entry.owner_pid.is_some_and(|pid| pid != own_pid))
+        .filter_map(|entry| {
+            Some(WindowFrame {
+                id: u32::try_from(entry.number?).ok()?,
+                frame: entry.bounds?,
+                full_screen: false,
+            })
+        })
+        .collect()
+}
+
+/// The entries of a window list, in its order.
+///
+/// # Safety
+///
+/// `list` is a CFArray of CFDictionaries.
+unsafe fn window_entries(list: &Owned) -> Vec<WindowEntry> {
+    // SAFETY: the keys are CoreGraphics constants that live for the whole run.
+    let (layer, owner_pid, number, bounds) = unsafe {
+        (
+            kCGWindowLayer,
+            kCGWindowOwnerPID,
+            kCGWindowNumber,
+            kCGWindowBounds,
+        )
+    };
+    // SAFETY: `list` is a live CFArray.
     let count = unsafe { CFArrayGetCount(list.0) };
     (0..count)
-        .filter_map(|index| {
+        .map(|index| {
             // SAFETY: the index is in bounds; the array keeps the dictionary alive.
             let info = unsafe { CFArrayGetValueAtIndex(list.0, index) };
             let value = |key: ax::CFTypeRef| {
@@ -876,34 +922,25 @@ fn on_screen_windows() -> Vec<WindowFrame> {
                 let found = unsafe { CFDictionaryGetValue(info, key) };
                 (!found.is_null()).then(|| Owned::new(unsafe { CFRetain(found) }))?
             };
-            // SAFETY: the keys are CoreGraphics constants that live for the whole run.
-            let (layer, pid, number, bounds) = unsafe {
-                (
-                    kCGWindowLayer,
-                    kCGWindowOwnerPID,
-                    kCGWindowNumber,
-                    kCGWindowBounds,
-                )
-            };
-            if ax::number(&value(layer)?)? != 0 || ax::number(&value(pid)?)? == own {
-                return None;
+            let integer = |key| ax::number(&value(key)?);
+            WindowEntry {
+                layer: integer(layer),
+                owner_pid: integer(owner_pid),
+                number: integer(number),
+                bounds: value(bounds).and_then(|dict| {
+                    let mut rect = WindowRect::default();
+                    // SAFETY: the bounds are a live dictionary and `rect` a live `CGRect` slot.
+                    let read = unsafe {
+                        CGRectMakeWithDictionaryRepresentation(dict.0, &raw mut rect) != 0
+                    };
+                    read.then_some(ScreenRect {
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.width,
+                        height: rect.height,
+                    })
+                }),
             }
-            let id = u32::try_from(ax::number(&value(number)?)?).ok()?;
-            let mut rect = WindowRect::default();
-            // SAFETY: the bounds are a live dictionary and `rect` a live `CGRect` slot.
-            let read = unsafe {
-                CGRectMakeWithDictionaryRepresentation(value(bounds)?.0, &raw mut rect) != 0
-            };
-            read.then_some(WindowFrame {
-                id,
-                frame: ScreenRect {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: rect.height,
-                },
-                full_screen: false,
-            })
         })
         .collect()
 }
@@ -2226,7 +2263,10 @@ fn cursor_shape(cursor: &NSCursor) -> CursorShape {
 
 /// The system cursor now, told against the standard cursors as this system draws them.
 fn read_cursor() -> CursorReading {
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "the only call that tells the cursor another app shows; `currentCursor` tells our own, and ScreenCaptureKit gives pictures"
+    )]
     let current = NSCursor::currentSystemCursor();
     let Some(current) = current else {
         return CursorReading {
@@ -3505,11 +3545,144 @@ mod tests {
         assert_eq!(sign("AXGroup", "AXSlider"), None);
     }
 
-    #[test]
-    fn the_window_list_tells_frames_and_never_toolcrabs_own() {
-        for window in on_screen_windows() {
-            assert!(window.frame.width >= 0.0 && window.frame.height >= 0.0);
+    const OWN_PID: i64 = 500;
+
+    fn window_entry(number: i64) -> WindowEntry {
+        WindowEntry {
+            layer: Some(0),
+            owner_pid: Some(OWN_PID + 1),
+            number: Some(number),
+            bounds: Some(ScreenRect {
+                x: -10.0,
+                y: 20.0,
+                width: 300.0,
+                height: 200.0,
+            }),
         }
+    }
+
+    fn app_window_ids(entries: &[WindowEntry]) -> Vec<u32> {
+        app_windows(entries, OWN_PID)
+            .into_iter()
+            .map(|window| window.id)
+            .collect()
+    }
+
+    #[test]
+    fn other_apps_windows_keep_their_order_and_frame_and_toolcrabs_own_are_left_out() {
+        assert_eq!(app_windows(&[], OWN_PID), []);
+        let own = WindowEntry {
+            owner_pid: Some(OWN_PID),
+            ..window_entry(1)
+        };
+        assert_eq!(app_windows(&[own], OWN_PID), [], "only our own");
+        let below = WindowEntry {
+            owner_pid: Some(OWN_PID - 1),
+            ..window_entry(7)
+        };
+        let windows = app_windows(&[window_entry(9), own, below], OWN_PID);
+        assert_eq!(
+            windows.iter().map(|window| window.id).collect::<Vec<_>>(),
+            [9, 7],
+            "front to back, as listed"
+        );
+        assert_eq!(Some(windows[0].frame), window_entry(9).bounds);
+        assert!(!windows[0].full_screen);
+    }
+
+    #[test]
+    fn only_the_normal_window_level_counts() {
+        for layer in [Some(-1), Some(1), Some(25), None] {
+            let entry = WindowEntry {
+                layer,
+                ..window_entry(1)
+            };
+            assert!(app_window_ids(&[entry]).is_empty(), "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_without_a_part_or_with_an_impossible_number_is_left_out_alone() {
+        let whole = window_entry(3);
+        for broken in [
+            WindowEntry {
+                owner_pid: None,
+                ..whole
+            },
+            WindowEntry {
+                number: None,
+                ..whole
+            },
+            WindowEntry {
+                bounds: None,
+                ..whole
+            },
+            window_entry(-1),
+            window_entry(i64::from(u32::MAX) + 1),
+        ] {
+            assert_eq!(app_window_ids(&[broken, whole]), [3], "{broken:?}");
+        }
+        assert_eq!(
+            app_window_ids(&[window_entry(0), window_entry(i64::from(u32::MAX))]),
+            [0, u32::MAX]
+        );
+    }
+
+    #[test]
+    fn a_window_list_is_read_part_by_part_from_its_dictionaries() {
+        use objc2_foundation::{NSArray, NSDictionary, NSNumber};
+
+        let key = |key: ax::CFTypeRef| {
+            // SAFETY: a CoreGraphics key is a constant CFString, which is an NSString.
+            unsafe { &*key.cast::<NSString>() }
+        };
+        // SAFETY: reads constants.
+        let (layer, owner_pid, number, bounds) = unsafe {
+            (
+                key(kCGWindowLayer),
+                key(kCGWindowOwnerPID),
+                key(kCGWindowNumber),
+                key(kCGWindowBounds),
+            )
+        };
+        let integer = NSNumber::new_i64;
+        let rect = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                ns_string!("X"),
+                ns_string!("Y"),
+                ns_string!("Width"),
+                ns_string!("Height"),
+            ],
+            &[&integer(-10), &integer(20), &integer(300), &integer(200)],
+        );
+        let whole = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[layer, owner_pid, number, bounds],
+            &[&integer(3), &integer(42), &integer(7), &rect],
+        );
+        let odd = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[layer, number],
+            &[ns_string!("3"), &integer(8)],
+        );
+        let list = NSArray::from_retained_slice(&[whole, odd]);
+        let list = Owned::new(Retained::into_raw(list).cast_const().cast()).expect("a list");
+        // SAFETY: an NSArray of NSDictionaries is a CFArray of CFDictionaries.
+        let entries = unsafe { window_entries(&list) };
+        assert_eq!(
+            entries,
+            [
+                WindowEntry {
+                    layer: Some(3),
+                    owner_pid: Some(42),
+                    ..window_entry(7)
+                },
+                WindowEntry {
+                    layer: None,
+                    owner_pid: None,
+                    number: Some(8),
+                    bounds: None,
+                },
+            ]
+        );
     }
 
     #[test]

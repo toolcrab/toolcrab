@@ -23,7 +23,7 @@ use toolcrab_ui::settings_page::{
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t, tn};
 
 use super::app_rules::{rules_list, select_apps_list};
-use super::apps_logic::Banner;
+use super::apps_logic::{Banner, deletion_text};
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
 use crate::service::{LoadDamage, PasswordMode};
@@ -355,10 +355,21 @@ impl FeatureUi for ClipboardFeatureUi {
             clipboard_settings(cx).secret_settings().signals_attention(),
         );
         if let Some(Banner::AgentDelete {
-            agent, name, count, ..
+            agent,
+            name,
+            count,
+            saving_off,
+            ..
         }) = model.and_then(ClipboardModel::agent_bar)
         {
-            items.extend(agent_delete_items(*count, agent, name.as_deref()));
+            items.extend(
+                agent_delete_items(*count, agent, name.as_deref())
+                    .into_iter()
+                    .map(|item| Item {
+                        text: deletion_text(item.text, *saving_off),
+                        ..item
+                    }),
+            );
         }
         items.extend(damage_items(self.handle.load_damage().as_ref()));
         items
@@ -835,7 +846,8 @@ mod tests {
         assert_eq!(
             reset[0].text,
             "The clipboard history could not be read and was reset; the old file is kept at \
-             /data/clipboard/history.json.broken.1"
+             /data/clipboard/history.json.broken.1. It may still hold text you deleted; \
+             “Clear all” deletes it"
         );
         assert!(reset[0].dismissible);
         assert_eq!(reset[0].version.as_deref(), reset[0].file.as_deref());
@@ -861,7 +873,27 @@ mod tests {
                 (items[0].id, items[0].count),
                 ("clipboard.history_damaged", Some(dropped as u64))
             );
-            assert_eq!(items[0].text, format!("{text} kept at {}", kept.display()));
+            let told = format!(
+                "{text} kept at {}. This file may still hold text you deleted; “Clear all” deletes it",
+                kept.display()
+            );
+            assert_eq!(items[0].text, told);
+        }
+    }
+
+    #[test]
+    fn the_item_names_the_clear_button_as_the_button_reads_in_every_language() {
+        for locale in toolcrab_ui::i18n::available() {
+            let button = toolcrab_ui::i18n::text_in(locale, "clipboard.section.clear", &[]);
+            let args: &[(&str, &dyn std::fmt::Display)] = &[("file", &"/f")];
+            let reset =
+                toolcrab_ui::i18n::text_in(locale, "attention.clipboard.history_reset", args);
+            assert!(reset.contains(&button), "{locale}: {reset}");
+            for count in [1, 2, 5] {
+                let key = "attention.clipboard.history_damaged";
+                let damaged = toolcrab_ui::i18n::plural_in(locale, key, count, args);
+                assert!(damaged.contains(&button), "{locale}: {damaged}");
+            }
         }
     }
 

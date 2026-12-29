@@ -962,7 +962,7 @@ fn an_enter_that_fails_after_the_paste_leaves_the_text_pasted_and_offers_no_seco
                 Some(Glance::Notice(notice)) => notice.detail.clone(),
                 _ => None,
             };
-            assert!(detail.is_some(), "{case}: the system's reason");
+            assert_eq!(detail, None, "{case}: the system's words are in the log");
             assert!(prompt(&h, &id), "{case}: pasted, so a prompt");
             assert_eq!(h.handle.snapshot().review, None, "{case}: closed as pasted");
             if review {

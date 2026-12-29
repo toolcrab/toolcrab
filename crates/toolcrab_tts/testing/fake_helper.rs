@@ -57,7 +57,10 @@ fn flood(megabytes: usize) {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "the fields it does not read are declared so that `deny_unknown_fields` checks the whole request"
+)]
 struct Request {
     id: u64,
     text: String,

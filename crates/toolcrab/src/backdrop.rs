@@ -426,7 +426,13 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn each_change_reads_the_system_again_while_the_watch_is_kept(cx: &mut gpui::TestAppContext) {
-        struct Watch(#[allow(dead_code)] Rc<()>);
+        struct Watch(
+            #[expect(
+                dead_code,
+                reason = "held only for its strong count, which shows when the watch is dropped"
+            )]
+            Rc<()>,
+        );
         impl DisplayNeedsWatch for Watch {}
 
         let held = Rc::new(());

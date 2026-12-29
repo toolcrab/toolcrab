@@ -451,6 +451,10 @@ enum Message {
     /// Answers whether a [`Message::SaveSoon`] still waits for its write; changes nothing.
     #[cfg(test)]
     SaveDue(mpsc::Sender<bool>),
+    /// Answers how long the controller waits before it acts without a message (`None`: never), the
+    /// ducking's steps and the starved check aside; changes nothing.
+    #[cfg(test)]
+    NextWake(mpsc::Sender<Option<Duration>>),
     Stop,
 }
 
@@ -721,6 +725,12 @@ pub struct Shared {
     duck_joined: Mutex<BTreeMap<String, Instant>>,
     #[cfg(test)]
     replans_queued: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    starved_checks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    lone_rounds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    player_reads_asked: std::sync::atomic::AtomicUsize,
 }
 
 enum PlayerMessage {
@@ -844,7 +854,17 @@ impl Shared {
     fn ask_players(&self) {
         if let Some(control) = lock(&self.players_control).as_ref() {
             let _ = control.send(PlayerMessage::Read);
+            #[cfg(test)]
+            self.player_reads_asked
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    /// How many reads of the players have been asked for so far, done or not.
+    #[cfg(test)]
+    pub(crate) fn player_reads_asked(&self) -> usize {
+        self.player_reads_asked
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Has the players read again when the last read was asked [`PLAYERS_REFRESH`] ago or more.
@@ -2365,6 +2385,41 @@ impl Shared {
         answer.recv_timeout(limit).expect("the controller answers")
     }
 
+    /// How long the controller waits before it acts without a message (`None`: never), the ducking's
+    /// steps and the starved check aside, after all it was asked before.
+    #[cfg(test)]
+    pub(crate) fn next_wake(&self) -> Option<Duration> {
+        self.handled();
+        let control = lock(&self.control).clone().expect("the service runs");
+        let (reply, answer) = mpsc::channel();
+        control.send(Message::NextWake(reply)).unwrap();
+        let limit = Duration::from_secs(10);
+        answer.recv_timeout(limit).expect("the controller answers")
+    }
+
+    /// How many looks for a starved input the controller has finished so far.
+    #[cfg(test)]
+    pub(crate) fn starved_checks(&self) -> usize {
+        self.starved_checks
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How often the controller has acted without a message so far, as at the end of a lease it
+    /// waited for; the ducking's steps and the starved check aside.
+    #[cfg(test)]
+    pub(crate) fn lone_rounds(&self) -> usize {
+        self.lone_rounds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs the panel's and the app meters' leases for `time` from now; the strips' lease stays.
+    #[cfg(test)]
+    pub(crate) fn hold_panel(&self, time: Duration) {
+        let until = Some(Instant::now() + time);
+        *lock(&self.panel_until) = until;
+        *lock(&self.metering_until) = until;
+        self.handled();
+    }
+
     /// How many re-plans changes have queued so far, handled or not.
     #[cfg(test)]
     pub(crate) fn replans_queued(&self) -> usize {
@@ -2673,6 +2728,10 @@ impl Controller {
             if !self.taps.is_empty() && now >= self.starved_check {
                 self.heal_starved(now);
                 self.starved_check = now + STARVED_POLL;
+                #[cfg(test)]
+                self.shared
+                    .starved_checks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             let starved =
                 (!self.taps.is_empty()).then(|| self.starved_check.saturating_duration_since(now));
@@ -2745,6 +2804,10 @@ impl Controller {
                             self.reconcile_levels();
                             self.shared.notify();
                         }
+                        #[cfg(test)]
+                        self.shared
+                            .lone_rounds
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -2982,6 +3045,10 @@ impl Controller {
                 #[cfg(test)]
                 Message::SaveDue(reply) => {
                     let _ = reply.send(saving.wait(Instant::now()).is_some());
+                }
+                #[cfg(test)]
+                Message::NextWake(reply) => {
+                    let _ = reply.send(others);
                 }
                 Message::Stop => break,
             }

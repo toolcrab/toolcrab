@@ -14,6 +14,7 @@ use gpui_component::input::{Enter, Input, InputEvent, InputState};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::{first_click, is_first};
 use toolcrab_ui::scroll::ChainScroll;
 use toolcrab_ui::{t, tokens, tooltip};
 
@@ -177,7 +178,7 @@ impl EqPresets {
     /// Whether a press on the mixer, the `clicks`th in a row, is the rest of a double click on a
     /// popover's button and so means nothing to what the popover covered.
     pub(super) fn takes_press(&mut self, clicks: usize) -> bool {
-        self.answered &= clicks > 1;
+        self.answered &= !is_first(clicks);
         self.answered
     }
 
@@ -528,7 +529,7 @@ impl MixerSection {
         self.eq_presets.answered = true;
         let note = self.eq_presets.note();
         let asks = matches!(note, Some(Note::Replace { .. }));
-        if !asks || (note == drawn && !second_click(event)) {
+        if !asks || (note == drawn && is_first(event.click_count())) {
             self.confirm_name(window, cx);
         }
     }
@@ -734,20 +735,16 @@ impl MixerSection {
             .line_button(("eq-rename", id), (id, LineButton::Rename))
             .label(t!("audio.equalizer.presets.rename"))
             .accessibility_label(rename_name(preset))
-            .on_click(cx.listener(move |this, event, window, cx| {
-                if !second_click(event) {
-                    this.open_rename(id, window, cx)
-                }
-            }));
+            .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                this.open_rename(id, window, cx)
+            })));
         let delete = self
             .line_button(("eq-delete", id), (id, LineButton::Delete))
             .label(t!("audio.equalizer.presets.delete"))
             .accessibility_label(delete_name(preset))
-            .on_click(cx.listener(move |this, event, window, cx| {
-                if !second_click(event) {
-                    this.ask_delete(id, window, cx)
-                }
-            }));
+            .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                this.ask_delete(id, window, cx)
+            })));
         frame.child(
             h_flex()
                 .h(px(BALANCE_ROW_HEIGHT))
@@ -826,11 +823,9 @@ impl MixerSection {
                             .danger()
                             .label(t!("audio.equalizer.presets.delete"))
                             .accessibility_label(delete_name(preset))
-                            .on_click(cx.listener(move |this, event, window, cx| {
-                                if !second_click(event) {
-                                    this.delete_preset(id, window, cx)
-                                }
-                            })),
+                            .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                                this.delete_preset(id, window, cx)
+                            }))),
                     ),
             )
     }
@@ -1020,11 +1015,6 @@ fn render_note(note: &Note, cx: &gpui::App) -> Stateful<Div> {
         .text_size(px(tokens::TEXT_BODY))
         .text_color(color)
         .child(text)
-}
-
-/// The later part of a double click: the first one may have put another button here.
-fn second_click(event: &gpui::ClickEvent) -> bool {
-    event.click_count() > 1
 }
 
 /// "Rename" on the line of `preset` for a screen reader.

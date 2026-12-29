@@ -631,13 +631,14 @@ settings:
     progress: "%{done} of %{total}"
     ready: "Downloaded"
     failed: "Download failed: %{reason}"
+    delete_failed: "Could not delete the files: %{reason}"
     failure:
-      network: "no internet connection, or it broke"
-      server: "the server answered with error %{status}"
-      disk_full: "the disk is full"
-      disk: "the models folder cannot be read or written"
-      corrupt: "the downloaded file was damaged and was removed"
-      unexpected: "something unexpected went wrong"
+      network: "no internet connection, or it broke. Check the connection, then try again."
+      server: "the server answered with error %{status}. Try again later."
+      disk_full: "the disk is full. Free some space, then try again."
+      disk: "the models folder cannot be read or written. Check its permissions, then try again."
+      corrupt: "the downloaded file was damaged and was removed. Try again."
+      unexpected: "something unexpected went wrong. Try again; the log says why."
     download: "Download"
     cancel: "Cancel"
     retry: "Try again"
@@ -664,7 +665,7 @@ settings:
     portuguese_auto: "Automatic (%{country})"
     portuguese_brazil: "Brazil"
     portuguese_portugal: "Portugal"
-    portuguese_numbers_description: "16 is “dezesseis” in Brazil and “dezasseis” in Portugal. Automatic follows the system language."
+    portuguese_numbers_description: "16 is “dezesseis” in Brazil and “dezasseis” in Portugal. Automatic follows the first Portuguese in your system’s languages, else Brazil."
     voice_female: "Female %{number}"
     voice_male: "Male %{number}"
     voice_child: "Child"
@@ -701,7 +702,7 @@ settings:
     voice_phrase_nothing: "Nothing heard. Say the phrase again, a little closer to the microphone."
     voice_phrase_busy: "Not while a dictation records or is being transcribed."
     voice_phrase_no_model: "The speech model is not downloaded yet."
-    voice_phrase_failed: "The phrase could not be recognized: %{reason}"
+    voice_phrase_failed: "The phrase could not be recognized. Say it again."
     voice_phrase_mic_asked: "Allow microphone access for Toolcrab, then say the phrase again."
     voice_phrase_mic_blocked:
       macos: "Microphone access is off. Allow it in System Settings → Privacy & Security."
@@ -909,6 +910,8 @@ settings:
       unverified: "The new version is not Toolcrab's signed and notarised app, so it was removed and nothing changed."
       not_replaced: "Toolcrab could not swap in the new version, so the installed one was left as it is."
       stranded: "Toolcrab could not put the new version in place, nor the installed one back. The installed one is still in its folder, under the hidden name %{name}. Update again, or rename it to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
+    stranded_elsewhere: "The Toolcrab app in %{folder} could be neither replaced nor put back. It is still there, under the hidden name %{name}. Rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
+    stranded_move: "Or move this copy of Toolcrab there."
     page:
       manual: This kind of install is updated from the download page.
       no_asset: This release has no download for this computer; get it from the download page.
@@ -966,7 +969,7 @@ settings:
       not_installed: "Not installed"
       not_connected: "Not connected"
       connected: "Connected"
-      stale: "Needs update: registered with another path"
+      stale: "Needs update: registered with another command"
       turned_off: "Turned off in %{name}"
       unknown: "Unknown"
       connecting: "Connecting…"
@@ -979,11 +982,16 @@ settings:
       entry_in: "Toolcrab adds this entry to %{path}."
       command_writes: "The command writes to %{path}."
       removes_then_command: "Toolcrab first removes its old entry from %{path}; then the command writes the new one there."
+      turns_on: "Toolcrab turns its entry in %{path} back on; the rest of the entry stays as it is."
       error:
         not_installed: "The agent's program was not found."
         cli_unknown: "Connecting needs the installed app."
+        blocked: "The agent itself keeps Toolcrab turned off: %{reason}"
         not_confirmed: "The agent did not confirm the connection; try again or connect by hand."
+        still_off: "Toolcrab is registered, but the agent still keeps it turned off. Another config file of the agent, such as an administrator's, may do this."
         not_removed: "The agent still lists Toolcrab after the removal; try again or remove it by hand."
+        entry_left: "The agent's program was not found, and Toolcrab cannot edit %{path} without it. Delete the table [mcp_servers.toolcrab] and every table whose name starts with mcp_servers.toolcrab there by hand."
+        may_be_left: "The agent's program was not found, and Toolcrab cannot read the format of %{path}, which names Toolcrab. If the server toolcrab is still under mcp_servers there, delete it by hand."
         not_run: "%{program} did not run: %{reason}."
         not_understood: "The answer of %{program} was not understood; it may be a newer version."
         too_old: "This %{program} is too old; update it to version %{version} or newer."
@@ -994,14 +1002,17 @@ settings:
         no_folder: "%{path} does not exist; start the agent once, then try again."
         unreadable: "Cannot read %{path}: %{reason}. Check its permissions."
         unwritable: "Cannot write %{path}: %{reason}. Check its permissions."
-        not_utf8: "%{path} is not UTF-8 text; fix it or connect by hand."
-        syntax: "%{path} has a syntax error at line %{line}, column %{column}; fix it or connect by hand."
-        top_not_object: "The top level of %{path} is not an object; fix it or connect by hand."
-        not_object: "In %{path}, %{key} is not an object; fix it or connect by hand."
-        duplicate: "In %{path}, %{key} appears more than once; remove the extra one or connect by hand."
-        not_array: "In %{path}, %{key} is not a list; fix it or connect by hand."
-        unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed. Connect by hand."
+        not_utf8: "%{path} is not UTF-8 text."
+        syntax: "%{path} has a syntax error at line %{line}, column %{column}."
+        top_not_object: "The top level of %{path} is not an object."
+        not_object: "In %{path}, %{key} is not an object."
+        duplicate: "In %{path}, %{key} appears more than once."
+        not_array: "In %{path}, %{key} is not a list."
+        unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed."
         changed: "%{path} changed while Toolcrab was editing it; nothing was written, try again."
+        connect_by_hand: "Fix this or connect by hand."
+        remove_by_hand: "Fix this and try again, or delete the server toolcrab from the agent's config file by hand."
+        bridge_by_hand: "Fix this and try again, or delete Toolcrab's status line and hooks from Claude Code's settings.json by hand."
     # Claude Code's status line and hooks bridge, with Remove.
     bridge:
       title: "Claude Code usage and sessions"
@@ -1172,7 +1183,7 @@ move_app:
   hidden: "macOS runs this copy from a hidden place, so Toolcrab cannot move it. Drag Toolcrab.app to Applications in Finder, then open it from there."
   unverified: "The copy is not Toolcrab's signed app, so it was removed. This copy keeps running."
   copy_failed: "Toolcrab could not be copied to %{folder}. This copy keeps running."
-  stranded: "The copy could not be put in %{folder}, nor the app that was there back. That app is still in %{folder}, under the hidden name %{name}. This copy keeps running. Open it again to retry, or rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
+  stranded: "The copy could not be put in %{folder}, nor the app that was there back. That app is still in %{folder}, under the hidden name %{name}. This copy keeps running. Retry in Settings → About, or rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
   start_failed: "Toolcrab was copied to %{folder} but could not start there. Open it from there."
 home:
   title: Home
@@ -1235,10 +1246,10 @@ attention:
     likely_passwords:
       one: "%{count} copy looks like a password"
       other: "%{count} copies look like passwords"
-    history_reset: "The clipboard history could not be read and was reset; the old file is kept at %{file}"
+    history_reset: "The clipboard history could not be read and was reset; the old file is kept at %{file}. It may still hold text you deleted; “Clear all” deletes it"
     history_damaged:
-      one: "%{count} clipboard entry could not be read and was left out; it is kept at %{file}"
-      other: "%{count} clipboard entries could not be read and were left out; they are kept at %{file}"
+      one: "%{count} clipboard entry could not be read and was left out; it is kept at %{file}. This file may still hold text you deleted; “Clear all” deletes it"
+      other: "%{count} clipboard entries could not be read and were left out; they are kept at %{file}. This file may still hold text you deleted; “Clear all” deletes it"
     agent_delete:
       one: "An agent deleted %{count} clipboard entry — you can bring it back"
       other: "An agent deleted %{count} clipboard entries — you can bring them back"
@@ -1542,6 +1553,7 @@ awake:
     "off": "Keep awake: off"
 
 clipboard:
+  saving_off: "a restart may undo this: saving is off"
   section:
     title: Clipboard history
     search: Search history
@@ -1551,6 +1563,9 @@ clipboard:
     clear_tooltip: Clear unpinned entries
     clear_confirm: Confirm
     clear_confirm_tooltip: Click again to clear unpinned entries
+    clear_damaged:
+      one: "%{count} damaged history file will be deleted too"
+      other: "%{count} damaged history files will be deleted too"
     previous: Previous cards
     next: Next cards
     privacy_on: "Privacy mode is on: point at an entry to read it"
@@ -1646,6 +1661,14 @@ clipboard:
     password: Password
     deleted: deleted
     not_saved: not saved
+    removed: "Deleted"
+    until_restart: "until restart"
+    not_restored: "Not restored"
+    not_all_deleted: "Not everything deleted"
+    files_left:
+      one: "%{count} file left"
+      other: "%{count} files left"
+    history_full: "history is full"
 
 color:
   hint:
@@ -1711,7 +1734,7 @@ dictation:
     hint_save_key: "Press the button or %{key}, speak, then press it again. The text is listed below."
     mic_silent: "The microphone hears nothing. Check the input device in the system's sound settings."
     mic_no_device: "No microphone. Connect one or choose an input device in the system's sound settings."
-    mic_failed: "The microphone failed: %{reason}"
+    mic_failed: "The microphone failed. Check the input device in the system's sound settings."
     mic_disk_full: "The disk is full; the recording stopped."
     setup: "Before the first dictation"
     step_model: "Speech model"
@@ -1768,6 +1791,7 @@ dictation:
     empty: "A tag needs a name."
     too_long: "A tag name has at most %{max} characters."
     taken: "A tag “%{name}” exists already."
+    unknown: "This tag does not exist any more."
   replacement:
     empty: "A replacement needs the heard words."
     heard_too_long: "The heard words have at most %{max} characters."
@@ -1785,6 +1809,7 @@ dictation:
     no_phrase: "A voice command needs at least one phrase."
     empty_text: "Type the text to insert."
     text_too_long: "The text to insert has at most %{max} characters."
+    unknown: "This voice command does not exist any more."
   action:
     empty_name: "An action needs a name."
     name_too_long: "An action name has at most %{max} characters."
@@ -1793,13 +1818,18 @@ dictation:
     instruction_too_long: "An instruction has at most %{max} characters."
     too_many: "You can have at most %{max} actions of your own."
     builtin: "A built-in action cannot be renamed or deleted."
+    not_builtin: "Only a built-in action has a shipped instruction."
+    unknown: "This action does not exist any more."
     no_model: "Text actions need the text model; download it first."
+    too_small_model: "The chosen text model is too small for this action. Choose a larger one in Settings → Text model."
     running: "A text action is running; wait for it or cancel it."
     nothing_to_undo: "There is nothing to undo."
     too_long: "The text is too long for the text model."
     empty_result: "The text model gave no text."
     cut: "The answer was too long and is cut: the text shows the part written. Undo brings back the text before."
-    failed: "The text action failed: %{reason}"
+    failed: "The text action failed. Try again; the log says why."
+    out_of_memory: "There is not enough memory for the text model. Close other apps, then try again."
+    dropped: "The answer was too long, so the text stayed as it was. Try a shorter text."
     no_room: "Not enough memory: the text model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
   notice:
     copied: "Dictation copied"
@@ -1809,6 +1839,7 @@ dictation:
     copy_failed: "Could not copy the dictation"
     paste_failed: "Could not paste the dictation"
     save_failed: "Could not save the dictation"
+    delete_failed: "Could not delete the recording"
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
     not_pasted_elevated: "Not pasted: the app in front runs as administrator"
@@ -1894,7 +1925,21 @@ dictation:
     play_recording: "A dictation is recording. Stop it, then play the recording."
     audio_gone: "The recording of this dictation was removed; its text stays."
     no_output: "No audio output. Connect speakers or headphones, or choose an output device in the sound settings."
-    output_failed: "The audio output failed: %{reason}"
+    output_failed: "The audio output failed. Check the output device in the system's sound settings."
+    gone: "This dictation does not exist any more."
+    text_locked: "The text of this dictation cannot be changed now."
+    failed: "That did not work. Try again; the log says why."
+    no_permission: "Toolcrab cannot open or change its files. Check the permissions of its data folder, then try again."
+    disk_full: "The disk is full. Free some space, then try again."
+    file_gone: "A file of the dictations is gone. It may have been moved or deleted."
+    no_text: "This dictation has no text yet."
+    no_language: "Choose the language to translate into first."
+    model_chosen: "This speech model is in use. Choose another one first."
+    model_downloading: "This model is downloading. Cancel the download first."
+  failure:
+    model: "The speech model did not load. Try again, or choose another model in Settings."
+    audio: "The recording is missing or cannot be read."
+    decoder: "The speech could not be transcribed. Try again."
 
 homebrew:
   section:

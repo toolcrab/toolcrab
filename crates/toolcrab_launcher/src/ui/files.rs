@@ -8,15 +8,16 @@ use std::sync::{Arc, Weak};
 use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ExternalDragPayload, FileDragPaths, FocusHandle,
-    FontWeight, MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, WeakEntity,
-    Window, div, img, phi, point, px,
+    AnyElement, App, Context, ExternalDragPayload, FileDragPaths, FocusHandle, FontWeight,
+    MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, WeakEntity, Window,
+    div, img, phi, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::utc_offset;
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
@@ -573,11 +574,9 @@ impl LauncherSection {
                 .track_focus(focus)
                 .tab_stop(true)
                 .child(content)
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.click_count() <= 1 {
-                        this.show_only(Some(period), window, cx);
-                    }
-                }))
+                .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                    this.show_only(Some(period), window, cx);
+                })))
                 .into_any_element();
         }
         let is_mass = heading == FileHeading::Mass;
@@ -593,12 +592,10 @@ impl LauncherSection {
                 .tooltip(toolcrab_ui::tooltip::text(label))
                 .track_focus(&focus)
                 .tab_stop(true)
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.click_count() <= 1 {
-                        let only = this.answer.only.filter(|_| is_mass);
-                        this.show_only(only, window, cx);
-                    }
-                }))
+                .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                    let only = this.answer.only.filter(|_| is_mass);
+                    this.show_only(only, window, cx);
+                })))
         });
         let hide = (heading == FileHeading::Recent).then(|| self.render_hide_recent(&locale, cx));
         h_flex()
@@ -643,13 +640,10 @@ impl LauncherSection {
             .tooltip(toolcrab_ui::tooltip::text(label))
             .track_focus(&focus)
             .tab_stop(true)
-            .on_click(move |event: &ClickEvent, window, cx| {
-                if event.click_count() > 1 {
-                    return;
-                }
+            .on_click(first_click(move |_, window, cx| {
                 host::store("launcher.recent", json!(false), cx);
                 let _ = view.update(cx, |this, cx| this.focus_field(window, cx));
-            })
+            }))
     }
 
     /// Whether the row of what was understood in the text has its room above the list, where files
@@ -1238,11 +1232,9 @@ fn render_chip(
         .tab_stop(true)
         .children(icon)
         .child(text)
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if event.click_count() <= 1 {
-                this.take_as_name(part, window, cx);
-            }
-        }));
+        .on_click(first_click(cx.listener(move |this, _, window, cx| {
+            this.take_as_name(part, window, cx);
+        })));
     match is_in_force {
         true => button.primary().px(px(CHIP_PADDING + CHIP_OUTLINE)),
         false => button.outline().px(px(CHIP_PADDING)),
@@ -1307,11 +1299,9 @@ fn render_bar(
         .track_focus(focus)
         .tab_stop(true)
         .child(content)
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if event.click_count() <= 1 {
-                this.show_only(only, window, cx);
-            }
-        }))
+        .on_click(first_click(cx.listener(move |this, _, window, cx| {
+            this.show_only(only, window, cx);
+        })))
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:

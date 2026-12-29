@@ -37,6 +37,9 @@ copy, and our write must not replace a copy the user just made.
   sees the change again once the copier is done, as our own write or as the user's copy.
 - A stop of the service clears `live` under the same lock. A selection copy that held the lock wrote
   already, and any later one never will.
+- A stopped clipboard posts no notice either, neither "Copied" nor "Not saved". The lock is free
+  before the copy is recorded, so a stop can fall in between. "Not saved" tells about a history that
+  runs; with the clipboard off nothing is saved anyway.
 - A likely password we put back is written with the concealed mark, so other clipboard managers and
   Universal Clipboard skip it too.
 
@@ -45,11 +48,13 @@ copy, and our write must not replace a copy the user just made.
 - Every new write to the clipboard must go through `own_write`, or it shows up in the history as a
   copy.
 - The watcher must not update its count when it skips for an awaited press.
+- A stop in the instant between the last look at `live` and the notice still lets that one through.
+  The owner accepted this limit on 2026-12-29.
 - Images and files have no app name in the history. The app rules still apply to them.
 
 ## Code
 
 - `toolcrab_clipboard/src/service/mod.rs`: `ClipboardService`, `Drop for ClipboardService`,
   `Worker::run`, `Worker::record`.
-- `toolcrab_clipboard/src/service/select_worker.rs`: `copy`.
+- `toolcrab_clipboard/src/service/select_worker.rs`: `copy`, `record`.
 - `toolcrab_clipboard/src/commands.rs`: `handle`.

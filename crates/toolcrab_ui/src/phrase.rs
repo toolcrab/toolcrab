@@ -10,6 +10,7 @@ use std::time::Duration;
 use gpui::{App, ClickEvent, Global, Subscription, Task};
 pub use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
 
+use crate::clicks::is_first;
 use crate::i18n::{bytes, percent};
 use crate::model_block::{failure_reason, share};
 use crate::t;
@@ -70,15 +71,10 @@ impl Setup {
             }
             _ => (None, None),
         };
-        let detail = match self {
-            Self::Failed(why) => Some(why.detail).filter(|detail| !detail.trim().is_empty()),
-            _ => None,
-        };
         Line {
             text,
             widest,
             spoken,
-            detail,
             is_failure: button == SetupButton::Retry,
             button: Some(button),
         }
@@ -102,8 +98,6 @@ pub struct Line {
     /// What a `text` which counts is for a screen reader; it changes in coarser steps. Read it
     /// with [`Line::label`].
     pub spoken: Option<String>,
-    /// A failure's error as written (English, technical), for the text's tooltip.
-    pub detail: Option<String>,
     pub is_failure: bool,
     /// The one button at the line's end.
     pub button: Option<SetupButton>,
@@ -136,7 +130,7 @@ impl SetupButton {
     /// Does what the button drawn with this label says, whatever the state is by now. The second
     /// click of a double click does nothing: Cancel may stand under it by then.
     pub fn click(self, event: &ClickEvent, cx: &mut App) {
-        if event.click_count() > 1 {
+        if !is_first(event.click_count()) {
             return;
         }
         let Some(source) = source(cx) else {
@@ -318,7 +312,6 @@ impl Phrase {
                 text: t!("ui.phrase.ready"),
                 widest: None,
                 spoken: None,
-                detail: None,
                 is_failure: false,
                 button: None,
             }),
@@ -403,7 +396,6 @@ mod tests {
             text: text.into(),
             widest: None,
             spoken: None,
-            detail: None,
             is_failure: false,
             button,
         })
@@ -467,10 +459,9 @@ mod tests {
             let mut phrase = Phrase::default();
             let missing = "To speak, download the speech model (574 MB).";
             let failure = Line {
-                text: "Download failed: the disk is full".into(),
+                text: "Download failed: the disk is full. Free some space, then try again.".into(),
                 widest: None,
                 spoken: None,
-                detail: Some("os error 28".into()),
                 is_failure: true,
                 button: Some(SetupButton::Retry),
             };
@@ -524,9 +515,6 @@ mod tests {
                 phrase.click(cx).unwrap();
                 assert_eq!(phrase.line(cx), expected, "{setup:?}: it stays");
             }
-            fake.offer
-                .replace(Offer::NeedsSetup(failed(FailureCause::Network, " ")));
-            assert_eq!(phrase.line(cx).unwrap().detail, None, "a blank detail");
             assert_eq!(fake.calls(), [] as [&str; 0]);
             for mic in [Mic::Absent, Mic::Idle, Mic::Listening, Mic::Decoding] {
                 assert_eq!(mic.setup_label(), None, "{mic:?}");
@@ -585,7 +573,7 @@ mod tests {
             assert_eq!(label(Setup::Downloading { percent: 57 }, cx), at(50));
             assert_eq!(
                 label(failed(FailureCause::DiskFull, "os error 28"), cx),
-                "Download failed: the disk is full"
+                "Download failed: the disk is full. Free some space, then try again."
             );
             assert_eq!(
                 label(Setup::Missing { bytes: 574 * MB }, cx),

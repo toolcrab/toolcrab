@@ -14,7 +14,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::setting::RenderOptions;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_core::notice::Label;
@@ -24,9 +24,11 @@ use toolcrab_ui::{host, key, t};
 
 use super::contract::{DictationUi, dictation_settings};
 use super::panel_actions::{Named, label};
+use super::sending::{Change, send_and_wait};
 use crate::commands::{ACTION_ADD, ACTION_REMOVE, ACTION_RESET, ACTION_UPDATE, action_refusal};
 use crate::service::actions::{self, AS_PROMPT, CLEAN_UP, MAX_OWN, SUMMARIZE, TRANSLATE};
 use crate::service::{Action, ActionError, RewriterState};
+use toolcrab_ui::clicks::first_click;
 
 /// In the order the service lists them.
 const BUILTIN_IDS: [&str; 4] = [CLEAN_UP, AS_PROMPT, SUMMARIZE, TRANSLATE];
@@ -398,8 +400,12 @@ struct Form {
     instruction: Entity<TextareaState>,
     /// The placeholders as last set, set again when the language changes.
     placeholders: [String; 2],
-    /// Why the last Save was refused.
+    /// Why the last Save, Delete or Reset was refused; without an open form, of one whose action
+    /// is gone.
     error: Option<String>,
+    /// The change under way of the open form; until it ends the form is read-only and another one
+    /// is ignored.
+    sending: Change,
     _events: Vec<Subscription>,
 }
 
@@ -453,6 +459,7 @@ impl Form {
             instruction,
             placeholders,
             error: None,
+            sending: Change::default(),
             _events: events,
         }
     }
@@ -486,7 +493,14 @@ impl Form {
     }
 
     /// Opens `open` filled with what its action has (empty for a new one), or closes the form.
+    /// Does nothing while a change of the open form is under way: its refusal shows there, with
+    /// what was typed.
+    ///
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
     fn show(&mut self, open: Option<Open>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.under_way() {
+            return;
+        }
         let list = offered(cx);
         self.open = open;
         let action = self.editing(&list);
@@ -517,7 +531,7 @@ impl Form {
 
     /// Sends the form and closes it; a refused one stays with its reason.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_none() {
+        if self.open.is_none() || self.sending.under_way() {
             return;
         }
         let list = offered(cx);
@@ -526,29 +540,47 @@ impl Form {
         let instruction = self.instruction.read(cx).value().to_string();
         let locale = toolcrab_ui::i18n::locale();
         match to_save(&locale, &list, editing.as_ref(), &name, &instruction) {
-            Ok(save) => {
-                let sent = save_command(save).is_none_or(|command| host::dispatch(command, cx));
-                match sent {
-                    true => self.show(None, window, cx),
-                    false => self.error = Some(t!("dictation.section.not_running")),
-                }
-            }
+            Ok(save) => match save_command(save) {
+                Some(command) => self.send(command, window, cx),
+                None => self.show(None, window, cx),
+            },
             Err(reason) => self.error = Some(reason),
         }
         cx.notify();
     }
 
-    /// Dispatches `command` with the open action and closes the form.
+    /// Sends `command` with the open action.
     fn act(&mut self, command: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Open::Action(id)) = self.open.clone() else {
             return;
         };
-        if host::dispatch(Command::new(command, json!({ "action": id })), cx) {
-            self.show(None, window, cx);
-        } else {
-            self.error = Some(t!("dictation.section.not_running"));
-            cx.notify();
-        }
+        self.send(Command::new(command, json!({ "action": id })), window, cx);
+    }
+
+    /// Whether the action whose form is open is no longer in `list`.
+    fn gone(&self, list: &[Action]) -> bool {
+        matches!(&self.open, Some(Open::Action(id)) if !list.iter().any(|a| &a.id == id))
+    }
+
+    /// Sends `command` and closes the form; a refused one stays with its reason, unless its action
+    /// is gone: the reason alone stays then.
+    fn send(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        send_and_wait(
+            self,
+            |form| Some((&mut form.sending, &mut form.error)),
+            command,
+            window,
+            cx,
+            |form, outcome, window, cx| match outcome {
+                Ok(()) => form.show(None, window, cx),
+                Err(reason) => {
+                    if form.gone(&offered(cx)) {
+                        form.show(None, window, cx);
+                    }
+                    form.error = Some(reason);
+                }
+            },
+        );
     }
 }
 
@@ -556,14 +588,17 @@ impl Form {
 pub fn render_list(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
     let form = window.use_keyed_state("dictation-text-actions", cx, Form::new);
     form.update(cx, |form, cx| form.follow_language(window, cx));
-    let list = offered(cx);
-    let gone =
-        matches!(&form.read(cx).open, Some(Open::Action(id)) if !list.iter().any(|a| &a.id == id));
-    if gone {
+    if form.read(cx).gone(&offered(cx)) {
         form.update(cx, |form, cx| form.show(None, window, cx));
     }
+    list_view(&form, cx)
+}
+
+fn list_view(form: &Entity<Form>, cx: &App) -> AnyElement {
+    let list = offered(cx);
     let locale = toolcrab_ui::i18n::locale();
     let open = form.read(cx).open.clone();
+    let busy = form.read(cx).sending.under_way();
     let lines: Vec<AnyElement> = list
         .iter()
         .enumerate()
@@ -573,37 +608,41 @@ pub fn render_list(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyE
             let toggling = form.clone();
             let head = line(shown_name(&locale, action)).child(
                 Button::new(("dictation-text-action-edit", i))
+                    .debug_selector(move || format!("dictation-text-action-edit-{i}"))
                     .small()
                     .flex_none()
                     .label(t!("dictation.section.edit"))
                     .selected(is_open)
-                    .on_click(move |_, window, cx| {
+                    .disabled(busy)
+                    .on_click(first_click(move |_, window, cx| {
                         toggling.update(cx, |form, cx| form.toggle(target.clone(), window, cx));
-                    }),
+                    })),
             );
             v_flex()
                 .w_full()
                 .gap_1()
                 .child(head)
                 .when(is_open, |block| {
-                    block.child(form_view(&form, Some(action), cx))
+                    block.child(form_view(form, Some(action), cx))
                 })
                 .into_any_element()
         })
         .collect();
     let adding = open == Some(Open::New);
     let bottom = if adding {
-        form_view(&form, None, cx)
+        form_view(form, None, cx)
     } else if can_add(&list) {
         let opening = form.clone();
         h_flex()
             .child(
                 Button::new("dictation-text-action-add")
+                    .debug_selector(|| "dictation-text-action-add".into())
                     .small()
                     .label(t!("settings.dictation.action_add"))
-                    .on_click(move |_, window, cx| {
+                    .disabled(busy)
+                    .on_click(first_click(move |_, window, cx| {
                         opening.update(cx, |form, cx| form.show(Some(Open::New), window, cx));
-                    }),
+                    })),
             )
             .into_any_element()
     } else {
@@ -614,20 +653,29 @@ pub fn render_list(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyE
             .child(full)
             .into_any_element()
     };
+    let refused = form.read(cx).error.clone().filter(|_| open.is_none());
     v_flex()
         .w_full()
         .gap_1()
         .children(boxed(lines, "dictation-text-action-list", cx))
+        .children(refused.map(|reason| {
+            div()
+                .debug_selector(|| "dictation-text-action-refused".into())
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(reason)
+        }))
         .child(bottom)
         .into_any_element()
 }
 
 /// The open form for `action` (`None`: a new one): its fields as [`form_shape`] says, the line on
 /// `{LANG}`, the buttons (Save and Cancel at the edge, Delete or Reset before them) and the
-/// reason of a refused Save.
+/// reason of a refused Save. While a change is under way nothing in it can be used.
 fn form_view(form: &Entity<Form>, action: Option<&Action>, cx: &App) -> AnyElement {
     let shape = form_shape(action);
     let state = form.read(cx);
+    let busy = state.sending.under_way();
     let theme = cx.theme();
     let (muted, danger) = (theme.muted_foreground, theme.danger);
     let button = |id: &'static str,
@@ -635,9 +683,11 @@ fn form_view(form: &Entity<Form>, action: Option<&Action>, cx: &App) -> AnyEleme
                   run: fn(&mut Form, &mut Window, &mut Context<Form>)| {
         let form = form.clone();
         Button::new(id)
+            .debug_selector(|| id.into())
             .small()
             .flex_none()
             .label(t!(key))
+            .disabled(busy)
             .on_click(move |_, window, cx| form.update(cx, |form, cx| run(form, window, cx)))
     };
     let buttons = h_flex()
@@ -669,6 +719,7 @@ fn form_view(form: &Entity<Form>, action: Option<&Action>, cx: &App) -> AnyEleme
                 key!("dictation.section.save"),
                 |form, window, cx| form.save(window, cx),
             )
+            .loading(busy)
             .primary(),
         );
     v_flex()
@@ -676,9 +727,9 @@ fn form_view(form: &Entity<Form>, action: Option<&Action>, cx: &App) -> AnyEleme
         .gap_1()
         .pb_1()
         .when(shape.name, |block| {
-            block.child(Input::new(&state.name).small())
+            block.child(Input::new(&state.name).small().readonly(busy))
         })
-        .child(Textarea::new(&state.instruction).small())
+        .child(Textarea::new(&state.instruction).small().readonly(busy))
         .child(
             div()
                 .text_xs()
@@ -694,8 +745,266 @@ fn form_view(form: &Entity<Form>, action: Option<&Action>, cx: &App) -> AnyEleme
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::sending::testing::{
+        Page, click, click_at, draw, fill, follow, hold, install, middle, press, turn_off, window,
+    };
     use super::*;
     use crate::service::actions::{MAX_INSTRUCTION_CHARS, MAX_NAME_CHARS};
+    use crate::service::testing::{rig, wait_for};
+
+    #[gpui::test]
+    fn a_refused_change_keeps_the_form_open_with_its_reason(cx: &mut TestAppContext) {
+        let shared = install(rig("ui-action-form"), cx);
+        let cx = window(cx);
+        let form = cx.update(|window, cx| cx.new(|cx| Form::new(window, cx)));
+        let error = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            form.read_with(cx, |form, _| (form.open.clone(), form.error.clone()))
+        };
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.show(Some(Open::New), window, cx);
+                form.name
+                    .update(cx, |input, cx| input.set_value("Mine", window, cx));
+                form.instruction
+                    .update(cx, |input, cx| input.set_value("Do it", window, cx));
+                form.save(window, cx);
+                form.save(window, cx);
+            });
+        });
+        assert_eq!(error(cx), (None, None), "saved once: nothing to say");
+        wait_for("the action", || {
+            shared.read_snapshot(|s| s.actions.iter().any(|a| !a.builtin)) == Some(true)
+        });
+        follow(&shared, cx);
+        let list = cx.update(|_, cx| super::offered(cx));
+        let mine = list.iter().find(|a| !a.builtin).unwrap().id.clone();
+
+        let locale = toolcrab_ui::i18n::locale();
+        let open = Some(Open::Action(mine));
+        let act = |command: &'static str, id: &Option<Open>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                form.update(cx, |form, cx| {
+                    form.show(id.clone(), window, cx);
+                    form.act(command, window, cx);
+                });
+            });
+            error(cx)
+        };
+        for (command, id, refusal) in [
+            (ACTION_RESET, open.clone(), ActionError::NotBuiltin),
+            (
+                ACTION_REMOVE,
+                Some(Open::Action(CLEAN_UP.into())),
+                ActionError::Builtin,
+            ),
+            (
+                ACTION_REMOVE,
+                Some(Open::Action("gone".into())),
+                ActionError::Unknown("gone".into()),
+            ),
+        ] {
+            let reason = action_refusal(&locale, &refusal);
+            let stays = id
+                .clone()
+                .filter(|_| !matches!(refusal, ActionError::Unknown(_)));
+            assert_eq!(act(command, &id, cx), (stays, Some(reason)), "{refusal:?}");
+        }
+        assert_eq!(act(ACTION_REMOVE, &open, cx), (None, None));
+        turn_off(cx);
+        let off = Some(t!("dictation.section.not_running"));
+        let new = Some(Open::New);
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.show(new.clone(), window, cx);
+                form.send(Command::new(ACTION_ADD, json!({})), window, cx);
+            });
+        });
+        assert_eq!(error(cx), (new, off));
+    }
+
+    const EDIT_FIRST: &str = "dictation-text-action-edit-0";
+    const EDIT_SECOND: &str = "dictation-text-action-edit-1";
+    const ADD: &str = "dictation-text-action-add";
+
+    fn listed(cx: &mut TestAppContext) -> (Entity<Form>, &mut gpui::VisualTestContext) {
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let form = cx.new(|cx| Form::new(window, cx));
+            made = Some(form.clone());
+            Page::new(move |_, cx| list_view(&form, cx))
+        });
+        (made.unwrap(), cx)
+    }
+
+    #[gpui::test]
+    fn no_other_form_opens_while_one_is_sent(cx: &mut TestAppContext) {
+        let shared = install(rig("ui-action-openers"), cx);
+        follow(&shared, cx);
+        let ids: Vec<String> =
+            cx.update(|cx| super::offered(cx).into_iter().map(|a| a.id).collect());
+        let [first, second] = [0, 1].map(|n| Some(Open::Action(ids[n].clone())));
+        let (form, cx) = listed(cx);
+        let state = |cx: &mut gpui::VisualTestContext| {
+            form.read_with(cx, |form, cx| {
+                let typed = form.instruction.read(cx).value().to_string();
+                (form.open.clone(), typed, form.error.clone())
+            })
+        };
+        let idle = [EDIT_SECOND, ADD].map(|button| fill(button, cx));
+        for refused in [true, false] {
+            click(EDIT_FIRST, cx);
+            cx.update(|window, cx| {
+                form.update(cx, |form, cx| {
+                    let field = form.instruction.clone();
+                    field.update(cx, |input, cx| input.set_value("Mine", window, cx));
+                });
+            });
+            let sent = (first.clone(), "Mine".to_string(), None);
+            assert_eq!(state(cx), sent);
+            let gate = hold(&shared);
+            cx.update(|window, cx| {
+                form.update(cx, |form, cx| match refused {
+                    true => form.act(ACTION_REMOVE, window, cx),
+                    false => form.save(window, cx),
+                });
+            });
+            for (button, idle) in [EDIT_SECOND, ADD].into_iter().zip(idle) {
+                assert_ne!(fill(button, cx), idle, "{button} looks disabled");
+            }
+            for button in [EDIT_SECOND, ADD, EDIT_FIRST] {
+                click(button, cx);
+                assert_eq!(state(cx), sent, "{button}");
+            }
+            drop(gate);
+            cx.run_until_parked();
+            let after = match refused {
+                true => {
+                    let locale = toolcrab_ui::i18n::locale();
+                    let reason = action_refusal(&locale, &ActionError::Builtin);
+                    (first.clone(), "Mine".to_string(), Some(reason))
+                }
+                false => (None, String::new(), None),
+            };
+            assert_eq!(state(cx), after);
+            click(EDIT_SECOND, cx);
+            assert_eq!(state(cx).0, second, "opens again");
+            click(ADD, cx);
+            assert_eq!(state(cx).0, Some(Open::New), "opens again");
+        }
+        let at = middle(EDIT_SECOND, cx);
+        click_at(at, 2, cx);
+        assert_eq!(
+            state(cx).0,
+            Some(Open::New),
+            "the second click opens nothing"
+        );
+    }
+
+    #[gpui::test]
+    fn a_form_whose_action_goes_while_it_is_sent_still_says_why(cx: &mut TestAppContext) {
+        let shared = install(rig("ui-action-gone"), cx);
+        let ask = |name: &str, args: serde_json::Value, cx: &mut App| {
+            host::ask(Command::new(name, args), cx).unwrap();
+        };
+        let mine = || {
+            shared
+                .read_snapshot(|s| s.actions.iter().find(|a| !a.builtin).map(|a| a.id.clone()))
+                .flatten()
+        };
+        cx.update(|cx| {
+            ask(
+                ACTION_ADD,
+                json!({ "name": "Mine", "instruction": "Do it" }),
+                cx,
+            )
+        });
+        wait_for("the action", || mine().is_some());
+        follow(&shared, cx);
+        let id = mine().unwrap();
+        let (form, cx) = listed(cx);
+        let gate = hold(&shared);
+        cx.update(|window, cx| {
+            ask(ACTION_REMOVE, json!({ "action": id }), cx);
+            form.update(cx, |form, cx| {
+                form.show(Some(Open::Action(id.clone())), window, cx);
+                form.act(ACTION_REMOVE, window, cx);
+            });
+        });
+        drop(gate);
+        wait_for("the remove", || mine().is_none());
+        follow(&shared, cx);
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                assert!(form.gone(&super::offered(cx)));
+                form.show(None, window, cx);
+                assert!(form.open.is_some(), "waits for its answer");
+            });
+        });
+        cx.run_until_parked();
+        let reason = action_refusal(&toolcrab_ui::i18n::locale(), &ActionError::Unknown(id));
+        form.read_with(cx, |form, _| {
+            assert_eq!((&form.open, &form.error), (&None, &Some(reason)));
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("dictation-text-action-refused").is_some());
+        click(ADD, cx);
+        assert!(cx.debug_bounds("dictation-text-action-refused").is_none());
+    }
+
+    #[gpui::test]
+    fn a_form_whose_change_is_under_way_takes_no_text_and_no_click(cx: &mut TestAppContext) {
+        const DELETE: &str = "dictation-text-action-delete";
+        const CANCEL: &str = "dictation-text-action-cancel";
+        const SAVE: &str = "dictation-text-action-save";
+        let shared = install(rig("ui-action-busy"), cx);
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let form = cx.new(|cx| Form::new(window, cx));
+            made = Some(form.clone());
+            Page::new(move |_, cx| match form.read(cx).open.clone() {
+                Some(_) => form_view(&form, Some(&own("mine", "Mine")), cx),
+                None => div().into_any_element(),
+            })
+        });
+        let form = made.unwrap();
+        let open = Some(Open::New);
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.show(open.clone(), window, cx);
+                let instruction = form.instruction.clone();
+                instruction.update(cx, |input, cx| input.set_value("Do it", window, cx));
+            });
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            form.read_with(cx, |form, cx| {
+                let name = form.name.read(cx).value().to_string();
+                (form.open.clone(), name)
+            })
+        };
+        press("a", cx);
+        assert_eq!(state(cx), (open.clone(), "a".into()), "typing works before");
+        let idle = [DELETE, CANCEL, SAVE].map(|button| fill(button, cx));
+
+        let gate = hold(&shared);
+        click(SAVE, cx);
+        assert!(form.read_with(cx, |form, _| form.sending.under_way()));
+        for (button, idle) in [DELETE, CANCEL, SAVE].into_iter().zip(idle) {
+            assert_ne!(fill(button, cx), idle, "{button} looks disabled");
+            click(button, cx);
+            assert_eq!(state(cx), (open.clone(), "a".into()), "{button}");
+        }
+        press("x", cx);
+        press("enter", cx);
+        assert_eq!(state(cx), (open, "a".into()), "read-only");
+        drop(gate);
+        cx.run_until_parked();
+        assert_eq!(state(cx), (None, String::new()), "saved");
+        let mine = shared.read_snapshot(|s| s.actions.iter().filter(|a| !a.builtin).count());
+        assert_eq!(mine, Some(1));
+    }
 
     fn builtin(id: &str, name: &str, edited: bool) -> Action {
         Action {

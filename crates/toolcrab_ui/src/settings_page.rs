@@ -8,15 +8,18 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, div, px};
 use gpui_component::button::Button;
+use gpui_component::checkbox::Checkbox;
 use gpui_component::label::Label;
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
-use gpui_component::{ActiveTheme, Sizable, StyledExt, v_flex};
+use gpui_component::switch::Switch;
+use gpui_component::{ActiveTheme, Disableable, Sizable, StyledExt, v_flex};
 use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_platform::{Capabilities, Capability};
 
+use crate::clicks::first_press;
 use crate::{Lucide, host, t};
 
 /// Content width at or below which every row is stacked; mirrors gpui-component's private
@@ -599,6 +602,51 @@ fn with_note(description: Option<String>, note: Option<String>) -> Option<String
     }
 }
 
+/// A switch that acts on the first click of a row of clicks only, and on Space and Enter. `title`
+/// is its accessible name; `store` gets the new value.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
+pub fn switch_field(
+    title: impl Into<SharedString>,
+    read: impl Fn(&App) -> bool + 'static,
+    store: impl Fn(bool, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let (title, store) = (title.into(), Rc::new(store));
+    SettingField::render(move |options, _, cx| {
+        let store = store.clone();
+        first_press(
+            Switch::new("check")
+                .accessibility_label(title.clone())
+                .checked(read(cx))
+                .disabled(options.is_disabled())
+                .with_size(options.size())
+                .on_click(move |on, _, cx| store(*on, cx)),
+        )
+        .debug_selector(|| "switch-field".into())
+    })
+}
+
+/// As [`switch_field`], a check box.
+pub fn checkbox_field(
+    title: impl Into<SharedString>,
+    read: impl Fn(&App) -> bool + 'static,
+    store: impl Fn(bool, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let (title, store) = (title.into(), Rc::new(store));
+    SettingField::render(move |options, _, cx| {
+        let store = store.clone();
+        first_press(
+            Checkbox::new("check")
+                .accessibility_label(title.clone())
+                .checked(read(cx))
+                .disabled(options.is_disabled())
+                .with_size(options.size())
+                .on_click(move |on, _, cx| store(*on, cx)),
+        )
+        .debug_selector(|| "checkbox-field".into())
+    })
+}
+
 fn render_row(row: Row, layout: Axis) -> SettingItem {
     let label = row.label.text();
     let description = shown_description(&row);
@@ -607,24 +655,26 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
             setting,
             read,
             write,
-        } => SettingItem::new(
-            label,
-            SettingField::switch(
+        } => {
+            let field = switch_field(
+                label.clone(),
                 move |cx| read(cx),
                 move |on, cx| host::store(setting, write(on, cx), cx),
-            ),
-        ),
+            );
+            SettingItem::new(label, field)
+        }
         Control::Checkbox {
             setting,
             read,
             write,
-        } => SettingItem::new(
-            label,
-            SettingField::checkbox(
+        } => {
+            let field = checkbox_field(
+                label.clone(),
                 move |cx| read(cx),
                 move |on, cx| host::store(setting, write(on, cx), cx),
-            ),
-        ),
+            );
+            SettingItem::new(label, field)
+        }
         Control::Dropdown {
             setting,
             options,
@@ -757,6 +807,13 @@ fn custom_row(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui::{
+        Context, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent,
+        Point, Render, TestAppContext, VisualTestContext,
+    };
+
     use super::*;
     use crate::i18n::{LANGUAGES, text_in};
 
@@ -900,5 +957,107 @@ mod tests {
             offered(1201),
             (vec![250, 500, 750, 1000, 1200, 1201], "1.201 s".into())
         );
+    }
+
+    struct OneRow(Control);
+
+    impl Render for OneRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = Row::new(Text::Plain("Row".into()), self.0.clone());
+            let group = render_group(Group::new().row(row), Axis::Horizontal);
+            let page = SettingPage::new("page").group(group);
+            div()
+                .size_full()
+                .child(gpui_component::setting::Settings::new("settings").page(page))
+        }
+    }
+
+    fn click(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        let button = MouseButton::Left;
+        cx.simulate_event(MouseDownEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    fn key(name: &'static str, cx: &mut VisualTestContext) {
+        let keystroke = Keystroke::parse(name).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_switch_and_a_check_box_take_the_first_click_of_a_row_and_each_key(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(host::Host {
+                store: |_, _, cx| cx.refresh_windows(),
+                ..crate::testing::quiet_host()
+            });
+        });
+        for selector in ["switch-field", "checkbox-field"] {
+            let on = Rc::new(Cell::new(false));
+            let setting = "clipboard.enabled";
+            let shown = on.clone();
+            let read: ReadBool = Rc::new(move |_| shown.get());
+            let stored = on.clone();
+            let write: WriteBool = Rc::new(move |value, _| {
+                stored.set(value);
+                json!(value)
+            });
+            let control = match selector {
+                "switch-field" => Control::Switch {
+                    setting,
+                    read,
+                    write,
+                },
+                _ => Control::Checkbox {
+                    setting,
+                    read,
+                    write,
+                },
+            };
+            let (_, cx) = cx.add_window_view(|_, _| OneRow(control));
+            cx.run_until_parked();
+            let position = cx.debug_bounds(selector).unwrap().center();
+            for click_count in [2, 3] {
+                click(position, click_count, cx);
+                assert!(
+                    !on.get(),
+                    "{selector}: a row begun elsewhere, {click_count}"
+                );
+            }
+            for click_count in [1, 2, 3] {
+                click(position, click_count, cx);
+                assert!(on.get(), "{selector}: a double click, {click_count}");
+            }
+            click(position, 1, cx);
+            assert!(!on.get(), "{selector}: a click of its own");
+            let by_space = (0..10).any(|_| {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+                key("space", cx);
+                on.get()
+            });
+            assert!(by_space, "{selector}: Space on one of the tab stops");
+            key("enter", cx);
+            assert!(!on.get(), "{selector}: Enter");
+        }
     }
 }

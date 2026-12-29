@@ -347,6 +347,7 @@ pub fn install_host(cx: &mut App) {
             cx.refresh_windows();
         },
         dispatch: |_, _| true,
+        ask: |_, _| Ok(Value::Null),
         leaves_panels: |_| false,
         is_running: |_, _| true,
         show_tool: |_, _| {},

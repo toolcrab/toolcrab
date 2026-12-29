@@ -813,6 +813,9 @@ fn a_failed_deletion_stays_in_the_status_until_a_delete_or_download_of_it_or_a_s
         why
     };
     let why = failed(&rig);
+    assert_eq!(why.cause, FailureCause::Disk);
+    let path = rig.file(E2B).display().to_string();
+    assert!(why.detail.contains(&path), "{}", why.detail);
     let error = Some((E2B, why));
     assert_eq!(rig.service.status().delete_error, error);
     assert_eq!(seen.log().last().unwrap().delete_error, error, "heard");

@@ -10,6 +10,7 @@ use gpui::{App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::{icon_button, t, tokens};
 
 use super::apps_logic::{
@@ -107,6 +108,8 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
             };
             let (remove, removed) = (table.set.clone(), app.clone());
             let removed_name = look.name.to_string();
+            let remove_id = SharedString::from(format!("{id}-remove-{app}"));
+            let selector = remove_id.to_string();
             let (choose, choices) = (table.set.clone(), table.choices.clone());
             let (chosen_app, chosen_name) = (app.clone(), look.name.to_string());
             let select = Button::new(SharedString::from(format!("{id}-select-{app}")))
@@ -149,13 +152,14 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
                 .child(select)
                 .child(
                     icon_button(
-                        SharedString::from(format!("{id}-remove-{app}")),
+                        remove_id,
                         gpui_component::IconName::Close,
                         (table.remove_tooltip)(&look.name),
                     )
-                    .on_click(move |_, window, cx| {
+                    .debug_selector(move || selector)
+                    .on_click(first_click(move |_, window, cx| {
                         remove(&removed, &removed_name, None, window, cx)
-                    }),
+                    })),
                 )
         })
         .collect();
@@ -234,6 +238,56 @@ fn remove_select_tooltip(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, TestAppContext, VisualTestContext};
+
+    use super::super::ClipboardModel;
+    use super::super::tests::click_at;
+
+    /// Both lists of the page, one under the other.
+    struct Lists;
+
+    impl Render for Lists {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .child(rules_list(cx))
+                .child(select_apps_list(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_remove_removes_one_apps_rule(cx: &mut TestAppContext) {
+        let handle = crate::ClipboardFeature::default().clipboard_handle();
+        for app in ["com.a", "com.b", "com.c"] {
+            handle.set_app_rule(&AppId::from(app), Some(AppRule::Passwords));
+            handle.set_select_app_rule(&AppId::from(app), Some(SelectAppRule::Everywhere));
+        }
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let model = ClipboardModel::new(handle.clone(), cx);
+            cx.set_global(ClipboardUi(model));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Lists);
+        let left = || (handle.app_rules().len(), handle.select_app_rules().len());
+        let place = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds(selector).expect(selector)
+        };
+        for (first, next, one, two) in [
+            ("rule-remove-com.a", "rule-remove-com.b", (2, 3), (1, 3)),
+            ("select-remove-com.a", "select-remove-com.b", (1, 2), (1, 1)),
+        ] {
+            let position = place(first, cx).center();
+            for click_count in [1, 2, 3] {
+                click_at(position, click_count, cx);
+                assert_eq!(left(), one, "{first} {click_count}");
+                assert!(place(next, cx).contains(&position), "the next app's button");
+            }
+            click_at(position, 1, cx);
+            assert_eq!(left(), two, "{first}");
+        }
+    }
 
     #[test]
     fn the_remove_tooltip_names_the_app_whatever_its_name() {

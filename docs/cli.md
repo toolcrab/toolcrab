@@ -109,12 +109,20 @@ toolcrab agents permit codex allowed --clipboard-reads   # or denied, forget
 toolcrab events list --since 12                    # what happened after event 12
 
 # Toolcrab's own update
-toolcrab update status                             # state, offered version, download progress
+toolcrab update status                             # state, offered version, download progress, last error
 toolcrab update check                              # look for a new version now
 toolcrab update install                            # download it (or skip, later, cancel)
 toolcrab update restart                            # quit and start the downloaded version
                                                    # (macOS: swaps the app bundle in place)
 ```
+
+In the answer of `update status`, `stranded` is `true` while an installed macOS app is not in its
+place but beside it under a hidden name (`.toolcrab-old-Toolcrab`; `.toolcrab-update-old` from
+releases up to 0.5.0), as after an update or a move to Applications that could neither put the new
+app in place nor put the installed one back. It looks at the app this copy runs from and at
+`Toolcrab.app` in `/Applications` and `~/Applications`. It is read from the disk at each call, so it
+stays `true` when a later check clears `error` or sets another one, and turns `false` once the app is
+back in its place. Elsewhere it is always `false`.
 
 ### Equalizer commands
 
@@ -190,9 +198,9 @@ starts the app.
 The Agents tab (menu-bar panel, island, main window) lists every supported agent with one
 Connect each, the installed ones first; an agent not found on this computer keeps its Connect
 disabled and says so. Once one is connected, the others wait under "Show more". A connected
-agent gets a card with its status (Update when it points at another path), whether it may read the
-clipboard history and its last three calls from the agent log. An orange dot on the tab's icon
-means an agent is installed and nothing is connected yet. Toolcrab works in the Codex CLI and
+agent gets a card with its status (Update when it is registered with another command), whether it
+may read the clipboard history and its last three calls from the agent log. An orange dot on the
+tab's icon means an agent is installed and nothing is connected yet. Toolcrab works in the Codex CLI and
 the Codex IDE extension, which share `~/.codex/config.toml`; the ChatGPT app's chat does not
 load local MCP servers (with the ChatGPT desktop app installed, Codex's row says so). A
 question waiting for your answer is answered in Settings → Agents.
@@ -258,10 +266,25 @@ hooks out, puts your own status line back byte for byte and removes an event lis
 point at another path (the app moved) or only part of them is there. A `settings.json` that is
 not valid JSON is not touched; the card shows the error.
 
+Remove also changes nothing when it needs your saved status line but `claude-status-line.json` in
+Toolcrab's [data folder](configuration.md#where-the-files-are) cannot be read or is broken; the error names the file.
+Repair the file, or delete it, then use Remove again. After a deletion Remove takes Toolcrab's
+status line and hooks out, but your earlier status line is not put back. In the same case Disconnect
+of Claude Code still disconnects it, leaves the status line and hooks, and says so.
+
 Settings → Agents has a row per known agent. It shows whether the agent is installed and
-connected, with Connect, Update (the entry points at another path, for example after the app
-moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with
-Copy, without changing anything. Update writes Toolcrab's standard arguments, so a `--full`
+connected, with Connect, Update and Disconnect. Update shows when the entry is registered with
+another command: another program path, for example after the app moved, or other arguments. For
+Hermes Agent every argument counts. For the other agents only the first one does, which must be
+`mcp`, so an entry with `mcp --full` shows as connected. Disconnect stands beside Update, and beside
+the Connect of an entry that is turned off.
+"Turned off in Codex" (or OpenCode, Hermes Agent) means that the entry is right but switched off in
+the agent, which then does not start it. Connect turns it on again: in OpenCode's config file it
+changes only the switch, in Codex and Hermes Agent it removes the entry and adds it anew, so
+settings you added to it are dropped. When Codex gives a reason why it keeps the entry off, the row
+shows that reason and offers only Disconnect; Toolcrab leaves the entry as it is. "Show what will
+change" shows the command or entry Connect uses, with Copy, or names the file where it only turns the entry on, without changing anything.
+Update writes Toolcrab's standard arguments, so a `--full`
 you added by hand is dropped. Claude Desktop loads the entry when it starts and then runs
 `<Toolcrab> mcp --agent claude_desktop` as its child: its row asks for a restart while Claude
 Desktop runs without that server (after Update, without one of the new path). The row reads

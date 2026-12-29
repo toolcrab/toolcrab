@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 # Windows / Linux: CPU only, and no OpenMP (ggml's own thread pool), so no OpenMP runtime to ship.
 [dependencies]
 llama-cpp-2.workspace = true

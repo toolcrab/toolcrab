@@ -13,6 +13,7 @@ mod calls;
 pub mod commands;
 pub mod ui;
 
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ pub use toolcrab_dictation_service::{
     PAUSE_REMINDER_CHOICES, SAVED_NOTE_CHOICES,
 };
 
-use calls::{Answer, Calls};
+use calls::{Answer, Calls, Refused};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
@@ -328,6 +329,12 @@ impl Shared {
         .is_some()
     }
 
+    /// Receives the answer of call `number` ([`Calls::wait`]); `None` while the service does not
+    /// run.
+    fn wait(&self, number: u64) -> Option<Receiver<Result<Value, Refused>>> {
+        self.with_running(|running| running.calls.wait(number))
+    }
+
     /// Calls `on_change` after each change of the service, also its start and its stop.
     pub fn set_on_change(&self, on_change: OnChange) {
         *lock(&self.on_change) = Some(on_change);
@@ -525,11 +532,17 @@ impl Feature for DictationFeature {
         };
         let handle = handle.clone();
         let answer = |result: Result<Value, service::Error>| {
-            result.map_err(|error| commands::reason(&error))
+            result.map_err(|error| Refused {
+                reason: commands::reason(&error),
+                error,
+            })
         };
         let explain = self.explain;
         let started = move |result: Result<Value, service::Error>| {
-            result.map_err(|error| commands::start_reason(&error, explain()))
+            result.map_err(|error| Refused {
+                reason: commands::start_reason(&error, explain()),
+                error,
+            })
         };
         let id = id_arg(&command);
         let agent = toolcrab_core::acting_agent().is_some();
@@ -543,7 +556,7 @@ impl Feature for DictationFeature {
                     ));
                 };
                 return match calls.answer(number) {
-                    Answer::Ready(answer) => answer.map_err(|reason| anyhow!(reason)),
+                    Answer::Ready(answer) => answer.map_err(|refused| anyhow!(refused.reason)),
                     Answer::Running => Ok(poll(number)),
                     Answer::Unknown => {
                         bail!("Call {number} has no answer: it was answered already or is too old.")

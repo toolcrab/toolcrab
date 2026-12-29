@@ -272,7 +272,8 @@ Ranks are plain numbers in the declarations; a new feature picks a free one.
 
 **The host** (`toolcrab_ui::host`). The binary installs one `Host` before any feature UI runs:
 settings read and store, command dispatch, opening a tool or page, closing panels before a
-screen sample. A feature crate reaches the app only through it.
+screen sample. A feature crate reaches the app only through it. `host::dispatch` tells only whether
+the command succeeded; `host::ask` returns its answer or its refusal (`CommandError`).
 
 **Declared settings pages** (`toolcrab_ui::settings_page`). A `PageSpec` builds groups and rows
 from the current settings; each `Control` is bound to its registry setting and writes through
@@ -807,7 +808,7 @@ main window's Launcher page. Each names the hotkey while it works (`hotkeys::wor
   seconds, and until it ends the line that nothing matches is held back. The files found by the name
   stay listed meanwhile, and a new index asks for the phrase first. A section that stays open
   may ask again 5 minutes later, at the next text. A folder whose reading the user stops is not read
-  by a second look that was asked before the stop.
+  by a second look or a Refresh that was asked before the stop.
   Under that line a smaller text names the folders that were searched, with a mark on one whose
   files are not all in the index, and the chosen ones that were not (`ui/searched.rs`): under Files,
   and under All when nothing at all is listed for a text that asks for files, or when the head of
@@ -1122,7 +1123,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 
 | Function | macOS (`macos/`) | Linux (`linux/`) | Windows (`windows/`) |
 | --- | --- | --- | --- |
-| Tray | `NSStatusItem` (`macos.rs`) | StatusNotifierItem via `ksni` (`tray.rs`); no click position → `fallback_anchor` | `Shell_NotifyIconW` on its own thread (`windows.rs`, `shell.rs`) |
+| Tray | `NSStatusItem` (`macos.rs`) | StatusNotifierItem via `ksni` (`tray.rs`); no click position → the popover opens at the top right of the screen | `Shell_NotifyIconW` on its own thread (`windows.rs`, `shell.rs`) |
 | Global hotkeys | Carbon `RegisterEventHotKey`, no permission (`hotkey.rs`, `keyboard_layout.rs`) | GlobalShortcuts portal (`portal.rs`, `shortcuts.rs`) | own thread (`hotkeys.rs`) |
 | Clipboard watch, source app | `NSPasteboard`; source only from `org.nspasteboard.source` (`pasteboard.rs`) | X11 CLIPBOARD + XFIXES, owner's `_NET_WM_PID`; needs an X server (`clipboard.rs`, `selection.rs`, `source.rs`) | native formats (`clipboard.rs`, `formats.rs`) |
 | Paste into front app | Accessibility + synthetic ⌘ + the key typing `v` in the current layout (`paste.rs`) | RemoteDesktop portal, Ctrl+V (`paste.rs`, `remote_desktop.rs`) | synthetic Ctrl+V (`paste.rs`) |
@@ -1155,9 +1156,8 @@ Windows has no Homebrew, no terminal opening, no `drag_out` and no `translucency
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
-macOS and Windows, and keeps its X11 reader (`linux/primary.rs`) and rule
-(`linux::selection_copy_for`) for its return. Read selection needs read aloud, so it stays on
-macOS.
+macOS and Windows, and keeps its X11 reader (`linux/primary.rs`) for its return. Read selection
+needs read aloud, so it stays on macOS.
 
 ### Portable types
 
@@ -1166,7 +1166,7 @@ macOS.
 | `app_dirs()` | Folders per OS (section 10). Pure functions of the environment, tested on every OS |
 | `owner_only` | The one place that makes files 0600 and folders 0700 (`Unsupported` on Windows, where the profile ACL protects them) |
 | `toolcrab_ipc::Endpoint` | `UnixPath` (socket in the runtime folder) or `Pipe` (`\\.\pipe\toolcrab-<user SID>`). Lines end in `\n`; `\r\n` is accepted |
-| `LocalRect` / `ScreenRect` | A window is placed in one display's own coordinates; only the backend converts to global ones (Wayland has none, Windows scales per monitor). A missing tray anchor uses `fallback_anchor`, which is never taken for the icon |
+| `LocalRect` / `ScreenRect` | A window is placed in one display's own coordinates; only the backend converts to global ones (Wayland has none, Windows scales per monitor). Without a tray anchor the popover opens at the top-right corner of the visible area |
 | `AppId { kind, value }` | `Bundle`, `Desktop`, `Aumid`, `Exe`. Text form: a bare bundle id, else `desktop:` / `aumid:` / `exe:` prefixes, so macOS configs and JSON files stay version 1 byte for byte |
 | `Pid(u32)`, `StopMode` | `AskToClose` (SIGTERM, `WM_CLOSE`) or `Force` (SIGKILL, `TerminateProcess`). On Windows a process without a visible window cannot be asked to close |
 | `os_words()` | OS names in UI text: a placeholder (`%{os}`, `%{cmd}`, …) or a per-OS key (`<key>.macos` / `<key>.others`). `TOOLCRAB_OS_WORDS=macos` renders macOS words elsewhere; tests that check English texts and golden files need it (CI sets it) |
@@ -1177,7 +1177,7 @@ macOS.
 - **Linux sessions.** `session::detect` is a pure function of the environment. On GNOME on
   Wayland the app's windows go through XWayland (`session::backend`), because GNOME lets no
   client place its windows or keep them on top. The clipboard watch and the island need an X
-  server; `linux/wayland.rs` is a placeholder (a native Wayland backend is still open).
+  server; there is no native Wayland backend.
 - **Pointer position.** `pointer_position` answers on macOS and in an X11 session. XWayland knows
   the pointer only over X windows, and on Windows GPUI opens a window meant for another monitor on
   the primary one, so both give `None` and the launcher window opens on the primary display.
@@ -1247,15 +1247,25 @@ It lives in the binary because it is knowledge of other vendors' apps, with no O
 | --- | --- | --- |
 | Table | `agents.rs` (`AGENTS`) | Id, CLI, route (CLI, config merge, or CLI add + file remove), config env var |
 | Detection | `agents/detect.rs` | `PATH`, known folders, then one login-shell `command -v` (3 s). Runs no agent program and writes nothing. Blocks, so never on the UI thread |
-| Children | `toolcrab_platform::output_within` | Limit on exit, pipes drained, no shell, stdin closed, home as working folder. Errors keep ≤ 300 characters of stderr, never stdout (it may print the config) |
-| Connect | `agents/connect.rs` | Idempotent. Status: not connected, connected, stale (other command), unknown |
+| Children | `toolcrab_platform::output_within` | Limit on exit, pipes drained, no shell, home as working folder. stdin is the null device; only Hermes' `mcp add` gets one line end, which takes the default answer of its questions. Errors keep ≤ 300 characters of stderr, never stdout (it may print the config), but for the one line in which Hermes' add says why it saved nothing |
+| Connect | `agents/connect.rs` | Idempotent. Status: not connected, connected, stale (another program path, or other arguments: Hermes' are compared whole, of the other agents' only the first, which must be `mcp`), turned off (`Status::Disabled`: our entry, switched off in the agent), kept off by a rule of the agent (`Status::Blocked`, with the agent's reason: Codex answers `enabled: false` with a `disabled_reason`), unknown. Connect leaves a blocked entry as it is and gives the reason. It removes a stale entry of a CLI agent and adds it again, and so a turned-off one of Codex and Hermes; a turned-off OpenCode entry only gets its switch set back in the file. All but Claude Desktop's is confirmed by a status read. Disconnecting Claude Code also takes its usage bridge out (`agents/status_bridge.rs`); a bridge that stays is told on the row |
 | Config edit | `agents/config_file.rs`, `agents/jsonc.rs` | Edits JSON as text, never parse and serialise: splices one member and keeps every other byte. Refuses non-UTF-8, unparsable, duplicated keys. Backs up to `<file>.toolcrab-backup`, then `owner_only::replace_if_unchanged` refuses if the file changed since the plan |
-| Page | `settings_window/agents_page.rs`, `agent_rows.rs` | One shared `AgentsModel`; work on the background executor; nothing polls. Connect stores the agent allowed; a failure restores the record |
+| Page | `settings_window/agents_page.rs`, `agent_rows.rs` | One shared `AgentsModel`; work on the background executor; nothing polls. `agent_rows::offered` gives a row's buttons by status: Disconnect stands beside Update (stale) and Connect (turned off), and is the only one of a blocked entry. Connect stores the agent allowed; a failure restores the record |
 
 All OS access goes through the `System` trait (`FakeSystem` in tests) and the OS family is a
 parameter, so every rule is tested for all three OSes on any machine. The Codex and OpenCode
-formats were verified by hand on macOS; Claude Code and Hermes formats and all Windows and
-Linux locations come from documentation.
+formats are verified by hand on macOS, the Hermes ones on Linux (1.1.2); the Claude Code format
+and the other Windows and Linux locations come from documentation.
+
+- **Hermes** is read by `hermes mcp get toolcrab --json`. Connected means our command, exactly our
+  arguments and `enabled: true`. Its exit codes tell nothing about an add or a removal, so a status
+  read confirms both. A Hermes older than 1.0 has no `mcp get` and is not supported
+  (`Problem::TooOld`).
+- **The switch of an entry.** Codex and Hermes report `enabled`; OpenCode keeps `"disabled": true`
+  under `mcp.servers` (2.x) and `"enabled": false` under `mcp` (1.x), and a value that is no boolean
+  counts as off there. Claude Desktop has no switch; Claude Code's list of servers turned off per
+  project is not read.
+- An answer that is not understood is "unknown", and Connect and Disconnect then change nothing.
 
 ### Adding an OS backend
 
@@ -1328,11 +1338,14 @@ minutes) ends by itself. While a reading sounds it holds a `toolcrab_core::duck`
 other apps (`duck_others`, `duck_percent`), given back on a pause and at the end. Each language
 reads in its `voice_<language>` voice (`auto`: `toolcrab_tts::voices::recommended_voice`), read
 at the start of a reading; `read_aloud.play_sample` (user only) plays the sample sentence in
-one. The player bar (`ui/player`, only where overlay windows are usable) claims the one panel
-place (`toolcrab_ui::panel`) over a dictation review and under a dictation at work; the
-dictation hotkey on a hidden review asks the place back (`panel::ask_back`), which the player
-answers as its Close does. A reading that ends while the pointer is over the bar leaves it up,
-ended (`Stay`, the player's own state; the service does not change), until 2 seconds after the
+one. `read_aloud.portuguese_numbers` (`auto`, `brazil`, `portugal`) picks whose number words a
+Portuguese text takes. `auto` follows the system's first language (`portuguese_of`): Portugal's for
+`pt-PT` and the regions that CLDR's `parentLocales` puts under `pt_PT` (`EUROPEAN_REGIONS`),
+Brazil's for everything else. The player bar (`ui/player`, only where overlay windows are usable)
+claims the one panel place (`toolcrab_ui::panel`) over a dictation review and under a dictation at
+work; the dictation hotkey on a hidden review asks the place back (`panel::ask_back`), which the
+player answers as its Close does. A reading that ends while the pointer is over the bar leaves it
+up, ended (`Stay`, the player's own state; the service does not change), until 2 seconds after the
 pointer left it; Repeat then reads its units again through `ReadAloudService::read_text`.
 While the bar shows it holds the platform's `watch_escape`, and Escape does what Close does. Its text stays
 in the UI.
@@ -1362,7 +1375,7 @@ on, `Keep::AtOnce` does not unload between uses and no idle time counts (it coun
 drop), and the holder counts as in use for the budget; it holds no turn, so stop, deletion and
 quit unload as before.
 
-**Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 32 steps, Q8 from
+**Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 16 steps, Q8 from
 8 GiB and Q4 below it or with the memory unknown; without a GPU nothing is offered while
 `CPU_OFFERED` is off (the CPU tier, 8 steps, stays in the table).
 
@@ -1370,10 +1383,11 @@ quit unload as before.
 and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless
 a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
 pieces. `text_language` answers, from the same letters and detector, which language a whole text
-is in, unsure as `None`. The splitter does not know the sentence's language; a language may give a join table
-(`split::Joins`: German, Spanish, French, Italian and Portuguese; the ru / uk / en abbreviation list stays in the splitter) of
-where its sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr.", "Sr.",
-"EE. UU.", "pág."), German weekdays, and,
+is in, unsure as `None`; so is a text with a Cyrillic letter that no language of the detector has
+(Kazakh, Kyrgyz). The splitter does not know the sentence's language; a language may give a join
+table (`split::Joins`: German, Spanish, French, Italian and Portuguese; the ru / uk / en
+abbreviation list stays in the splitter) of where its sentence goes on after a lone dot: its short
+forms ("z. B.", "Mio.", "Goethestr.", "Sr.", "EE. UU.", "pág."), German weekdays, and,
 when the table's `ordinal_dot` switch is on (German), 1–3 digits before a letter ("am 8.
 Dezember"), unless the next word is one that is never a noun
 ("Der", "Im", "Dann", "Viele"), so "5 Mio. Im Vorjahr" still ends one; short forms that close a
@@ -1401,30 +1415,33 @@ Names are not evidence: for an L whose nouns are lower-case (`capital_nouns` fal
 part passes the check whole, passes it again without its capitalised words (a capital then a
 lower-case letter; ALL-CAPS words stay; the first word with a letter stays, whatever "¿", quote or
 list mark comes before it), and keeps at least `WORDS_LEFT` (2) words with a letter without them.
+A part with a letter of another script is evident in no L (`language::foreign_letter`), and one with
+more words only English writes than words only German writes is not German-evident
+(`language::more_english_than_german`, two short word lists).
 So "Die Plaza de España ist 5 km vom Hotel Reina Victoria entfernt.", "El Niño brought 30 % more
 rain …", Title Case ("Del Mar Racetrack Draws 40.000 Fans.") and a part of nothing but names and
 numbers ("Plaza Mayor 5, Madrid.") are not Spanish-evident and go as written, as do short parts
 ("Precio: 25 €"; "300 personas." after "Vinieron aprox.", since each part of a chain is judged
-alone). German keeps the check on the whole part only (its nouns are capitalised). Measured: 85 / 50
-/ 50 of 379 German lines get German number words (defaults De / Ru / En); with its own default, 31
-of the 73 rows of the Spanish set get Spanish words, 52 of 73 French, 41 of 73 Italian and 33 of 79
-Portuguese rows words of their language (the other three Romance languages as rivals cost 1, 2, 3
-and 3 of them); 3 words left would cost Spanish sentences such as "José Luis García, 45 años.". German needs to beat
-English only, so its labels and words are those it has without the Romance tables. Known ceilings: German text whose leftover words still look Spanish
-("Die Casa de los Tiros liegt 200 m …"), Catalan next to a Spanish sentence, a Spanish name or
-accented loanword as the first word of English or German text with a Spanish default ("Begoña has 3
-kids." says "tres kids"; the first word always stays), and Esperanto with a Spanish default. The
-same evidence holds
-for a sentence that is not joined: L with a number but not L-evident is "other" too, so words of a
-joining language go only into text that carries a number and is evident in it (L is German or a
-Romance language with tables; known ceilings: the detector rates "Turn left after 200 meters." German over English at
-0.43, and short Spanish sentences such as "Ayer compré 7 libros nuevos." are not Spanish-evident and
-stay as written). A line "N. " is a list item when N is 1 or
-the nearest numbered line ("N. " or "N) ") before or after it at the same level (digits that
-start or end at the same byte offset, so right-aligned " 9." / "10." count) has N − 1 or N + 1;
-fence lines and the lines in a fence neither count nor end the search, blank lines and lines whose
-text starts at a deeper column than the item's digits (a tab moves to the next multiple of 4) do
-not matter, any other line of text between them ends the search ("1. Begrüßung", prose, "2.
+alone). German keeps the detector's check on the whole part only (its nouns are capitalised).
+The rule is judged by the tests in `prepare/mod.rs`, not by a count:
+`only_evident_sentences_with_a_number_get_german_words` and its Spanish, French, Italian and
+Portuguese counterparts, `evidence_beats_each_rival`, `names_are_not_evidence_for_spanish` and
+`a_letter_of_another_script_keeps_a_part_as_written`. 3 words left would cost Spanish sentences
+such as "José Luis García, 45 años.". Of its rivals German needs to beat English only, so its labels
+and words are those it has without the Romance tables. Known ceilings: German text whose leftover words still look
+Spanish ("Die Casa de los Tiros liegt 200 m …"), Catalan next to a Spanish sentence, a Spanish name
+or accented loanword as the first word of English or German text with a Spanish default ("Begoña has
+3 kids." says "tres kids"; the first word always stays), and Esperanto with a Spanish default. The
+same evidence holds for a sentence that is not joined: L with a number but not L-evident is "other"
+too, so words of a joining language go only into text that carries a number and is evident in it (L
+is German or a Romance language with tables; known ceilings: English that the detector rates German
+and that has none of the listed English words gets German words, and short Spanish sentences such as
+"Ayer compré 7 libros nuevos." are not Spanish-evident and stay as written). A line "N. " is a list
+item when N is 1 or the nearest numbered line ("N. " or "N) ") before or after it at the same level
+(digits that start or end at the same byte offset, so right-aligned " 9." / "10." count) has N − 1
+or N + 1; fence lines and the lines in a fence neither count nor end the search, blank lines and
+lines whose text starts at a deeper column than the item's digits (a tab moves to the next multiple
+of 4) do not matter, any other line of text between them ends the search ("1. Begrüßung", prose, "2.
 Dezember, 10 Uhr" keeps the day). Any other "N. " line
 keeps its number as text, so a lone "8. Dezember 2026: …" and "8. марта" after a list keep their
 days; a lone "1. Mai: …" and neighbouring "10. Mai …" / "11. Mai …" lose them (known ceiling).
@@ -1502,10 +1519,16 @@ también" cannot be told apart; "1.er" says "primer"; "º" glued or after a spac
 sign, so "5º", "-3º" and "25 º" stay as written; "º" glued before a unit's short form, "C" or
 "F" stays as written with it, "5º C", "5º km", while "2ª C" and "1er C" say "segunda C", "primer C"), a Roman century 1–30 after
 "siglo(s)", phones of 9 digits in groups of 2–3 starting 6–9 digit by digit (grouped like
-thousands, "912 345 678", or with a word that may be a noun after them, only after "+34" or a cue
-word among the three words before, such as "tel.", "móvil", "llame": "llame al 600 000 000 hoy"),
+thousands, "912 345 678", in one run, "912345678", or with a word that may be a noun after them,
+only after "+34" or a cue word, such as "tel.", "móvil", "llame": "llame al 600 000 000 hoy"; the
+cue stands among the three words before, or, for a cue that always means a phone (`Phone::cues`:
+"teléfono", "llámanos", "llama gratis"), anywhere earlier in the clause when no noun follows and
+the number does not end in "000": "Llama gratis ya al 900 100 100."; a cue with another meaning too
+(`Phone::doubtful_cues`: "móvil", "llama", "llame") counts only among the three words, so "La
+empresa se llama Acme y este año factura 612 345 678" stays),
 an amount when a unit, a currency or a scale word follows a phone's shape ("712 500 000 €"), else
-the phone's shape stays as written whole ("912 345 678", "600 100 100 personas"), and short forms
+the phone's shape stays as written whole ("912 345 678", "912345678", "600 100 100 personas"; one
+run that ends in "000" is a number), and short forms
 (n.º, Sr., Sra., Dr., EE. UU., p. ej., Ud., pág., aprox., tel., etc.). The shared part (`romance`)
 holds no word of one language: it says a number in a gender (`romance::cardinal`) and applies each
 rule through the language's data (`Romance`: gender test, linking words, cue lists, the time wording
@@ -1525,25 +1548,26 @@ written whole: sign, number and scale word ("€21 millones", "$5 MILLONES", "$2
 it as its unit instead ("5 € 2 Millionen": "fünf Euro zwei Millionen"). An amount with a unit
 sign written before it ("$", "€", "%") right after a letter stays as written ("US$5 millones",
 "Rabatt%20"). A short scale after it is said ("€21 mill.": "veintiún millones
-de euros"). Known limits: such an amount with a written scale word is not written as words; a
-short scale with the currency named again says the currency twice ("$5 mill. de dólares": "cinco
-millones de dólares de dólares"; ru / de alike), as does a sign-first round million ("€1.000.000 de
-euros": "un millón de euros de euros"); "-$5 million" keeps the "-"; outside German a sign followed by a space is not
-glued, so its amount is said ("$ 5": "$ cinco", "$ 5 millones": "$ cinco millones", "EUR 21 millones": "EUR
-veintiún millones"; en "$ five million", ru "$ пять миллионов"); an amount stays as written after
-a letter only with its sign glued: in German a sign after a letter and a space is still said ("US$ 5
-kostet es.": "USfünf Dollar kostet es."). Round millions take "de" before a
-counted unit ("1.000.000 euros": "un millón de euros"), none before "%" ("un millón por ciento"),
-and stay as written before another word that may be a noun (not one of `not_nouns`), also a
-capitalised one ("1.000.000 personas", "1.000.000 PERSONAS", "3.000.000 EUROS"; "1.000.000 y más"
-says "un millón y más"). A score written with a colon after a verb that is no ratio or score word
-reads as a time ("España se impuso a Francia por 21:18": "por veintiuna dieciocho", "terminó
-21:19": "terminó veintiuna diecinueve"; Spanish usually writes "21-18"). A part that mixes
-Cyrillic and German gets German words ("Купил 3 кг яблок и т. д. Ich kaufte 3 kg …": "Купил drei
-кг …"); a Spanish part with a number that holds a letter of a non-Latin script stays as written
-("El símbolo π vale 3,14.", "La palabra «мир» tiene 3 letras."; also a Russian sentence joined
-to a Spanish one after "г." or "млн."), but the Greek "μ" and "Ω" typed for micro and ohm are no
-such letter ("50 μg": "cincuenta μg"); styled Latin letters ("𝐦", "Ⓜ") count as one.
+de euros"). Known limits: such an amount with a written scale word is not written as words; "5 M€"
+is half read in Spanish, Italian and Portuguese ("cinco M€"). A
+currency named again is said once in every language, with its sign before the number or after it
+and with or without the linking word (`expand::named_again`: "$5 mill. de dólares", "1.000.000 € de
+euros", "€21 Mio. Euro"; the fuller name wins, "$5 Mio. US-Dollar": "fünf Millionen US-Dollar"),
+but not in a compound ("5 € Euro-Anleihen") nor over a line break. "-$5 million" keeps the "-";
+outside German a sign followed by a space is not glued, so its amount is said ("$ 5": "$ cinco", "$
+5 millones": "$ cinco millones", "EUR 21 millones": "EUR veintiún millones"; en "$ five million", ru
+"$ пять миллионов"); in German an amount after a sign glued to a letter stays as written also with a
+space ("US$ 5 kostet es."). Round millions take "de" before a counted unit ("1.000.000 euros": "un
+millón de euros"), none before "%" ("un millón por ciento"), and stay as written before another word
+that may be a noun (not one of `not_nouns`), also a capitalised one ("1.000.000 personas",
+"1.000.000 PERSONAS", "3.000.000 EUROS"; "1.000.000 y más" says "un millón y más"). A score written
+with a colon after a verb that is no ratio or score word reads as a time ("España se impuso a
+Francia por 21:18": "por veintiuna dieciocho", "terminó 21:19": "terminó veintiuna diecinueve";
+Spanish usually writes "21-18"). A part with a number that holds a letter of a non-Latin script
+stays as written in every joining language ("El símbolo π vale 3,14.", "Das Wort «мир» hat 3
+Buchstaben."; also a Russian sentence joined to a Spanish or German one after "г.", "т. д." or
+"млн."), but the Greek "μ" and "Ω" typed for micro and ohm are no such letter ("50 μg": "cincuenta
+μg"); styled Latin letters ("𝐦", "Ⓜ") count as one.
 
 French (`expand/fr.rs`, tables and thin hooks over `romance`) holds I1–I3 as Spanish does. Its
 gendered numbers end in 1 but not 11, 71 or 91 ("un / une", "vingt-et-un / -une", "deux cent un
@@ -1562,10 +1586,14 @@ glued after a bare hour ("18h30", "18 h 30", "21h": "dix-huit heures trente", "v
 heures"; `Time::mark_minutes`), ordinals 1–10 with "er", "re", "e" or "ème" glued ("e" / "ème"
 give words only where both genders agree, so "1e" stays), a Roman century with its mark glued
 before "siècle(s)" ("XXIe siècle"), phones of 10 digits from 0 in groups of 2–3 with two-digit
-groups as numbers ("zéro six, douze, …"; with a noun after them only with a cue), and short forms
-(n°, M., Mme, p. ex., c.-à-d., env., av., etc.; "M." is "monsieur" before a capitalised word that
-does not open a sentence, not after an initial or a capitalised word that opens none: "Pierre M.
-Dupont" stays, "Selon M. Martin" is "monsieur Martin"). As written: ordinals over 10 ("21e"),
+groups as numbers ("zéro six, douze, …"; in one run or with a noun after them only with a cue),
+"M", "Md", "Mds", "k" and "K" with a currency after them, by its sign or its name ("5 M€": "cinq
+millions d'euros", "2,5 Md d'euros", "1,5 k€": "mille cinq cents euros"; `fr::multiple`), and short
+forms (n°, M., Mme, p. ex., c.-à-d., env., av., etc.; "M." is "monsieur" before a capitalised word
+that does not open a sentence, not after an initial or a word that may be a first name: "Pierre M.
+Dupont" stays, "Selon M. Martin" and "Bonjour M. Martin" are "monsieur Martin"; the words that are
+no first name are the sentence openers and the list `BEFORE_MONSIEUR`). As written: those multiples
+with no currency ("5 M") or with the sign first ("€5 M"), ordinals over 10 ("21e"),
 "1ère", "+33 6 12 34 56 78", "1 000 000 d'euros", "9h-18h", "18h30min", "à 18 h 30 min", spaced
 minutes the time rule does not take, up to the end of that number and its unit ("de 18 h 30-19
 h", "à 9 h 10,5 km", as "18h30-19h"; "2 h 30 min" with no cue is a duration), a clock time or the
@@ -1575,70 +1603,82 @@ French elides them, `Romance::elided`), "M." before a sentence opener ("la taill
 Roman numeral not right before "siècle"; only "º" / "°" glued before "C", "F" or a unit's short
 form is a degree sign ("2e C" is "deuxième C", "dès le 1er €" "dès le premier €"). Known limits: "0 h" says
 "zéro heures", "24h/24" "24h/vingt-quatre", "XVe et XVIe siècles" "XVe et seizième siècles", "18 h
-30 personnes" "dix-huit heures trente personnes", "Bonjour M. Dupont" stays (a capitalised word
-before "M." may be a first name), "M." before a name-like capitalised word is "monsieur" even when
-a sentence ends there ("la station M. Dupont"), the splitter keeps "M. Merci" in one piece (the
-dot stays in the text),
+30 personnes" "dix-huit heures trente personnes", a capitalised opener that is not on the list keeps
+"M." after it, "10 £ de livres" says both words (they may be books), "M." before a name-like
+capitalised word is "monsieur" even when a sentence ends there ("la station M. Dupont"), the
+splitter keeps "M. Merci" in one piece (the dot stays in the text),
 "2er" "deuxième", "1,01 €" "un euro un", a dash range of years is said as numbers; the detector
 rates "Our sales grew by 12 percent in 2025." French, also against English alone (0.5, over the
 rival bar), so it says "douze percent in deux mille vingt-cinq" under every default; Catalan after a
 French sentence gets French words.
 
 Italian (`expand/it.rs`) holds I1–I3 too. Only a lone 1 is gendered ("un / uno / una": "1 sorella"
-stays); 21, 31 … take CLDR's "ventuno" for both genders, hundreds and "mila" none; a decimal whose
-whole part is 1 stays alone and before a feminine noun ("1,5 h"). Italian elides "una" before a
-vowel, so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1 ("alle 1:00", "alle
-1 h", "alle 1.00") stay as written; "21 h" says "ventuno ore". Years 1900–2099 where a year stands
-stay as written, also in a date ("otto dicembre 2026"; `written_years`: the model reads them itself,
-and it garbled "duemilaventisei"); older years take `spellout-numbering-year`. Italian says: groups
-with dots, decimals "tre virgola cinque", money "dodici euro e cinquanta", "€15", "tre a cinque
-giorni", dates with no linking word and day 1 "primo" ("1 maggio", "1º maggio"; "dal 5 al 10
-maggio"), times "diciotto e trenta", "dalle 9 alle 14", "ore 18", `H.MM` only right after "alle",
-"dalle", "ore", "le" or "delle" ("alle 21.00": `Time::dot`), ordinals 1–10 with "º" glued
-before a word that may be a noun ("3º piano"; "3º" alone stays; `Marks::glued`) and "ª"; "°" is a
+stays); 21, 31, 1.001 … take CLDR's "ventuno", "milleuno" for both genders, hundreds and "mila"
+none; a decimal whose whole part is 1 stays alone and before a feminine noun ("1,5 h"). Italian
+elides "una" before a vowel, so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1
+("alle 1:00", "alle 1 h", "alle 1.00") stay as written; "21 h" says "ventuno ore". Years 1900–2099
+where a year stands stay as written, also in a date ("otto dicembre 2026"; `written_years`: the
+model reads them itself, and it garbled "duemilaventisei"); older years take
+`spellout-numbering-year`, and each end of a range of years follows the same rule ("1990-1995":
+"1990 a 1995"; `romance::year_range`). "il", "al", "dal", "del", "nel", "sul" and "quel" elide
+before a number whose words start with a vowel ("l'otto dicembre", "dall'otto all'undici maggio";
+`it::elided`), "la" and "le" do not. Italian says: groups with dots, decimals "tre virgola cinque",
+money "dodici euro e cinquanta", "€15", "tre a cinque giorni", "mila" after 2–999 as one word ("21
+mila": "ventunmila", "100mila euro"), dates with no linking word and day 1 "primo" ("1 maggio", "1º
+maggio"; "dal 5 al 10 maggio"), times "diciotto e trenta", "dalle 9 alle 14", "ore 18", `H.MM` only
+right after "alle", "dalle", "ore", "le" or "delle" ("alle 21.00": `Time::dot`), ordinals 1–10 with
+"º" glued before a word that may be a noun ("3º piano"), before a month or after a masculine
+singular article ("al 3º", "l'8º"; `Marks::singular`), but not after "0º" ("dallo 0º al 5º") nor,
+without the article, before a word that may show degrees ("5º stasera", "5º all'ombra";
+`Marks::degree_words`, `Marks::degree_ends`); else "3º" stays (`Marks::glued`); "ª"; "°" is a
 degree sign, never an ordinal mark: a number with "°" stays as written (`Marks::dotted`: "3°
-piano", "1° maggio", "3.°", "5° C"; "5°C" and "5 °C" are "gradi"), phones of 10 digits from 3 or 0 in groups of 2–4 (`Phone::longest`; grouped like thousands
-or with a noun after them only after "+39" or a cue), and short forms (sig., sig.ra, dott., prof.,
-ecc., n., pag., p. es., ca.). As written: Roman numerals ("XXI secolo"; CLDR has no Italian ordinal
-words), ordinals from 11, the hour mark and spaced minutes up to the end of that number and its
-unit, with a cue or none ("alle 18 h 30", "alle 9 h 10,5 km", "18 h 30-19 h": no minutes after
-the mark in Italian, nor in Spanish), except a duration with no cue, "2 h 30 min": "due ore trenta
-minuti"; the hour noun after the mark ("alle 21 h ore"), "º" glued before "C" or a unit ("5º C"). Known limits:
-"alle 14:30 ore" says "quattordici e trenta ore", no elision of a day ("il 08/12/2026" says "il otto dicembre
-2026"), "1.001 notti" "milleuno notti", "21 mila" "ventuno mila", ten digits with no spaces are a
-number, a dash range of years is said as numbers, "41 maggio" "quarantuno maggio"; with an Italian
-default a Latin sentence the detector rates Italian ("Roma condita est anno 753 …") and a
-Portuguese one rated Italian over Portuguese ("O museu abre às 10 h …": "dieci ore") get Italian
-words.
+piano", "1° maggio", "3.°", "5° C"; "5°C" and "5 °C" are "gradi"), phones of 10 digits from 3 or 0
+in groups of 2–4 (`Phone::longest`; in one run, grouped like thousands or with a noun after them
+only after "+39" or a cue), and short forms (sig., sig.ra, dott., prof., ecc., n., pag., p. es.,
+ca.). As written: Roman numerals ("XXI secolo"; CLDR has no Italian ordinal words), ordinals from
+11, the hour mark and spaced minutes up to the end of that number and its unit, with a cue or none
+("alle 18 h 30", "alle 9 h 10,5 km", "18 h 30-19 h": no minutes after the mark in Italian, nor in
+Spanish), except a duration with no cue, "2 h 30 min": "due ore trenta minuti"; the hour noun after
+the mark ("alle 21 h ore"), "º" glued before "C" or a unit ("5º C"), a number after an elided
+article when its words start with a consonant ("dell'1 maggio"). Known limits: "alle 14:30 ore" says
+"quattordici e trenta ore", "la 8ª" "la ottava", "5º freddo" "quinto freddo" (a word the rule does
+not know counts as a noun), "41 maggio" "quarantuno maggio"; with an Italian default a Latin
+sentence the detector rates Italian ("Roma condita est anno 753 …") and a Portuguese one rated
+Italian over Portuguese ("O museu abre às 10 h …": "dieci ore") get Italian words.
 
 Portuguese (`expand/pt.rs`) holds I1–I3 too. Its gendered numbers have a units or thousands group
 that ends in 1 or 2 but not 11 or 12 ("um / uma", "dois / duas", "duas mil") or a hundreds digit
 2–9 ("duzentos / duzentas"); the millions agree with "milhão"; CLDR inflects the thousands
 (`feminine_thousands` on); a decimal with a gendered whole part stays before a feminine noun ("2,5
-h"). The vendored CLDR rules are Brazilian ("dezesseis", "um bilhão") and serve European text too.
-Portuguese says: groups with dots or spaces, decimals "três vírgula cinco", money in euros, dollars
-and reais ("doze euros e cinquenta", "R$ 20", "R$ 12,50", "R$ 1.500,00": a hook for "R$"), "três
-a cinco dias", years after "em", "de", "desde", "até", "ano", "entre", dates with "de" ("oito de
-dezembro de dois mil e vinte e seis", "08/12/2026"; "1º de maio" "primeiro de maio", "1 de maio"
-"um de maio"), times "dezoito e trinta" with a cue and the hour noun with the hour mark ("18h30"
-"dezoito horas e trinta", also spaced "às 18 h 30", "21h" "vinte e uma horas", "das 9h às
-14h"; the shared `Time::mark_minutes`), ordinals 1–10 by "º" / "ª" with or without a dot, "século
+h"). `PrepareOptions::portuguese` picks the number words, as nothing in the text tells the country:
+`Portuguese::Brazil` takes CLDR's `pt` ("dezesseis", "um bilhão"), `Portuguese::Portugal` `pt_PT`
+("dezasseis", "mil milhões"). They are two tables over the same units, short forms and rules; only
+Portugal's says a number before a two-word scale written out ("2 mil milhões": "dois mil milhões";
+`pt::long_scale`). Portuguese says: groups with dots or spaces, decimals "três vírgula cinco", money
+in euros, dollars and reais ("doze euros e cinquenta", "R$ 20", "R$ 12,50", "R$ 1.500,00": a hook
+for "R$"), "três a cinco dias", years after "em", "de", "desde", "até", "ano", "entre", dates with
+"de" ("oito de dezembro de dois mil e vinte e seis", "08/12/2026"; "1º de maio" "primeiro de maio",
+"1 de maio" "um de maio"), times "dezoito e trinta" with a cue and the hour noun with the hour mark
+("18h30" "dezoito horas e trinta", also spaced "às 18 h 30", "21h" "vinte e uma horas", "das 9h às
+14h"; the shared `Time::mark_minutes`), ordinals 1–10 by "ª" or a dotted "º", and by a bare "º"
+where the shared rule of Italian proves an ordinal ("3º andar", "1º de maio", "no 5º"), "século
 XXI" (cardinal; I–X the masculine ordinal, "século V" "século quinto":
-`Romance::ordinal_centuries`), phones of 9 digits from 2 or 9 in groups of 2–3 (grouped like thousands or with a noun after them only after
-"+351" or a cue) and Brazilian ones "(11) 98765-4321" (a hook: the area code as a number, the rest
-digit by digit), and short forms (Sr., Sra., n.º, nº, pág., p. ex., aprox., Av., etc.; "Dr." /
-"Dra." join a sentence but stay as written: the model reads them better). As written: an hour
-glued to "h" above 23 ("48h"), a time with the hour mark before a unit or a range mark ("2h30 min",
-"às 18 h 30 min", "9h-18h", "18 h 30-19 h" as "18h30-19h"), a clock time or the hour mark before
-the hour noun ("às 14:30 horas", "às 21h horas"), a sign-first amount before a scale word written
-out ("R$ 2 milhões"), "º" glued before "C", "F" or a unit ("5º C"; the shared ordinal rule; "5ª
-C" is "quinta C"), years outside a year context. Known limits: "Estão 5º lá fora." says "quinto"
-("º" may be a degree), "25 º" "vinte e cinco º", nine digits with no cue among the three words
-before stay ("Ligue-me para o 912 345 678"), "1,50 £" stays and "12,50 £" is a decimal ("doze
-vírgula cinquenta libras"), "BR$ 20" says "BR$ vinte", a bracketed number of no phone's shape is a
-number ("(11) 987-4321": "(onze) 987-4321"); with a Portuguese default Galician ("Temos 21 alumnos e
-3 profesores."), Catalan next to a Portuguese sentence and Spanish short forms ("El Sr. García":
-"El senhor García") get Portuguese words.
+`Romance::ordinal_centuries`), phones of 9 digits from 2 or 9 in groups of 2–3 (in one run, grouped
+like thousands or with a noun after them only after "+351" or a cue) and Brazilian ones "(11)
+98765-4321" (a hook: the area code as a number, the rest digit by digit), and short forms (Sr.,
+Sra., n.º, nº, pág., p. ex., aprox., Av., etc.; "Dr." / "Dra." join a sentence but stay as written:
+the model reads them better). As written: an hour glued to "h" above 23 ("48h"), a time with the
+hour mark before a unit or a range mark ("2h30 min", "às 18 h 30 min", "9h-18h", "18 h 30-19 h" as
+"18h30-19h"), a clock time or the hour mark before the hour noun ("às 14:30 horas", "às 21h horas"),
+a sign-first amount before a scale word written out ("R$ 2 milhões"), "º" glued before "C", "F" or a
+unit ("5º C"; the shared ordinal rule; "5ª C" is "quinta C"), any other bare "º", which may be a
+degree sign ("Estão 5º lá fora.", "Chegou 2º.", "25 º", "5º abaixo de zero", "do 0º ao 5º"), years
+outside a year context. Known limits: "5º frio" says "quinto frio" (an unknown word counts as a
+noun), "1,50 £" stays and "12,50 £" is a decimal ("doze vírgula cinquenta libras"), "BR$ 20" says
+"BR$ vinte", a bracketed number of no phone's shape is a number ("(11) 987-4321": "(onze)
+987-4321"); with a Portuguese default Galician ("Temos 21 alumnos e 3 profesores."), Catalan next to
+a Portuguese sentence and Spanish short forms ("El Sr. García": "El senhor García") get Portuguese
+words.
 
 Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
 text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file
@@ -1647,20 +1687,20 @@ sentence is a piece alone, so speech starts fast; then two sentences per piece (
 be left alone at a paragraph end), never across a paragraph or a change of language, each piece
 within the helper's limits (500 characters, 30 s); a longer sentence is cut after `。！？` (with
 closing brackets) inside it, else at a clause mark (also `、`), else between words, else between
-characters. A piece of a budgeted language (ru, uk, en) carries its time budget, by syllables and pause marks at
-the model's speed, clamped to 0.5–2.0 (the listener's speed is the player's); any other piece has
-none (the engine estimates it; German too, as nobody has calibrated it by ear) and is kept to 300
-length units (a digit or East Asian character counts 3) of the expanded text, so that estimate stays
-well under 30 s. Each piece carries the input bytes it covers.
+characters. A piece of a budgeted language (ru, uk, en) carries its time budget, by syllables and
+pause marks; any other piece has none (the engine estimates it; German too, as nobody has calibrated
+it by ear) and is kept to 300 length units (a digit or East Asian character counts 3) of the
+expanded text, so that estimate stays well under 30 s. Each piece carries the input bytes it covers.
 
 **Numbers from CLDR rules** (`expand/rbnf.rs`, used by Spanish, French, Italian and Portuguese). A small interpreter
-of Unicode CLDR spellout rules (RBNF) writes whole numbers as words for es, fr, it, pt, tr and ja
-by a rule set named as in CLDR (`spellout-numbering`, `spellout-numbering-year`,
+of Unicode CLDR spellout rules (RBNF) writes whole numbers as words for es, fr, it, pt, pt-PT, tr
+and ja by a rule set named as in CLDR (`spellout-numbering`, `spellout-numbering-year`,
 `spellout-cardinal[-masculine|-feminine]`). Contract: for the shipped rule text the words equal
 ICU's (compared on about two million numbers, every base value × k ± 1 among them; pinned by the
-per-language tables in the tests). The loader accepts only a small closed grammar, the constructs
-the shipped data uses, and rejects a language whole on anything else, so new syntax in a data
-update fails the test `every_shipped_rule_parses_with_no_unsupported_construct` instead of
+per-language tables in the tests), but for one rule: 10^9 in pt-PT is "mil milhões", where CLDR
+says "um mil milhões" (`FIXES` in `convert.py`). The loader accepts only a small closed grammar, the
+constructs the shipped data uses, and rejects a language whole on anything else, so new syntax in a
+data update fails the test `every_shipped_rule_parses_with_no_unsupported_construct` instead of
 reaching a user; rule text outside the
 shipped data is not claimed to match ICU. For any input, `spell(language, set, n)` gives the words
 for the whole number or `None`, never part of them and never a panic, with the work bounded by a
@@ -1699,7 +1739,7 @@ named):
 | `toolcrab-dictation-worker` | Decodes one job at a time on the engines of its holder; unloads them at quit |
 | `toolcrab-speech-model` (`worker.rs`) | Unloads Whisper and its VAD once idle for 5 minutes (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-dictation-rewrite` (`toolcrab_text_service::job`) | One text action at a time; each result is a new version, so Undo steps back one action |
-| `toolcrab-dictation-calls` (`crates/toolcrab_dictation/src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
+| `toolcrab-dictation-calls` (`crates/toolcrab_dictation/src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number, for `dictation.status --call` or a form that waits (`Calls::wait`) |
 | `toolcrab-text-model` (`toolcrab_text_service::holder`) | Unloads the text model once it has been idle for its `[text] keep` (`toolcrab_engine_kit::Holder`) |
 | `toolcrab-model-download` (`toolcrab_fetch::set`) | Downloads one model's set of files at a time, with resume, and reports progress and the end |
 
@@ -1708,8 +1748,14 @@ Decisions are pure modules tested alone (`dictation.rs`, `deliver.rs`, `review.r
 `toolcrab_text_service::actions`).
 The store is one folder per dictation, `sessions/<id>/dictation.json` (atomic) beside its
 `audio.wav`, plus a few JSON files; there is no index. An interrupted dictation returns to
-Pending at the next start. While recording, the machine is kept awake and the island shows an
-activity. Agents never record and never run text actions (section 5, step 3).
+Pending at the next start. A changing command answers before its work is done, so a form of the
+UI (`ui/sending.rs`) sends it with `host::ask`, waits off the main thread for the call's typed
+answer (`Calls::wait`) and closes only on success; its fields are read-only until then. On a
+refusal it keeps what was typed and shows the reason in the app's language
+(`commands::refusal_text`). The CLI and agents get the English
+`commands::reason`, which may name an id and the command to use next. While recording, the machine
+is kept awake and the island shows an activity. Agents never record and never run text actions
+(section 5, step 3).
 
 ## 9. Polling, threads and state
 
@@ -1754,20 +1800,40 @@ activity. Agents never record and never run text actions (section 5, step 3).
     retries after 1 h, a rate limit at its reset (≤ 24 h). Each wait is ≤ 60 s, because the
     clock stands still while the computer sleeps.
   - The release list is one GitHub request with the saved ETag; a 304 keeps the cached release.
-  - A download first fetches `SHA256SUMS` through `trusted_sums` (the place for a signature
-    check; none yet), then `toolcrab_fetch::download` with the listed hash.
+  - A download first fetches `SHA256SUMS` (`sha256_of`), then `toolcrab_fetch::download` with the
+    listed hash. The list carries no signature and is trusted as the server sends it; only the
+    macOS app is also checked for our signature.
   - Windows: the installer waits in `<cache>/updates/`; Restart records `pending` in
     `update.json`, then starts the installer detached and the app quits (the state becomes
     `Installing` only after the start returned); the installer relaunches the new version.
     AppImage: the new file downloads beside the old one (same file system) as
     `.toolcrab-update-<file>` and waits there; Restart checks its size and SHA-256 again,
-    records `pending`, renames it over the AppImage (unless the AppImage's identity changed
-    since the start) and starts it with `--after-update`. Until then the running AppImage stays
-    as it is (CLI callers must match its content). Everything else (`.deb`, macOS, an unwritable
-    folder, a release without this system's file) only offers the release page.
+    records `pending`, renames it over the AppImage (unless the AppImage's identity, its
+    length and modification time included, changed since the start) and starts it with
+    `--after-update`. Until then the running AppImage stays as it is (CLI callers must match its
+    content).
+  - macOS: the zip downloads to `<cache>/updates/` and is unpacked beside the installed app in
+    `.toolcrab-update-<file without .zip>`. `bundle::check` (bundle id, version, our Developer ID
+    signature, Gatekeeper) runs then and again at Restart, which swaps the bundles
+    (`bundle::put_in_place`): the installed app is renamed to `.toolcrab-old-<bundle name without
+    .app>` (`bundle::hidden`), the new one takes its place and is opened with `--after-update`.
+    When the new app cannot go in, the old one goes back (`Failure::NotReplaced`). When that fails
+    too, nothing is at the app's place (`Failure::Stranded`): the hidden app is kept, as it may be
+    the only installed one, and the next try puts the new app in the empty place. The move to
+    Applications (`move_app::carry_out`) replaces an app with the same functions.
+    `update::stranded` reads the state from the disk at each call (`bundle::stranded_at`), for the
+    running app's place and for `Toolcrab.app` in `/Applications` and `~/Applications`, so the
+    About page and the `stranded` field of `update.status` tell it until an app is back, whatever
+    a later check says.
+  - Everything else (`.deb`, a macOS app that Toolcrab cannot replace where it runs or that lacks
+    our signature, an AppImage in an unwritable folder, a release without this system's file or
+    without `SHA256SUMS`) only offers the release page.
   - At the next start the version decides Updated or InstallFailed; stale files in
-    `<cache>/updates/` and `.toolcrab-update-*` beside the AppImage are removed (only the
-    cached release's `.part` stays for a resume).
+    `<cache>/updates/` and `.toolcrab-update-*` beside the AppImage or the macOS app are removed
+    (only the cached release's own download stays, its `.part` for a resume). The hidden bundle of
+    a swap goes only while an app is at its place (`bundle::clear_leftover`). One under
+    `.toolcrab-update-old` (`bundle::SHARED_HIDDEN_NAME`), the name that releases up to 0.5.0 gave
+    every app, goes only after an update that such a release made: it may be another app's.
   - The `Status` snapshot carries no text from the network (`Failure` is an enum).
 - **Read only while visible (leases).** The monitor and processes samplers run only while a
   6 s lease is held (`toolcrab_core::lease`); every draw and command renews it. Audio meters use
@@ -1876,7 +1942,12 @@ Invariants:
   idempotent: run on a file it already converted, it changes nothing. Adding a key or widening
   one needs no step.
 - **Held entries.** An entry held for undo is already gone from `history.json`; its files stay
-  until the undo ends, the service stops or, after a crash, the next start removes orphans.
+  until the undo ends, the service stops or, after a crash, the next start removes orphans. An
+  entry put back goes below every copy made after it and above every older one, by a serial kept in
+  memory (`History::put_back`).
+- **Clipboard files outlive the index that names them.** While `history.json` may still name a file
+  (the last save failed, or saving is off after a damaged load), no change deletes it: it waits for
+  the next successful save (`Shared::discard`), else for the orphan clean-up of a later start.
 
 ## 11. Testing
 

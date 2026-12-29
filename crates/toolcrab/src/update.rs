@@ -3,6 +3,7 @@
 //! `update.*` commands, and the quit once a restart into the new version has begun. A development
 //! or source build ([`Install::Unmanaged`]) gets a worker that makes no request.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -266,6 +267,7 @@ pub fn start(cx: &mut App) {
         arch: ARCH,
         source: source(test_url),
         settings: wanted.service(),
+        after_update: std::env::args_os().any(|arg| arg == service::AFTER_UPDATE_ARG),
     };
     let worker = toolcrab_platform::app_dirs()
         .and_then(|dirs| {
@@ -347,23 +349,42 @@ pub(crate) fn this_install() -> Install {
     install::kind(&facts(TEST_BUILD))
 }
 
-/// Whether the macOS app this copy was started from is not at its place but beside it under
-/// [`service::OLD_BUNDLE`], as [`Failure::Stranded`] leaves it. Reads the disk at each call.
-pub fn stranded() -> bool {
-    static INSTALL: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
-    stranded_beside(INSTALL.get_or_init(this_install))
+/// An installed macOS app that is not at its place but beside it, hidden, because a replacement
+/// failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stranded {
+    /// The hidden app.
+    pub hidden: PathBuf,
+    /// It is the app this process was started from, so an update repairs it; otherwise it is in an
+    /// Applications folder, and the move there repairs it ([`crate::move_app`]).
+    pub own: bool,
 }
 
-fn stranded_beside(install: &Install) -> bool {
-    let Install::MacApp(MacApp {
-        bundle,
-        in_place: true,
-    }) = install
-    else {
-        return false;
+/// The stranded app of this computer, if any: the app this process was started from, else
+/// `Toolcrab.app` of an Applications folder. Always `None` for a development or source build.
+/// Reads the disk at each call.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn stranded() -> Option<Stranded> {
+    static INSTALL: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
+    stranded_of(
+        INSTALL.get_or_init(this_install),
+        &crate::move_app::applications_folders(),
+    )
+}
+
+fn stranded_of(install: &Install, applications: &[PathBuf]) -> Option<Stranded> {
+    let Install::MacApp(app) = install else {
+        return None;
     };
-    std::fs::symlink_metadata(bundle).is_err()
-        && bundle.with_file_name(service::OLD_BUNDLE).is_dir()
+    let own = app.in_place.then(|| (app.bundle.clone(), true));
+    let installed = applications
+        .iter()
+        .map(|folder| (folder.join(bundle::APP_NAME), false));
+    own.into_iter().chain(installed).find_map(|(place, own)| {
+        let hidden = bundle::stranded_at(&place)?;
+        Some(Stranded { hidden, own })
+    })
 }
 
 /// What this program knows about itself, for [`install::kind`]. `test_build` (the `update-test`
@@ -436,8 +457,9 @@ pub fn specs() -> Vec<CommandSpec> {
             STATUS,
             "Show the state of Toolcrab's own update. It has the state, the running and \
              offered versions, whether the update only opens the release page and why, whether \
-             the user put it off, the last check (Unix seconds), the last error's code and the \
-             download's progress in bytes.",
+             the user put it off, the last check (Unix seconds), the last error's code, whether \
+             the installed app is out of its place after a failed replacement (stranded) and \
+             the download's progress in bytes.",
             Effect::ReadOnly,
         ),
         CommandSpec::without_params(
@@ -484,6 +506,15 @@ pub fn handles(name: &str) -> bool {
 /// Runs an `update.*` command; the caller already refused an agent a [`CommandSpec::user_only`]
 /// one.
 pub fn run(command: &Command, cx: &mut App) -> Result<Value, CommandError> {
+    run_with(command, stranded, cx)
+}
+
+/// [`run`], where the parameter `stranded` finds the stranded app.
+fn run_with(
+    command: &Command,
+    stranded: impl FnOnce() -> Option<Stranded>,
+    cx: &mut App,
+) -> Result<Value, CommandError> {
     let spec = specs().into_iter().find(|spec| spec.name == command.name);
     let spec = spec.ok_or_else(|| {
         CommandError::new(
@@ -496,7 +527,7 @@ pub fn run(command: &Command, cx: &mut App) -> Result<Value, CommandError> {
     let Some(request) = request_of(&command.name) else {
         let status =
             status(cx).ok_or_else(|| CommandError::new(ErrorCode::Unavailable, NOT_STARTED))?;
-        return Ok(status_json(status, managed(cx)));
+        return Ok(status_json(status, managed(cx), stranded().as_ref()));
     };
     self::request(request, cx)?;
     Ok(requested(&command.name))
@@ -586,8 +617,20 @@ fn fits(request: Request, status: &Status, managed: bool) -> Result<(), String> 
     })
 }
 
-/// The answer of `update.status`: stable words and numbers, no text for people.
-fn status_json(status: &Status, managed: bool) -> Value {
+/// The last error of `status`, but for a [`Failure::Stranded`] that is over: `stranded` is the app
+/// that is stranded now.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+fn current_error(status: &Status, stranded: Option<&Stranded>) -> Option<Failure> {
+    let own = stranded.is_some_and(|app| app.own);
+    status
+        .error
+        .filter(|failure| own || *failure != Failure::Stranded)
+}
+
+/// The answer of `update.status`: stable words and numbers, no text for people. `stranded` is
+/// the app that is stranded now.
+fn status_json(status: &Status, managed: bool, stranded: Option<&Stranded>) -> Value {
     let progress = match &status.state {
         State::Downloading { done, total, .. } => json!({ "done": done, "total": total }),
         _ => Value::Null,
@@ -602,7 +645,8 @@ fn status_json(status: &Status, managed: bool) -> Value {
         "page_only": status.page_only.map(page_reason),
         "snoozed": status.snoozed,
         "last_check": status.last_check,
-        "error": status.error.map(failure_json),
+        "error": current_error(status, stranded).map(failure_json),
+        "stranded": stranded.is_some(),
         "progress": progress,
     })
 }

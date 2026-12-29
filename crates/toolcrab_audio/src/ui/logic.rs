@@ -680,11 +680,6 @@ pub const METER_WIDTH: f32 =
 pub const METER_HEIGHT: f32 = 12.0;
 /// The least space between the meter and the buttons on the narrow button line.
 pub const METER_BUTTONS_GAP: f32 = 8.0;
-/// The narrowest mixer whose button line holds the whole meter and the buttons of `slots`.
-/// Narrower, the meter is cut from the left (its lowest bands).
-pub fn min_narrow_width(slots: RowSlots) -> f32 {
-    2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + slots.width()
-}
 /// How fast a shown band falls towards a lower reading, per second (0–1 scale): from full to
 /// nothing in half a second. A higher reading shows at once.
 pub const BAND_FALL_PER_SECOND: f32 = 2.0;
@@ -768,6 +763,8 @@ pub const ROW_PART_GAP: f32 = 4.0;
 
 /// The button slots of an app row. Reset, balance and mute always have one; these have one only
 /// where the system offers the function. A slot keeps its place in a row that hides its button.
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowSlots {
     pub equalizer: bool,
@@ -1926,7 +1923,7 @@ pub fn changed_tooltip(tooltip: String, changed: bool, words: String) -> String 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use toolcrab_platform::equalizer::BAND_HZ;
     use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, PANEL_WIDTHS};
@@ -1947,6 +1944,11 @@ mod tests {
         playback: false,
         ..ALL_SLOTS
     };
+
+    /// The narrowest mixer whose button line holds the whole meter and the buttons of `slots`.
+    pub(crate) fn min_narrow_width(slots: RowSlots) -> f32 {
+        2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + slots.width()
+    }
 
     /// The popover's content width when the popover is `panel` wide.
     fn popover(panel: f32) -> f32 {

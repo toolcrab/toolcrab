@@ -8,8 +8,8 @@ use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
 use super::{
     Found, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words,
-    after_hyphened_word, after_word, date, digits, dot_after, followed_by, is, money, named_again,
-    noun, noun_at, one_by_one, phone_end, shape, short, word_before, written,
+    after_hyphened_word, after_word, date, digits, dot_after, followed_by, is, money, noun,
+    noun_at, one_by_one, phone_end, said_once, shape, short, word_before, written,
 };
 
 const CENT: Noun = noun(&[], ["Cent"; 4], M);
@@ -266,7 +266,8 @@ static LATIN: Latin = Latin {
     rivals: &[Language::En],
     scales: &SCALES,
     scales_written: &[],
-    scale_link: "",
+    scale_links: &[],
+    homonyms: &[],
     token,
     number: rules,
 };
@@ -496,6 +497,7 @@ fn whole_amount(lang: &Lang, t: &[Token], run: &Run, j: usize) -> Option<Said> {
         return None;
     };
     unit.cents?;
+    let (unit, next, dot) = said_once(lang, t, &value, None, (unit, next, dot));
     amount(lang, value, unit, None, (next, dot))
 }
 
@@ -587,6 +589,8 @@ fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
 /// A currency sign or code, a space and an amount ("€ 25", "€ 100,–"): the amount in words; as
 /// written whole before a scale word written out ("€ 21 Millionen"), and up to the end of the
 /// number when the sign is glued to a letter before it ("US$ 5": another currency).
+///
+/// Decision record: `docs/adr/0127-currency-named-twice.md`.
 fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     let unit = UNITS
         .iter()
@@ -618,10 +622,7 @@ fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
         Some(Found::Short(scale, next, dot)) => (Some(scale), next, dot),
         _ => (None, end, false),
     };
-    let (unit, next, dot) = (!dot)
-        .then(|| named_again(lang, t, next, unit))
-        .flatten()
-        .unwrap_or((unit, next, dot));
+    let (unit, next, dot) = said_once(lang, t, &value, scale, (unit, next, dot));
     amount(lang, value, unit, scale, (next, dot))
 }
 
@@ -897,6 +898,16 @@ mod tests {
                 ("EUR 21 Mio. Euro", "einundzwanzig Millionen Euro"),
                 ("€21 Mio.\u{A0}EUR", "einundzwanzig Millionen Euro"),
                 ("€5 Euro", "fünf Euro"),
+                ("5 € Euro", "fünf Euro"),
+                ("5 Mio. € Euro.", "fünf Millionen Euro."),
+                ("100,– € Euro", "hundert Euro"),
+                ("5 $ US-Dollar", "fünf US-Dollar"),
+                ("5 € Dollar", "fünf Euro Dollar"),
+                ("5 € Euro-Anleihen", "fünf Euro Euro-Anleihen"),
+                (
+                    "Es kostet 21 Mio. € Euro im Jahr.",
+                    "Es kostet einundzwanzig Millionen Euro im Jahr.",
+                ),
                 ("€ 5 Euro", "fünf Euro"),
                 ("€1 Euro", "1 Euro"),
                 ("€5,50 Euro", "fünf Euro fünfzig"),

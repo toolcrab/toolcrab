@@ -56,6 +56,7 @@ mod overlay;
 mod owner;
 mod paste;
 mod pasteboard;
+pub(crate) mod permissions;
 mod processes;
 mod selection;
 mod sound;
@@ -482,18 +483,16 @@ pub(crate) fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     Ok(())
 }
 
-/// Selects `path` in a Finder window. A missing file opens its folder instead.
+/// Selects `path` in a Finder window. A missing file opens its folder instead. An error when `open`
+/// cannot start or fails within [`crate::launch::OPEN_WAIT`].
 pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<()> {
     let mut open = std::process::Command::new("/usr/bin/open");
     match crate::reveal_target(path, Path::exists)? {
         RevealTarget::Select(path) => open.arg("-R").arg(path),
         RevealTarget::OpenFolder(folder) => open.arg(folder),
     };
-    let status = open.status().context("cannot run `open`")?;
-    if !status.success() {
-        bail!("`open` failed for {}", path.display());
-    }
-    Ok(())
+    crate::spawn_detached_and_check(open, crate::launch::OPEN_WAIT)
+        .with_context(|| format!("`open` failed for {}", path.display()))
 }
 
 /// Sets the height of the window's content area to `height` points, keeping its top edge in

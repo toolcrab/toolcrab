@@ -131,16 +131,23 @@ pub enum FailureCause {
     Unexpected,
 }
 
+impl FailureCause {
+    /// The cause of `error`, met in the models folder: [`Self::DiskFull`] or [`Self::Disk`].
+    pub fn of_disk(error: &io::Error) -> Self {
+        match error.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Self::DiskFull,
+            _ => Self::Disk,
+        }
+    }
+}
+
 impl DownloadFailure {
     /// The failure `error` is; `None` for a cancel, which is no failure.
     pub fn of(error: &DownloadError) -> Option<Self> {
         let cause = match error {
             DownloadError::Network(_) => FailureCause::Network,
             DownloadError::Http(status) => FailureCause::Server(*status),
-            DownloadError::Disk(e) => match e.kind() {
-                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FailureCause::DiskFull,
-                _ => FailureCause::Disk,
-            },
+            DownloadError::Disk(e) => FailureCause::of_disk(e),
             DownloadError::Corrupt => FailureCause::Corrupt,
             DownloadError::Cancelled => return None,
         };

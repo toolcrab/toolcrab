@@ -1,11 +1,12 @@
 //! The language of each sentence: its script first, then marker letters (Cyrillic) and a
 //! detector (Latin).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use whatlang::{Detector, Lang};
 
-use super::{WIDE_UNITS, wide};
+use super::{WIDE_UNITS, number_mark, wide};
 
 /// A language the text is spoken in. Ru, Uk, En, De, Es, Fr, It and Pt are expanded: numbers are
 /// written as words. Ru, Uk and En are also budgeted: each piece has its own time budget. The
@@ -56,21 +57,58 @@ const RU_LETTERS: &str = "ыэъё";
 /// knows: Belarusian, Bulgarian, Serbian and Macedonian.
 const OTHER_KNOWN_CYRILLIC: &str = "ўѝђјљњћџѓѕќѐ";
 
+/// Per language, lower-case words that a text in it can hardly do without and that no Cyrillic
+/// language unknown to the detector writes. Out for that reason: "не" (Kazakh "what"), "он" (Kazakh
+/// "ten"), "у" (Tajik "he"), "то" (Tajik "until"), "да", "от", "из", "та", "де".
+const OWN_CYRILLIC_WORDS: [(Lang, &str); 2] = [
+    (
+        Lang::Rus,
+        "и в во на с со к за по до о об для при под над или что чтобы это этот эта эти я она они \
+         был была было были будет который которая которое которые как где когда если только также \
+         ещё уже очень есть нет после перед между его её их",
+    ),
+    (
+        Lang::Ukr,
+        "і й в на з зі до за по про для при під над або що щоб це цей ця ці я він вона вони був \
+         була було були буде який яка яке які як коли якщо тільки також ще вже дуже є немає після \
+         перед між його її їх",
+    ),
+];
+
 /// Lower-case words that English writes and German does not.
 const ENGLISH_WORDS: &[&str] = &[
     "the", "of", "and", "to", "after", "before", "with", "without", "from", "for", "at", "by",
     "than", "this", "that", "these", "your", "you", "my", "our", "their", "it", "is", "are", "be",
     "been", "has", "have", "not", "out", "off", "only", "gets", "ends", "starts", "costs", "takes",
     "seconds", "minutes", "hours", "days", "weeks", "months", "years", "times", "people",
-    "percent", "dollars", "pounds", "meters", "metres", "miles", "feet", "degrees",
+    "percent", "dollars", "pounds", "meters", "metres", "miles", "feet", "degrees", "he", "she",
+    "we", "they", "his", "its", "were", "had", "would", "could", "should", "when", "where",
+    "which", "about", "into", "because", "more", "most", "very", "every", "each", "some", "many",
+    "much", "get", "got", "said", "says", "sold", "wins", "won",
 ];
-/// Lower-case words that German writes and English does not, or hardly.
-const GERMAN_WORDS: &[&str] = &[
-    "der", "die", "das", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "oder",
-    "ist", "sind", "hat", "haben", "wird", "werden", "wurde", "kostet", "von", "vom", "zu", "zum",
-    "zur", "mit", "ohne", "für", "auf", "aus", "bei", "bis", "ab", "nach", "vor", "seit", "nicht",
-    "nur", "noch", "ich", "wir", "sie", "er", "es", "im", "ihr", "wie", "als", "uhr",
-];
+/// Lower-case words that German writes and English does not: one of them shows German.
+const GERMAN_WORDS: &str = "und oder ein eine einen einem einer eines sind haben habe hatte hatten \
+    wird werden wurde wurden worden waren sein seine seinen seiner ihre ihren ihrer ihrem mein \
+    meine meinen meinem meiner unser unsere unseren unserer unserem dein deine euer kein keine \
+    keinen nicht nichts noch schon sehr auch aber wenn weil dass denn doch sondern sowie zwischen \
+    kostet kosten gekostet dauert dauern beginnt beginnen endet liegt liegen steht stehen gibt geht \
+    kommt kommen kamen fährt wiegt beträgt betrug stieg steigt steigen sank fiel zahlen zahlt \
+    bezahlt verkauft gekauft kaufte kauft brauchen braucht wohnt arbeiten arbeitet sagte bitte \
+    mit aus vom im es ist bis als zum zur ohne für auf bei nach vor seit gegen durch über unter etwa rund circa mehr weniger \
+    mindestens höchstens insgesamt ich wir sie ihnen uns euch dich mich mir dir wie alle allen \
+    viele mehrere dieser diese dieses diesem diesen jeder jede jedes jeden den heute gestern \
+    immer wieder zuerst dann hier dort neue neuen neuer neues uhr minuten minute sekunden sekunde \
+    stunden stunde tage tagen wochen woche monate monaten monat jahre jahren jahr januar februar \
+    märz juni juli oktober dezember montag dienstag mittwoch donnerstag freitag samstag sonntag \
+    prozent mio mrd stück personen menschen leute einwohner mitarbeiter teilnehmer besucher \
+    kunden seite seiten kapitel preis preise umsatz gewinn geburtstag quadratmeter zimmer \
+    hundert tausend millionen milliarden stadt gilt büro";
+/// Lower-case German words that English writes too, as a word or in a name ("Red Hat", "Des
+/// Moines", "grad"): one alone does not show German. "von" is in no list: with "der" it is a
+/// surname ("Von der Leyen").
+const GERMAN_WORDS_IN_ENGLISH: &str = "der die das dem des hat war zu ab er am um an so was man \
+    mal grad tag regen wind gut links kinder morgen \
+    nur";
 
 /// Characters of a text [`text_language`] reads at most.
 const TEXT_PREFIX_CHARS: usize = 2_000;
@@ -247,7 +285,8 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
 /// unless the detector is sure of a third language (then `None`); with letters neither Russian
 /// nor Ukrainian has (`ў ј љ …`) or a tie, the detector alone, never `ru` or `uk` in the first
 /// case; with a letter that no Cyrillic language the detector knows has (Kazakh `ә қ ұ`, Mongolian
-/// `ө ү`): `None`. Any other script: the detector when sure.
+/// `ө ү`): `None`, unless only names in a Russian or Ukrainian text have it ("Қарағанды"). Any
+/// other script: the detector when sure.
 pub fn text_language(text: &str) -> Option<&'static str> {
     let prefix = text
         .char_indices()
@@ -267,7 +306,15 @@ pub fn text_language(text: &str) -> Option<&'static str> {
 }
 
 /// The language of a mostly Cyrillic `text`, as [`text_language`] decides it.
+///
+/// Decision record: `docs/adr/0128-unknown-cyrillic-letter.md`.
 fn cyrillic(text: &str) -> Option<Lang> {
+    let unknown = |c: &char| other_cyrillic(*c) && !OTHER_KNOWN_CYRILLIC.contains(*c);
+    if text.to_lowercase().chars().any(|c| unknown(&c)) {
+        return quotes_names(text, |word| {
+            word.to_lowercase().chars().any(|c| unknown(&c))
+        });
+    }
     let sure = sure(text);
     let ours = |lang: &Lang| matches!(lang, Lang::Rus | Lang::Ukr);
     let others: Vec<char> = text
@@ -275,9 +322,6 @@ fn cyrillic(text: &str) -> Option<Lang> {
         .chars()
         .filter(|&c| other_cyrillic(c))
         .collect();
-    if others.iter().any(|&c| !OTHER_KNOWN_CYRILLIC.contains(c)) {
-        return None;
-    }
     if !others.is_empty() {
         return sure.filter(|lang| !ours(lang));
     }
@@ -290,6 +334,30 @@ fn cyrillic(text: &str) -> Option<Lang> {
         Some(lang) if !ours(&lang) => None,
         _ => Some(marked),
     }
+}
+
+/// The language of `text` without its `strange` words, when all of them are names (they start with
+/// a capital) and fewer than its [`OWN_CYRILLIC_WORDS`] in that language.
+fn quotes_names(text: &str, strange: impl Fn(&str) -> bool) -> Option<Lang> {
+    let (names, own): (Vec<&str>, Vec<&str>) = text
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .partition(|word| strange(word));
+    if !names
+        .iter()
+        .all(|name| name.starts_with(char::is_uppercase))
+    {
+        return None;
+    }
+    let lang = cyrillic(&own.join(" "))?;
+    let (_, list) = OWN_CYRILLIC_WORDS
+        .iter()
+        .find(|(known, _)| *known == lang)?;
+    let shown = own
+        .iter()
+        .filter(|word| listed(list, &word.to_lowercase()))
+        .count();
+    (shown > names.len()).then_some(lang)
 }
 
 /// Whether the lower-case `c` is a letter of the Cyrillic blocks (U+0400–U+052F) that neither the
@@ -363,15 +431,99 @@ fn unsure_latin(text: &str, default: Language) -> Language {
     }
 }
 
-/// Whether `text` has more words that only English writes than words that only German writes.
+/// Whether `text` has more words that only English writes than words that German writes.
 pub(super) fn more_english_than_german(text: &str) -> bool {
     let text = text.to_lowercase();
-    let count = |list: &[&str]| {
-        text.split(|c: char| !c.is_alphabetic())
-            .filter(|word| list.contains(word))
-            .count()
-    };
-    count(ENGLISH_WORDS) > count(GERMAN_WORDS)
+    let (mut english, mut german) = (0, 0);
+    for word in text.split(|c: char| !c.is_alphabetic()) {
+        english += usize::from(ENGLISH_WORDS.contains(&word));
+        german += usize::from(listed(GERMAN_WORDS, word) || listed(GERMAN_WORDS_IN_ENGLISH, word));
+    }
+    english > german
+}
+
+/// Whether `text` has a sign that it is German:
+/// - a word of [`GERMAN_WORDS`];
+/// - a lower-case word with "ä", "ö", "ü" or "ß" (a capitalised one may be a name: "Müller");
+/// - two different words of [`GERMAN_WORDS_IN_ENGLISH`], when no word is in [`ENGLISH_WORDS`].
+///
+/// A word in capitals in a text with lower-case letters is a short form ("MIT") and no sign.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+pub(super) fn shows_german(text: &str) -> bool {
+    let shouted = !text.chars().any(char::is_lowercase);
+    let words: Vec<(&str, String)> = text
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty() && (shouted || word.contains(char::is_lowercase)))
+        .map(|word| (word, word.to_lowercase()))
+        .collect();
+    let mut shared = words
+        .iter()
+        .map(|(_, lower)| lower)
+        .filter(|lower| listed(GERMAN_WORDS_IN_ENGLISH, lower));
+    let first = shared.next();
+    words.iter().any(|(word, lower)| {
+        listed(GERMAN_WORDS, lower)
+            || word.starts_with(char::is_lowercase) && word.contains(['ä', 'ö', 'ü', 'ß'])
+    }) || shared.any(|word| Some(word) != first)
+        && !words
+            .iter()
+            .any(|(_, lower)| ENGLISH_WORDS.contains(&lower.as_str()))
+}
+
+/// Whether `word` is one of the words of `list`, which spaces separate.
+fn listed(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|own| own == word)
+}
+
+/// A Latin `text` without the one word or name of another script that it quotes ("π", "«мир»",
+/// "«Война и мир»"); `text` as it is when it has no [`foreign_letter`]. `None` when a number in it
+/// may belong to the other script, or the text may not be Latin:
+/// - its foreign words are not all in one row;
+/// - a foreign word holds a [`number_mark`] or is next to a word that does ("3 кг", "2020 г.");
+/// - over 2 letters of 5 are foreign, a wide one counting [`WIDE_UNITS`].
+///
+/// A lone Greek letter is a symbol and not a word: it may stand anywhere ("π = 3,14", "α und β").
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+pub(super) fn without_quoted_word(text: &str) -> Option<Cow<'_, str>> {
+    if !text.chars().any(foreign_letter) {
+        return Some(Cow::Borrowed(text));
+    }
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|word| word.chars().any(|c| c.is_alphanumeric() || number_mark(c)))
+        .collect();
+    let foreign = |word: &str| word.chars().any(foreign_letter) && !greek_symbol(word);
+    let number = |word: &str| word.chars().any(number_mark);
+    let rows = words
+        .chunk_by(|a, b| foreign(a) == foreign(b))
+        .filter(|row| foreign(row[0]))
+        .count();
+    let beside_number = words.iter().any(|word| foreign(word) && number(word))
+        || words
+            .windows(2)
+            .any(|pair| foreign(pair[0]) && number(pair[1]) || number(pair[0]) && foreign(pair[1]));
+    let (mut others, mut all) = (0, 0);
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        let weight = if wide(c) { WIDE_UNITS } else { 1 };
+        all += weight;
+        others += if foreign_letter(c) { weight } else { 0 };
+    }
+    if rows > 1 || beside_number || others * 5 > all * 2 {
+        return None;
+    }
+    let native: Vec<&str> = text
+        .split_whitespace()
+        .filter(|word| !word.chars().any(foreign_letter))
+        .collect();
+    Some(Cow::Owned(native.join(" ")))
+}
+
+/// Whether the only letter of `word` is a Greek one ("π", "(α)", "2π").
+fn greek_symbol(word: &str) -> bool {
+    let mut letters = word.chars().filter(|c| c.is_alphabetic());
+    matches!(letters.next(), Some('\u{0370}'..='\u{03FF}')) && letters.next().is_none()
 }
 
 /// Whether `language` is En, or a Latin language that wins against En alone on `text` with a
@@ -913,6 +1065,67 @@ mod tests {
         }
     }
 
+    /// One word that only German writes shows German; words that English writes too must be two
+    /// different ones, in a text with no English word.
+    ///
+    /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+    #[test]
+    fn german_shows_itself() {
+        for (text, german) in [
+            ("Water freezes under 32 Fahrenheit.", false),
+            ("Restlaufzeit 20 Minuten.", true),
+            ("Red hat costs 25 dollars.", false),
+            ("Hat 25, hat 30.", false),
+            ("Seite hat.", true),
+            ("Der Hund hat 3 Knochen.", true),
+            ("Der Spiegel and Die Zeit have 5 million readers.", false),
+            ("Von der Leyen gets 5 votes.", false),
+            ("Von der Leyen received 5 votes.", false),
+            ("MIT engineers need 5 lasers.", false),
+            ("Fahrer mit 180 km/h.", true),
+            ("DER ZUG FÄHRT UM 5 AB.", true),
+            ("Müller scored 13 goals.", false),
+            ("Nur Hussein ruled 40 years.", false),
+            ("Berlin wächst.", true),
+            ("12 345", false),
+            ("", false),
+        ] {
+            assert_eq!(shows_german(text), german, "{text:?}");
+        }
+    }
+
+    /// One quoted word or name of another script is left out; a number that may be its own, a
+    /// second such word elsewhere or over 2 letters of 5 give none.
+    ///
+    /// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+    #[test]
+    fn a_quoted_word_is_left_out() {
+        for (text, native) in [
+            ("Es hat 3 Teile.", Some("Es hat 3 Teile.")),
+            ("Das Wort «мир» hat 3 Teile.", Some("Das Wort hat 3 Teile.")),
+            (
+                "Das Buch «Война и мир» hat 4 Bände.",
+                Some("Das Buch hat 4 Bände."),
+            ),
+            ("Wort «мир» und «дом» hat 3 Teile.", None),
+            ("Wir kaufen heute 3 кг Mehl.", None),
+            ("Wir waren in Москва 3 Tage.", None),
+            ("Das Paket kostet 5 € за Stück.", None),
+            ("Das neue T-34-Танк Modell.", None),
+            (
+                "π = 3,14 und α ist 5 im Buch.",
+                Some("= 3,14 und ist 5 im Buch."),
+            ),
+            ("πα = 3 im neuen Buch.", None),
+            ("abcdef яяяя", Some("abcdef")),
+            ("abcde яяяя", None),
+            ("abcdefghi 東東", Some("abcdefghi")),
+            ("abcdefgh 東東", None),
+        ] {
+            assert_eq!(without_quoted_word(text).as_deref(), native, "{text:?}");
+        }
+    }
+
     /// Only letters of another script are foreign; Latin look-alikes and unit letters are not.
     #[test]
     fn foreign_letter_boundaries() {
@@ -1041,6 +1254,49 @@ mod tests {
                 "Өнөөдөр бид Улаанбаатар руу галт тэргээр явна, тэнд цас орж байна.",
                 None,
             ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_language(text), expected, "{text}");
+        }
+    }
+
+    /// A name with a letter that no known language has is left out of a Russian or Ukrainian text
+    /// that has more words of its own than such names; a text in another language gives no answer.
+    ///
+    /// Decision record: `docs/adr/0128-unknown-cyrillic-letter.md`.
+    #[test]
+    fn text_language_of_a_text_with_an_unknown_name() {
+        let cases = [
+            (
+                "Мы приехали в город Қарағанды и сразу пошли в гостиницу.",
+                Some("ru"),
+            ),
+            (
+                "Қарағанды находится в Казахстане, это большой город.",
+                Some("ru"),
+            ),
+            ("Завтра мы едем в ҚАРАҒАНДЫ на поезде.", Some("ru")),
+            (
+                "Ми приїхали до міста Қарағанды і одразу пішли до готелю.",
+                Some("uk"),
+            ),
+            ("Поезд привёз туристов в Қарағанды вечером.", None),
+            ("Поезд привёз туристов в Қарағанды и ушёл.", Some("ru")),
+            ("Поезд ушёл в Қарағанды и Өскемен.", None),
+            ("Поезд ушёл в Қарағанды и в Өскемен.", Some("ru")),
+            (
+                "Слово «қала» значит город, это знают все в Казахстане.",
+                None,
+            ),
+            ("Он сказал: «Мен Қазақстанда тұрамын», и ушёл в дом.", None),
+            ("Ол «Война и мир» кітабын оқыды, ол өте жақсы.", None),
+            ("Біз Қанатпен бірге Алматыға барамыз.", None),
+            ("Біз Қанатпен Алматыға барамыз.", None),
+            ("Біз Қанатпен бірге келдік.", None),
+            ("Ал Қанат мектепке барды да, кешке келді.", None),
+            ("БІЗ ҚАРАҒАНДЫДА ТҰРАМЫЗ.", None),
+            ("Ман ба Тоҷикистон меравам ва дар он ҷо кор мекунам.", None),
+            ("Қарағанды", None),
         ];
         for (text, expected) in cases {
             assert_eq!(text_language(text), expected, "{text}");

@@ -34,6 +34,7 @@ mod tests {
     const STAY: &[&str] = &[
         "agents.log",
         "agents.permit",
+        "app.quit",
         "attention.list",
         "events.list",
         "toolcrab.capabilities",

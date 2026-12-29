@@ -588,6 +588,17 @@ impl ClipboardHandle {
         self.shared.load_damage()
     }
 
+    /// How many damaged history files the user's clear would delete too (see
+    /// [`Shared::damaged_files`]).
+    pub fn damaged_files(&self) -> usize {
+        self.shared.damaged_files()
+    }
+
+    /// Whether deletes last only until a restart (see [`Shared::saving_off`]).
+    pub fn saving_off(&self) -> bool {
+        self.shared.saving_off()
+    }
+
     /// The copy-on-select switches applied now.
     pub fn select_switches(&self) -> SelectSwitches {
         self.shared.select_switches()

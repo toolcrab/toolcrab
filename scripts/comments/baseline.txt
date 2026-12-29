@@ -14,7 +14,7 @@
 1	crates/toolcrab/src/theme.rs
 1	crates/toolcrab/src/tray.rs
 12	crates/toolcrab/src/update/tests.rs
-16	crates/toolcrab_audio/src/lib.rs
+14	crates/toolcrab_audio/src/lib.rs
 1	crates/toolcrab_audio/src/service/apps.rs
 15	crates/toolcrab_audio/src/service/mod.rs
 1	crates/toolcrab_audio/src/service/points.rs
@@ -148,7 +148,7 @@
 1	crates/toolcrab_text/src/window.rs
 1	crates/toolcrab_text_service/src/actions.rs
 1	crates/toolcrab_text_service/src/service/tests.rs
-2	crates/toolcrab_timer/src/service/mod.rs
+1	crates/toolcrab_timer/src/service/mod.rs
 2	crates/toolcrab_tts/src/prepare/expand/fr.rs
 1	crates/toolcrab_tts/src/prepare/expand/it.rs
 1	crates/toolcrab_tts/src/prepare/expand/romance.rs

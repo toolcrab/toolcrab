@@ -1,7 +1,7 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come from
 //! gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
 //! description of a popover section, reorder by drag ([`sortable`]), the user's plain copy of a
-//! text ([`copy`]), pasting what a choice copied ([`paste`]), a feature's floating panel window
+//! text ([`copy`]), which clicks of a double click a button takes ([`clicks`]), pasting what a choice copied ([`paste`]), a feature's floating panel window
 //! ([`panel`]), who asked for what a window shows ([`opener`]), the state row of a downloaded model
 //! ([`model_block`]), and the UI texts in the user's language ([`i18n`], with the [`t!`](crate::t)
 //! and [`tn!`](crate::tn) macros).
@@ -31,6 +31,7 @@ macro_rules! primary {
 pub mod action_row;
 pub mod attention;
 pub mod capture;
+pub mod clicks;
 pub mod copy;
 pub mod escape;
 pub mod feature;
@@ -438,7 +439,10 @@ pub fn indicator_width(text: &str) -> f32 {
 /// The strip's rows, each a list of containers, each the range of the items it holds (the
 /// order is kept). A run of same-kind items is one container and wraps as a whole; a run
 /// wider than a row starts a new row and is split into one container per row.
-#[allow(clippy::single_range_in_vec_init)]
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "a row with one container is a list of one range, not of its indices"
+)]
 pub fn quick_layout(shapes: &[QuickShape], available: f32) -> Vec<Vec<Range<usize>>> {
     let container_width = |range: Range<usize>| {
         let count = range.len() as f32;
@@ -824,7 +828,10 @@ impl AssetSource for Assets {
 }
 
 #[cfg(test)]
-#[allow(clippy::single_range_in_vec_init)]
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "a row with one container is a list of one range, not of its indices"
+)]
 mod tests {
     use super::*;
 

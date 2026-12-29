@@ -22,7 +22,11 @@ worker, which corrects the volumes, comes later.
 - `State::apply` sets the flag before it starts the capture, so a volume set from elsewhere during
   the start hushes the copy until that volume is observed.
 - `State::start_hold` takes the pending hushes of all apps, not only of the one it starts. When
-  there are any, every tap is applied again, so the copy of another app catches up too.
+  there are any, every tap is applied again, so the copy of another app catches up too. This also
+  holds when it finds no session of its own app (`TapError::ProcessesGone`): `State::catch_up`
+  applies the other taps and releases the hush before the error is returned.
+- A failed read of the sessions keeps the hush, in `State::start_hold` and in `State::refresh`. The
+  volumes are unknown then, and a released copy could play too loud.
 - A new copy takes over the hush time of older copies that share a process with it, except the
   value "until released" (`u64::MAX`). That one may be held for a process the new copy does not
   have, and `release` would then not reach it.
@@ -30,8 +34,10 @@ worker, which corrects the volumes, comes later.
 ## Consequences
 
 - A volume change costs a short silence of the copy.
-- A hush that was taken stays in `catching_up` until the next `caught_up`. A path that returns
-  early leaves the copy silent until the next refresh.
+- A hush that was taken stays in `catching_up` until the next `caught_up`. After a failed read the
+  copy is silent until a later refresh or tap start reads the sessions. The worker refreshes at the
+  latest after 3 s (`POLL`). The owner accepted this limit on 2026-12-29.
+- A new path that returns early after a good read must call `State::catch_up`.
 - Code in the callbacks must stay free of locks and COM calls.
 
 ## Code
@@ -39,6 +45,6 @@ worker, which corrects the volumes, comes later.
 Paths are under `crates/toolcrab_platform/src/`.
 
 - `windows/audio.rs`: `run`, `Session::new`, `SessionEvents`, `State::apply`,
-  `State::start_hold`, `State::take_hush`, `State::caught_up`.
+  `State::start_hold`, `State::refresh`, `State::take_hush`, `State::catch_up`, `State::caught_up`.
 - `windows/audio_boost.rs`: `hush`, `hush_pending`, `take_hush`.
 - `windows/session_model.rs`: `Hush`, `Hush::new`, `Changed`, `ChangedApps`.

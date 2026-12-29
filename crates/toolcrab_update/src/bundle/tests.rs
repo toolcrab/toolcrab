@@ -350,10 +350,7 @@ impl Tree {
     }
 
     fn aside(&self) -> PathBuf {
-        self.temp
-            .0
-            .join("Applications")
-            .join(".toolcrab-update-old")
+        hidden(&self.target())
     }
 
     /// The mark of the app at `path`, `None` when no app is there.
@@ -436,6 +433,98 @@ fn a_swap_with_the_new_app_gone_rolls_back_with_the_real_rename() {
         Err(SwapError::RolledBack)
     );
     assert_eq!(Tree::mark(&tree.target()).as_deref(), Some("old"));
+}
+
+#[test]
+fn a_hidden_name_belongs_to_one_app_and_is_no_app_name() {
+    let folder = Path::new("/Applications");
+    let names = ["Toolcrab.app", "Toolcrab Beta.app", "Toolcrab.beta.app"];
+    let hidden: Vec<PathBuf> = names
+        .iter()
+        .map(|name| hidden(&folder.join(name)))
+        .collect();
+    assert_eq!(hidden[0], folder.join(".toolcrab-old-Toolcrab"));
+    assert_eq!(hidden[1], folder.join(".toolcrab-old-Toolcrab Beta"));
+    assert_eq!(hidden[2], folder.join(".toolcrab-old-Toolcrab.beta"));
+}
+
+/// The two hidden names a stranded app of `target` may have.
+fn hidden_names(target: &Path) -> [PathBuf; 2] {
+    [hidden(target), target.with_file_name(SHARED_HIDDEN_NAME)]
+}
+
+#[test]
+fn an_app_is_stranded_only_while_its_place_is_empty_and_a_hidden_app_is_there() {
+    for index in [0, 1] {
+        let tree = Tree::new();
+        let target = tree.target();
+        let aside = hidden_names(&target)[index].clone();
+        assert_eq!(stranded_at(&target), None, "at its place");
+        fs::rename(&target, tree.temp.0.join("away")).unwrap();
+        assert_eq!(stranded_at(&target), None, "nothing there");
+        fs::write(&aside, "").unwrap();
+        assert_eq!(stranded_at(&target), None, "a file is no app");
+        fs::remove_file(&aside).unwrap();
+        fs::rename(tree.temp.0.join("away"), &aside).unwrap();
+        assert_eq!(stranded_at(&target), Some(aside.clone()));
+        fs::create_dir(&target).unwrap();
+        assert_eq!(stranded_at(&target), None, "the place is filled");
+    }
+    assert_eq!(stranded_at(Path::new("/no/such/folder/Toolcrab.app")), None);
+}
+
+#[test]
+fn an_app_put_in_place_fills_a_stranded_one_s_place_and_keeps_the_hidden_app() {
+    for index in [0, 1] {
+        let tree = Tree::new();
+        let target = tree.target();
+        let aside = hidden_names(&target)[index].clone();
+        fs::rename(&target, &aside).unwrap();
+        let refused = &mut |_: &Path, _: &Path| Err(io::Error::other("refused"));
+        assert_eq!(
+            put_in_place(&tree.new_app(), &target, refused),
+            Err(SwapError::Stranded)
+        );
+        assert_eq!(stranded_at(&target), Some(aside.clone()));
+        let rename = &mut |from: &Path, to: &Path| fs::rename(from, to);
+        assert_eq!(put_in_place(&tree.new_app(), &target, rename), Ok(()));
+        assert_eq!(Tree::mark(&target).as_deref(), Some("new"));
+        assert_eq!(Tree::mark(&aside).as_deref(), Some("old"));
+    }
+}
+
+#[test]
+fn an_app_put_in_place_clears_only_its_own_leftover() {
+    let tree = Tree::new();
+    let target = tree.target();
+    let beta = hidden(&target.with_file_name("Toolcrab Beta.app"));
+    let shared = target.with_file_name(SHARED_HIDDEN_NAME);
+    for leftover in [&tree.aside(), &beta, &shared] {
+        fs::create_dir(leftover).unwrap();
+        fs::write(leftover.join("leftover"), "").unwrap();
+    }
+    let rename = &mut |from: &Path, to: &Path| fs::rename(from, to);
+    assert_eq!(put_in_place(&tree.new_app(), &target, rename), Ok(()));
+    assert_eq!(Tree::mark(&target).as_deref(), Some("new"));
+    assert_eq!(Tree::mark(&tree.aside()).as_deref(), Some("old"));
+    assert!(!tree.aside().join("leftover").exists());
+    assert!(beta.join("leftover").exists() && shared.join("leftover").exists());
+}
+
+#[test]
+fn a_leftover_is_cleared_only_while_an_app_is_at_its_place() {
+    let tree = Tree::new();
+    let target = tree.target();
+    clear_leftover(&target);
+    fs::write(tree.aside(), "").unwrap();
+    clear_leftover(&target);
+    assert!(!tree.aside().exists(), "a file");
+    fs::rename(&target, tree.aside()).unwrap();
+    clear_leftover(&target);
+    assert_eq!(Tree::mark(&tree.aside()).as_deref(), Some("old"));
+    fs::create_dir(&target).unwrap();
+    clear_leftover(&target);
+    assert!(!tree.aside().exists());
 }
 
 /// A real release: `TOOLCRAB_RELEASE_ZIP=<zip> TOOLCRAB_RELEASE_VERSION=<x.y.z> cargo test -p

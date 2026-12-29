@@ -12,8 +12,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext as _, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, App, AppContext as _, Bounds, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, div,
 };
 use gpui_component::ElementExt as _;
 use gpui_component::tooltip::{Tooltip, TooltipDefaults};
@@ -159,6 +160,19 @@ impl PopupTips {
                 hovered.hover(tip, *over, cx);
             })
             .capture_any_mouse_down(move |_, _, cx| pressed.hide(cx))
+    }
+
+    /// [`PopupTips::tipped`] for a line cut to its room: the holder shrinks with `child`.
+    pub fn tipped_line(
+        &self,
+        id: impl Into<SharedString>,
+        text: Option<SharedString>,
+        child: impl IntoElement,
+    ) -> AnyElement {
+        self.tipped(id, text, child)
+            .flex_initial()
+            .min_w_0()
+            .into_any_element()
     }
 
     /// The pointer came over (`over`) the element of `tip`, or left it.

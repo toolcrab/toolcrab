@@ -857,21 +857,19 @@ impl Render for PanelView {
 }
 
 #[cfg(test)]
+#[expect(
+    non_upper_case_globals,
+    reason = "the widgets are written like the variants of `Span` that they are paired with"
+)]
 mod tests {
     use super::*;
     use Span::*;
 
-    #[allow(non_upper_case_globals)]
     const Cpu: Widget = Widget("cpu");
-    #[allow(non_upper_case_globals)]
     const Gpu: Widget = Widget("gpu");
-    #[allow(non_upper_case_globals)]
     const Memory: Widget = Widget("memory");
-    #[allow(non_upper_case_globals)]
     const Media: Widget = Widget("media");
-    #[allow(non_upper_case_globals)]
     const Timer: Widget = Widget("timer");
-    #[allow(non_upper_case_globals)]
     const Output: Widget = Widget("output");
 
     fn list(ids: &[&str]) -> Vec<String> {

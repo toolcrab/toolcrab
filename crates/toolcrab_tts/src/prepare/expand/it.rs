@@ -12,13 +12,12 @@
 //!   short forms are said; a sentence with a number that is not evident goes as written whole.
 //! - Only 1 depends on the gender of the noun it counts ("un / uno / una"); 21, 31, 1.001 … take
 //!   the bare number's "ventuno", "milleuno", right for both genders, and hundreds and "mila" carry
-//!   none. So a lone 1
-//!   stays as written before an ordinary word and alone ("1 sorella"); it is said where the token
-//!   fixes the gender: a currency, a unit or scale of the tables, "%" ("uno per cento"), a day
-//!   ("primo"), a time, an ordinal mark. A decimal whose whole part is 1 stays as written alone
-//!   and before a feminine noun ("1,5", "1,5 h"). Italian elides "una" before a vowel ("un'ora",
-//!   "all'una"), so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1 ("alle
-//!   1:00", "alle 1 h") stay as written.
+//!   none. So a lone 1 stays as written before an ordinary word and alone ("1 sorella"); it is said
+//!   where the token fixes the gender: a currency, a unit or scale of the tables, "%" ("uno per
+//!   cento"), a day ("primo"), a time, an ordinal mark. A decimal whose whole part is 1 stays as
+//!   written alone and before a feminine noun ("1,5", "1,5 h"). Italian elides "una" before a vowel
+//!   ("un'ora", "all'una"), so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1
+//!   ("alle 1:00", "alle 1 h") stay as written.
 //! - Years 1900–2099 where a year stands stay as written: the model reads them itself, and its
 //!   reading of long joined words ("duemilaventisei") was garbled. Older years are said. The ends
 //!   of a range of years follow the same rule ("1990 a 1995").
@@ -28,8 +27,8 @@
 //! - `None` from the CLDR rules leaves the token as written.
 //! - Ten digits in groups of 2–4 starting with 3 or 0 are a phone; in one run, grouped like
 //!   thousands or with a word that may be a noun after them, only after "+39" or a cue word
-//!   ([`PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale word after
-//!   them they are an amount.
+//!   ([`PHONE_CUES`], [`DOUBTFUL_PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale
+//!   word after them they are an amount.
 //! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "dalle … alle …") or a
 //!   two-digit hour, never with a ratio or score word ([`RATIOS`]) among the three words before it;
 //!   `H.MM` only right after a word of [`TIME_BEFORE`] ("alle 21.00").
@@ -37,13 +36,16 @@
 //! Words chosen: decimals "tre virgola cinque" (1–2 decimals with no leading zero as a number, more
 //! or a leading zero digit by digit); money "dodici euro e cinquanta"; ranges "tre a cinque giorni";
 //! times on the 24-hour clock, "diciotto e trenta", "ventuno"; a date "otto dicembre 2026", day 1
-//! "primo"; ordinals 1–10 by "º" (masculine, glued, before a word that may be a noun) and "ª"
-//! (feminine) only.
+//! "primo"; ordinals 1–10 by "º" (masculine, glued, before a word that may be a noun or after a
+//! masculine singular article, "al 3º", "l'8º") and "ª" (feminine) only.
 //! As written: the gender case above, years 1900–2099 where a year stands, a number with "°" (a
 //! degree sign, never an ordinal mark: "3° piano", "3.°", "5° C"; "5°C" and "5 °C" are degrees),
 //! the hour mark with spaced minutes or before the hour noun ("alle 18 h 30", "alle 21 h ore"),
-//! "º" with no word that may be a noun after it ("3º", "arrivato 1º") or before "C" or a unit
-//! ("5º C"), Roman numerals ("XXI secolo", "Carlo III": no CLDR ordinal words), ordinals from 11.
+//! "º" with neither a noun after it nor such an article before it ("3º", "arrivato 1º", "ai 5º":
+//! may be a degree sign), before a word that may show degrees ("5º stasera") or before "C" or a
+//! unit ("5º C"), a number after an elided article when its words start with a consonant
+//! ("dell'1 maggio"), Roman numerals ("XXI secolo", "Carlo III": no CLDR ordinal words), ordinals
+//! from 11.
 //! Known ceilings: ARCHITECTURE.md §8.
 
 use super::super::split::Joins;
@@ -52,7 +54,8 @@ use super::ShortKind::{Lead, Number, Plain};
 use super::romance::{self, Marks, Phone, Romance, Time, cardinal, forms, phrase, plain_ordinal};
 use super::{
     Case, Found, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value,
-    Words, after_hyphened_word, capitalised, is, money, noun, noun_at, shape, short, written,
+    Words, after_hyphened_word, capitalised, is, money, noun, noun_at, said_once, shape, short,
+    written,
 };
 
 const CENT: Noun = noun(&[], forms("centesimo", "centesimi"), M);
@@ -169,7 +172,8 @@ static LATIN: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mila"],
-    scale_link: "di",
+    scale_links: &["di", "d'"],
+    homonyms: &[],
     token,
     number,
 };
@@ -179,20 +183,11 @@ fn gendered(n: u64) -> bool {
     n == 1
 }
 
-/// Words, lower case, that make ten digits after them a phone number, as [`Phone`] says.
-const PHONE_CUES: &[&str] = &[
-    "tel",
-    "telefono",
-    "cell",
-    "cellulare",
-    "fax",
-    "whatsapp",
-    "chiama",
-    "chiamami",
-    "chiamaci",
-    "chiamate",
-    "chiamare",
-];
+/// [`Phone::cues`] of ten digits.
+const PHONE_CUES: &[&str] = &["tel", "telefono", "cell", "fax", "chiamami", "chiamaci"];
+/// [`Phone::doubtful_cues`]: "si chiama Acme", "le chiamate" (the calls), "telefonia cellulare", the
+/// company WhatsApp.
+const DOUBTFUL_PHONE_CUES: &[&str] = &["cellulare", "whatsapp", "chiama", "chiamate", "chiamare"];
 /// Words, lower case, right before a time ("alle 9:30", "dalle 9.00", "ore 18:00").
 const TIME_BEFORE: &[&str] = &["alle", "dalle", "ore", "le", "delle"];
 /// What may follow a time.
@@ -268,7 +263,7 @@ static IT: Romance = Romance {
         "sul", "per", "tra", "fra", "e", "ed", "o", "che", "non", "è", "era", "fu", "sono", "ha",
         "hanno", "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "si", "mi", "ti", "ci",
         "vi", "ne", "ma", "se", "come", "quando", "più", "meno", "anche", "già", "poi", "fino",
-        "dopo", "prima", "oggi", "ieri", "domani",
+        "dopo", "prima", "oggi", "ieri", "domani", "sotto", "sopra", "fuori", "dentro",
     ],
     ordinals: [
         plain_ordinal("primo", "prima"),
@@ -289,7 +284,80 @@ static IT: Romance = Romance {
         before_noun: &[],
         neutral: &[],
         glued: &["º"],
-        singular: &[],
+        singular: &[
+            "il", "al", "dal", "del", "nel", "sul", "col", "un", "quel", "questo", "mio", "suo",
+            "l'", "all'", "dall'", "dell'", "nell'", "sull'", "coll'", "quell'",
+        ],
+        degree_words: &[
+            "dello",
+            "dallo",
+            "dagli",
+            "dalle",
+            "nello",
+            "negli",
+            "nelle",
+            "sullo",
+            "sulla",
+            "sui",
+            "sugli",
+            "sulle",
+            "col",
+            "coi",
+            "verso",
+            "contro",
+            "durante",
+            "senza",
+            "entro",
+            "oltre",
+            "presso",
+            "rispetto",
+            "questo",
+            "questa",
+            "quella",
+            "stasera",
+            "stanotte",
+            "stamattina",
+            "stamani",
+            "stamane",
+            "adesso",
+            "ora",
+            "ancora",
+            "sempre",
+            "mentre",
+            "perché",
+            "però",
+            "quindi",
+            "circa",
+            "appena",
+            "solo",
+            "soltanto",
+            "qui",
+            "qua",
+            "lì",
+            "là",
+            "sarà",
+            "previsto",
+            "negativo",
+            "positivo",
+            "sottozero",
+            "minima",
+            "massima",
+            "celsius",
+            "gradi",
+            "centigrado",
+            "centigradi",
+            "fahrenheit",
+            "nord",
+            "sud",
+            "est",
+            "ovest",
+            "n",
+            "s",
+            "w",
+            "latitudine",
+            "longitudine",
+        ],
+        degree_ends: &["i", "mente"],
     },
     centuries: &[],
     ordinal_centuries: false,
@@ -298,6 +366,8 @@ static IT: Romance = Romance {
         digits: 10,
         first: "03",
         cues: PHONE_CUES,
+        doubtful_cues: DOUBTFUL_PHONE_CUES,
+        other_numbers: None,
         pairs: false,
         longest: 4,
     },
@@ -325,10 +395,22 @@ fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     elided(lang, t, i).or_else(|| romance::token(&IT, lang, t, i))
 }
 
+/// The number's words, or as written after an elided article when they start with a consonant
+/// ("dell'1 maggio": never "dell'primo").
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
-    one_hour(lang, t, i, run)
+    let (words, next) = one_hour(lang, t, i, run)
         .or_else(|| thousands(lang, t, i, run))
-        .or_else(|| romance::number(&IT, lang, t, i, run))
+        .or_else(|| romance::number(&IT, lang, t, i, run))?;
+    if romance::after_elided_singular(&IT, t, i) && !starts_with_vowel(&words) {
+        return Some(written(t, i, next));
+    }
+    Some((words, next))
+}
+
+fn starts_with_vowel(words: &str) -> bool {
+    words.starts_with(['a', 'e', 'i', 'o', 'u'])
 }
 
 /// "il", "quel" and the prepositions joined with "il", and their forms before a vowel.
@@ -344,6 +426,8 @@ const ELIDED: [(&str, &str); 7] = [
 
 /// A word of [`ELIDED`] at `i`, a space and a number whose words start with a vowel: both, elided
 /// ("il 8 dicembre": "l'otto").
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn elided(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     let word = t[i].text;
     let form = ELIDED.iter().find_map(|&(full, form)| {
@@ -357,9 +441,7 @@ fn elided(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
         return None;
     }
     let (words, next) = super::number(lang, t, i + 2)?;
-    words
-        .starts_with(['a', 'e', 'i', 'o', 'u'])
-        .then(|| (format!("{form}{words}"), next))
+    starts_with_vowel(&words).then(|| (format!("{form}{words}"), next))
 }
 
 /// A number 2–999, or a range up to 999, and "mila" after it, glued or after a space: one word
@@ -375,7 +457,10 @@ fn thousands(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
         _ => return None,
     };
     let (unit, next, dot) = match noun_at(lang, lang.units, t, at + 1) {
-        Some(Found::Short(unit, next, dot)) => (Some(unit), next, dot),
+        Some(Found::Short(unit, next, dot)) => {
+            let (unit, next, dot) = said_once(lang, t, &value, None, (unit, next, dot));
+            (Some(unit), next, dot)
+        }
         _ => (None, at + 1, false),
     };
     let words = say(
@@ -405,7 +490,7 @@ fn one_hour(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{as_written, check};
+    use super::super::{as_written, check, sentence};
     use crate::prepare::Language;
 
     /// Every number but 1 has words for both genders: said before any word and alone.
@@ -721,6 +806,9 @@ mod tests {
             Language::It,
             &[
                 ("al 3º piano", "al terzo piano"),
+                ("3º posto stasera", "terzo posto stasera"),
+                ("al 3º stasera", "al terzo stasera"),
+                ("2º D'Angelo", "secondo D'Angelo"),
                 ("Abito al 3.º piano.", "Abito al terzo piano."),
                 ("Abito al 3.ª piano.", "Abito al terza piano."),
                 ("il 1º premio", "il primo premio"),
@@ -762,6 +850,189 @@ mod tests {
                 "5.°C",
                 "5º C",
                 "5º km",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_ordinal_after_a_singular_article_needs_no_noun() {
+        check(
+            Language::It,
+            &[
+                ("Il 3º", "Il terzo"),
+                ("il 1º", "il primo"),
+                ("al 10º", "al decimo"),
+                ("dal 1º al 3º", "dal primo al terzo"),
+                ("del 5º", "del quinto"),
+                ("nel 5º", "nel quinto"),
+                ("sul 5º", "sul quinto"),
+                ("col 5º", "col quinto"),
+                ("un 5º", "un quinto"),
+                ("quel 5º", "quel quinto"),
+                ("questo 5º", "questo quinto"),
+                ("il mio 2º", "il mio secondo"),
+                ("il suo 2º", "il suo secondo"),
+                ("Abito al 3º.", "Abito al terzo."),
+                ("Prima il 2º, poi il 3º.", "Prima il secondo, poi il terzo."),
+                ("Ciao, il 3º", "Ciao, il terzo"),
+                ("(il 3º)", "(il terzo)"),
+                ("al 3º del mese", "al terzo del mese"),
+                (
+                    "Fermati al 3º e suona il campanello.",
+                    "Fermati al terzo e suona il campanello.",
+                ),
+                ("la 3ª", "la terza"),
+                ("Scendo alla 3ª.", "Scendo alla terza."),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_ordinal_after_an_elided_article() {
+        check(
+            Language::It,
+            &[
+                ("l'8º", "l'ottavo"),
+                ("L'8º", "L'ottavo"),
+                ("l’8º", "l’ottavo"),
+                ("all'8º", "all'ottavo"),
+                ("dall'8º al 10º", "dall'ottavo al decimo"),
+                ("dell'8º", "dell'ottavo"),
+                ("nell'8º", "nell'ottavo"),
+                ("sull'8º", "sull'ottavo"),
+                ("coll'8º", "coll'ottavo"),
+                ("quell'8º", "quell'ottavo"),
+                ("Abito all'8º.", "Abito all'ottavo."),
+                ("all'8º piano", "all'ottavo piano"),
+                ("al 8º", "all'ottavo"),
+                ("Il 8º", "L'ottavo"),
+                ("l'8ª", "l'ottava"),
+                ("all'8ª fermata", "all'ottava fermata"),
+                ("un'8ª", "un'ottava"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_bare_mark_that_may_be_a_degree_stays() {
+        as_written(
+            Language::It,
+            &[
+                "i 5º",
+                "ai 5º",
+                "sotto i 5º",
+                "dai 5º ai 10º",
+                "gli 8º",
+                "agli 8º",
+                "le 5º",
+                "la 3º",
+                "25 º",
+                "al 5 º",
+                "l' 8º",
+                "al 0º",
+                "al 11º",
+                "al 5º C",
+                "al 5ºC",
+                "Oggi 5º.",
+                "Ci sono 5º fuori.",
+                "5º sotto zero",
+                "5º stasera",
+                "5º stasera.",
+                "Sono previsti 5º stasera a Milano.",
+                "5º Stamattina",
+                "5º nelle ore notturne",
+                "5º all'ombra",
+                "5º all’ombra",
+                "5º esterni",
+                "5º centigradi",
+                "5º Centigradi",
+                "5º gradi",
+                "5º Gradi",
+                "5º GRADI",
+                "5º circa",
+                "5º leggermente ventosi",
+                "5º nord",
+                "5º N",
+                "5º sopra lo zero",
+                "minima di 5º e massima di 10º",
+                "dallo 0º al 5º",
+            ],
+        );
+    }
+
+    /// Never "dell'primo": the elided article is already said when the number comes.
+    #[test]
+    fn a_consonant_after_an_elided_article_stays() {
+        as_written(
+            Language::It,
+            &[
+                "dell'1 maggio",
+                "l'1 maggio",
+                "dell'1º maggio",
+                "dell’1º",
+                "l'3º piano",
+                "l'3.º",
+                "dell'1ª",
+            ],
+        );
+        check(
+            Language::It,
+            &[
+                ("dell'8 maggio", "dell'otto maggio"),
+                ("dell'11 marzo", "dell'undici marzo"),
+                ("con l'1%", "con l'uno per cento"),
+                ("nell'800", "nell'ottocento"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_currency_named_again_after_di_is_said_once() {
+        check(
+            Language::It,
+            &[
+                ("€1.000.000 di euro", "un milione di euro"),
+                ("$5 mln di dollari.", "cinque milioni di dollari."),
+                ("£2 mld di sterline", "due miliardi di sterline"),
+                (
+                    "Ha speso €2.000.000 di euro in un anno.",
+                    "Ha speso due milioni di euro in un anno.",
+                ),
+                ("€5 mln d'euro", "cinque milioni di euro"),
+                ("€5 mln d’euro.", "cinque milioni di euro."),
+                (
+                    "Ha speso €5 mln d'euro in un anno.",
+                    "Ha speso cinque milioni di euro in un anno.",
+                ),
+                ("€5 mln d'aiuti", "cinque milioni di euro d'aiuti"),
+                ("$5 mln d'euro", "cinque milioni di dollari d'euro"),
+                ("€5 mln di aiuti", "cinque milioni di euro di aiuti"),
+                ("€5 mln di dollari", "cinque milioni di euro di dollari"),
+            ],
+        );
+        as_written(Language::It, &["€5 milioni di euro"]);
+    }
+
+    #[test]
+    fn a_currency_named_again_after_its_sign_is_said_once() {
+        check(
+            Language::It,
+            &[
+                ("5 mln € di euro", "cinque milioni di euro"),
+                ("5 mln € di euro.", "cinque milioni di euro."),
+                ("5 mln € d'euro", "cinque milioni di euro"),
+                ("5 mila € d'euro", "cinquemila euro"),
+                ("1.000.000 € di euro", "un milione di euro"),
+                ("5 € euro", "cinque euro"),
+                ("5 mila € di euro", "cinquemila euro"),
+                (
+                    "Ha speso 2 mld $ di dollari in un anno.",
+                    "Ha speso due miliardi di dollari in un anno.",
+                ),
+                ("5 mln € di aiuti", "cinque milioni di euro di aiuti"),
+                ("5 mln € di dollari", "cinque milioni di euro di dollari"),
+                ("5 mila € di aiuti", "cinquemila euro di aiuti"),
+                ("5 € €6", "cinque euro sei euro"),
             ],
         );
     }
@@ -819,6 +1090,34 @@ mod tests {
                 "345 678 90123",
                 "345 6789012",
                 "+44 345 678 9012",
+            ],
+        );
+    }
+
+    /// A cue that always means a phone counts anywhere before it in the clause; one with another
+    /// meaning ("si chiama", "telefonia cellulare") only among the three words before the number.
+    #[test]
+    fn a_phone_far_from_its_cue() {
+        const DIGITS: &str = "tre quattro cinque, sei sette otto, nove zero uno due";
+        for (before, after) in [
+            ("Il telefono di casa di mia madre è", "."),
+            ("Chiamami pure dopo le lezioni al", " domani."),
+            ("Chiama subito il", "."),
+        ] {
+            assert_eq!(
+                sentence(&format!("{before} 3456789012{after}"), Language::It),
+                format!("{before} {DIGITS}{after}")
+            );
+        }
+        as_written(
+            Language::It,
+            &[
+                "La società si chiama Acme e quest'anno ha fatturato 3456789012, un record.",
+                "Le chiamate dei clienti quest'anno sono state 3456789012.",
+                "Si farà chiamare Acme e quest'anno ha fatturato 3456789012.",
+                "La telefonia cellulare quest'anno ha fatturato 3456789012.",
+                "WhatsApp nel suo primo anno ha fatturato 3456789012.",
+                "Il telefono squilla; la società ha fatturato 3456789012.",
             ],
         );
     }

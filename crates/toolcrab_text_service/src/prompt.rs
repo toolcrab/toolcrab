@@ -16,9 +16,8 @@ pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
         E::Cancelled => RewriteError::Cancelled,
         E::NoRoom(refused) => RewriteError::NoRoom(refused),
         E::Unfinished { partial } if !partial.trim().is_empty() => RewriteError::Cut(partial),
-        error @ (E::Unfinished { .. } | E::OutOfMemory | E::Engine(_)) => {
-            RewriteError::Failed(error.to_string())
-        }
+        E::OutOfMemory => RewriteError::OutOfMemory,
+        error @ (E::Unfinished { .. } | E::Engine(_)) => RewriteError::Failed(error.to_string()),
     }
 }
 

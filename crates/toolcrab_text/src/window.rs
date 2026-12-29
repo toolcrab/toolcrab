@@ -514,7 +514,7 @@ fn start(
                         started.elapsed().as_millis()
                     ),
                     Err(RewriteError::Cancelled) => {}
-                    Err(error) => log::debug!("text window: {label} failed: {error}"),
+                    Err(error) => log::warn!("text window: {label} failed: {error}"),
                 }
             }
             lock(&events).push(event);
@@ -537,7 +537,7 @@ fn start(
         }
         Err(error) => {
             let failure = RewriteError::Failed(error.to_string());
-            log::debug!("text window: {label} failed: {failure}");
+            log::warn!("text window: {label} failed: {failure}");
             view.update(cx, |view, cx| {
                 view.take(vec![job::Event::End(Err(failure))]);
                 cx.notify();
@@ -928,6 +928,9 @@ impl Render for TextView {
                     &line,
                     "text-window-get-model",
                     |cx| host::show_settings(toolcrab_text_service::MODULE_ID, cx),
+                    ("text-window-line-tip".into(), &|id, tip, element| {
+                        tips.tipped_line(id, tip, element)
+                    }),
                     false,
                 )))
             }
@@ -2226,6 +2229,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn the_line_that_offers_the_text_model_gives_its_whole_sentence_in_a_tooltip(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        until(&view(cx), "the run's end", ended, cx);
+        view(cx).update(cx, |view, cx| {
+            (view.model, view.work.failure) = (false, None);
+            cx.notify();
+        });
+        let tips = tips(cx);
+        let window = hosted(frame, cx);
+        let on = hover(window, frame, "text-window-line-tip");
+        let (text, _) = tips.shown().expect("a tooltip");
+        let whole = t!(action_row::GET_MODEL);
+        assert_eq!(text, toolcrab_ui::tooltip::text(whole));
+        assert!(
+            on.width > 0.0 && on.x + on.width <= frame.x + frame.width - 12.0,
+            "inside the window's padding: {on:?}"
+        );
     }
 
     #[gpui::test]

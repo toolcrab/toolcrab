@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ::windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use ::windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
 use ::windows::core::HSTRING;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 
 /// Opens `path`: a file in its default app, a folder in Explorer.
 pub(crate) fn open(path: &Path) -> Result<()> {
@@ -41,8 +41,10 @@ fn select(folder: &Path, items: &[&Path]) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let raw: Vec<*const ITEMIDLIST> = item_ids.iter().map(|id| id.0.cast_const()).collect();
     // SAFETY: every id is a live item id list owned by a `Pidl` alive across the call.
-    unsafe { SHOpenFolderAndSelectItems(folder_id.0, Some(&raw), 0) }
-        .map_err(|error| anyhow!("could not show {}: {error}", folder.display()))
+    unsafe { SHOpenFolderAndSelectItems(folder_id.0, Some(&raw), 0) }.map_err(|error| {
+        let what = format!("could not show {}", folder.display());
+        super::ShellError { what, error }.into()
+    })
 }
 
 /// A shell item id list, freed when dropped.

@@ -104,13 +104,13 @@ pub(crate) fn image_png(image: &objc2_app_kit::NSImage, pixels: u32) -> Option<V
     })
 }
 
-/// Opens `url` with the system (for example a System Settings pane).
+/// Opens `url` with the system (for example a System Settings pane); an error when `open` cannot
+/// start or fails within [`crate::launch::OPEN_WAIT`].
 pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .status()?;
-    anyhow::ensure!(status.success(), "`open` failed for {url}");
-    Ok(())
+    use anyhow::Context;
+
+    crate::spawn_detached_and_check(open_command(url), crate::launch::OPEN_WAIT)
+        .with_context(|| format!("`open` failed for {url}"))
 }
 
 /// Opens `path` in its default app; an error when `open` fails within [`crate::launch::OPEN_WAIT`].
@@ -123,10 +123,10 @@ pub(crate) fn start_open(path: &std::path::Path) -> anyhow::Result<()> {
     crate::spawn_and_reap(open_command(path))
 }
 
-/// `open path`. The path is one argument, never parsed by a shell.
-fn open_command(path: &std::path::Path) -> std::process::Command {
+/// `open target`. The path or URL is one argument, never parsed by a shell.
+fn open_command(target: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new("/usr/bin/open");
-    command.arg(path);
+    command.arg(target);
     command
 }
 
@@ -174,6 +174,18 @@ mod tests {
         assert!(error.contains("`open` ended with"), "{error}");
         assert!(!error.contains("Secret"), "{error}");
         assert!(!error.contains("open-no-app"), "{error}");
+    }
+
+    /// Nothing shows on the screen: `open` finds no app for the scheme.
+    #[test]
+    fn a_url_no_app_opens_is_an_error_with_the_url_and_the_exit() {
+        let url = "toolcrab-test-no-such-scheme:x";
+        let error = format!("{:#}", open_url(url).unwrap_err());
+        assert!(
+            error.starts_with(&format!("`open` failed for {url}: ")),
+            "{error}"
+        );
+        assert!(error.contains("`open` ended with"), "{error}");
     }
 
     #[test]

@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, tokens};
 
 use super::apps_logic::banner_height;
@@ -36,8 +37,9 @@ use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, delete_tooltip, entry_look, likely_buttons, likely_label, pin_tooltip,
-    placeholder_bar, privacy_button, reveal_button, rule_button, set_placeholder, unix_now,
+    command, delete_click, delete_tooltip, entry_look, likely_buttons, likely_label, pin_tooltip,
+    placeholder_bar, privacy_button, reveal_button, row_click, rule_button, set_placeholder,
+    unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
 use crate::service::{AppRule, Entry, EntryKind};
@@ -1051,7 +1053,10 @@ impl ClipboardCards {
 
     /// Decision record: `docs/adr/0054-clipboard-rows-and-cards.md`.
     /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the list looks up the picture, the card's state and the time once per draw and passes plain values, so a card does not read them again"
+    )]
     fn render_card(
         &self,
         entry: &Entry,
@@ -1275,11 +1280,10 @@ impl ClipboardCards {
                 Lucide::RemoveFormatting,
                 plain_tooltip(paste),
             )
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
+            .on_click(row_click(move |cx| {
                 let choice = Choice::new(&plain_id, true);
                 choose(&model, &dispatch, true, choice, cx);
-            })
+            }))
         });
 
         let bar = h_flex()
@@ -1306,24 +1310,29 @@ impl ClipboardCards {
                         pin_icon,
                         pin_tooltip(pinned),
                     )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
+                    .debug_selector({
+                        let selector = format!("card-pin-{pin_id}");
+                        move || selector
+                    })
+                    .on_click(row_click(move |cx| {
                         pin(command(pin_command, &pin_id), cx);
-                    }),
+                    })),
                 )
                 .child(
                     icon_button(
                         SharedString::from(format!("card-delete-{delete_id}")),
                         IconName::Close,
-                        delete_tooltip(),
+                        delete_tooltip(&self.model, cx),
                     )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        delete(command(crate::DELETE, &delete_id), cx);
-                    }),
+                    .debug_selector({
+                        let selector = format!("card-delete-{delete_id}");
+                        move || selector
+                    })
+                    .on_click(delete_click(delete, delete_id)),
                 ),
         };
 
+        let info = format!("card-info-{id}");
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
             .w(px(tokens::CARD_WIDTH))
@@ -1336,10 +1345,10 @@ impl ClipboardCards {
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |style| style.border_color(hover_border))
-            .on_click(move |event, _, cx| {
+            .on_click(first_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&choose_model, &choose_dispatch, true, choice, cx);
-            })
+            }))
             .child(
                 div()
                     .relative()
@@ -1360,6 +1369,7 @@ impl ClipboardCards {
                     .items_center()
                     .text_size(px(tokens::TEXT_SMALL - 1.0))
                     .text_color(muted.opacity(0.8))
+                    .debug_selector(move || info)
                     .child(div().flex_1().min_w_0().truncate().child(click))
                     .children(hint.map(|hint| div().flex_none().whitespace_nowrap().child(hint))),
             )

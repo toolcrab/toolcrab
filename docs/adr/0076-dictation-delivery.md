@@ -29,6 +29,15 @@ Answer of the paste keys:
 - A failed Enter after a good paste counts as delivered and gives its own notice. A second paste
   must not be offered.
 
+Reason of a plain copy:
+
+- When a wanted paste became a plain copy, the notice says why (`deliver::not_pasted`). A dictation
+  without a start app never blames the missing access: with the access it would not paste either.
+- With no start app and Toolcrab in front, the notice gives no reason: there is nothing to paste into.
+  `Dictation::app` is `None` both for Toolcrab and for an unknown app, so someone who dictates in an
+  unknown app and then opens Toolcrab gets no reason too. No reason is better than a false one.
+  The owner accepted this limit on 2026-12-29.
+
 Send countdown:
 
 - During the countdown of a paste-and-send, the hotkey skips the wait, whatever the review hotkey
@@ -54,6 +63,7 @@ Shutdown:
 ## Code
 
 - `crates/toolcrab_dictation_service/src/lib.rs`: `Controller::start`, `Controller::shutdown`.
+- `crates/toolcrab_dictation_service/src/deliver.rs`: `not_pasted`.
 - `crates/toolcrab_dictation_service/src/review.rs`: `Controller::delivery_due`,
   `Controller::keys_answered`.
 - `crates/toolcrab_dictation_service/src/running.rs`: `Controller::auto_ended`,

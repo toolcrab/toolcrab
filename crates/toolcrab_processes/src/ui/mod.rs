@@ -20,6 +20,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
@@ -299,8 +300,9 @@ impl ProcessesSection {
                     })
                     .danger()
                     .xsmall()
+                    .debug_selector(|| "processes-confirm".into())
                     .tab_stop(true)
-                    .on_click(move |_, _, cx| {
+                    .on_click(first_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.update_flow(
                                 pid,
@@ -309,7 +311,7 @@ impl ProcessesSection {
                                 cx,
                             )
                         })
-                    });
+                    }));
                 row.child(text(
                     stop_question(&flow.name, pid, force),
                     theme.foreground,
@@ -329,6 +331,7 @@ impl ProcessesSection {
                     .label(t!("processes.stop.force"))
                     .danger()
                     .xsmall()
+                    .debug_selector(|| "processes-force".into())
                     .tab_stop(true)
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
@@ -357,7 +360,10 @@ impl ProcessesSection {
     }
 
     /// A row: icon, title, values, and Stop (or why there is none).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a process and a port have different types, so each list passes the parts that both rows show"
+    )]
     fn render_row(
         &self,
         key: String,
@@ -404,6 +410,7 @@ impl ProcessesSection {
                 Lucide::CircleStop,
                 t!("processes.stop.tooltip", name = name, pid = pid),
             )
+            .debug_selector(move || format!("processes-stop-{pid}"))
             .tab_stop(true)
             .on_click(move |_, _, cx| {
                 entity.update(cx, |this, cx| {
@@ -703,5 +710,69 @@ impl Render for ProcessesSection {
             .child(input)
             .child(list)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    };
+    use toolcrab_platform::{ForceNeeded, Pid, StopMode};
+
+    use crate::service::tests::{freeze, shared};
+
+    /// The press and the release number `click_count` of a row of clicks, at `position`.
+    fn click_at(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_force_asks_and_does_not_answer(cx: &mut TestAppContext) {
+        let (shared, source) = shared();
+        *source.polite_error.lock().unwrap() = Some(|| ForceNeeded.into());
+        freeze(&shared);
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            ProcessesModel::new(ProcessesHandle { shared }, cx)
+        });
+        let (section, cx) = cx.add_window_view(|window, cx| {
+            ProcessesSection::new(model, Rc::new(|_, _, _| {}), window, cx)
+        });
+        cx.run_until_parked();
+        let place = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).expect(selector)
+        };
+        let stop = place("processes-stop-11", cx);
+        click_at(stop.center(), 1, cx);
+        let confirm = place("processes-confirm", cx);
+        assert!(confirm.right() <= stop.left(), "not under Stop");
+        click_at(confirm.center(), 1, cx);
+        let position = place("processes-force", cx).center();
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert!(place("processes-confirm", cx).contains(&position));
+            let phase = section.read_with(cx, |section, _| section.flows[0].phase.clone());
+            assert_eq!(phase, Phase::Confirm { force: true }, "{click_count}");
+            assert!(source.signals.lock().unwrap().is_empty(), "{click_count}");
+        }
+        click_at(position, 1, cx);
+        assert_eq!(
+            *source.signals.lock().unwrap(),
+            [(Pid(11), StopMode::Force)]
+        );
     }
 }

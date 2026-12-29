@@ -942,6 +942,11 @@ mod tests {
             Err("This phrase already does “Stop recording”.".into())
         );
         assert!(phrase_to_add("en", &own, &mine, "v0001", "pause").is_err());
+        assert_eq!(
+            phrase_to_add("uk", &own, &mine, "v9999", "hello again"),
+            Err("Цієї голосової команди вже немає.".into()),
+            "the command was deleted meanwhile"
+        );
         let command = phrases_command("v0001", &["a b".into(), "c d".into()]);
         assert_eq!(
             command.args,

@@ -18,7 +18,7 @@ use toolcrab_ui::{i18n, key, t};
 
 use crate::agents::config_file::{self, FileError};
 use crate::agents::connect::{
-    self, Error, Problem, Reason, RunError, Running, Seen, Server, Status,
+    self, Error, OpencodeAdd, Plan, Problem, Reason, RunError, Running, Seen, Server, Status,
 };
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
@@ -30,7 +30,7 @@ use crate::agents::{AgentId, Os, Route};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Connect,
-    /// Connect again over an entry with another command.
+    /// Connect again over an entry with another command or other arguments.
     Update,
     Disconnect,
 }
@@ -43,6 +43,9 @@ pub struct AgentState {
     pub detection: Option<Detection>,
     /// `None` while the status is read.
     pub status: Option<Result<Status, Error>>,
+    /// How OpenCode adds the server, else why it cannot, as [`connect::check`] told it with
+    /// `status`.
+    pub add: Option<Result<OpencodeAdd, Error>>,
     /// The operation running now.
     pub working: Option<Action>,
     /// How the last operation ended, until the next one or a refresh.
@@ -66,6 +69,7 @@ impl AgentState {
             id,
             detection: None,
             status: None,
+            add: None,
             working: None,
             outcome: None,
             left: None,
@@ -105,8 +109,20 @@ impl AgentState {
             .filter(|_| matches!(self.outcome, Some(Ok(Action::Connect | Action::Update))))
     }
 
+    /// What the row offers, as [`offered`]; nothing that adds the server when OpenCode cannot.
+    fn offered(&self) -> (Option<Action>, bool) {
+        let Some(Ok(status)) = &self.status else {
+            return (None, false);
+        };
+        let (button, disconnect) = offered(status);
+        match self.add {
+            Some(Err(_)) => (disconnect.then_some(Action::Disconnect), false),
+            _ => (button, disconnect),
+        }
+    }
+
     /// The program whose server loads the entry: Toolcrab's own `cli` for a current entry,
-    /// any for one with an old path.
+    /// any for a [`Status::Stale`] one.
     pub fn server_program<'a>(&self, cli: &'a Path) -> Option<&'a Path> {
         (self.status != Some(Ok(Status::Stale))).then_some(cli)
     }
@@ -143,12 +159,29 @@ pub fn needs_restart(
     }
 }
 
+/// What a row offers for `status`: its button, and whether Disconnect stands beside it. Every
+/// registered entry can be disconnected.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
+pub fn offered(status: &Status) -> (Option<Action>, bool) {
+    match status {
+        Status::NotConnected => (Some(Action::Connect), false),
+        Status::Connected | Status::Blocked(_) => (Some(Action::Disconnect), false),
+        Status::Stale => (Some(Action::Update), true),
+        Status::Disabled => (Some(Action::Connect), true),
+        Status::Unknown(_) => (None, false),
+    }
+}
+
 /// One row as shown.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub status: String,
-    /// The button and whether it can be pressed now.
+    /// The button at the row's edge and whether it can be pressed now.
     pub button: Option<(Action, bool)>,
+    /// Whether the Disconnect beside a `button` for something else can be pressed now; `None`
+    /// without one.
+    pub disconnect: Option<bool>,
     /// The last operation's error or what to do after it, else why the status is unknown.
     pub note: Option<String>,
     pub preview: Option<Preview>,
@@ -157,8 +190,9 @@ pub struct Row {
 /// What Connect will do, shown without doing it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
-    /// The command line or the config entry, for copying.
-    pub text: String,
+    /// The command line or the config entry, for copying; `None` when there is none, and `place`
+    /// tells the whole change.
+    pub text: Option<String>,
     /// Which file it lands in, in words; `None` when that is unknown or not ours to say.
     pub place: Option<String>,
 }
@@ -374,6 +408,7 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     let mut row = Row {
         status: t!("settings.agents.connect.checking"),
         button: None,
+        disconnect: None,
         note: None,
         preview: None,
     };
@@ -384,13 +419,22 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
         row.status = t!("settings.agents.connect.not_installed");
         return row;
     }
-    let replaces = matches!(state.status, Some(Ok(Status::Stale | Status::Disabled)));
-    row.preview = Some(preview(detection, os, cli, replaces));
+    let plan = match &state.status {
+        Some(Ok(status)) => connect::plan(detection.id, status),
+        _ => None,
+    };
+    let opencode = state
+        .add
+        .as_ref()
+        .and_then(|add| add.as_ref().ok())
+        .copied();
+    row.preview = preview(detection, os, cli, plan, opencode);
     row.note = match &state.outcome {
         Some(Err(error)) => Some(error_text(error)),
-        _ if let Some(error) = &state.left => {
-            Some(t!("settings.agents.bridge.left", reason = file_text(error)))
-        }
+        _ if let Some(error) = &state.left => Some(t!(
+            "settings.agents.bridge.left",
+            reason = bridge_removal_text(error)
+        )),
         _ if state.working.is_none() && state.asks_restart() => Some(t!(
             "settings.agents.connect.restart",
             name = state.id.agent().name
@@ -402,38 +446,40 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
             Action::Connect | Action::Update => t!("settings.agents.connect.connecting"),
             Action::Disconnect => t!("settings.agents.connect.disconnecting"),
         };
-        row.button = Some((action, false));
+        let (button, disconnect) = state.offered();
+        row.button = Some((button.filter(|_| disconnect).unwrap_or(action), false));
+        row.disconnect = disconnect.then_some(false);
         return row;
     }
-    let (status, action) = match &state.status {
+    row.status = match &state.status {
         None => return row,
-        Some(Ok(Status::NotConnected)) => (
-            t!("settings.agents.connect.not_connected"),
-            Some(Action::Connect),
-        ),
-        Some(Ok(Status::Connected)) => (
-            t!("settings.agents.connect.connected"),
-            Some(Action::Disconnect),
-        ),
-        Some(Ok(Status::Stale)) => (t!("settings.agents.connect.stale"), Some(Action::Update)),
-        Some(Ok(Status::Disabled)) => (
+        Some(Ok(Status::NotConnected)) => t!("settings.agents.connect.not_connected"),
+        Some(Ok(Status::Connected)) => t!("settings.agents.connect.connected"),
+        Some(Ok(Status::Stale)) => t!("settings.agents.connect.stale"),
+        Some(Ok(status @ (Status::Disabled | Status::Blocked(_)))) => {
+            if let Status::Blocked(reason) = status {
+                row.note.get_or_insert_with(|| blocked_text(reason));
+            }
             t!(
                 "settings.agents.connect.turned_off",
                 name = state.id.agent().name
-            ),
-            Some(Action::Connect),
-        ),
+            )
+        }
         Some(Ok(Status::Unknown(reason))) => {
             row.note.get_or_insert_with(|| reason_text(reason));
-            (t!("settings.agents.connect.unknown"), None)
+            t!("settings.agents.connect.unknown")
         }
         Some(Err(error)) => {
             row.note.get_or_insert_with(|| error_text(error));
-            (t!("settings.agents.connect.unknown"), None)
+            t!("settings.agents.connect.unknown")
         }
     };
-    row.status = status;
-    row.button = action.map(|action| (action, true));
+    if let Some(Err(error)) = &state.add {
+        row.note.get_or_insert_with(|| error_text(error));
+    }
+    let (button, disconnect) = state.offered();
+    row.button = button.map(|action| (action, true));
+    row.disconnect = disconnect.then_some(true);
     row
 }
 
@@ -458,9 +504,17 @@ pub fn connect_bridge(
 }
 
 /// What Connect does for the detected agent: the CLI's command line, or Claude Desktop's entry.
-/// When it `replaces` an entry the CLI routes first remove the old one: its command line before, or
-/// for OpenCode (which removes by editing its file) a sentence naming the file.
-fn preview(detection: &Detection, os: Os, cli: &str, replaces: bool) -> Preview {
+/// A [`Plan::Replace`] of the CLI routes first removes the old entry: its command line before, or
+/// for OpenCode (which removes by editing its file) a sentence naming the file. A [`Plan::TurnOn`]
+/// is only a sentence naming the file. Without a `plan` it is what adding the entry takes. `None`
+/// for an OpenCode whose form of the add (`opencode`) is not known, when it takes one.
+fn preview(
+    detection: &Detection,
+    os: Os,
+    cli: &str,
+    plan: Option<Plan>,
+    opencode: Option<OpencodeAdd>,
+) -> Option<Preview> {
     let agent = detection.id.agent();
     let place = |key: &str| {
         detection
@@ -468,25 +522,33 @@ fn preview(detection: &Detection, os: Os, cli: &str, replaces: bool) -> Preview 
             .as_ref()
             .map(|path| t!(key, path = path.display()))
     };
+    if plan == Some(Plan::TurnOn) {
+        return Some(Preview {
+            text: None,
+            place: place(key!("settings.agents.connect.turns_on")),
+        });
+    }
+    let replaces = plan == Some(Plan::Replace);
     let program = detection.program.as_ref().map_or_else(
         || OsString::from(agent.program.unwrap_or_default()),
         |found| found.path.clone().into_os_string(),
     );
     let line = |args: Vec<OsString>| command_line(os, &program, &args);
-    let Some(add) = connect::add_args(detection.id, Path::new(cli)).map(line) else {
-        return Preview {
-            text: config_file::desktop_entry(cli),
+    if agent.route == Route::ConfigMerge {
+        return Some(Preview {
+            text: Some(config_file::desktop_entry(cli)),
             place: place(key!("settings.agents.connect.entry_in")),
-        };
-    };
+        });
+    }
+    let add = connect::add_args(detection.id, opencode, Path::new(cli)).map(line)?;
     let remove = connect::remove_args(detection.id, Path::new(cli))
         .filter(|_| replaces)
         .map(line);
-    Preview {
-        text: match remove {
+    Some(Preview {
+        text: Some(match remove {
             Some(remove) => format!("{remove}\n{add}"),
             None => add,
-        },
+        }),
         place: match agent.route {
             Route::CliAddFileRemove if replaces => {
                 place(key!("settings.agents.connect.removes_then_command"))
@@ -494,7 +556,7 @@ fn preview(detection: &Detection, os: Os, cli: &str, replaces: bool) -> Preview 
             Route::CliAddFileRemove => place(key!("settings.agents.connect.command_writes")),
             Route::Cli | Route::ConfigMerge => None,
         },
-    }
+    })
 }
 
 /// `program` and `args` as one line for the user's shell on `os`: POSIX shell words, or on
@@ -548,17 +610,39 @@ pub fn powershell_quoted(text: &str) -> String {
 }
 
 /// `error` as a short sentence for the row.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 pub fn error_text(error: &Error) -> String {
     match error {
         Error::NotInstalled => t!("settings.agents.connect.error.not_installed"),
         Error::CliUnknown => t!("settings.agents.connect.error.cli_unknown"),
         Error::Run(error) => run_text(error),
         Error::File(error) => file_text(error),
-        Error::NotConfirmed { said, .. } => {
-            with_excerpt(t!("settings.agents.connect.error.not_confirmed"), said)
+        Error::Removal(error) => removal_text(error),
+        Error::Bridge(error) => bridge_removal_text(error),
+        Error::EntryLeft(path) => t!(
+            "settings.agents.connect.error.entry_left",
+            path = path.display()
+        ),
+        Error::MayBeLeft(path) => t!(
+            "settings.agents.connect.error.may_be_left",
+            path = path.display()
+        ),
+        Error::Blocked(reason) => blocked_text(reason),
+        Error::NotConfirmed { status, said } => {
+            let text = match status {
+                Status::Disabled => t!("settings.agents.connect.error.still_off"),
+                _ => t!("settings.agents.connect.error.not_confirmed"),
+            };
+            with_excerpt(text, said)
         }
         Error::NotRemoved => t!("settings.agents.connect.error.not_removed"),
     }
+}
+
+/// That the agent keeps the entry off, with its own `reason`.
+fn blocked_text(reason: &str) -> String {
+    t!("settings.agents.connect.error.blocked", reason = reason)
 }
 
 /// Why a status is unknown, as a short sentence.
@@ -628,8 +712,51 @@ fn with_excerpt(text: String, said: &str) -> String {
     }
 }
 
-/// A config file that was not read or changed; names the file, never its content.
+/// A config file that was not read or changed by a check or a Connect, with what to do; names the
+/// file, never its content.
 pub fn file_text(error: &FileError) -> String {
+    let reason = file_reason(error);
+    match error {
+        FileError::NotUtf8(_)
+        | FileError::Syntax { .. }
+        | FileError::NotObject { .. }
+        | FileError::NotArray { .. }
+        | FileError::Duplicate { .. }
+        | FileError::Unsafe(_) => {
+            format!(
+                "{reason} {}",
+                t!("settings.agents.connect.file.connect_by_hand")
+            )
+        }
+        FileError::NoPath
+        | FileError::NoFolder(_)
+        | FileError::Unreadable { .. }
+        | FileError::Changed(_)
+        | FileError::Unwritable { .. } => reason,
+    }
+}
+
+/// [`file_text`] for a failed removal of the MCP entry: it says what to delete by hand.
+pub fn removal_text(error: &FileError) -> String {
+    with_removal(error, t!("settings.agents.connect.file.remove_by_hand"))
+}
+
+/// [`file_text`] for a failed removal of Claude Code's usage bridge: it says what to delete by hand.
+pub fn bridge_removal_text(error: &FileError) -> String {
+    with_removal(error, t!("settings.agents.connect.file.bridge_by_hand"))
+}
+
+fn with_removal(error: &FileError, by_hand: String) -> String {
+    let reason = file_reason(error);
+    match error {
+        FileError::NoPath | FileError::NoFolder(_) | FileError::Changed(_) => reason,
+        _ => format!("{reason} {by_hand}"),
+    }
+}
+
+/// Why a config file was not read or changed, as one or two sentences without a way to finish by
+/// hand; names the file, never its content.
+pub fn file_reason(error: &FileError) -> String {
     match error {
         FileError::NoPath => t!("settings.agents.connect.file.no_path"),
         FileError::NoFolder(dir) => {

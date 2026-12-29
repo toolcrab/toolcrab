@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::agents::connect::Owner;
+use crate::agents::Ran;
+use crate::agents::connect::{Owner, disconnect_with_bridge};
+use crate::agents::detect::{self, Detection};
 use crate::agents::tests::{CLI, FakeSystem};
 
 const MOVED: &str = "/Users/me/Downloads/Toolcrab.app/Contents/MacOS/toolcrab";
@@ -29,6 +31,10 @@ fn remove_text(before: &str, kept: Option<&str>) -> Option<String> {
 
 fn bridge(text: &str, cli: &str) -> Bridge {
     status(&path(), Some(text), Os::Mac, cli).unwrap().bridge
+}
+
+fn previous(text: &str) -> Result<Option<String>, FileError> {
+    saved_previous(Path::new(SAVED), text)
 }
 
 fn json(text: &str) -> serde_json::Value {
@@ -446,7 +452,7 @@ fn the_users_status_line_is_kept_and_restored_byte_for_byte() {
 
     let saved = saved_text(Some(kept));
     assert_eq!(saved_command(&saved).as_deref(), Some("~/bin/line.sh"));
-    let restored = remove_text(&plan.change.after, saved_previous(&saved).as_deref());
+    let restored = remove_text(&plan.change.after, previous(&saved).unwrap().as_deref());
     assert_eq!(restored.as_deref(), Some(before));
 }
 
@@ -560,16 +566,132 @@ fn a_status_line_set_by_the_user_after_the_install_stays_on_removal() {
     );
 }
 
+/// Settings whose SessionStart group holds the user's hooks around `ours`, with odd spacing and
+/// comments; an empty `ours`: without it.
+fn mixed(ours: &str) -> String {
+    format!(
+        "{{\n  \"model\":   \"opus\", // mine\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{\n        \
+         \"matcher\": \"startup\",\n        \"hooks\": [\n          {{\"type\":\"command\",  \
+         \"command\": \"echo hi\"}}, // first\n{ours}          {{ \"type\": \"command\", \"command\": \
+         \"echo bye\" }}\n        ]\n      }},\n      /* second */ {{\"hooks\": []}}\n    ],\n    \
+         \"Stop\": [ ]\n  }}\n}}\n"
+    )
+}
+
+/// Toolcrab's hook for `cli` as a line of [`mixed`].
+fn mixed_hook(cli: &str) -> String {
+    let hook = serde_json::to_string(&command(Os::Mac, cli, HOOK_ARG)).unwrap();
+    format!("          {{\"type\": \"command\", \"command\": {hook}}},\n")
+}
+
 #[test]
-fn a_group_mixing_their_hook_with_ours_counts_as_theirs() {
-    let hook = command(Os::Mac, CLI, HOOK_ARG);
-    let text = serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
-        {"type": "command", "command": "echo hi"},
-        {"type": "command", "command": hook},
-    ]}]}})
-    .to_string();
-    assert_eq!(bridge(&text, CLI), Bridge::Off);
-    assert_eq!(remove_text(&text, None), None);
+fn our_hook_leaves_a_group_it_shares_and_every_other_byte_stays() {
+    let theirs = mixed("");
+    let hook = mixed_hook(CLI);
+    assert_eq!(remove_text(&mixed(&hook), None), Some(theirs.clone()));
+    assert_eq!(
+        remove_text(&mixed(&format!("{hook}{hook}")), None),
+        Some(theirs.clone()),
+        "also twice in one group"
+    );
+    assert_eq!(remove_text(&theirs, None), None, "a second run");
+
+    let last = "{\"hooks\": {\"SessionEnd\": [{\"hooks\": [{\"command\": \"echo\"}, {\"command\": \"/x/toolcrab claude-hook\"}]}]}}";
+    assert_eq!(
+        remove_text(last, None).as_deref(),
+        Some("{\"hooks\": {\"SessionEnd\": [{\"hooks\": [{\"command\": \"echo\"}]}]}}")
+    );
+}
+
+#[test]
+fn a_shared_group_keeps_another_existing_copys_hook() {
+    let there = FakeSystem::default().program(MOVED);
+    let other = mixed_hook(MOVED);
+    let both = mixed(&format!("{}{other}", mixed_hook(CLI)));
+    assert_eq!(remove_this_copy(&both, &there), Some(mixed(&other)));
+    assert_eq!(remove_text(&both, None), Some(mixed("")));
+}
+
+#[test]
+fn a_group_of_our_hooks_only_goes_whole_and_leaves_the_groups_beside_it() {
+    let ours = "{\"matcher\": \"x\", \"hooks\": [{\"command\": \"/x/toolcrab claude-hook\"}, {\"command\": \"/y/toolcrab claude-hook\"}]}";
+    let theirs = "{\"hooks\":  [{\"command\": \"echo\"}]}";
+    let text = |groups: &str| format!("{{\"hooks\": {{\"SubagentStop\": [{groups}]}}, \"a\": 1}}");
+    assert_eq!(
+        remove_text(&text(&format!("{theirs} /* note */, {ours}")), None),
+        Some(text(&format!("{theirs} /* note */")))
+    );
+    assert_eq!(
+        remove_text(&text(ours), None).as_deref(),
+        Some("{\"a\": 1}")
+    );
+}
+
+#[test]
+fn our_hook_copied_to_another_event_goes_too() {
+    let text = |stop: &str| {
+        format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"command\": \"echo\"}}{stop}]}}]}}}}")
+    };
+    assert_eq!(
+        remove_text(&text(", {\"command\": \"/x/toolcrab claude-hook\"}"), None),
+        Some(text(""))
+    );
+}
+
+#[test]
+fn our_command_where_none_belongs_is_refused_not_left_silently() {
+    let ours = "{\"command\": \"/x/toolcrab claude-hook\"}";
+    for hooks in [
+        format!("{{\"SessionStart\": [{ours}]}}"),
+        format!("{{\"SessionStart\": [{{\"hooks\": [{ours}], \"hooks\": []}}]}}"),
+        format!("{{\"SessionStart\": [{{\"hooks\": {ours}}}]}}"),
+        format!("{{\"SessionStart\": {{\"hooks\": [{ours}]}}}}"),
+        format!("{{\"Stop\": {ours}}}"),
+        format!("[{ours}]"),
+        "{\"Stop\": [{\"hooks\": [{\"command\": \"a\", \"command\": \"/x/toolcrab claude-hook\"}]}]}"
+            .into(),
+    ] {
+        let text = format!("{{\"hooks\": {hooks}}}");
+        let planned = plan_remove(&path(), Some(text), None, &|_| true);
+        assert!(planned.is_err(), "{hooks}: {planned:?}");
+    }
+    let twice =
+        "{\"statusLine\": {\"command\": \"a\", \"command\": \"/x/toolcrab claude-status-line\"}}";
+    let planned = plan_remove(&path(), Some(twice.into()), None, &|_| true);
+    assert!(planned.is_err(), "{planned:?}");
+}
+
+#[test]
+fn a_hook_in_a_shared_group_counts_and_an_install_never_doubles_it() {
+    let hook = mixed_hook(CLI);
+    assert_eq!(bridge(&mixed(&hook), CLI), Bridge::Stale, "part of it");
+    let mut value = json(&after_install(Some("{}")));
+    let theirs = serde_json::json!({"type": "command", "command": "echo hi"});
+    for event in EVENTS {
+        let hooks = value["hooks"][event][0]["hooks"].as_array_mut().unwrap();
+        hooks.insert(0, theirs.clone());
+    }
+    let shared = value.to_string();
+    assert_eq!(bridge(&shared, CLI), Bridge::On);
+    assert_eq!(
+        plan_install(&path(), Some(shared.clone()), Os::Mac, CLI).unwrap(),
+        None
+    );
+
+    let old = shared.replace(CLI, MOVED);
+    assert_eq!(bridge(&old, CLI), Bridge::Stale);
+    let after = install_text(Some(&old), CLI).change.after;
+    assert!(!after.contains(MOVED), "{after}");
+    for event in EVENTS {
+        assert_eq!(
+            json(&after)["hooks"][event],
+            serde_json::json!([
+                {"hooks": [theirs]},
+                {"hooks": [{"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)}]},
+            ]),
+            "{event}"
+        );
+    }
 }
 
 #[test]
@@ -590,13 +712,15 @@ fn invalid_files_are_refused_with_their_error() {
 }
 
 #[test]
-fn saved_text_round_trips_and_garbage_gives_nothing() {
-    assert_eq!(saved_previous(&saved_text(None)), None);
-    assert_eq!(
-        saved_previous(&saved_text(Some("{\"x\": \"é\"}"))).as_deref(),
-        Some("{\"x\": \"é\"}")
-    );
-    assert_eq!(saved_previous("not json"), None);
+fn saved_text_round_trips_and_a_saved_command_never_runs_garbage() {
+    assert_eq!(previous(&saved_text(None)), Ok(None));
+    for line in [
+        "{\"x\": \"é\"}",
+        "{\n  // mine\n  \"command\": \"a \\\"b\\\"\",\n}",
+    ] {
+        assert_eq!(previous(&saved_text(Some(line))), Ok(Some(line.into())));
+    }
+    assert_eq!(saved_command("not json"), None);
     assert_eq!(saved_command(&saved_text(Some("\"odd\""))), None);
     assert_eq!(
         saved_command(&saved_text(Some("{\"command\": \"  \"}"))),
@@ -631,6 +755,156 @@ fn install_and_remove_through_the_system_keep_the_users_line() {
     remove(Os::Mac, &system, saved, Owner::Any).unwrap();
     assert_eq!(system.text(&path()).unwrap(), before);
     assert_eq!(check(Os::Mac, &system, CLI).unwrap().bridge, Bridge::Off);
+}
+
+/// Claude Code's settings with the user's `line.sh` taken over by the bridge, kept in `SAVED`.
+fn taken_over() -> FakeSystem {
+    let system = FakeSystem::default()
+        .env("HOME", "/Users/me")
+        .path("/Users/me/.claude")
+        .file(path(), OWN_LINE);
+    install(Os::Mac, &system, CLI, Path::new(SAVED)).unwrap();
+    system
+}
+
+const OWN_LINE: &str = "{\"statusLine\": {\"type\": \"command\", \"command\": \"line.sh\"}}";
+
+#[test]
+fn a_removal_that_cannot_read_the_kept_line_changes_nothing_and_names_the_file() {
+    let mut system = taken_over();
+    let installed = system.text(&path());
+    system.unreadable.insert(SAVED.into());
+    for owner in [Owner::Any, Owner::This(Path::new(CLI))] {
+        let error = remove(Os::Mac, &system, Path::new(SAVED), owner).unwrap_err();
+        assert!(
+            matches!(&error, FileError::Unreadable { path, .. } if path == Path::new(SAVED)),
+            "{error:?}"
+        );
+        assert_eq!(system.text(&path()), installed);
+    }
+    system.unreadable.clear();
+    remove(Os::Mac, &system, Path::new(SAVED), Owner::Any).unwrap();
+    assert_eq!(
+        system.text(&path()).as_deref(),
+        Some(OWN_LINE),
+        "a later removal puts the line back"
+    );
+}
+
+#[test]
+fn a_removal_with_a_broken_kept_line_changes_nothing_and_names_the_file() {
+    let whole = saved_text(Some("{\"command\": \"line.sh\"}"));
+    let broken = [
+        "",
+        "  \n",
+        "not json",
+        &whole[..whole.len() - 1],
+        "[]",
+        "{}",
+        "{\"previous\": 1}",
+        "{\"previous\": {\"command\": \"line.sh\"}}",
+        "{\"previous\": \"\"}",
+        "{\"previous\": \"{\\\"command\\\": \"}",
+        "{\"previous\": null, \"previous\": \"1\"}",
+    ];
+    let system = taken_over();
+    let installed = system.text(&path());
+    let refused = |what: &str| {
+        let error = remove(Os::Mac, &system, Path::new(SAVED), Owner::Any).unwrap_err();
+        assert!(error.to_string().contains(SAVED), "{what:?}: {error}");
+        assert_eq!(system.text(&path()), installed, "{what:?}");
+    };
+    for text in broken {
+        let bytes = text.as_bytes().to_vec();
+        system.files.borrow_mut().insert(SAVED.into(), bytes);
+        refused(text);
+    }
+    system
+        .files
+        .borrow_mut()
+        .insert(SAVED.into(), vec![b'{', 0xff, b'}']);
+    refused("not UTF-8");
+}
+
+#[test]
+fn a_disconnect_tells_that_a_broken_kept_line_left_the_bridge() {
+    let system = taken_over().file(SAVED, "not json");
+    let installed = system.text(&path());
+    system.replies.borrow_mut().push_back(Ok(Ran {
+        code: Some(1),
+        stdout: String::new(),
+        stderr: "No MCP server found with name: toolcrab\n".into(),
+    }));
+    let claude = Detection {
+        id: AgentId::ClaudeCode,
+        installed: true,
+        program: Some(detect::Found {
+            path: "/usr/local/bin/claude".into(),
+            source: detect::Source::Path,
+        }),
+        config: None,
+        chatgpt_app: false,
+    };
+    let left = disconnect_with_bridge(Os::Mac, &system, &claude, Path::new(CLI), Ok(SAVED.into()));
+    let Ok(Some(error)) = left else {
+        panic!("{left:?}");
+    };
+    let shown = crate::settings_window::agent_rows::bridge_removal_text(&error);
+    assert!(shown.contains(SAVED), "{shown}");
+    assert_eq!(system.text(&path()), installed);
+}
+
+#[test]
+fn a_removal_with_no_line_kept_takes_the_bridge_out_silently() {
+    for saved in [None, Some(saved_text(None))] {
+        let system = taken_over();
+        system.files.borrow_mut().remove(Path::new(SAVED));
+        let system = match &saved {
+            Some(text) => system.file(SAVED, text),
+            None => system,
+        };
+        let done = remove(Os::Mac, &system, Path::new(SAVED), Owner::Any);
+        assert_eq!(done, Ok(()), "{saved:?}");
+        assert_eq!(json(&system.text(&path()).unwrap()), json("{}"));
+    }
+}
+
+#[test]
+fn a_removal_that_does_not_need_the_kept_line_does_not_mind_a_broken_one() {
+    let system = taken_over().file(SAVED, "not json");
+    let mut value = json(&system.text(&path()).unwrap());
+    value["statusLine"] = serde_json::json!({"type": "command", "command": "newer.sh"});
+    let system = system.file(path(), &value.to_string());
+    remove(Os::Mac, &system, Path::new(SAVED), Owner::Any).unwrap();
+    assert_eq!(
+        json(&system.text(&path()).unwrap()),
+        serde_json::json!({"statusLine": {"type": "command", "command": "newer.sh"}}),
+        "only the hooks go"
+    );
+
+    for text in [None, Some(""), Some("{}")] {
+        let system = FakeSystem::default()
+            .env("HOME", "/Users/me")
+            .file(SAVED, "not json");
+        let system = match text {
+            Some(text) => system.file(path(), text),
+            None => system,
+        };
+        let done = remove(Os::Mac, &system, Path::new(SAVED), Owner::Any);
+        assert_eq!(done, Ok(()), "{text:?}");
+        assert_eq!(system.text(&path()).as_deref(), text);
+    }
+
+    let system = taken_over().program(MOVED).file(SAVED, "not json");
+    let theirs = system.text(&path()).unwrap().replace(CLI, MOVED);
+    let system = system.file(path(), &theirs);
+    let owner = Owner::This(Path::new(CLI));
+    assert_eq!(remove(Os::Mac, &system, Path::new(SAVED), owner), Ok(()));
+    assert_eq!(
+        system.text(&path()),
+        Some(theirs),
+        "another copy's bridge stays"
+    );
 }
 
 #[test]
@@ -718,23 +992,146 @@ fn this_copys_bridge_goes_and_another_existing_copys_stays() {
     assert_eq!(after.get("hooks"), None, "this copy's hooks go");
 }
 
+const MODES: [Unreadable; 2] = [Unreadable::Refuse, Unreadable::Drop];
+
+fn remove_as(system: &FakeSystem, unreadable: Unreadable) -> Result<Removed, FileError> {
+    let owner = Owner::This(Path::new(CLI));
+    remove_with(Os::Mac, system, Path::new(SAVED), owner, unreadable)
+}
+
+/// [`Removed`] of this copy's hooks and `line`.
+fn with_hooks(line: Line) -> Removed {
+    Removed {
+        line,
+        hooks: true,
+        other_copy: false,
+    }
+}
+
 #[test]
-fn a_group_mixing_their_hook_with_this_copys_stays_on_disconnect_agents() {
-    let text = serde_json::json!({"hooks": {"SessionStart": [
-        {"hooks": [
-            {"type": "command", "command": "echo hi"},
-            {"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)},
-        ]},
-        {"hooks": [{"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)}]},
-    ]}})
-    .to_string();
-    let after = remove_this_copy(&text, &FakeSystem::default()).expect("changes");
-    assert_eq!(
-        json(&after),
-        serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
-            {"type": "command", "command": "echo hi"},
-            {"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)},
-        ]}]}}),
-        "only Toolcrab's own group goes"
-    );
+fn both_modes_put_a_readable_line_back_byte_for_byte_and_a_second_run_finds_nothing() {
+    let before = "{\n  \"statusLine\": {\n    \"command\":   \"line.sh\", // mine\n    \"padding\": 2\n  },\n  \"a\": [1,2]\n}\n";
+    for mode in MODES {
+        let system = FakeSystem::default()
+            .env("HOME", "/Users/me")
+            .path("/Users/me/.claude")
+            .file(path(), before);
+        install(Os::Mac, &system, CLI, Path::new(SAVED)).unwrap();
+        assert_eq!(remove_as(&system, mode), Ok(with_hooks(Line::PutBack)));
+        assert_eq!(system.text(&path()).as_deref(), Some(before), "{mode:?}");
+        let files = system.files.borrow().clone();
+        assert_eq!(remove_as(&system, mode), Ok(Removed::NOTHING), "{mode:?}");
+        assert_eq!(*system.files.borrow(), files, "nothing is written");
+    }
+}
+
+#[test]
+fn both_modes_remove_the_line_when_none_was_kept() {
+    for mode in MODES {
+        for saved in [None, Some(saved_text(None))] {
+            let system = taken_over();
+            system.files.borrow_mut().remove(Path::new(SAVED));
+            let system = match &saved {
+                Some(text) => system.file(SAVED, text),
+                None => system,
+            };
+            assert_eq!(remove_as(&system, mode), Ok(with_hooks(Line::Removed)));
+            assert_eq!(system.text(&path()).as_deref(), Some("{}"), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn drop_takes_the_bridge_and_leaves_a_kept_file_it_cannot_read() {
+    let before = "{\n  \"model\":  \"opus\", // mine\n  \"statusLine\": {\"command\": \"line.sh\"},\n  \"env\": { \"A\":\"1\" }\n}\n";
+    let left = "{\n  \"model\":  \"opus\", // mine\n  \"env\": { \"A\":\"1\" }\n}\n";
+    let broken: [&[u8]; 5] = [
+        b"",
+        b"not json",
+        b"{\"previous\": \"{\\\"command\\\": \"}",
+        b"{}",
+        &[b'{', 0xff, b'}'],
+    ];
+    let bridged = || {
+        let system = FakeSystem::default()
+            .env("HOME", "/Users/me")
+            .path("/Users/me/.claude")
+            .file(path(), before);
+        install(Os::Mac, &system, CLI, Path::new(SAVED)).unwrap();
+        system
+    };
+    let dropped = |system: &FakeSystem, what: &str| {
+        let installed = system.text(&path());
+        let refused = remove_as(system, Unreadable::Refuse).unwrap_err();
+        assert!(refused.to_string().contains(SAVED), "{what}: {refused}");
+        assert_eq!(system.text(&path()), installed, "{what}");
+
+        let done = remove_as(system, Unreadable::Drop);
+        let line = Line::Dropped {
+            kept: SAVED.into(),
+            why: refused,
+        };
+        assert_eq!(done, Ok(with_hooks(line)), "{what}");
+        assert_eq!(system.text(&path()).as_deref(), Some(left), "{what}");
+        assert_eq!(remove_as(system, Unreadable::Drop), Ok(Removed::NOTHING));
+    };
+    for bytes in broken {
+        let system = bridged();
+        system
+            .files
+            .borrow_mut()
+            .insert(SAVED.into(), bytes.to_vec());
+        dropped(&system, &format!("{bytes:?}"));
+        assert_eq!(system.files.borrow()[Path::new(SAVED)], bytes);
+    }
+    let mut system = bridged();
+    let kept = system.text(Path::new(SAVED));
+    system.unreadable.insert(SAVED.into());
+    dropped(&system, "no permission");
+    assert_eq!(system.text(Path::new(SAVED)), kept);
+}
+
+#[test]
+fn settings_that_cannot_be_changed_stay_as_they_are_in_both_modes() {
+    for mode in MODES {
+        for kept in [None, Some("not json")] {
+            let broken = taken_over().file(path(), "{\"statusLine\": ");
+            let mut read_only = taken_over();
+            read_only.read_only.insert(path());
+            let mut unreadable = taken_over();
+            unreadable.unreadable.insert(path());
+            for system in [broken, read_only, unreadable] {
+                let system = match kept {
+                    Some(text) => system.file(SAVED, text),
+                    None => system,
+                };
+                let files = system.files.borrow().clone();
+                assert!(remove_as(&system, mode).is_err(), "{mode:?} {kept:?}");
+                assert_eq!(*system.files.borrow(), files, "{mode:?} {kept:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn another_existing_copys_bridge_is_told_and_does_not_need_the_kept_line() {
+    let system = taken_over().program(MOVED).file(SAVED, "not json");
+    let theirs = system.text(&path()).unwrap().replace(CLI, MOVED);
+    let system = system.file(path(), &theirs);
+    let kept = Removed {
+        other_copy: true,
+        ..Removed::NOTHING
+    };
+    for mode in MODES {
+        assert_eq!(remove_as(&system, mode), Ok(kept.clone()));
+        assert_eq!(system.text(&path()).as_ref(), Some(&theirs));
+    }
+    let mut split = json(&theirs);
+    split["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = command(Os::Mac, CLI, HOOK_ARG).into();
+    let system = system.file(path(), &split.to_string());
+    let hooks = Removed {
+        hooks: true,
+        ..kept
+    };
+    assert_eq!(remove_as(&system, Unreadable::Drop), Ok(hooks));
 }

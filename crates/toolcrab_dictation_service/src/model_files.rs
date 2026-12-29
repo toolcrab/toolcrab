@@ -9,7 +9,7 @@ use toolcrab_fetch::File;
 use toolcrab_fetch::set::{self, Report};
 use toolcrab_speech::models::{MODELS, Model, VAD};
 
-use super::{Error, Msg};
+use super::{Error, Fault, Msg};
 
 /// Why a model file was not deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub fn remove(
     if downloading == Some(id) {
         return Err(Error::Model(ModelRefusal::Downloading));
     }
-    set::remove(dir, &[file]).map_err(|error| Error::Failed(error.to_string()))
+    set::remove(dir, &[file]).map_err(|error| Error::Failed(Fault::of(error)))
 }
 
 /// Sends the speech download's reports to the controller.
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(handle.snapshot().downloaded, [TURBO_Q5, SMALL_Q5]);
         assert!(matches!(
             handle.model_delete(TURBO_Q5),
-            Err(Error::Failed(reason)) if reason.contains(".part")
+            Err(Error::Failed(fault)) if fault.reason.contains(".part")
         ));
         assert!(!dir.join(model(TURBO_Q5).file).exists());
         assert_eq!(handle.snapshot().downloaded, [SMALL_Q5]);

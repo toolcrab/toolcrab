@@ -83,7 +83,10 @@ pub struct ChunkText {
 /// reported so far consumed. An error leaves the chunks already reported.
 ///
 /// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the carry and the two engines are three separate mutable borrows, and the window's bounds change with every call"
+)]
 pub fn transcribe_window(
     audio: &[f32],
     offset: u32,
@@ -232,7 +235,10 @@ pub struct Draft {
 /// language is the only one, the last confident one when the dictation follows its first chunk,
 /// else the draft's own detection; `carry` is not changed, so the chunks' languages are what they
 /// would be without drafts.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the engines are borrowed mutably while the carry is only read, and the draft's bounds change with every call"
+)]
 pub fn preview(
     audio: &[f32],
     offset: u32,
@@ -520,7 +526,10 @@ mod tests {
     }
 
     /// `run` of a window at `offset` whose chunks before `from` are reported.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors `transcribe_window`, whose every input but the detector and the sink a test sets"
+    )]
     fn run_from(
         audio: &[f32],
         offset: u32,

@@ -11,6 +11,7 @@ mod phrase;
 mod quick;
 mod replacements;
 mod section;
+mod sending;
 mod text_actions;
 mod voice_commands;
 mod voice_phrases;

@@ -348,6 +348,8 @@ fn copy(
 /// Records `selected`, now on the clipboard: in the history marked [`super::Origin::Selection`]
 /// with "Copied", or, `keep_out_of_history`, only the password notice. Neither a record nor a
 /// notice once the copier or the service stopped.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 fn record(
     shared: &Shared,
     store: &Store,
@@ -678,22 +680,22 @@ mod tests {
     };
     use crate::test_dir;
     use crate::test_support::{FakePasteboard, PATIENCE, excluded, text_from};
-    use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, LazyLock};
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::selection::{
         Fetched, MIN_CHARS, OwnWrite, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP,
         WARMING_FOR, read_clipboard,
     };
-    use toolcrab_core::testing::TempDir;
+    use toolcrab_core::testing::{TempDir, fake_token};
     use toolcrab_platform::{
         AppId, CopyFocus, Editability, FakeSelection, PasteboardSnapshot, Pid, RichText,
         SelectionGesture, SelectionSource, SelectionWatch,
     };
 
     const POLL: Duration = Duration::from_millis(5);
-    const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+    static TOKEN: LazyLock<String> = LazyLock::new(|| fake_token(&["gh", "p_"], 36));
 
     fn end_at(x: f64) -> SelectionEnd {
         SelectionEnd {
@@ -1202,9 +1204,9 @@ mod tests {
     #[test]
     fn a_secret_looking_selection_is_written_concealed_and_never_kept() {
         let rig = Rig::new("select-secret", ON);
-        rig.select(TOKEN, "com.apple.Safari", Editability::ReadOnly);
+        rig.select(&TOKEN, "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
-        assert_eq!(rig.writes(), [written(TOKEN, true)]);
+        assert_eq!(rig.writes(), [written(&TOKEN, true)]);
         assert!(rig.shared.entries().is_empty());
         assert_eq!(rig.notice_kinds(), [PASSWORD_NOTICE]);
         rig.select("plain words", "com.apple.Safari", Editability::ReadOnly);
@@ -1732,7 +1734,7 @@ mod tests {
         for (name, runs, stop) in stops {
             for (text, keep_out_of_history, kind) in [
                 ("hello world", false, COPIED_NOTICE),
-                (TOKEN, true, PASSWORD_NOTICE),
+                (TOKEN.as_str(), true, PASSWORD_NOTICE),
             ] {
                 let mut rig = Rig::new(&format!("select-late-{name}-{keep_out_of_history}"), ON);
                 let selected = SelectionRead {
@@ -2270,9 +2272,9 @@ mod tests {
     fn a_likely_password_copied_by_the_app_is_written_again_concealed_and_never_kept() {
         let rig = Rig::new("menu-secret", ON);
         rig.user_copy("the user's copy");
-        rig.offer(in_messages(), Some(plain_text(TOKEN)));
+        rig.offer(in_messages(), Some(plain_text(&TOKEN)));
         rig.end_and_settle();
-        assert_eq!(rig.writes(), [written(TOKEN, true)]);
+        assert_eq!(rig.writes(), [written(&TOKEN, true)]);
         assert_eq!(rig.pasteboard.current(), PasteboardRead::Concealed);
         assert_eq!(rig.shared.entries().len(), 1);
         assert_eq!(rig.notice_kinds(), [COPIED_NOTICE, PASSWORD_NOTICE]);

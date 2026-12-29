@@ -653,6 +653,8 @@ fn ascii_of_latin(c: char) -> Option<&'static str> {
 /// `text`'s letters in rough Latin, lowercase and without accents, `c` and `q` as `k`, without
 /// anything else. A Latin or Cyrillic letter that neither [`ascii_of_latin`] nor
 /// [`latin_of_cyrillic`] knows stays itself. `None` when it has a letter of another script.
+///
+/// Decision record: `docs/adr/0122-learned-names-rough-latin.md`.
 fn latin_fold(text: &str) -> Option<String> {
     let category = CodePointMapData::<GeneralCategory>::new();
     let script = CodePointMapData::<Script>::new();

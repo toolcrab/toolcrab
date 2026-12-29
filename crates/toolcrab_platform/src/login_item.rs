@@ -165,7 +165,7 @@ pub(crate) fn support() -> Support {
 
 /// The entry in the file `path`, read with `parse`; `None` when there is no file. A file that
 /// is not UTF-8 is read as far as it is, so it shows as stale and is rewritten.
-pub fn read_entry(path: &Path, parse: fn(&str) -> LoginEntry) -> Result<Option<LoginEntry>> {
+pub fn read_entry<T>(path: &Path, parse: fn(&str) -> T) -> Result<Option<T>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(parse(&String::from_utf8_lossy(&bytes)))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

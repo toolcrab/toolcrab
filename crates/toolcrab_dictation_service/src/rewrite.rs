@@ -144,7 +144,13 @@ pub fn fill(instruction: &str, d: &Dictation, target: Option<&str>) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "with `test-support` alone no answer is scripted in steps; only the tests of this crate do that"
+    )
+)]
 pub mod fake {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -396,7 +402,7 @@ mod tests {
                     partial: " \n".into(),
                 }),
             ),
-            (LlmError::OutOfMemory, failed(LlmError::OutOfMemory)),
+            (LlmError::OutOfMemory, RewriteError::OutOfMemory),
             (
                 LlmError::Engine("decode -1".into()),
                 failed(LlmError::Engine("decode -1".into())),

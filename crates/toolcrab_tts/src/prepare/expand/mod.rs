@@ -93,6 +93,11 @@ impl Noun {
     fn counted(&self, one: bool) -> &'static str {
         if one { self.forms[0] } else { self.forms[3] }
     }
+
+    /// Whether it is money: it has cents, or it is the pound of a language that gives it none.
+    fn is_currency(&self) -> bool {
+        self.cents.is_some() || self.short.contains(&"£")
+    }
 }
 
 const fn noun(short: &'static [&'static str], forms: [&'static str; 4], gender: Gender) -> Noun {
@@ -192,11 +197,14 @@ struct Latin {
     rivals: &'static [Language],
     /// Scale words after a number ("Mio."), like units.
     scales: &'static [Noun],
-    /// Scale words, lower case, beyond the forms of `scales`; never said, only known by
-    /// [`written_scale`] ("mil", "million").
+    /// Scale words and short forms, lower case, beyond the forms of `scales`; never said, only
+    /// known by [`written_scale`] ("mil", "million", "md").
     scales_written: &'static [&'static str],
-    /// The word between a scale and the noun it counts ("5 millones de dólares"), or "".
-    scale_link: &'static str,
+    /// The words, lower case, between a scale and the noun it counts ("5 millones de dólares");
+    /// one that ends in "'" is glued to the noun ("5 millions d'euros").
+    scale_links: &'static [&'static str],
+    /// The names for more of a currency that also name another thing ("livres": pounds, books).
+    homonyms: &'static [&'static str],
     /// The language's rules at any token, tried after short forms and before numbers.
     token: fn(&Lang, &[Token], usize) -> Option<Said>,
     /// The language's rules at a number with no sign before it, not after `+` or a letter: the
@@ -1025,11 +1033,8 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             _ => {}
         }
     }
-    if let Some(sign) = prefix
-        && !dot
-        && let Some(after) = named_again(lang, t, next, sign)
-    {
-        let (named, after, ends) = after;
+    if let Some(said) = unit {
+        let (named, after, ends) = said_once(lang, t, &value, scale, (said, next, dot));
         (unit, next, dot) = (Some(named), after, ends);
     }
     let accusative = is(t.get(next), Kind::Space)
@@ -1057,28 +1062,90 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     Some((format!("{words}{}", if dot { "." } else { "" }), next))
 }
 
-/// The name or sign of `unit` at `j`, after an amount that already says `unit` ("€21 Mio. Euro",
-/// "$5 USD", "$5 mill. de dólares"): the noun to say for both (`unit`, or a fuller name of it,
-/// "US-Dollar"), the index after it and whether its dot ends the sentence. `None` for another noun,
-/// after a line break or a tab, for a part of a compound ("Euro-Anleihen") and for a sign or a code
-/// that belongs to the next number ("€5 €6").
+/// The currency `unit` to say after `value` and `scale`, the index after it and whether its dot ends
+/// the sentence, when the amount so far ends at `next` with `dot`: the same currency
+/// [`named_again`] there is taken with it. Not when `dot` ends the sentence, nor for a name of
+/// [`Latin::homonyms`] after a link that does not belong to the number ("10 £ de livres", but
+/// "1 000 000 £ de livres").
+///
+/// Decision record: `docs/adr/0127-currency-named-twice.md`.
+fn said_once(
+    lang: &Lang,
+    t: &[Token],
+    value: &Value,
+    scale: Option<&Noun>,
+    (unit, next, dot): (&'static Noun, usize, bool),
+) -> (&'static Noun, usize, bool) {
+    let round = match value {
+        Value::Int(n) | Value::Range(_, n) => *n > 0 && n % 1_000_000 == 0,
+        Value::Decimal(..) => false,
+    };
+    let other_thing = !round
+        && scale.is_none()
+        && link_at(lang, t, next)
+        && lang
+            .latin()
+            .is_some_and(|latin| latin.homonyms.contains(&unit.counted(false)));
+    let again = if dot || other_thing {
+        None
+    } else {
+        named_again(lang, t, next, unit)
+    };
+    again.unwrap_or((unit, next, dot))
+}
+
+/// The name or sign of the currency `unit` at `j`, after an amount that already says `unit`, its
+/// sign before the number or after it ("€21 Mio. Euro", "$5 USD", "$5 mill. de dólares",
+/// "1 000 000 € d'euros"): the noun to say for both (`unit`, or a fuller name of it, "US-Dollar"),
+/// the index after it and whether its dot ends the sentence. `None` for a unit that is no currency
+/// ("10 h d'heures"), and where [`named`] finds another noun or none.
+///
+/// Decision record: `docs/adr/0127-currency-named-twice.md`.
 fn named_again(
     lang: &Lang,
     t: &[Token],
     j: usize,
     unit: &'static Noun,
 ) -> Option<(&'static Noun, usize, bool)> {
-    let link = lang.latin().map_or("", |latin| latin.scale_link);
-    let linked = !link.is_empty()
-        && group_space(t.get(j))
-        && t.get(j + 1).is_some_and(|token| token.text == link)
-        && is(t.get(j + 2), Kind::Space);
+    let (noun, next, dot) = named(lang, t, j).filter(|_| unit.is_currency())?;
+    let fuller =
+        (noun.forms[0].strip_suffix(unit.forms[0])).is_some_and(|lead| lead.ends_with('-'));
+    (std::ptr::eq(noun, unit) || fuller).then_some((noun, next, dot))
+}
+
+/// [`Latin::scale_links`], or none.
+fn scale_links(lang: &Lang) -> &'static [&'static str] {
+    lang.latin().map_or(&[][..], |latin| latin.scale_links)
+}
+
+/// Whether a space, a word of [`Latin::scale_links`] and a space come at `j` (" de ").
+fn link_at(lang: &Lang, t: &[Token], j: usize) -> bool {
+    group_space(t.get(j))
+        && t.get(j + 1)
+            .is_some_and(|token| scale_links(lang).contains(&token.text))
+        && is(t.get(j + 2), Kind::Space)
+}
+
+/// The unit at `j` that an amount before it counts, by its name or its sign, with or without a word
+/// of [`Latin::scale_links`] before it ("euros", "de dólares", "d'euros"): the unit, the index after
+/// it and whether its dot ends the sentence. `None` after a line break or a tab, for a part of a
+/// compound ("Euro-Anleihen") and for a sign or a code that belongs to the next number ("€5 €6").
+fn named(lang: &Lang, t: &[Token], j: usize) -> Option<(&'static Noun, usize, bool)> {
+    let links = scale_links(lang);
+    let linked = link_at(lang, t, j);
     let j = if linked { j + 2 } else { j };
     let spaced = is(t.get(j), Kind::Space);
     if spaced && !group_space(t.get(j)) {
         return None;
     }
-    let (noun, next, dot) = match noun_at(lang, lang.units, t, j)? {
+    let elided = t
+        .get(j + 1)
+        .filter(|_| spaced && !linked)
+        .and_then(|token| token.text.split_once(|c| APOSTROPHES.contains(c)))
+        .filter(|(link, _)| links.contains(&format!("{link}'").as_str()))
+        .and_then(|(_, name)| lang.units.iter().find(|noun| noun.forms.contains(&name)))
+        .map(Found::Written);
+    let (noun, next, dot) = match elided.or_else(|| noun_at(lang, lang.units, t, j))? {
         Found::Short(noun, next, dot) => {
             let k = next + usize::from(is(t.get(next), Kind::Space));
             if is(t.get(k), Kind::Num) {
@@ -1090,9 +1157,7 @@ fn named_again(
     };
     let compound =
         t.get(next).is_some_and(|token| token.text == "-") && is(t.get(next + 1), Kind::Word);
-    let fuller =
-        (noun.forms[0].strip_suffix(unit.forms[0])).is_some_and(|lead| lead.ends_with('-'));
-    ((std::ptr::eq(noun, unit) || fuller) && !compound).then_some((noun, next, dot))
+    (!compound).then_some((noun, next, dot))
 }
 
 /// The index after a scale word written out at `j`, after at most one space, in any case: a form

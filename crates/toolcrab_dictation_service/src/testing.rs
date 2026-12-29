@@ -83,7 +83,11 @@ impl Clock for FakeClock {
 pub struct FakeMic {
     ring: Arc<Mutex<Option<Producer<f32>>>>,
     no_device: Arc<AtomicBool>,
+    /// Runs at the next start of a capture, which then fails.
+    broken_start: Arc<Mutex<Option<Hook>>>,
 }
+
+type Hook = Box<dyn FnOnce() + Send>;
 
 impl FakeMic {
     /// Pushes `samples`, waiting for the writer to make room. What fits in the ring arrives in
@@ -122,6 +126,10 @@ impl Capture for MicCapture {
     }
 
     fn start(&mut self, ring: Producer<f32>, _: Arc<Signals>) -> engine::Result<()> {
+        if let Some(hook) = lock(&self.0.broken_start).take() {
+            hook();
+            return Err("the capture does not start".into());
+        }
         *lock(&self.0.ring) = Some(ring);
         Ok(())
     }
@@ -861,7 +869,7 @@ pub fn in_state(state: State) -> Dictation {
         State::Failed => {
             d.stop(5_000, None).unwrap();
             d.take("turbo-q5_0").unwrap();
-            d.fail("boom".into()).unwrap();
+            d.fail("boom".into(), Failure::Decoder).unwrap();
         }
     }
     d

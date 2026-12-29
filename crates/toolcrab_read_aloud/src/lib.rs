@@ -57,7 +57,7 @@ pub const PLAY_SAMPLE: &str = "read_aloud.play_sample";
 /// The `default_language` word for the app's language when the voices speak it, else English.
 pub const AUTO: &str = "auto";
 /// The `portuguese_numbers` words and what each chooses.
-const PORTUGUESE_NUMBERS: [(&str, Portuguese); 2] = [
+const PORTUGUESE_WORDS: [(&str, Portuguese); 2] = [
     ("brazil", Portuguese::Brazil),
     ("portugal", Portuguese::Portugal),
 ];
@@ -93,7 +93,7 @@ pub struct ReadAloudSettings {
     pub voice_pt: String,
     pub voice_ru: String,
     pub voice_uk: String,
-    /// [`AUTO`] (by the system's language, [`portuguese_of`]), `brazil` or `portugal`: whose
+    /// [`AUTO`] (by the system's languages, [`portuguese_of`]), `brazil` or `portugal`: whose
     /// number words Portuguese is read with. Any other word reads as [`AUTO`].
     pub portuguese_numbers: String,
 }
@@ -151,15 +151,15 @@ impl ReadAloudSettings {
     }
 
     /// Whose number words Portuguese is read with on a system in `languages` (most preferred
-    /// first): the chosen ones, else [`portuguese_of`] the first language.
+    /// first): the chosen ones, else those of [`portuguese_of`].
     pub fn portuguese(&self, languages: &[impl AsRef<str>]) -> Portuguese {
         self.chosen_portuguese()
-            .unwrap_or_else(|| portuguese_of(languages.first().map_or("", AsRef::as_ref)))
+            .unwrap_or_else(|| portuguese_of(languages))
     }
 
     /// The choice of `portuguese_numbers`; `None` for [`AUTO`] and an unknown word.
     pub fn chosen_portuguese(&self) -> Option<Portuguese> {
-        PORTUGUESE_NUMBERS
+        PORTUGUESE_WORDS
             .iter()
             .find(|(word, _)| *word == self.portuguese_numbers)
             .map(|(_, portuguese)| *portuguese)
@@ -197,16 +197,20 @@ impl ReadAloudSettings {
     }
 }
 
-/// The number words of the Portuguese that the OS language `tag` (`pt-PT`, `pt_BR.UTF-8`) names:
-/// Portugal's for `pt-PT` and the regions that inherit from it in Unicode CLDR; Brazil's for any
-/// other region, for `pt` without one and for another language.
-pub fn portuguese_of(tag: &str) -> Portuguese {
-    let region = toolcrab_ui::i18n::region(tag);
-    match (
-        toolcrab_ui::i18n::primary_subtag(tag).as_str(),
-        region.as_deref(),
-    ) {
-        ("pt", Some(region)) if EUROPEAN_REGIONS.contains(&region) => Portuguese::Portugal,
+/// The number words of the first Portuguese among the OS languages `languages` (`pt-PT`,
+/// `pt_BR.UTF-8`; most preferred first): Portugal's for `pt-PT` and the regions that inherit from
+/// it in Unicode CLDR; Brazil's for any other region, for `pt` without one and for a list without
+/// Portuguese.
+///
+/// Decision record: `docs/adr/0126-portuguese-number-words.md`.
+pub fn portuguese_of(languages: &[impl AsRef<str>]) -> Portuguese {
+    let region = languages
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|tag| toolcrab_ui::i18n::primary_subtag(tag) == "pt")
+        .and_then(toolcrab_ui::i18n::region);
+    match region {
+        Some(region) if EUROPEAN_REGIONS.contains(&region.as_str()) => Portuguese::Portugal,
         _ => Portuguese::Brazil,
     }
 }
@@ -214,8 +218,8 @@ pub fn portuguese_of(tag: &str) -> Portuguese {
 /// The word of `portuguese` in `portuguese_numbers`.
 pub fn portuguese_word(portuguese: Portuguese) -> &'static str {
     match portuguese {
-        Portuguese::Brazil => PORTUGUESE_NUMBERS[0].0,
-        Portuguese::Portugal => PORTUGUESE_NUMBERS[1].0,
+        Portuguese::Brazil => PORTUGUESE_WORDS[0].0,
+        Portuguese::Portugal => PORTUGUESE_WORDS[1].0,
     }
 }
 
@@ -364,13 +368,14 @@ pub fn settings() -> Vec<SettingSpec> {
         Kind::Enum(
             [AUTO]
                 .into_iter()
-                .chain(PORTUGUESE_NUMBERS.map(|(word, _)| word))
+                .chain(PORTUGUESE_WORDS.map(|(word, _)| word))
                 .collect(),
         ),
         json!(defaults.portuguese_numbers),
         "Whose number words Portuguese is read with: brazil (16 is dezesseis, a thousand million \
-         is um bilhão), portugal (dezasseis, mil milhões) or auto (by the system's first \
-         language: portugal for pt-PT and the regions Unicode CLDR groups with it, else brazil).",
+         is um bilhão), portugal (dezasseis, mil milhões) or auto (by the first \
+         Portuguese among the system's languages: portugal for pt-PT and the regions Unicode CLDR \
+         groups with it, else brazil).",
     ));
     specs
 }

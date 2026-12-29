@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use toolcrab_fetch::set::{self, Downloads, Fetch, ModelState, Report};
+use toolcrab_fetch::set::{self, Downloads, FailureCause, Fetch, ModelState, Report};
 use toolcrab_llm::{ModelKind, Options};
 
 use crate::catalog::{self, Keep, TEXT_DIR, TEXT_MODELS};
@@ -28,10 +28,10 @@ pub struct TextModels {
     pub models: Vec<TextModelState>,
     /// The model in memory.
     pub loaded: Option<ModelKind>,
-    /// The last deletion that failed: its model and the file system's error. Cleared when a
+    /// The last deletion that failed: its model and why. Cleared when a
     /// [`TextService::delete`] or [`TextService::download`] of that model starts, and by
     /// [`TextService::stop`].
-    pub delete_error: Option<(ModelKind, String)>,
+    pub delete_error: Option<(ModelKind, DeleteFailure)>,
 }
 
 impl Default for TextModels {
@@ -63,6 +63,15 @@ pub struct TextModelState {
     pub state: ModelState,
 }
 
+/// Why the file system did not delete a model's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteFailure {
+    /// What a window says.
+    pub cause: FailureCause,
+    /// The error as written, in English, for the CLI, MCP and the log.
+    pub detail: String,
+}
+
 /// Why the service did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -70,8 +79,8 @@ pub enum Refused {
     Stopped,
     /// The model downloads now.
     Downloading,
-    /// The file system refused; its error.
-    Failed(String),
+    /// The file system refused.
+    Failed(DeleteFailure),
 }
 
 impl fmt::Display for Refused {
@@ -79,7 +88,7 @@ impl fmt::Display for Refused {
         match self {
             Self::Stopped => f.write_str("the text model service is stopped"),
             Self::Downloading => f.write_str("the text model downloads now"),
-            Self::Failed(why) => write!(f, "the text model's file: {why}"),
+            Self::Failed(why) => write!(f, "the text model's file: {}", why.detail),
         }
     }
 }
@@ -126,7 +135,7 @@ struct Started {
     /// Whether each file of [`TEXT_MODELS`] was on disk at the last look.
     present: [bool; TEXT_MODELS.len()],
     /// [`TextModels::delete_error`].
-    delete_error: Option<(ModelKind, String)>,
+    delete_error: Option<(ModelKind, DeleteFailure)>,
 }
 
 impl Started {
@@ -405,8 +414,12 @@ impl TextService {
             result = if downloads.holds(model.id) {
                 Err(Refused::Downloading)
             } else {
-                set::remove(&started.dir, &[model.fetch_file()])
-                    .map_err(|error| Refused::Failed(error.to_string()))
+                set::remove(&started.dir, &[model.fetch_file()]).map_err(|error| {
+                    Refused::Failed(DeleteFailure {
+                        cause: FailureCause::of_disk(&error),
+                        detail: error.to_string(),
+                    })
+                })
             };
             if let Err(Refused::Failed(why)) = &result {
                 started.delete_error = Some((kind, why.clone()));

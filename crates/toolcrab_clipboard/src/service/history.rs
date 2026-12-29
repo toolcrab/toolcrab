@@ -138,6 +138,11 @@ impl Entry {
             .flatten()
     }
 
+    /// Whether both are the same entry, or two entries of the same content.
+    pub(super) fn is_same(&self, other: &Entry) -> bool {
+        self.id == other.id || self.kind.same_content(&other.kind)
+    }
+
     pub fn is_likely_secret(&self) -> bool {
         self.secret == Some(SecretMark::Likely)
     }
@@ -226,26 +231,58 @@ enum Merge {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taken {
     pub entry: Entry,
-    /// The id and copy time of the entry right after it (older), `None` when it was the oldest.
-    next: Option<(String, u64)>,
-}
-
-/// The id and copy time of `entry`; another copy of it changes the time.
-fn place_of(entry: &Entry) -> (String, u64) {
-    (entry.id.clone(), entry.created_at)
+    serial: i64,
 }
 
 /// The history. Kept internally in copy order (newest first) and shown pinned-first, so an
 /// unpinned entry returns to its copy-order place.
+///
+/// Decision record: `docs/adr/0121-clipboard-entry-put-back.md`.
 #[derive(Debug, Default)]
 pub struct History {
     entries: Vec<Entry>,
+    /// The serial of each entry's latest copy, at the same index as in `entries`: a newer copy has
+    /// a higher one, so they strictly fall. Never saved.
+    serials: Vec<i64>,
+    /// The highest serial given so far. Loaded entries have it or lower ones.
+    last_serial: i64,
 }
 
 impl History {
     /// A history with these entries in copy order, newest first (as saved on disk).
     pub fn from_entries(entries: Vec<Entry>) -> Self {
-        Self { entries }
+        let serials = (0..).map(|age: i64| -age).take(entries.len()).collect();
+        Self {
+            entries,
+            serials,
+            last_serial: 0,
+        }
+    }
+
+    fn next_serial(&mut self) -> i64 {
+        self.last_serial += 1;
+        self.last_serial
+    }
+
+    fn add_on_top(&mut self, entry: Entry) {
+        let serial = self.next_serial();
+        self.entries.insert(0, entry);
+        self.serials.insert(0, serial);
+    }
+
+    fn remove_at(&mut self, index: usize) -> Taken {
+        Taken {
+            entry: self.entries.remove(index),
+            serial: self.serials.remove(index),
+        }
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&Entry) -> bool) {
+        let kept: Vec<bool> = self.entries.iter().map(keep).collect();
+        let mut entry_kept = kept.iter();
+        self.entries.retain(|_| entry_kept.next() == Some(&true));
+        let mut serial_kept = kept.iter();
+        self.serials.retain(|_| serial_kept.next() == Some(&true));
     }
 
     /// The entries as shown: pinned first, then the rest; each group newest first.
@@ -306,7 +343,7 @@ impl History {
             .position(|old| old.kind.same_content(&entry.kind));
         match existing {
             Some(index) => {
-                let mut old = self.entries.remove(index);
+                let mut old = self.remove_at(index).entry;
                 if let Some(file) = entry.kind.image_file()
                     && old.kind.image_file() != Some(file)
                 {
@@ -331,9 +368,9 @@ impl History {
                         .flat_map(RichFiles::names)
                         .map(str::to_string),
                 );
-                self.entries.insert(0, old);
+                self.add_on_top(old);
             }
-            None => self.entries.insert(0, entry),
+            None => self.add_on_top(entry),
         }
         orphans.extend(self.trim());
         orphans
@@ -347,24 +384,14 @@ impl History {
         Some(self.trim())
     }
 
-    /// Removes the entry with `id`. Returns its files (image, formatting) as orphans, or `None` when
-    /// there is no such entry.
-    pub fn delete(&mut self, id: &str) -> Option<Vec<String>> {
-        let index = self.entries.iter().position(|entry| entry.id == id)?;
-        Some(self.entries.remove(index).owned_files())
-    }
-
-    /// Takes the entry with `id` out, keeping its files, to be put back by [`History::put_back`];
-    /// `None` when there is no such entry.
+    /// Takes the entry with `id` out; [`History::put_back`] can bring it back. `None` when there is
+    /// no such entry.
     pub fn take(&mut self, id: &str) -> Option<Taken> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
-        let entry = self.entries.remove(index);
-        let next = self.entries.get(index).map(place_of);
-        Some(Taken { entry, next })
+        Some(self.remove_at(index))
     }
 
-    /// Takes out what [`clear(all)`](History::clear) would remove, keeping the files; putting the
-    /// result back last to first restores the order.
+    /// Takes out every unpinned entry, or every entry when `all`, in copy order.
     pub fn take_cleared(&mut self, all: bool) -> Vec<Taken> {
         let ids: Vec<String> = self
             .entries
@@ -377,20 +404,26 @@ impl History {
 
     /// `entry`, a new copy not in the history, as if taken from the top: [`History::put_back`]
     /// adds it below every copy made after it and above every older one.
-    pub fn taken_new(&self, entry: Entry) -> Taken {
-        let next = self.entries.first().map(place_of);
-        Taken { entry, next }
+    ///
+    /// Decision record: `docs/adr/0121-clipboard-entry-put-back.md`.
+    pub fn taken_new(&mut self, entry: Entry) -> Taken {
+        let serial = self.next_serial();
+        Taken { entry, serial }
     }
 
     /// Removes the unpinned, unmarked entry with the same content as `kind` (an earlier copy
-    /// of a password now held back); a pinned or marked one stays. Its files, or `None` when
-    /// nothing went.
-    pub fn remove_unmarked_same(&mut self, kind: &EntryKind) -> Option<Vec<String>> {
+    /// of a password now held back) and returns it; a pinned or marked one stays.
+    pub fn remove_unmarked_same(&mut self, kind: &EntryKind) -> Option<Entry> {
         let index = self
             .entries
             .iter()
             .position(|old| old.kind.same_content(kind) && old.secret.is_none() && !old.pinned)?;
-        Some(self.entries.remove(index).owned_files())
+        Some(self.remove_at(index).entry)
+    }
+
+    /// True when entry `id` is in the history.
+    pub fn has_id(&self, id: &str) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
     }
 
     /// True when an entry has the same content.
@@ -437,27 +470,26 @@ impl History {
         self.entries.iter().any(Entry::is_likely_secret)
     }
 
-    /// Removes the unpinned entries still marked [`SecretMark::Likely`] whose latest copy is at
-    /// least [`LIKELY_SECRET_LIFETIME_SECS`] before `now` (Unix seconds). Their files, or `None`
-    /// when nothing went.
-    pub fn remove_expired_secrets(&mut self, now: u64) -> Option<Vec<String>> {
-        let before = self.entries.len();
-        let mut orphans = Vec::new();
-        self.entries.retain(|entry| {
+    /// Removes and returns the unpinned entries still marked [`SecretMark::Likely`] whose latest
+    /// copy is at least [`LIKELY_SECRET_LIFETIME_SECS`] before `now` (Unix seconds).
+    pub fn remove_expired_secrets(&mut self, now: u64) -> Vec<Entry> {
+        let mut gone = Vec::new();
+        self.retain(|entry| {
             let expired = entry.is_expired_secret(now);
             if expired {
-                orphans.extend(entry.owned_files());
+                gone.push(entry.clone());
             }
             !expired
         });
-        (self.entries.len() != before).then_some(orphans)
+        gone
     }
 
-    /// Puts a taken entry back where it was in copy order: right before the entry that followed
-    /// it. When that one is gone or was copied again, or there was none, its own copy time
-    /// ([`Entry::created_at`]) gives the place, below the entries copied in the same second.
+    /// Puts a taken entry back in its place in copy order: below every entry copied after it and
+    /// above every entry copied before it, whatever their [`Entry::created_at`] says.
     /// Returns the files the limit dropped, or the entry itself when the same content was copied
     /// again meanwhile.
+    ///
+    /// Decision record: `docs/adr/0121-clipboard-entry-put-back.md`.
     pub fn put_back(&mut self, taken: Taken) -> Result<Vec<String>, Box<Entry>> {
         self.insert_back(taken)?;
         Ok(self.trim())
@@ -477,7 +509,7 @@ impl History {
     }
 
     fn insert_back(&mut self, taken: Taken) -> Result<(), Box<Entry>> {
-        let Taken { entry, next } = taken;
+        let Taken { entry, serial } = taken;
         if self
             .entries
             .iter()
@@ -485,42 +517,17 @@ impl History {
         {
             return Err(Box::new(entry));
         }
-        let place = next
-            .and_then(|(id, copied_at)| {
-                self.entries
-                    .iter()
-                    .position(|old| old.id == id && old.created_at == copied_at)
-            })
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .position(|old| old.created_at < entry.created_at)
-            })
-            .unwrap_or(self.entries.len());
+        let place = self.serials.partition_point(|&newer| newer > serial);
         self.entries.insert(place, entry);
+        self.serials.insert(place, serial);
         Ok(())
-    }
-
-    /// Removes every unpinned entry, or every entry when `all`. Returns how many were removed
-    /// and the files they owned.
-    pub fn clear(&mut self, all: bool) -> (usize, Vec<String>) {
-        let mut orphans = Vec::new();
-        let before = self.entries.len();
-        self.entries.retain(|entry| {
-            let keep = entry.pinned && !all;
-            if !keep {
-                orphans.extend(entry.owned_files());
-            }
-            keep
-        });
-        (before - self.entries.len(), orphans)
     }
 
     /// Drops unpinned entries beyond the limit (oldest first) and returns their files.
     fn trim(&mut self) -> Vec<String> {
         let mut orphans = Vec::new();
         let mut unpinned = 0;
-        self.entries.retain(|entry| {
+        self.retain(|entry| {
             if entry.pinned {
                 return true;
             }
@@ -552,6 +559,18 @@ pub(crate) mod tests {
             secret: None,
             origin: None,
         }
+    }
+
+    /// Takes entry `id` out for good; the files it owned.
+    pub(crate) fn delete(history: &mut History, id: &str) -> Option<Vec<String>> {
+        history.take(id).map(|taken| taken.entry.owned_files())
+    }
+
+    /// [`History::take_cleared`] for good: how many went and the files they owned.
+    fn clear(history: &mut History, all: bool) -> (usize, Vec<String>) {
+        let taken = history.take_cleared(all);
+        let files = taken.iter().flat_map(|taken| taken.entry.owned_files());
+        (taken.len(), files.collect())
     }
 
     fn pinned(mut entry: Entry) -> Entry {
@@ -698,12 +717,12 @@ pub(crate) mod tests {
     fn delete_clear_and_the_limit_hand_back_the_formatting_files() {
         let mut history = History::default();
         history.add(formatted("a", "x", "a", true, true));
-        assert_eq!(history.delete("a").unwrap(), ["a.rtf", "a.html"]);
+        assert_eq!(delete(&mut history, "a").unwrap(), ["a.rtf", "a.html"]);
         history.add(formatted("p", "pinned", "p", true, false));
         history.set_pinned("p", true);
         history.add(formatted("u", "unpinned", "u", false, true));
-        assert_eq!(history.clear(false), (1, vec!["u.html".to_string()]));
-        assert_eq!(history.clear(true), (1, vec!["p.rtf".to_string()]));
+        assert_eq!(clear(&mut history, false), (1, vec!["u.html".to_string()]));
+        assert_eq!(clear(&mut history, true), (1, vec!["p.rtf".to_string()]));
         history.add(formatted("old", "oldest", "old", true, false));
         let mut orphans = Vec::new();
         for i in 0..MAX_UNPINNED {
@@ -1010,30 +1029,33 @@ pub(crate) mod tests {
     #[test]
     fn delete_from_the_middle_keeps_the_rest_in_order() {
         let mut history = history_of(5);
-        assert_eq!(history.delete("e2"), Some(vec![]));
+        assert_eq!(delete(&mut history, "e2"), Some(vec![]));
         assert_eq!(ids(&history), ["e0", "e1", "e3", "e4"]);
     }
 
     #[test]
     fn delete_the_last_remaining_entry() {
         let mut history = history_of(1);
-        assert_eq!(history.delete("e0"), Some(vec![]));
+        assert_eq!(delete(&mut history, "e0"), Some(vec![]));
         assert!(history.entries().is_empty());
-        assert_eq!(history.delete("e0"), None);
+        assert_eq!(delete(&mut history, "e0"), None);
     }
 
     #[test]
     fn delete_pinned_and_image_entries() {
         let mut history = History::from_entries(vec![pinned(image("img", "h")), text("t", "x")]);
-        assert_eq!(history.delete("img"), Some(vec!["img.png".to_string()]));
+        assert_eq!(
+            delete(&mut history, "img"),
+            Some(vec!["img.png".to_string()])
+        );
         assert_eq!(ids(&history), ["t"]);
     }
 
     #[test]
     fn delete_unknown_id_is_none() {
         let mut history = history_of(2);
-        assert_eq!(history.delete("nope"), None);
-        assert_eq!(history.delete(""), None);
+        assert_eq!(delete(&mut history, "nope"), None);
+        assert_eq!(delete(&mut history, ""), None);
         assert_eq!(ids(&history), ["e0", "e1"]);
     }
 
@@ -1045,7 +1067,7 @@ pub(crate) mod tests {
             image("i", "h2"),
             text("t", "x"),
         ]);
-        assert_eq!(history.clear(false), (2, vec!["i.png".to_string()]));
+        assert_eq!(clear(&mut history, false), (2, vec!["i.png".to_string()]));
         assert_eq!(ids(&history), ["p", "pi"]);
     }
 
@@ -1057,7 +1079,7 @@ pub(crate) mod tests {
             text("t", "x"),
         ]);
         assert_eq!(
-            history.clear(true),
+            clear(&mut history, true),
             (3, vec!["pi.png".to_string(), "i.png".to_string()])
         );
         assert!(history.entries().is_empty());
@@ -1065,10 +1087,10 @@ pub(crate) mod tests {
 
     #[test]
     fn clear_on_empty_or_all_pinned_history_removes_nothing() {
-        assert_eq!(History::default().clear(false), (0, vec![]));
-        assert_eq!(History::default().clear(true), (0, vec![]));
+        assert_eq!(clear(&mut History::default(), false), (0, vec![]));
+        assert_eq!(clear(&mut History::default(), true), (0, vec![]));
         let mut history = History::from_entries(vec![pinned(text("p", "x"))]);
-        assert_eq!(history.clear(false), (0, vec![]));
+        assert_eq!(clear(&mut history, false), (0, vec![]));
         assert_eq!(ids(&history), ["p"]);
     }
 
@@ -1107,15 +1129,10 @@ pub(crate) mod tests {
 
     #[test]
     fn take_and_put_back_restores_the_exact_entry_in_its_place() {
-        for (id, expected_next) in [("e0", Some("e1")), ("e2", Some("e3")), ("e4", None)] {
+        for id in ["e0", "e2", "e4"] {
             let mut history = history_of(5);
             let before = history.in_copy_order().to_vec();
             let taken = history.take(id).unwrap();
-            assert_eq!(
-                taken.next.as_ref().map(|(id, _)| id.as_str()),
-                expected_next,
-                "{id}"
-            );
             assert_eq!(history.in_copy_order().len(), 4);
             assert_eq!(history.put_back(taken), Ok(vec![]));
             assert_eq!(
@@ -1128,7 +1145,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn put_back_keeps_pin_time_files_and_follows_its_neighbour() {
+    fn put_back_keeps_pin_time_and_files_and_goes_between_newer_and_older() {
         let mut entry = formatted("f", "styled", "s", true, true);
         entry.pinned = true;
         entry.created_at = 4242;
@@ -1137,21 +1154,21 @@ pub(crate) mod tests {
             History::from_entries(vec![text("a", "1"), entry.clone(), text("b", "2")]);
         let taken = history.take("f").unwrap();
         history.add(text("new", "newer copy"));
-        history.delete("a");
+        delete(&mut history, "a");
         assert_eq!(history.put_back(taken), Ok(vec![]));
         assert_eq!(
             copy_order(&history),
             ["new", "f", "b"],
-            "still right before `b`"
+            "below the newer copy, above the older one"
         );
         assert_eq!(history.entries()[0], entry, "pinned first, unchanged");
     }
 
     #[test]
-    fn put_back_without_its_neighbour_goes_by_its_copy_time_and_the_oldest_goes_last() {
+    fn put_back_without_its_neighbour_keeps_the_copy_order_and_the_oldest_goes_last() {
         let mut history = history_of(4);
         let taken = history.take("e1").unwrap();
-        history.delete("e2");
+        delete(&mut history, "e2");
         history.put_back(taken).unwrap();
         assert_eq!(copy_order(&history), ["e0", "e1", "e3"]);
 
@@ -1163,7 +1180,7 @@ pub(crate) mod tests {
 
         let mut history = history_of(3);
         let taken = history.take("e1").unwrap();
-        history.clear(true);
+        clear(&mut history, true);
         history.put_back(taken).unwrap();
         assert_eq!(copy_order(&history), ["e1"], "an emptied history");
     }
@@ -1327,29 +1344,28 @@ pub(crate) mod tests {
         let mut early = history();
         assert_eq!(
             early.remove_expired_secrets(created + lifetime - 1),
-            None,
+            [],
             "5 min - 1 s"
         );
         assert_eq!(early.entries().len(), 4);
-        assert_eq!(history().remove_expired_secrets(created), None);
+        assert_eq!(history().remove_expired_secrets(created), []);
         assert_eq!(
             history().remove_expired_secrets(0),
-            None,
+            [],
             "a clock before the copy"
         );
         let mut due = history();
         assert!(due.has_likely_secret());
-        assert_eq!(
-            due.remove_expired_secrets(created + lifetime),
-            Some(vec!["l.rtf".to_string()])
-        );
+        let gone = due.remove_expired_secrets(created + lifetime);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].owned_files(), ["l.rtf"]);
         assert_eq!(
             ids(&due),
             ["pinned", "kept", "plain"],
             "pinned, kept and plain stay"
         );
         assert!(due.has_likely_secret(), "the pinned one");
-        assert_eq!(due.remove_expired_secrets(created + 10 * lifetime), None);
+        assert_eq!(due.remove_expired_secrets(created + 10 * lifetime), []);
         assert!(
             !History::from_entries(vec![marked("k", "x", Some(SecretMark::Kept), 1)])
                 .has_likely_secret()
@@ -1419,7 +1435,9 @@ pub(crate) mod tests {
             marked("kept", "Kept9#xy", Some(SecretMark::Kept), 1),
         ]);
         assert_eq!(
-            history.remove_unmarked_same(&kind("  Xk9mP2vL\n")),
+            history
+                .remove_unmarked_same(&kind("  Xk9mP2vL\n"))
+                .map(|entry| entry.owned_files()),
             Some(vec!["s.rtf".to_string(), "s.html".to_string()]),
             "same content after trimming, its files go"
         );
@@ -1475,7 +1493,7 @@ pub(crate) mod tests {
                 200,
                 |history| {
                     history.add(at(300, text("n", "new")));
-                    history.delete("e0");
+                    delete(history, "e0");
                 },
                 &["n", "held", "e1", "e2"],
             ),
@@ -1503,7 +1521,7 @@ pub(crate) mod tests {
                 "all went",
                 200,
                 |history| {
-                    history.clear(true);
+                    clear(history, true);
                 },
                 &["held"],
             ),
@@ -1511,7 +1529,7 @@ pub(crate) mod tests {
                 "all went, newer copies came",
                 200,
                 |history| {
-                    history.clear(true);
+                    clear(history, true);
                     history.add(at(200, text("n", "same second")));
                     history.add(at(300, text("m", "new")));
                 },
@@ -1533,6 +1551,187 @@ pub(crate) mod tests {
             assert_eq!(history.put_back(taken), Ok(vec![]), "{name}");
             assert_eq!(copy_order(&history), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn a_taken_entry_returns_to_its_place_whatever_the_clock_said() {
+        type Meanwhile = fn(&mut History);
+        let clocks: [(&str, [u64; 4]); 5] = [
+            ("falling", [400, 300, 200, 100]),
+            ("ahead, then corrected", [50, 60, 200, 190]),
+            ("rising", [100, 200, 300, 400]),
+            ("one second", [100; 4]),
+            ("mixed", [150, 400, 50, 300]),
+        ];
+        let cases: [(&str, &str, Meanwhile, &[&str]); 12] = [
+            ("the newest", "a", |_| {}, &["a", "b", "c", "d"]),
+            ("a middle one", "b", |_| {}, &["a", "b", "c", "d"]),
+            ("the oldest", "d", |_| {}, &["a", "b", "c", "d"]),
+            (
+                "the oldest, a newer copy came",
+                "d",
+                |history| {
+                    history.add(at(1, text("n", "new")));
+                },
+                &["n", "a", "b", "c", "d"],
+            ),
+            (
+                "the older neighbour went",
+                "b",
+                |history| {
+                    delete(history, "c");
+                },
+                &["a", "b", "d"],
+            ),
+            (
+                "both neighbours went",
+                "b",
+                |history| {
+                    delete(history, "a");
+                    delete(history, "c");
+                },
+                &["b", "d"],
+            ),
+            (
+                "the older neighbour was copied again, clock ahead",
+                "b",
+                |history| {
+                    history.add(at(900, text("again", "tc")));
+                },
+                &["c", "a", "b", "d"],
+            ),
+            (
+                "the older neighbour was copied again, clock behind",
+                "b",
+                |history| {
+                    history.add(at(1, text("again", "tc")));
+                },
+                &["c", "a", "b", "d"],
+            ),
+            (
+                "the older neighbour was copied again within its second",
+                "b",
+                |history| {
+                    let time = history.in_copy_order()[1].created_at;
+                    history.add(at(time, text("again", "tc")));
+                },
+                &["c", "a", "b", "d"],
+            ),
+            (
+                "the newer neighbour was copied again and the older one went",
+                "b",
+                |history| {
+                    history.add(at(1, text("again", "ta")));
+                    delete(history, "c");
+                },
+                &["a", "b", "d"],
+            ),
+            (
+                "all went",
+                "c",
+                |history| {
+                    clear(history, true);
+                },
+                &["c"],
+            ),
+            (
+                "all went, a copy came with the clock behind",
+                "c",
+                |history| {
+                    clear(history, true);
+                    history.add(at(1, text("n", "new")));
+                },
+                &["n", "c"],
+            ),
+        ];
+        for (clock, times) in clocks {
+            for (name, id, meanwhile, expected) in cases {
+                let mut history = clocked(times);
+                let taken = history.take(id).unwrap();
+                meanwhile(&mut history);
+                assert_eq!(history.put_back(taken), Ok(vec![]), "{clock}: {name}");
+                assert_eq!(copy_order(&history), expected, "{clock}: {name}");
+            }
+        }
+    }
+
+    /// `a` (the newest) to `d` with the contents `ta` to `td`, copied at `times`.
+    fn clocked(times: [u64; 4]) -> History {
+        let entries = ["a", "b", "c", "d"]
+            .into_iter()
+            .zip(times)
+            .map(|(id, time)| at(time, text(id, &format!("t{id}"))));
+        History::from_entries(entries.collect())
+    }
+
+    #[test]
+    fn two_taken_entries_put_back_in_either_order_restore_the_copy_order() {
+        for times in [[400, 300, 200, 100], [50, 60, 200, 190], [100; 4]] {
+            for first in ["a", "b", "c", "d"] {
+                for second in ["a", "b", "c", "d"] {
+                    if first == second {
+                        continue;
+                    }
+                    for swapped in [false, true] {
+                        let mut history = clocked(times);
+                        let mut taken =
+                            vec![history.take(first).unwrap(), history.take(second).unwrap()];
+                        history.add(at(1, text("n", "new")));
+                        if swapped {
+                            taken.reverse();
+                        }
+                        for one in taken {
+                            assert_eq!(history.put_back(one), Ok(vec![]));
+                        }
+                        assert_eq!(
+                            copy_order(&history),
+                            ["n", "a", "b", "c", "d"],
+                            "{first} then {second} at {times:?}, swapped: {swapped}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_undone_between_pins_restores_the_copy_order_whatever_the_clock_said() {
+        for times in [[400, 300, 200, 100], [50, 60, 200, 190], [100; 4]] {
+            for pins in [["a", "b"], ["b", "d"], ["c", "d"], ["a", "d"]] {
+                let mut history = clocked(times);
+                for pin in pins {
+                    history.set_pinned(pin, true).unwrap();
+                }
+                let before = history.in_copy_order().to_vec();
+                let taken = history.take_cleared(false);
+                assert_eq!(copy_order(&history), pins);
+                assert_eq!(history.put_back_all(taken), Vec::<String>::new());
+                assert_eq!(history.in_copy_order(), before, "{pins:?} at {times:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_place_holds_after_expired_and_evicted_entries_went() {
+        let mut history = History::from_entries(vec![
+            text("a", "ta"),
+            marked("s", "ts", Some(SecretMark::Likely), 1),
+            text("b", "tb"),
+            text("c", "tc"),
+        ]);
+        let taken = history.take("b").unwrap();
+        assert!(!history.remove_expired_secrets(1000).is_empty());
+        assert_eq!(history.put_back(taken), Ok(vec![]));
+        assert_eq!(copy_order(&history), ["a", "b", "c"]);
+
+        let mut history = history_of(MAX_UNPINNED);
+        let taken = history.take("e1").unwrap();
+        for i in 0..3 {
+            history.add(text(&format!("n{i}"), &format!("new{i}")));
+        }
+        assert_eq!(history.put_back(taken), Ok(vec![]));
+        assert_eq!(copy_order(&history)[..5], ["n2", "n1", "n0", "e0", "e1"]);
+        assert_eq!(copy_order(&history).last(), Some(&"e46"));
     }
 
     #[test]

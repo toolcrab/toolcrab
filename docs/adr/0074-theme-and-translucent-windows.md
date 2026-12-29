@@ -63,7 +63,7 @@ tells of a change of the system's appearance only through a window that observes
 - `toolcrab/src/main_window.rs`: `header_room`, `page_coats`.
 - `toolcrab_ui/src/glass.rs`: `decide`, `material`; `toolcrab_ui/src/glass/mask.rs`: `follower`.
 - `toolcrab_ui/src/panel.rs`: `open_window`.
-- `toolcrab_ui/src/lib.rs`: `quick_strip`.
+- `toolcrab_ui/src/lib.rs`: `group_fill`, `quick_strip`.
 - `toolcrab/src/widgets.rs`: `PanelView::item`.
 - `toolcrab_island/src/ui/mod.rs`: `Island::open`, `IslandView::render`.
 - `toolcrab_island/src/service/geometry.rs`: `paint`.

@@ -5,15 +5,16 @@
 
 use std::sync::mpsc;
 
-use toolcrab_core::notice::{Glyph, Label, Notice};
+use anyhow::Context;
+use toolcrab_core::notice::{Glyph, Label, Notice, Tone};
 use toolcrab_platform::{AppId, KeysDone};
 use toolcrab_speech::wav::{self, WavSink};
 
 use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, ENTER_FAILED, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
-    NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
-    SAVE_FAILED, SAVED, State,
+    COPIED, Controller, Dictation, ENTER_FAILED, Error, Fault, Msg, NOT_PASTED_ACCESS,
+    NOT_PASTED_APP, NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS,
+    PASTE_FAILED, Refusal, SAVE_FAILED, SAVED, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -233,9 +234,11 @@ impl Controller {
         let audio = self
             .store
             .audio_path(id)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         let samples = wav::sample_count(&audio)
-            .map_err(|error| Error::Failed(format!("the recording cannot be read: {error}")))?;
+            .context("the recording cannot be read")
+            .map_err(|error| Error::Failed(Fault::of(error)))?
+            .min(self.list[i].audio_end());
         let (capture, on_air) = self.take_mic()?;
         if !field.trim().is_empty() {
             self.review_edit(id, Some(&field))?;
@@ -260,7 +263,8 @@ impl Controller {
     }
 
     /// Ends the continuation of `id`, whose recording just ended: its audio is cut back and
-    /// its review, when open, takes the text as it was.
+    /// its review, when open, takes the text as it was. Audio that cannot be cut back is
+    /// [`Error::Failed`]; the continuation has ended all the same.
     pub(super) fn cancel_continuation(&mut self, id: &str, from: u32) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
             current.abort();
@@ -269,18 +273,14 @@ impl Controller {
         let cut = self
             .store
             .audio_path(id)
-            .map_err(|error| format!("{error:#}"))
-            .and_then(|path| {
-                WavSink::append(&path, from)
-                    .and_then(WavSink::finish)
-                    .map_err(|error| error.to_string())
-            });
-        if let Err(error) = cut {
-            log::warn!("dictation {id}: the cancelled part stays in the audio: {error}");
-        }
+            .and_then(|path| Ok(WavSink::append(&path, from).and_then(WavSink::finish)?));
         self.step(id, Dictation::cancel)?;
         self.continued_done(id);
-        Ok(())
+        cut.map(drop).map_err(|error| {
+            let fault = Fault::of(error.context("the cancelled part stays in the audio"));
+            log::warn!("dictation {id}: {fault}");
+            Error::Failed(fault)
+        })
     }
 
     /// The continuation of `id` ended: its review, when open, waits for the user again.
@@ -326,8 +326,8 @@ impl Controller {
 
     /// Shows [`SAVE_FAILED`] when `written` is a failed write.
     pub(super) fn not_saved(&self, written: &Result<(), Error>) {
-        if let Err(Error::Failed(reason)) = written {
-            let notice = super::failure_notice(SAVE_FAILED, reason.clone());
+        if let Err(Error::Failed(fault)) = written {
+            let notice = super::failure_notice(SAVE_FAILED, fault);
             self.glances.notice(notice);
         }
     }
@@ -580,8 +580,8 @@ impl Controller {
             }
             (true, Err(error)) => {
                 self.delivered(&pending);
-                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED))
-                    .detail(format!("{error:#}"));
+                log::warn!("the Enter was not sent: {error:#}");
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED));
                 self.glances.notice(notice);
             }
         }
@@ -598,11 +598,11 @@ impl Controller {
 
     /// The paste could not be sent: `reason`, the system's.
     fn delivery_failed(&mut self, pending: &Pending, reason: String) {
+        log::warn!("the paste was not sent: {reason}");
         if pending.review {
             self.review_failed(ReviewFailure::Failed(reason));
         } else {
-            let notice = super::failure_notice(PASTE_FAILED, reason);
-            self.glances.notice(notice);
+            self.glances.notice(paste_failed());
         }
     }
 
@@ -623,7 +623,7 @@ impl Controller {
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
             ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
             ReviewFailure::Elevated => self.copied(Some(NOT_PASTED_ELEVATED)),
-            ReviewFailure::Failed(reason) => super::failure_notice(PASTE_FAILED, reason.clone()),
+            ReviewFailure::Failed(_) => paste_failed(),
         };
         self.glances.notice(notice);
         if let Some(review) = &mut self.review {
@@ -735,6 +735,10 @@ impl Controller {
     pub(super) fn notice_copied(&self, why: Option<&'static str>) {
         self.glances.notice(self.copied(why));
     }
+}
+
+fn paste_failed() -> Notice {
+    Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED)).tone(Tone::Error)
 }
 
 #[cfg(test)]

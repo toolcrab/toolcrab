@@ -984,6 +984,7 @@ impl Feature for AudioFeature {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use toolcrab_core::duck::{DuckHold, Ducking};
@@ -1074,6 +1075,7 @@ pub(crate) mod tests {
         mic_tries: usize,
         /// What the microphone permission reads (`None`: not needed).
         mic_permission: Option<toolcrab_platform::Permission>,
+        mic_permission_reads: usize,
         /// Runs once, on the controller thread, when the next tap has started.
         on_start: Option<Box<dyn FnOnce() + Send>>,
     }
@@ -1499,9 +1501,9 @@ pub(crate) mod tests {
         }
 
         fn microphone(&self) -> toolcrab_platform::Permission {
-            self.0
-                .lock()
-                .unwrap()
+            let mut state = self.0.lock().unwrap();
+            state.mic_permission_reads += 1;
+            state
                 .mic_permission
                 .unwrap_or(toolcrab_platform::Permission::NotNeeded)
         }
@@ -1632,11 +1634,7 @@ pub(crate) mod tests {
 
     /// Waits until `done` (10 s at most).
     pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_until_within(what, Duration::from_secs(10), done);
     }
 
     /// Waits until the controller thread has handled everything queued before this call.
@@ -1648,6 +1646,15 @@ pub(crate) mod tests {
     /// what follows the write.
     pub(crate) fn no_save_due(setup: &Setup) {
         wait_until("no save due", || !setup.handle.shared.save_due());
+    }
+
+    /// Asserts that the controller does nothing more by itself: no retry, poll, lease end or write
+    /// is due, so only a new message can change anything.
+    ///
+    /// Decision record: `docs/adr/0131-tests-wait-on-state.md`.
+    fn nothing_scheduled(setup: &Setup, what: &str) {
+        no_save_due(setup);
+        assert_eq!(setup.handle.shared.next_wake(), None, "{what}");
     }
 
     fn wait_until_within(what: &str, limit: Duration, done: impl Fn() -> bool) {
@@ -1723,7 +1730,8 @@ pub(crate) mod tests {
         start(&mut setup);
         setup.source.emit(loud_scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
-        std::thread::sleep(Duration::from_millis(50));
+        drained(&setup);
+        nothing_scheduled(&setup, "no meter is about to start");
         assert!(
             setup.source.meters().is_empty(),
             "nothing before the mixer asks"
@@ -1824,14 +1832,52 @@ pub(crate) mod tests {
     fn renewed_requests_keep_the_meters_running() {
         let mut setup = setup("au-meter-renew");
         metered(&mut setup);
-        let first = setup.source.meter_on(&[200]);
-        for _ in 0..15 {
-            std::thread::sleep(Duration::from_millis(100));
+        let meters = || setup.source.0.lock().unwrap().meters.clone();
+        stays_over_lease_ends(
+            &setup,
+            || setup.handle.keep_metering(),
+            meters,
+            |before| {
+                let now = meters();
+                now.len() == 2
+                    && before.len() == 2
+                    && now.iter().zip(before).all(|(a, b)| Arc::ptr_eq(&a.1, &b.1))
+            },
+            "the same two meters",
+        );
+    }
+
+    #[test]
+    fn a_renewed_request_moves_the_end_the_controller_waits_for() {
+        let mut setup = setup("au-meter-renew-end");
+        metered(&mut setup);
+        let half = service::METER_LEASE / 2;
+        let next_wake = || setup.handle.shared.next_wake();
+        let moved_four_times = || {
+            let mut renewed = Instant::now();
             setup.handle.keep_metering();
-        }
+            drained(&setup);
+            for _ in 0..4 {
+                wait_until("half of the lease", || {
+                    next_wake().is_none_or(|left| left <= half)
+                });
+                let asked = Instant::now();
+                setup.handle.keep_metering();
+                let left = next_wake();
+                if renewed.elapsed() >= service::METER_LEASE || asked.elapsed() >= half {
+                    return false;
+                }
+                assert!(
+                    left.is_some_and(|left| left > half),
+                    "the controller waits for the renewed end: {left:?}"
+                );
+                renewed = asked;
+            }
+            true
+        };
         assert!(
-            Arc::ptr_eq(&first, &setup.source.meter_on(&[200])),
-            "the same meter after 1.5 s, longer than one lease"
+            (0..5).any(|_| moved_four_times()),
+            "this test never renewed in time"
         );
     }
 
@@ -1859,7 +1905,8 @@ pub(crate) mod tests {
         setup.source.emit(loud_scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
         setup.handle.keep_metering();
-        std::thread::sleep(Duration::from_millis(50));
+        drained(&setup);
+        assert!(meter_tries(&setup) >= 1, "tried");
         assert!(setup.source.meters().is_empty());
         for app in setup.handle.apps() {
             assert_eq!(app.tap_error, None, "{}", app.name);
@@ -1970,12 +2017,60 @@ pub(crate) mod tests {
 
     /// Renews the meters' lease, as the mixer does while shown, until `done` (3 s at most).
     fn keep_metering_until(setup: &Setup, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            setup.handle.keep_metering();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        renew_until(what, || setup.handle.keep_metering(), done);
+    }
+
+    /// Calls `renew` again and again until `done` (3 s at most).
+    fn renew_until(what: &str, renew: impl Fn(), done: impl Fn() -> bool) {
+        wait_until_within(what, Duration::from_secs(3), || {
+            done() || {
+                renew();
+                false
+            }
+        });
+    }
+
+    /// Asserts that `same` holds for what `read` gave, after the controller has acted by itself at
+    /// the old ends of two leases. `renew` runs all the time and sends the controller no message
+    /// while the lease runs. An attempt in which this test itself let the lease lapse does not count.
+    ///
+    /// Decision record: `docs/adr/0131-tests-wait-on-state.md`.
+    fn stays_over_lease_ends<T>(
+        setup: &Setup,
+        renew: impl Fn(),
+        read: impl Fn() -> T,
+        same: impl Fn(&T) -> bool,
+        what: &str,
+    ) {
+        let shared = &setup.handle.shared;
+        let lasted = || {
+            let renewed = Cell::new(Instant::now());
+            renew();
+            drained(setup);
+            let before = read();
+            let ended = shared.lone_rounds();
+            let lapsed = Cell::new(false);
+            wait_until("two old lease ends", || {
+                let last = renewed.replace(Instant::now());
+                renew();
+                lapsed.set(last.elapsed() >= service::METER_LEASE);
+                lapsed.get() || shared.lone_rounds() >= ended + 2
+            });
+            let stayed = same(&before);
+            if lapsed.get() || renewed.get().elapsed() >= service::METER_LEASE {
+                return false;
+            }
+            assert!(stayed, "{what}");
+            true
+        };
+        assert!(
+            (0..5).any(|_| lasted()),
+            "this test never renewed in time: {what}"
+        );
+    }
+
+    fn meter_tries(setup: &Setup) -> usize {
+        setup.source.0.lock().unwrap().meter_tries
     }
 
     #[test]
@@ -1986,7 +2081,8 @@ pub(crate) mod tests {
         setup.source.emit(loud_scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
         setup.handle.keep_metering();
-        std::thread::sleep(Duration::from_millis(100));
+        drained(&setup);
+        assert!(meter_tries(&setup) >= 1, "tried");
         assert!(setup.source.meters().is_empty());
         setup.source.fail_meters(false);
         let fixed = Instant::now();
@@ -2481,7 +2577,7 @@ pub(crate) mod tests {
         let before = reads();
         setup.source.external_volume(Some(0.3));
         setup.source.emit(scene(), Some("speakers"));
-        std::thread::sleep(Duration::from_millis(30));
+        drained(&setup);
         assert_eq!(reads(), before);
         setup.source.0.lock().unwrap().balance = Some(1.0);
         setup.source.emit(scene(), Some("headphones"));
@@ -2489,7 +2585,7 @@ pub(crate) mod tests {
         assert_eq!(reads(), before + 1);
         setup.source.0.lock().unwrap().balance = Some(0.25);
         setup.source.emit(scene(), Some("headphones"));
-        std::thread::sleep(Duration::from_millis(30));
+        drained(&setup);
         assert_eq!(setup.handle.output_balance(), Some(100));
         setup.handle.refresh_balance();
         wait_until("refreshed", || setup.handle.output_balance() == Some(-50));
@@ -3744,10 +3840,9 @@ pub(crate) mod tests {
         };
         assert!(refused());
         setup.handle.retry_refused_for(Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1300));
+        wait_until("tried again while allowing", || meter_tries(&setup) >= 1);
+        drained(&setup);
         assert!(refused(), "still refused: the notice stays");
-        let tries = setup.source.0.lock().unwrap().meter_tries;
-        assert!(tries >= 1, "tried again while allowing: {tries}");
         assert_eq!(
             setup.source.started().len(),
             1,
@@ -3956,7 +4051,7 @@ pub(crate) mod tests {
             (30, None),
             "the saved volume stays"
         );
-        std::thread::sleep(Duration::from_millis(1200));
+        nothing_scheduled(&setup, "healed: no more tries");
         assert_eq!(setup.source.taps().len(), 2, "no duplicate taps");
         assert_eq!(starts_on(&setup, &[200]), 2, "tried twice in all");
     }
@@ -3994,7 +4089,7 @@ pub(crate) mod tests {
         );
         started(&mut setup);
         wait_until("first try", || starts_on(&setup, &[200]) == 1);
-        std::thread::sleep(Duration::from_millis(1500));
+        nothing_scheduled(&setup, "refused: no try is due");
         assert_eq!(starts_on(&setup, &[200]), 1, "no retry loop");
         assert!(setup.handle.apps().iter().any(|a| a.name == "Music"
             && matches!(a.tap_error, Some(TapError::Refused { .. }))));
@@ -4209,8 +4304,12 @@ pub(crate) mod tests {
         assert_eq!(after, before, "the same taps at the same gains");
 
         starve(&new);
-        std::thread::sleep(Duration::from_millis(300));
-        drained(&setup);
+        let shared = &setup.handle.shared;
+        let checked = shared.starved_checks();
+        wait_until("a whole check of the starved tap", || {
+            shared.starved_checks() >= checked + 2
+        });
+        assert!(!new.take_starved_run(), "the check saw the starved run");
         assert_eq!(starts(&[200]), 2, "not again within a minute");
         assert_eq!(starts(&browser), 1, "the other app's tap is untouched");
         assert!(Arc::ptr_eq(&new, &setup.source.tap_meter(&[200])));
@@ -6945,7 +7044,7 @@ pub(crate) mod tests {
         let setup = refused_after("au-undone-allowed", |setup| {
             setup.handle.set_volume(MUSIC, 60).unwrap()
         });
-        let tries = || setup.source.0.lock().unwrap().meter_tries;
+        let tries = || meter_tries(&setup);
         assert_eq!(tries(), 0, "not before the user asks");
         setup.handle.retry_refused_for(Duration::from_secs(30));
         wait_until("two tries while still refused", || tries() >= 2);
@@ -6956,9 +7055,7 @@ pub(crate) mod tests {
         });
         assert_eq!(shown_and_saved_volume(&setup), (100, 100));
         assert!(setup.source.taps().is_empty(), "100 % needs no tap");
-        let answered = tries();
-        std::thread::sleep(Duration::from_millis(1300));
-        assert_eq!(tries(), answered, "nothing refused: no more tries");
+        nothing_scheduled(&setup, "nothing refused: no more tries");
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
@@ -6973,10 +7070,7 @@ pub(crate) mod tests {
         started(&mut retrying);
         retrying.handle.retry_refused_for(Duration::from_secs(30));
         for (what, setup) in [("refused", refused), ("retrying", retrying)] {
-            no_save_due(&setup);
-            let notices = read_at_each_notice(&setup, "Music", |_| ());
-            let polled = notices.recv_timeout(Duration::from_millis(1500));
-            assert!(polled.is_err(), "{what}: woke up with nothing to try");
+            nothing_scheduled(&setup, what);
         }
     }
 
@@ -7239,8 +7333,12 @@ pub(crate) mod tests {
         let (entered, answers) = gate_tap_starts(&setup);
         setup.handle.set_volume(MUSIC, 50).unwrap();
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        let shared = setup.handle.shared.clone();
+        let before = shared.replans_queued();
         let refuse = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            wait_until("the command's re-plan is queued", || {
+                shared.replans_queued() > before
+            });
             answers.send(refusal()).unwrap();
         });
         let args = json!({ "app": "Music", "volume": 100 });
@@ -7871,8 +7969,12 @@ pub(crate) mod tests {
             assert_eq!(music(&setup).master_left_out, !tapped, "{what}");
 
             let permit = hold_controller(&setup, 10 + turn as i32);
+            let shared = setup.handle.shared.clone();
+            let queued = shared.replans_queued();
             let release = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
+                wait_until("the command's re-plan is queued", || {
+                    shared.replans_queued() > queued
+                });
                 permit.send(()).unwrap();
             });
             let mut args = args;
@@ -8392,7 +8494,6 @@ pub(crate) mod tests {
     struct PlayersState {
         players: Vec<service::PlayerFacts>,
         commands: Vec<(String, toolcrab_platform::PlayerCommand)>,
-        reads: usize,
     }
 
     #[derive(Clone, Default)]
@@ -8400,9 +8501,7 @@ pub(crate) mod tests {
 
     impl service::Players for FakePlayers {
         fn list(&self) -> Result<Vec<service::PlayerFacts>, String> {
-            let mut state = self.0.lock().unwrap();
-            state.reads += 1;
-            Ok(state.players.clone())
+            Ok(self.0.lock().unwrap().players.clone())
         }
 
         fn command(
@@ -8426,10 +8525,6 @@ pub(crate) mod tests {
                     facts.player.status = status;
                 }
             }
-        }
-
-        fn reads(&self) -> usize {
-            self.0.lock().unwrap().reads
         }
     }
 
@@ -8533,18 +8628,17 @@ pub(crate) mod tests {
             playback(&setup, "Browser").is_some_and(|shown| shown.playing)
         });
         players.set_status(BROWSER_PLAYER, toolcrab_platform::PlaybackStatus::Paused);
+        let asked = setup.handle.shared.player_reads_asked();
         setup.handle.refresh_players();
+        setup.handle.refresh_players();
+        assert_eq!(
+            setup.handle.shared.player_reads_asked(),
+            asked + 1,
+            "the mixer's tick asks at most every 2 s"
+        );
         wait_until("the paused state", || {
             playback(&setup, "Browser").is_some_and(|shown| !shown.playing)
         });
-        let reads = players.reads();
-        setup.handle.refresh_players();
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(
-            players.reads(),
-            reads,
-            "the mixer's tick asks at most every 2 s"
-        );
         players.set_status(BROWSER_PLAYER, toolcrab_platform::PlaybackStatus::Playing);
         setup.source.emit(scene(), Some("speakers"));
         wait_until("an audio change reads at once", || {
@@ -8606,22 +8700,28 @@ pub(crate) mod tests {
 
     /// Renews the panel's lease, as the shown sound panel does, until `done` (3 s at most).
     fn keep_panel_until(setup: &Setup, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            setup.handle.keep_panel();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        renew_until(what, || setup.handle.keep_panel(), done);
     }
 
-    /// Renews the panel's lease for `time`, asserting `check` all along.
-    fn keep_panel_for(setup: &Setup, time: Duration, check: impl Fn() -> bool, what: &str) {
-        let until = Instant::now() + time;
-        while Instant::now() < until {
-            setup.handle.keep_panel();
+    /// Asserts that the controller does not look for the answer to a microphone prompt, with the
+    /// panel shown.
+    fn no_answer_poll(setup: &Setup, what: &str) {
+        setup.handle.shared.hold_panel(Duration::from_secs(60));
+        let wake = setup.handle.shared.next_wake();
+        assert!(
+            wake.is_none_or(|wake| wake > service::ANSWER_POLL),
+            "{what}: {wake:?}"
+        );
+    }
+
+    /// Asserts `check` after each of three whole re-plans with the panel shown.
+    fn stays_while_shown(setup: &Setup, check: impl Fn() -> bool, what: &str) {
+        for _ in 0..3 {
+            setup.handle.shared.hold_panel(Duration::from_secs(60));
+            setup.handle.shared.planned().unwrap();
             assert!(check(), "{what}");
-            std::thread::sleep(Duration::from_millis(20));
         }
+        setup.handle.keep_panel();
     }
 
     #[test]
@@ -8636,9 +8736,8 @@ pub(crate) mod tests {
         keep_panel_until(&setup, "speakers level", || {
             setup.source.levels() == [Output]
         });
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(200),
             || setup.source.levels() == [Output],
             "the mic is not recorded while listening is off",
         );
@@ -8654,9 +8753,8 @@ pub(crate) mod tests {
         let setup = with_mic("au-level-closed");
         setup.handle.set_device_controls_open(false);
         setup.handle.set_mic_listening(true);
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(400),
             || setup.source.levels().is_empty() && mic_tries(&setup) == 0,
             "closed: no speakers level, no mic level, no mic prompt",
         );
@@ -8676,9 +8774,8 @@ pub(crate) mod tests {
             setup.handle.mic_listening(),
             "closing keeps the listening choice"
         );
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(300),
             || setup.source.levels().is_empty() && mic_tries(&setup) == 1,
             "still closed: nothing starts again",
         );
@@ -8696,12 +8793,7 @@ pub(crate) mod tests {
         let setup = with_mic("au-level-strips");
         setup.handle.set_device_controls_open(false);
         let keep_strips_until = |what: &str, done: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !done() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                setup.handle.keep_strips();
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            renew_until(what, || setup.handle.keep_strips(), done);
         };
         keep_strips_until("speakers level in strips", &|| {
             setup.source.levels() == [Output]
@@ -8720,9 +8812,8 @@ pub(crate) mod tests {
         keep_panel_until(&setup, "rows with closed controls", || {
             setup.source.levels().is_empty()
         });
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(300),
             || setup.source.levels().is_empty(),
             "nothing starts again in rows",
         );
@@ -8730,30 +8821,23 @@ pub(crate) mod tests {
 
     #[test]
     fn the_end_of_the_strips_lease_alone_stops_the_levels() {
-        use AudioSide::*;
         let setup = with_mic("au-level-strips-end");
         setup.handle.set_device_controls_open(false);
-        // Whether the levels stopped while the panel's lease still ran. A busy machine may see
-        // the stop too late, so one such try is enough; without the strips' own wake none is.
-        let stopped_by_the_strips = || {
-            let strips_end = Instant::now() + service::METER_LEASE;
+        setup.handle.set_mic_listening(true);
+        let renewed = Cell::new(Instant::now());
+        wait_until("both levels", || {
+            renewed.set(Instant::now());
             setup.handle.keep_strips();
             drained(&setup);
-            std::thread::sleep(service::METER_LEASE / 2);
-            let panel_end = Instant::now() + service::METER_LEASE;
-            setup.handle.keep_panel();
-            drained(&setup);
-            if setup.source.levels() != [Output] {
-                return false;
-            }
-            wait_until("levels stop", || setup.source.levels().is_empty());
-            let stopped = Instant::now();
-            assert!(stopped >= strips_end, "not while the strips show");
-            stopped < panel_end
-        };
+            mic_tries(&setup) == 1
+        });
+        setup.handle.shared.hold_panel(Duration::from_secs(60));
+        wait_until("levels stop while the panel still shows", || {
+            setup.source.levels().is_empty()
+        });
         assert!(
-            (0..5).any(|_| stopped_by_the_strips()),
-            "the levels ran on until the panel's lease ended"
+            renewed.get().elapsed() >= service::METER_LEASE,
+            "not while the strips show"
         );
     }
 
@@ -8791,12 +8875,13 @@ pub(crate) mod tests {
     fn the_media_buttons_lease_never_starts_a_device_level() {
         let setup = with_mic("au-level-media");
         setup.handle.set_mic_listening(true);
-        let until = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < until {
+        keep_metering_until(&setup, "app meters", || !setup.source.meters().is_empty());
+        for _ in 0..3 {
             setup.handle.keep_metering();
-            std::thread::sleep(Duration::from_millis(20));
+            setup.handle.shared.planned().unwrap();
+            assert!(setup.source.levels().is_empty());
         }
-        assert!(setup.source.levels().is_empty());
+        assert_eq!(mic_tries(&setup), 0);
         assert!(!setup.source.meters().is_empty(), "the app meters run");
     }
 
@@ -8847,11 +8932,18 @@ pub(crate) mod tests {
         });
         assert_eq!(setup.handle.level_error(Input), None);
         let tries = mic_tries(&setup);
-        keep_panel_for(
+        no_answer_poll(&setup, "running: no more tries");
+        stays_while_shown(
             &setup,
-            Duration::from_millis(1300),
             || mic_tries(&setup) == tries,
             "running: no more tries",
+        );
+        stays_over_lease_ends(
+            &setup,
+            || setup.handle.keep_panel(),
+            || mic_tries(&setup),
+            |tries| mic_tries(&setup) == *tries,
+            "running: no more tries as the panel's lease goes on",
         );
     }
 
@@ -8867,11 +8959,18 @@ pub(crate) mod tests {
             setup.handle.level_error(Input) == Some(TapError::NoMicrophoneAccess)
         });
         let tries = mic_tries(&setup);
-        keep_panel_for(
+        no_answer_poll(&setup, "denied: not asked again");
+        stays_while_shown(
             &setup,
-            Duration::from_millis(1300),
             || mic_tries(&setup) == tries,
             "denied: not asked again",
+        );
+        stays_over_lease_ends(
+            &setup,
+            || setup.handle.keep_panel(),
+            || mic_tries(&setup),
+            |tries| mic_tries(&setup) == *tries,
+            "denied: not asked again as the panel's lease goes on",
         );
         setup.handle.set_mic_listening(false);
         wait_until("listening off clears the reason", || {
@@ -8892,12 +8991,14 @@ pub(crate) mod tests {
         });
         set_mic_access(&setup, None);
         let tries = mic_tries(&setup);
-        keep_panel_for(
-            &setup,
-            Duration::from_millis(1300),
-            || mic_tries(&setup) == tries,
-            "still blocked: not tried",
-        );
+        setup.handle.shared.hold_panel(Duration::from_secs(60));
+        let permission_reads = || setup.source.0.lock().unwrap().mic_permission_reads;
+        let read = permission_reads();
+        wait_until("the poll reads the permission", || {
+            permission_reads() > read
+        });
+        drained(&setup);
+        assert_eq!(mic_tries(&setup), tries, "still blocked: not tried");
         setup.source.0.lock().unwrap().mic_permission =
             Some(toolcrab_platform::Permission::Granted);
         keep_panel_until(&setup, "the level after the grant", || {
@@ -8937,7 +9038,7 @@ pub(crate) mod tests {
         );
         set_mic_access(&setup, None);
         let tries = mic_tries(&setup);
-        std::thread::sleep(Duration::from_millis(1300));
+        nothing_scheduled(&setup, "hidden: no try is due");
         assert_eq!(mic_tries(&setup), tries, "hidden: nothing started");
         assert_eq!(setup.source.levels(), [] as [AudioSide; 0]);
     }
@@ -9233,25 +9334,29 @@ pub(crate) mod tests {
 
     #[test]
     fn the_fall_starts_once_the_new_taps_run() {
-        let slow = Duration::from_millis(300);
-        let (mut setup, ducking) = ducking_setup("au-duck-slow", slow * 2, slow * 2);
+        let short = Duration::from_millis(50);
+        let (mut setup, ducking) = ducking_setup("au-duck-slow", short, short);
         started(&mut setup);
         set_volume(&mut setup, "Music", 50);
-        let made = Arc::new(Mutex::new(None));
-        let (done, source) = (made.clone(), setup.source.clone());
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (permit, permitted) = std::sync::mpsc::channel();
         setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
-            std::thread::sleep(slow);
-            *done.lock().unwrap() = Some((Instant::now(), source.taps()));
+            enter.send(()).unwrap();
+            let _ = permitted.recv();
         }));
         ducking.set(Some(0.2));
-        wait_until("the browser tap made", || made.lock().unwrap().is_some());
-        let (made_at, taps) = made.lock().unwrap().take().unwrap();
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the browser tap starts");
+        let ramp = || setup.handle.shared.duck_ramp().unwrap();
+        assert!(ramp().waiting, "no fall while the tap starts");
         assert_eq!(
-            taps,
+            setup.source.taps(),
             [(vec![200], 0.25), (BROWSER.to_vec(), 1.0)],
             "nothing moved meanwhile"
         );
-        let ramp = || setup.handle.shared.duck_ramp().unwrap();
+        let made_at = Instant::now();
+        permit.send(()).unwrap();
         wait_until("the fall begun", || !ramp().waiting);
         assert!(
             ramp().start >= made_at,

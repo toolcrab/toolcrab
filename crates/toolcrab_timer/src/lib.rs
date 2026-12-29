@@ -621,7 +621,7 @@ mod tests {
             (unpinned["state"].as_str(), unpinned["pinned"].as_bool()),
             (Some("done"), Some(false))
         );
-        std::thread::sleep(Duration::from_millis(50));
+        service::tests::settle(&rig.shared);
         let list = run(&mut registry, LIST, json!({})).unwrap();
         assert_eq!(list["timers"][0]["id"], 1, "still listed after the unpin");
     }
@@ -732,6 +732,7 @@ mod tests {
 
     #[test]
     fn fallback_settings_and_an_unknown_word_remove_nothing_and_a_chosen_period_does() {
+        use service::tests::{settle, wait_for};
         use service::timers::tests::at;
         let dir = TempDir::new("timer-keep-fallback");
         let (mut registry, rig) = registry(&dir);
@@ -743,27 +744,23 @@ mod tests {
         run(&mut registry, START, json!({ "duration": "5s" })).unwrap();
         rig.clock.set(at(5));
         handle.apply(&unchosen);
-        let ended = || !rig.notices.lock().unwrap().is_empty();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while !ended() {
-            assert!(std::time::Instant::now() < deadline, "the end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
         rig.clock.set(at(5 + 30 * 86_400));
         let listed = |registry: &mut Registry| {
-            std::thread::sleep(Duration::from_millis(50));
             run(registry, LIST, json!({})).unwrap()["timers"]
                 .as_array()
                 .unwrap()
                 .len()
         };
         handle.apply(&unchosen);
+        settle(&rig.shared);
         assert_eq!(listed(&mut registry), 1, "fallback settings");
         let typo = TimerSettings {
             keep_done: "Forever".into(),
             ..TimerSettings::default()
         };
         handle.apply(&typo);
+        settle(&rig.shared);
         assert_eq!(listed(&mut registry), 1, "an unknown word");
         let mut chosen = fallback.clone();
         chosen.set_key(ID, "keep_done", "1h");
@@ -772,6 +769,7 @@ mod tests {
             ..TimerSettings::default()
         };
         handle.apply(&hour.keep_unless_chosen(false, &chosen));
+        wait_for("the sweep", || rig.shared.timers().is_empty());
         assert_eq!(listed(&mut registry), 0, "a period the user set");
     }
 

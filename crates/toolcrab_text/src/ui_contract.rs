@@ -335,7 +335,7 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
 
 /// What text model `kind`'s row shows for `text`, the service's status, and whether its buttons
 /// work: only while the module `runs`. The size is in the row's description, so a missing model
-/// just says so; a failed deletion of this model says so with its error in the tooltip. While
+/// just says so; a failed deletion of this model says why ([`model_block::delete_failed`]). While
 /// the module is off the row says only that, whatever the state.
 fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView, bool) {
     let state = text
@@ -356,10 +356,9 @@ fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView
         view.text = t!("settings.dictation.text_model_missing");
     }
     if let Some((_, why)) = text.delete_error.as_ref().filter(|(of, _)| *of == kind) {
-        view.text = t!("settings.read_aloud.delete_failed");
+        view.text = model_block::delete_failed(why.cause);
         view.alert = Some(Tone::Error);
         view.shortens = true;
-        view.detail = Some(why.clone());
     }
     if !runs {
         view = ModelView {
@@ -671,18 +670,26 @@ mod tests {
         assert_ne!(other.text, view.text);
     }
 
+    fn delete_failure() -> service::DeleteFailure {
+        service::DeleteFailure {
+            cause: FailureCause::Disk,
+            detail: "Permission denied (os error 13)".into(),
+        }
+    }
+
     #[test]
     fn a_failed_deletion_shows_on_its_model_s_row_only() {
         let mut text = status(None, E4B, ModelState::Ready);
-        text.delete_error = Some((E2B, "Permission denied (os error 13)".into()));
+        text.delete_error = Some((E2B, delete_failure()));
         let (view, _) = text_model_view(&text, E2B, true);
-        assert_eq!(view.text, t!("settings.read_aloud.delete_failed"));
+        assert_eq!(
+            view.text,
+            "Could not delete the files: the models folder cannot be read or written. Check its \
+             permissions, then try again."
+        );
         assert_eq!(view.alert, Some(Tone::Error));
         assert!(view.shortens);
-        assert_eq!(
-            view.detail.as_deref(),
-            Some("Permission denied (os error 13)")
-        );
+        assert_eq!(view.detail, None, "the system's words are in the log");
         let (other, _) = text_model_view(&text, E4B, true);
         assert_ne!(other.text, view.text);
         assert_eq!(other.alert, None);
@@ -695,7 +702,7 @@ mod tests {
         let mut in_memory = ready.clone();
         in_memory.loaded = Some(E2B);
         let mut failed_deletion = ready.clone();
-        failed_deletion.delete_error = Some((E2B, "Permission denied (os error 13)".into()));
+        failed_deletion.delete_error = Some((E2B, delete_failure()));
         let missing = status(None, E4B, ModelState::Missing);
         let off = t!("settings.dictation.text_model_off");
         for text in [&missing, &ready, &in_memory, &failed_deletion] {
@@ -704,7 +711,6 @@ mod tests {
             assert_eq!(view.text, off);
             assert_ne!(view.text, t!("settings.dictation.text_model_missing"));
             assert_ne!(view.text, t!("settings.dictation.text_model_in_memory"));
-            assert_ne!(view.text, t!("settings.read_aloud.delete_failed"));
             assert_eq!(view.alert, None);
             assert_eq!(view.fraction, None);
             assert_eq!(view.detail, None);

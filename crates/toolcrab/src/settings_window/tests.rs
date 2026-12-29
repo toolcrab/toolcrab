@@ -6,7 +6,7 @@ use super::app_pages::{
 use super::*;
 use crate::agents::config_file::{self, FileError};
 use crate::agents::connect::{
-    Error as ConnectError, Problem, Reason, RunError, Running, Seen, Server, Status,
+    Error as ConnectError, OpencodeAdd, Problem, Reason, RunError, Running, Seen, Server, Status,
 };
 use crate::agents::detect::{Detection, Found, Source};
 use crate::agents::{AGENTS, AgentId, Os};
@@ -862,9 +862,12 @@ fn found(id: AgentId, program: Option<&str>, config: Option<&str>) -> Detection 
 /// `id` detected as installed (its program at `/bin/<program>`), with `status` read.
 fn state(id: AgentId, status: Option<Result<Status, ConnectError>>) -> AgentState {
     let program = id.agent().program.map(|name| format!("/bin/{name}"));
+    let adds =
+        id == AgentId::OpenCode && matches!(status, Some(Ok(Status::NotConnected | Status::Stale)));
     AgentState {
         detection: Some(found(id, program.as_deref(), Some("/home/u/agent.json"))),
         status,
+        add: adds.then_some(Ok(OpencodeAdd::Global)),
         ..AgentState::new(id)
     }
 }
@@ -911,7 +914,7 @@ fn each_status_gets_its_word_and_button() {
         ),
         (
             Some(Ok(Status::Stale)),
-            "Needs update: registered with another path",
+            "Needs update: registered with another command",
             Some((Action::Update, true)),
             None,
         ),
@@ -920,6 +923,12 @@ fn each_status_gets_its_word_and_button() {
             "Turned off in Claude Code",
             Some((Action::Connect, true)),
             None,
+        ),
+        (
+            Some(Ok(Status::Blocked("requirements (/etc/x.toml)".into()))),
+            "Turned off in Claude Code",
+            Some((Action::Disconnect, true)),
+            Some("The agent itself keeps Toolcrab turned off: requirements (/etc/x.toml)"),
         ),
         (
             Some(Ok(Status::Unknown(Reason::Run(run_error(
@@ -943,6 +952,64 @@ fn each_status_gets_its_word_and_button() {
         assert_eq!(row.button, button, "{status:?}");
         assert_eq!(row.note.as_deref(), note, "{status:?}");
         assert_eq!(agent.busy(), status.is_none(), "{status:?}");
+    }
+}
+
+#[test]
+fn every_registered_entry_can_be_disconnected_from_its_row() {
+    let cases = [
+        (Status::NotConnected, Some(Action::Connect), false),
+        (Status::Connected, Some(Action::Disconnect), false),
+        (Status::Stale, Some(Action::Update), true),
+        (Status::Disabled, Some(Action::Connect), true),
+        (
+            Status::Blocked("a rule".into()),
+            Some(Action::Disconnect),
+            false,
+        ),
+        (
+            Status::Unknown(Reason::File(FileError::NoPath)),
+            None,
+            false,
+        ),
+    ];
+    for (status, button, disconnect) in cases {
+        assert_eq!(offered(&status), (button, disconnect), "{status:?}");
+        for id in AGENTS.iter().map(|agent| agent.id) {
+            let row = agent_rows::row(&state(id, Some(Ok(status.clone()))), Os::Mac, BUNDLE);
+            assert_eq!(
+                row.button,
+                button.map(|action| (action, true)),
+                "{status:?}"
+            );
+            assert_eq!(row.disconnect, disconnect.then_some(true), "{status:?}");
+        }
+    }
+    for status in [None, Some(Err(ConnectError::CliUnknown))] {
+        let row = agent_rows::row(&state(AgentId::Codex, status), Os::Mac, BUNDLE);
+        assert_eq!((row.button, row.disconnect), (None, None));
+    }
+}
+
+#[test]
+fn a_row_with_two_buttons_keeps_both_disabled_while_either_runs() {
+    for (status, button) in [
+        (Status::Stale, Action::Update),
+        (Status::Disabled, Action::Connect),
+    ] {
+        for (working, word) in [
+            (button, "Connecting…"),
+            (Action::Disconnect, "Disconnecting…"),
+        ] {
+            let agent = AgentState {
+                working: Some(working),
+                ..state(AgentId::Codex, Some(Ok(status.clone())))
+            };
+            let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
+            assert_eq!(row.status, word);
+            assert_eq!(row.button, Some((button, false)), "{status:?} {working:?}");
+            assert_eq!(row.disconnect, Some(false), "{status:?} {working:?}");
+        }
     }
 }
 
@@ -1066,6 +1133,18 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
             "Connecting needs the installed app.",
         ),
         (
+            ConnectError::Blocked("requirements (/etc/x.toml)".into()),
+            "The agent itself keeps Toolcrab turned off: requirements (/etc/x.toml)",
+        ),
+        (
+            ConnectError::NotConfirmed {
+                status: Status::Disabled,
+                said: String::new(),
+            },
+            "Toolcrab is registered, but the agent still keeps it turned off. Another config file \
+             of the agent, such as an administrator's, may do this.",
+        ),
+        (
             ConnectError::NotConfirmed {
                 status: Status::Stale,
                 said: String::new(),
@@ -1113,21 +1192,21 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
                 line: 3,
                 column: 7,
             }),
-            "/home/u/c.json has a syntax error at line 3, column 7; fix it or connect by hand.",
+            "/home/u/c.json has a syntax error at line 3, column 7. Fix this or connect by hand.",
         ),
         (
             ConnectError::File(FileError::NotObject {
                 path: path.clone(),
                 key: String::new(),
             }),
-            "The top level of /home/u/c.json is not an object; fix it or connect by hand.",
+            "The top level of /home/u/c.json is not an object. Fix this or connect by hand.",
         ),
         (
             ConnectError::File(FileError::NotObject {
                 path: path.clone(),
                 key: "mcpServers".into(),
             }),
-            "In /home/u/c.json, mcpServers is not an object; fix it or connect by hand.",
+            "In /home/u/c.json, mcpServers is not an object. Fix this or connect by hand.",
         ),
         (
             ConnectError::File(FileError::Changed(path.clone())),
@@ -1137,6 +1216,13 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
     for (error, text) in errors {
         assert_eq!(error_text(&error), text, "{error:?}");
     }
+    let left = error_text(&ConnectError::EntryLeft("/home/u/config.toml".into()));
+    assert!(
+        left.contains("/home/u/config.toml") && left.contains("[mcp_servers.toolcrab]"),
+        "{left}"
+    );
+    let may = error_text(&ConnectError::MayBeLeft("/home/u/config.yaml".into()));
+    assert!(may.contains("/home/u/config.yaml") && may.contains("If the server toolcrab"));
     for error in [
         FileError::Unreadable {
             path: path.clone(),
@@ -1158,7 +1244,28 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
             text.contains("/home/u/c.json") && text.ends_with('.'),
             "{error:?}: {text}"
         );
+        let removal = error_text(&ConnectError::Removal(error.clone()));
+        assert!(
+            removal.ends_with("delete the server toolcrab from the agent's config file by hand."),
+            "{error:?}: {removal}"
+        );
+        let bridge = error_text(&ConnectError::Bridge(error.clone()));
+        assert!(
+            bridge.ends_with(
+                "delete Toolcrab's status line and hooks from Claude Code's settings.json by hand."
+            ),
+            "{error:?}: {bridge}"
+        );
+        for text in [removal, bridge] {
+            assert!(text.contains("/home/u/c.json"), "{text}");
+            assert!(!text.contains("connect by hand"), "{text}");
+        }
     }
+    let changed = error_text(&ConnectError::Removal(FileError::Changed(path)));
+    assert!(
+        changed.ends_with("nothing was written, try again."),
+        "{changed}"
+    );
 }
 
 #[test]
@@ -1186,7 +1293,7 @@ fn the_cli_routes_show_the_command_that_connect_runs_quoted_for_the_shell() {
         assert_eq!(
             preview,
             Some(Preview {
-                text: line.into(),
+                text: Some(line.into()),
                 place: None
             }),
             "{id:?}"
@@ -1276,17 +1383,74 @@ fn claude_codes_update_preview_lists_the_bridge_only_when_the_press_updates_it()
 
 #[test]
 fn opencode_shows_its_command_and_the_file_it_writes() {
-    let preview = agent_rows::row(&state(AgentId::OpenCode, None), Os::Linux, BUNDLE)
-        .preview
-        .unwrap();
-    assert_eq!(
-        preview.text,
-        format!("/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode")
-    );
-    assert_eq!(
-        preview.place.as_deref(),
-        Some("The command writes to /home/u/agent.json.")
-    );
+    for (add, option) in [(OpencodeAdd::Global, "--global "), (OpencodeAdd::Plain, "")] {
+        let agent = AgentState {
+            add: Some(Ok(add)),
+            ..state(AgentId::OpenCode, Some(Ok(Status::NotConnected)))
+        };
+        let row = agent_rows::row(&agent, Os::Linux, BUNDLE);
+        assert_eq!(row.button, Some((Action::Connect, true)));
+        let preview = row.preview.unwrap();
+        assert_eq!(
+            preview.text,
+            Some(format!(
+                "/bin/opencode mcp add {option}toolcrab -- {BUNDLE} mcp --agent opencode"
+            ))
+        );
+        assert_eq!(
+            preview.place.as_deref(),
+            Some("The command writes to /home/u/agent.json.")
+        );
+    }
+}
+
+#[test]
+fn an_opencode_that_cannot_add_offers_no_connect_and_says_why() {
+    let cases = [
+        (
+            Problem::TooOld { needs: "1.17.0" },
+            "This opencode is too old; update it to version 1.17.0 or newer.",
+        ),
+        (
+            Problem::NotUnderstood,
+            "The answer of opencode was not understood; it may be a newer version.",
+        ),
+        (
+            Problem::NotRun("timed out".into()),
+            "opencode did not run: timed out.",
+        ),
+    ];
+    for (problem, note) in cases {
+        for (status, word, button) in [
+            (Status::NotConnected, "Not connected", None),
+            (
+                Status::Stale,
+                "Needs update: registered with another command",
+                Some((Action::Disconnect, true)),
+            ),
+        ] {
+            let agent = AgentState {
+                add: Some(Err(ConnectError::Run(RunError {
+                    program: "/bin/opencode".into(),
+                    problem: problem.clone(),
+                }))),
+                ..state(AgentId::OpenCode, Some(Ok(status)))
+            };
+            let row = agent_rows::row(&agent, Os::Linux, BUNDLE);
+            assert_eq!(row.status, word);
+            assert_eq!((row.button, row.disconnect), (button, None));
+            assert_eq!(row.note.as_deref(), Some(note));
+            assert_eq!(row.preview, None, "no command runs");
+        }
+    }
+}
+
+#[test]
+fn opencode_shows_no_command_while_its_form_is_not_known() {
+    for status in [None, Some(Ok(Status::Connected))] {
+        let row = agent_rows::row(&state(AgentId::OpenCode, status), Os::Linux, BUNDLE);
+        assert_eq!(row.preview, None);
+    }
 }
 
 #[test]
@@ -1314,19 +1478,24 @@ fn needs_update_shows_the_removal_before_the_add() {
         assert_eq!(
             stale(id),
             Preview {
-                text: format!("{remove}\n{add} {BUNDLE} mcp --agent {label}"),
+                text: Some(format!("{remove}\n{add} {BUNDLE} mcp --agent {label}")),
                 place: None,
             },
             "{id:?}"
         );
     }
+    let codex_off = state(AgentId::Codex, Some(Ok(Status::Disabled)));
+    let row = agent_rows::row(&codex_off, Os::Linux, BUNDLE);
+    assert_eq!(row.status, "Turned off in Codex");
+    assert_eq!(row.button, Some((Action::Connect, true)));
+    assert_eq!(row.preview, Some(stale(AgentId::Codex)));
     let hermes = stale(AgentId::Hermes);
     assert_eq!(
         hermes.text,
-        format!(
+        Some(format!(
             "/bin/hermes mcp remove toolcrab\n\
              /bin/hermes mcp add toolcrab --command {BUNDLE} --args mcp --agent hermes"
-        )
+        ))
     );
     let turned_off = state(AgentId::Hermes, Some(Ok(Status::Disabled)));
     assert_eq!(
@@ -1337,7 +1506,9 @@ fn needs_update_shows_the_removal_before_the_add() {
     let opencode = stale(AgentId::OpenCode);
     assert_eq!(
         opencode.text,
-        format!("/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode"),
+        Some(format!(
+            "/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode"
+        )),
         "its removal is a file edit, not a command"
     );
     assert_eq!(
@@ -1353,13 +1524,57 @@ fn needs_update_shows_the_removal_before_the_add() {
 }
 
 #[test]
+fn a_turned_off_opencode_entry_shows_only_that_it_is_turned_on_in_its_file() {
+    let row = agent_rows::row(
+        &state(AgentId::OpenCode, Some(Ok(Status::Disabled))),
+        Os::Linux,
+        BUNDLE,
+    );
+    assert_eq!(row.status, "Turned off in OpenCode");
+    assert_eq!(row.button, Some((Action::Connect, true)));
+    assert_eq!(
+        row.preview,
+        Some(Preview {
+            text: None,
+            place: Some(
+                "Toolcrab turns its entry in /home/u/agent.json back on; \
+                 the rest of the entry stays as it is."
+                    .into()
+            ),
+        })
+    );
+}
+
+#[test]
+fn a_status_that_replaces_nothing_shows_the_plain_add() {
+    for id in [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::Hermes,
+        AgentId::ClaudeDesktop,
+    ] {
+        let shown = |status| agent_rows::row(&state(id, status), Os::Linux, BUNDLE).preview;
+        let unchecked = shown(None);
+        for status in [
+            Ok(Status::NotConnected),
+            Ok(Status::Connected),
+            Ok(Status::Unknown(Reason::File(FileError::NoPath))),
+            Err(ConnectError::CliUnknown),
+        ] {
+            assert_eq!(shown(Some(status.clone())), unchecked, "{id:?} {status:?}");
+        }
+    }
+}
+
+#[test]
 fn claude_desktop_shows_only_its_entry_and_the_file_it_goes_in() {
     let preview = agent_rows::row(&state(AgentId::ClaudeDesktop, None), Os::Mac, BUNDLE)
         .preview
         .unwrap();
     assert_eq!(
-        preview.text,
-        r#"{
+        preview.text.as_deref(),
+        Some(
+            r#"{
   "mcpServers": {
     "toolcrab": {
       "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
@@ -1368,6 +1583,7 @@ fn claude_desktop_shows_only_its_entry_and_the_file_it_goes_in() {
   }
 }
 "#
+        )
     );
     assert_eq!(
         preview.place.as_deref(),
@@ -1385,8 +1601,10 @@ fn a_program_not_found_shows_its_name_and_windows_paths_are_quoted_for_powershel
     assert_eq!(
         agent_rows::row(&agent, Os::Windows, cli).preview,
         Some(Preview {
-            text: r"codex mcp add toolcrab '--' 'C:\Program Files\Toolcrab\toolcrab.exe' mcp --agent codex"
-                .into(),
+            text: Some(
+                r"codex mcp add toolcrab '--' 'C:\Program Files\Toolcrab\toolcrab.exe' mcp --agent codex"
+                    .into()
+            ),
             place: None,
         })
     );

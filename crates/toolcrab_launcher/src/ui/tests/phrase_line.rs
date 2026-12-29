@@ -99,7 +99,8 @@ impl Rig {
 fn a_click_in_each_state_shows_its_line_and_the_button_does_what_it_says(cx: &mut TestAppContext) {
     let (mut rig, fake) = with_phrases("launcher-ui-model-states", cx);
     let place = rig.window.debug_bounds("launcher-mic");
-    let disk_full = Some("Download failed: the disk is full".to_string());
+    let disk_full =
+        Some("Download failed: the disk is full. Free some space, then try again.".to_string());
     for (offer, mic, has_mark, line, call) in [
         (
             missing(),
@@ -224,7 +225,7 @@ fn a_cancel_and_a_failure_offer_the_download_again(cx: &mut TestAppContext) {
     rig.press_button();
     rig.offers(&fake, downloading(40));
     rig.offers(&fake, failed(FailureCause::Network));
-    let offline = "Download failed: no internet connection, or it broke";
+    let offline = "Download failed: no internet connection, or it broke. Check the connection, then try again.";
     assert_eq!(
         (rig.mic(), rig.phrase_line()),
         (Mic::NeedsSetup, Some(offline.into()))
@@ -461,7 +462,6 @@ fn in_every_language_and_width_the_progress_keeps_one_size_and_no_line_is_cut(
                         text: text(percent),
                         widest: widest.clone(),
                         spoken: None,
-                        detail: None,
                         is_failure: false,
                         button: Some(SetupButton::Cancel),
                     };

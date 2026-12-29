@@ -2471,7 +2471,7 @@ mod tests {
 
     #[gpui::test]
     fn each_gate_of_the_quick_action_keeps_a_selection_from_being_read(cx: &mut TestAppContext) {
-        const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        let token = toolcrab_core::testing::fake_token(&["gh", "p_"], 36);
         toolcrab_core::testing::capture_logs();
         let skipped = |gestures: u64, why: &str| {
             let line = format!("pill: gesture {gestures} quick read aloud skipped {why}");
@@ -2492,7 +2492,7 @@ mod tests {
                 "hello world",
             ),
             ("as AppOff", app_off, Some(app.clone()), "hello world"),
-            ("as a likely password", no_detection, None, TOKEN),
+            ("as a likely password", no_detection, None, token.as_str()),
             (
                 "quick action copy",
                 selection(true, "copy"),

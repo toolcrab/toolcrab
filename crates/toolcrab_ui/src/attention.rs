@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 
 pub use toolcrab_core::notice::{Target, Tone};
 
+use crate::clicks::first_click;
 use crate::{Lucide, key, t, tokens};
 
 /// The key of the label of an item without an action of its own: it opens its [`Item::target`].
@@ -174,10 +175,12 @@ pub enum Choice {
 pub type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
 /// One item as a row, [`tokens::ICON_BUTTON`] tall: its tone's icon and its text in the tone's
-/// colour, then its action as a button and, when it is dismissible, Dismiss at the edge.
+/// colour, then its action as a button and, when it is dismissible, Dismiss at the edge. `prefix`
+/// keeps the element ids apart between views, and `index` is its place in the list.
 pub fn row(prefix: &'static str, index: usize, item: &Item, on: OnChoice, cx: &App) -> gpui::Div {
     let tone = colour(item.tone, cx);
-    let id = |part: &str| (SharedString::from(format!("{prefix}-{part}")), index);
+    let id =
+        |part: &str| SharedString::from(format!("{prefix}-{part}-{}-{}", item.source, item.id));
     let act = on.clone();
     h_flex()
         .w_full()
@@ -200,21 +203,146 @@ pub fn row(prefix: &'static str, index: usize, item: &Item, on: OnChoice, cx: &A
                 .xsmall()
                 .flex_none()
                 .tab_stop(true)
-                .on_click(move |_, window, cx| act(Choice::Act, window, cx)),
+                .debug_selector(move || format!("{prefix}-act-{index}"))
+                .on_click(first_click(move |_, window, cx| {
+                    act(Choice::Act, window, cx)
+                })),
         )
         .when(item.dismissible, |row| {
             row.child(
                 crate::icon_button(id("dismiss"), Lucide::X, t!("attention.action.dismiss"))
+                    .debug_selector(move || format!("{prefix}-dismiss-{index}"))
                     .flex_none()
                     .tab_stop(true)
-                    .on_click(move |_, window, cx| on(Choice::Dismiss, window, cx)),
+                    .on_click(first_click(move |_, window, cx| {
+                        on(Choice::Dismiss, window, cx)
+                    })),
             )
         })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{
+        Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+        VisualTestContext,
+    };
+
     use super::*;
+
+    /// The items as rows, and the choices made; each choice takes its item away.
+    struct Rows(Rc<RefCell<Vec<Item>>>, Rc<RefCell<Vec<Choice>>>);
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let items = self.0.borrow().clone();
+            let rows = items.iter().enumerate().map(|(index, item)| {
+                let (left, taken, key) = (self.0.clone(), self.1.clone(), item.key());
+                let on: OnChoice = Rc::new(move |choice, window, _| {
+                    taken.borrow_mut().push(choice);
+                    left.borrow_mut().retain(|item| item.key() != key);
+                    window.refresh();
+                });
+                row("rows", index, item, on, cx)
+            });
+            div().size_full().children(rows.collect::<Vec<_>>())
+        }
+    }
+
+    /// Three dismissible items as rows, and the middle of the first one's Dismiss.
+    fn rows(
+        cx: &mut TestAppContext,
+    ) -> (
+        Rc<RefCell<Vec<Item>>>,
+        gpui::Point<gpui::Pixels>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let items = ["1", "2", "3"].map(|id| Item {
+            dismissible: true,
+            ..item("a", id, Tone::Error)
+        });
+        let left = Rc::new(RefCell::new(items.to_vec()));
+        let drawn = left.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Rows(drawn, Rc::default()));
+        cx.run_until_parked();
+        let position = cx.debug_bounds(DISMISS).unwrap().center();
+        (left, position, cx)
+    }
+
+    const DISMISS: &str = "rows-dismiss-0";
+
+    fn press(position: gpui::Point<gpui::Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+    }
+
+    fn release(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_dismiss_dismisses_one_item(cx: &mut TestAppContext) {
+        let (left, position, cx) = rows(cx);
+        for click_count in [1, 2, 3] {
+            press(position, click_count, cx);
+            release(position, click_count, cx);
+            assert_eq!(left.borrow().len(), 2, "{click_count}");
+            assert!(cx.debug_bounds(DISMISS).unwrap().contains(&position));
+        }
+        cx.simulate_click(position, Modifiers::default());
+        assert_eq!(left.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_an_items_action_runs_one(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let items = ["1", "2", "3"].map(|id| item("a", id, Tone::Error));
+        let (left, taken) = (Rc::new(RefCell::new(items.to_vec())), Rc::default());
+        let drawn = Rows(left.clone(), Rc::clone(&taken));
+        let (_, cx) = cx.add_window_view(|_, _| drawn);
+        cx.run_until_parked();
+        let act = "rows-act-0";
+        let position = cx.debug_bounds(act).unwrap().center();
+        for click_count in [1, 2, 3] {
+            press(position, click_count, cx);
+            release(position, click_count, cx);
+            assert_eq!(*taken.borrow(), [Choice::Act], "{click_count}");
+            assert!(cx.debug_bounds(act).unwrap().contains(&position));
+        }
+        cx.simulate_click(position, Modifiers::default());
+        assert_eq!(left.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_press_on_one_item_and_a_release_over_another_dismisses_none(cx: &mut TestAppContext) {
+        let (left, position, cx) = rows(cx);
+        press(position, 1, cx);
+        left.borrow_mut().remove(0);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(DISMISS).unwrap().contains(&position));
+        release(position, 1, cx);
+        assert_eq!(left.borrow().len(), 2);
+        cx.simulate_click(position, Modifiers::default());
+        assert_eq!(left.borrow().len(), 1);
+    }
 
     fn item(source: &'static str, id: &'static str, tone: Tone) -> Item {
         Item {

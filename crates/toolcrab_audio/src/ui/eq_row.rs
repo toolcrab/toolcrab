@@ -706,6 +706,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_double_click_on_a_rows_equalizer_opens_it_and_no_other(cx: &mut TestAppContext) {
+        let mut shown = Shown::new("au-eq-double-click", WIDE, cx);
+        let apps = shown.setup.handle.apps();
+        let is_other = |app: &&AudioApp| app.controllable && app.name != "Music";
+        let other = row_key(apps.iter().find(is_other).expect("another app"));
+        let selector: &'static str = format!("equalizer-{other}").leak();
+        let position = shown.cx.debug_bounds(selector).expect(selector).center();
+        for click_count in [1, 2, 3] {
+            shown.cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            shown.cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            shown.draw();
+            let open = shown
+                .model
+                .read_with(shown.cx, |model, _| model.extra_open.clone());
+            assert_eq!(open, Some(row_of(&other)), "{click_count}");
+        }
+    }
+
+    #[gpui::test]
     fn each_app_has_its_own_graph_and_a_row_that_goes_takes_it_along(cx: &mut TestAppContext) {
         let mut shown = Shown::new("au-eq-goes", WIDE, cx);
         let set = points(&[(1000.0, 3.0)]);

@@ -36,16 +36,30 @@ pub mod login_item;
 mod macos;
 pub mod media;
 mod network;
+mod os_entry;
 pub mod os_words;
 mod own_program;
 pub mod own_windows;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
+pub mod removal_watch;
 mod select_gesture;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(
+        dead_code,
+        reason = "only macOS and Windows read a selection through an accessibility API; its tests run on every OS"
+    )
+)]
 mod select_read;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only macOS reads a web selection block by block; its tests run on every OS"
+    )
+)]
 mod selection_text;
 pub mod sizes;
 pub mod spectrum;
@@ -107,6 +121,7 @@ pub use network::{
     is_network_folder, linux_mounts_that_can_go_away, linux_network_folder,
     mounts_that_can_go_away, windows_network_folder,
 };
+pub use os_entry::{EntryProgram, EntryRemoval, KeptFor, kept_for};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{
@@ -288,7 +303,8 @@ pub const REVEALS_FILES: bool = cfg!(any(
 ));
 
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
-/// exist yet.
+/// exist yet. On macOS it may wait up to two seconds for the system's answer; without one by then
+/// the file counts as shown.
 pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::reveal_in_file_manager(path);
@@ -309,9 +325,11 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     }
 }
 
-/// [`reveal_in_file_manager`], and whether the file manager answered: `Ok(false)` on Linux while
-/// its answer is still on its way, so the files may not be on screen yet; `shown_late` runs, on
-/// another thread, if it then says it showed them.
+/// [`reveal_in_file_manager`], and whether that counts as shown. macOS and Windows: always
+/// `Ok(true)`. Linux: `Ok(true)` once the file manager said it shows the file; `Ok(false)` while
+/// it has not answered, or when only the folder was opened instead. `shown_late` then runs, on
+/// another thread, if the file manager says so later or the folder opened; it is dropped without
+/// a call when neither happens.
 pub fn reveal_in_file_manager_answered(
     path: &std::path::Path,
     shown_late: impl FnOnce() + Send + 'static,
@@ -1052,7 +1070,8 @@ pub fn running_apps() -> Vec<AppInfo> {
     Vec::new()
 }
 
-/// Opens `url` with the system, for example a System Settings pane.
+/// Opens `url` with the system, for example a System Settings pane. On macOS it may wait up to two
+/// seconds for the system's answer; without one by then the URL counts as opened.
 pub fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::open_url(url);
@@ -1840,7 +1859,7 @@ impl Editability {
 pub struct SelectionEnd {
     /// Where the mouse button went up, in global screen points (top-left origin, y down): a
     /// guess from the mouse, which may only re-read an older selection (a scrollbar drag).
-    /// `None`: the system itself told of a new selection (X11's PRIMARY), never an old one.
+    /// `None`: the system itself told of a new selection, never an old one.
     pub at: Option<(f64, f64)>,
     /// Where the button went down, in the same points; `None` where the mouse is not watched.
     pub from: Option<(f64, f64)>,
@@ -2118,11 +2137,6 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacSelection::default()));
 
-    #[cfg(target_os = "linux")]
-    if capabilities().selection_copy.usable() {
-        return Ok(Box::new(linux::primary::X11Selection));
-    }
-
     #[cfg(target_os = "windows")]
     if capabilities().selection_copy.usable() {
         return Ok(Box::new(windows::selection::WindowsSelection));
@@ -2139,7 +2153,7 @@ pub fn selection_needs_accessibility() -> bool {
 }
 
 /// Whether [`SelectionRead::editability`] can be other than [`Editability::Unknown`] (macOS,
-/// Windows); X11 never tells.
+/// Windows); elsewhere no selection is read.
 pub fn selection_tells_editability() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
@@ -2706,7 +2720,7 @@ pub struct MachineFacts {
     pub boot_time: Option<std::time::SystemTime>,
 }
 
-/// Reads the [`MachineFacts`], well under a millisecond.
+/// Reads the [`MachineFacts`] from the OS, anew on each call.
 pub fn machine_facts() -> MachineFacts {
     #[cfg(target_os = "macos")]
     return macos::machine_facts();
@@ -2781,6 +2795,10 @@ pub fn user_name() -> Option<String> {
 /// The user's preferred languages as BCP 47 tags (`uk-UA`, `es-419`), most preferred first;
 /// empty when the OS gives none. Read at each call.
 pub fn preferred_languages() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    return windows::joined_languages(sys_locale::get_locales(), windows::profile_languages());
+
+    #[cfg(not(target_os = "windows"))]
     sys_locale::get_locales().collect()
 }
 
@@ -3251,6 +3269,97 @@ pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> 
     }
 }
 
+/// The program the OS's entry starts at login ([`launch_at_login`]); `None` when there is no
+/// entry. [`Unsupported`] where [`Capabilities::launch_at_login`] is absent, as in every test build.
+pub fn login_entry_program() -> Result<Option<EntryProgram>> {
+    if !capabilities().launch_at_login.usable() {
+        return Err(Unsupported("launching at login").into());
+    }
+    #[cfg(target_os = "macos")]
+    return macos::login_item::read_program();
+    #[cfg(target_os = "linux")]
+    return linux::login_item::read_program();
+    #[cfg(target_os = "windows")]
+    return windows::autostart::read_program();
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Ok(None)
+}
+
+/// Removes the entry that starts the app at login when it starts `program` or a program that is
+/// gone ([`kept_for`]); `program` is the path the entry is written with ([`lasting_program`]). On
+/// Windows the system's own switch for it goes too. A running Toolcrab with the setting on writes
+/// the entry back, so it must have stopped before. Fails with [`Unsupported`] where
+/// [`Capabilities::launch_at_login`] is absent, as in every test build.
+///
+/// Unlike [`set_launch_at_login`], which removes the entry whatever it starts.
+pub fn remove_login_entry(program: &std::path::Path) -> EntryRemoval {
+    os_entry::remove_own(login_entry_program(), program, || {
+        #[cfg(target_os = "macos")]
+        return macos::login_item::remove();
+        #[cfg(target_os = "linux")]
+        return linux::login_item::remove();
+        #[cfg(target_os = "windows")]
+        return windows::autostart::remove();
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        Ok(())
+    })
+}
+
+/// The program that the entry of `app_id` in the user's apps menu starts; `None` when there is no
+/// entry. Linux only: [`Unsupported`] on the other systems and in every test build.
+pub fn menu_entry_program(app_id: &str) -> Result<Option<EntryProgram>> {
+    #[cfg(target_os = "linux")]
+    if linux::PROBES_TOUCH_SYSTEM {
+        return linux::desktop_entry::read_program(&linux::desktop_entry::own_data_home()?, app_id);
+    }
+    let _ = app_id;
+    Err(Unsupported("the user's apps menu").into())
+}
+
+/// Removes the entry of `app_id` from the user's apps menu, with the icon added beside it, when
+/// it starts `program` or a program that is gone ([`kept_for`]); `program` is the path the entry
+/// is written with ([`lasting_program`]). An entry that is kept keeps its icon; an icon without an
+/// entry is removed too. Linux only: fails with [`Unsupported`] on the other systems and in every
+/// test build.
+pub fn remove_menu_entry(app_id: &str, program: &std::path::Path) -> EntryRemoval {
+    #[cfg(target_os = "linux")]
+    if linux::PROBES_TOUCH_SYSTEM {
+        return match linux::desktop_entry::own_data_home() {
+            Ok(data_home) => linux::desktop_entry::remove(&data_home, app_id, program),
+            Err(error) => EntryRemoval::Failed(error),
+        };
+    }
+    let _ = (app_id, program);
+    EntryRemoval::Failed(Unsupported("the user's apps menu").into())
+}
+
+/// What became of the permissions the user granted, after [`reset_permissions`].
+#[derive(Debug)]
+pub enum PermissionsReset {
+    /// The system's tool says it took them back.
+    Done,
+    /// This system has none to reset by app, or this is a test build.
+    Unsupported,
+    /// The error is the reason the system gave. Some may be reset, and asking again is safe.
+    Failed(anyhow::Error),
+}
+
+/// Takes back everything the user allowed the app [`APP_ID`] in macOS's Privacy & Security, for
+/// this user and for every copy of the app with that id: Accessibility, the microphone, system
+/// audio, folders. The permission for notifications and the Login Items list are not among them.
+/// The app bundle must still be on the disk, or it fails. macOS only, never in a test build.
+/// Blocks for up to ten seconds.
+pub fn reset_permissions() -> PermissionsReset {
+    #[cfg(target_os = "macos")]
+    if !cfg!(any(test, feature = "test-support")) {
+        return match macos::permissions::reset(APP_ID) {
+            Ok(()) => PermissionsReset::Done,
+            Err(error) => PermissionsReset::Failed(error),
+        };
+    }
+    PermissionsReset::Unsupported
+}
+
 /// The system's audio processes (Core Audio on macOS, the PulseAudio protocol on Linux, the
 /// Core Audio APIs on Windows, never in a test build there).
 pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
@@ -3418,6 +3527,19 @@ pub fn process_args(pid: Pid) -> Option<Vec<String>> {
     return windows::processes::process_args(pid);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The AppImage file this user's process `pid` runs from ([`appimage_program`]); `None` outside one,
+/// when it cannot be read and on other systems than Linux.
+pub fn process_appimage(pid: Pid) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    return linux::processes::appimage(pid);
+
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
         None

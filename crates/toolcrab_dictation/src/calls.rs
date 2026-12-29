@@ -4,22 +4,36 @@
 //! again for the answer (`dictation.status --call`); the newest [`KEPT`] answers are kept.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::{self, Sender};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
 use anyhow::Result;
 use serde_json::Value;
 
+use crate::service::{Error, Fault};
+
 /// Finished answers kept for asking; an older one is dropped.
 pub const KEPT: usize = 16;
 
+/// Why a call that never got to its answer changed nothing.
+const NO_ANSWER: &str = "the call ended without an answer";
+
 type Job = Box<dyn FnOnce() + Send>;
+
+/// Why a call changed nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub error: Error,
+    /// For the CLI and agents, in English.
+    pub reason: String,
+}
 
 /// What asking for a call's answer gives.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    Ready(Result<Value, String>),
+    Ready(Result<Value, Refused>),
     Running,
     /// Never submitted, already asked for, or dropped as too old.
     Unknown,
@@ -29,7 +43,44 @@ pub enum Answer {
 struct Answers {
     next: u64,
     running: BTreeSet<u64>,
-    done: BTreeMap<u64, Result<Value, String>>,
+    done: BTreeMap<u64, Result<Value, Refused>>,
+    /// Who waits for a running call ([`Calls::wait`]).
+    waiting: BTreeMap<u64, Sender<Result<Value, Refused>>>,
+}
+
+/// Hands out the answer of call `number` when dropped, a refusal when there is none: so a call that
+/// panics or never runs is not waited for without end.
+struct Reply {
+    number: u64,
+    answer: Option<Result<Value, Refused>>,
+    answers: Arc<Mutex<Answers>>,
+}
+
+impl Reply {
+    fn give(mut self, answer: Result<Value, Refused>) {
+        self.answer = Some(answer);
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        let answer = self.answer.take().unwrap_or_else(|| {
+            Err(Refused {
+                error: Error::Failed(Fault::other(NO_ANSWER)),
+                reason: NO_ANSWER.into(),
+            })
+        });
+        let mut answers = lock(&self.answers);
+        answers.running.remove(&self.number);
+        if let Some(waits) = answers.waiting.remove(&self.number) {
+            let _ = waits.send(answer);
+            return;
+        }
+        answers.done.insert(self.number, answer);
+        while answers.done.len() > KEPT {
+            answers.done.pop_first();
+        }
+    }
 }
 
 pub struct Calls {
@@ -51,7 +102,9 @@ impl Calls {
             .name("toolcrab-dictation-calls".into())
             .spawn(move || {
                 for job in inbox {
-                    job();
+                    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                        log::error!("a call of the dictation panicked");
+                    }
                 }
             })?;
         Ok(Self {
@@ -61,8 +114,11 @@ impl Calls {
         })
     }
 
-    /// Queues `work`; its number, from 1.
-    pub fn submit(&self, work: impl FnOnce() -> Result<Value, String> + Send + 'static) -> u64 {
+    /// Queues `work`; its number, from 1. Work that panics or cannot be queued is answered with a
+    /// refusal, and later calls still run.
+    ///
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
+    pub fn submit(&self, work: impl FnOnce() -> Result<Value, Refused> + Send + 'static) -> u64 {
         let number = {
             let mut answers = lock(&self.answers);
             answers.next += 1;
@@ -70,16 +126,12 @@ impl Calls {
             answers.running.insert(number);
             number
         };
-        let answers = self.answers.clone();
-        self.run(move || {
-            let answer = work();
-            let mut answers = lock(&answers);
-            answers.running.remove(&number);
-            answers.done.insert(number, answer);
-            while answers.done.len() > KEPT {
-                answers.done.pop_first();
-            }
-        });
+        let reply = Reply {
+            number,
+            answer: None,
+            answers: self.answers.clone(),
+        };
+        self.run(move || reply.give(work()));
         number
     }
 
@@ -103,6 +155,20 @@ impl Calls {
         } else {
             Answer::Unknown
         }
+    }
+
+    /// Receives the answer of call `number` once it is there, however many calls end before it is
+    /// read; [`Self::answer`] does not have it then. Disconnected for a call that
+    /// [`Self::answer`] says is [`Answer::Unknown`].
+    pub fn wait(&self, number: u64) -> Receiver<Result<Value, Refused>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut answers = lock(&self.answers);
+        if let Some(answer) = answers.done.remove(&number) {
+            let _ = sender.send(answer);
+        } else if answers.running.contains(&number) {
+            answers.waiting.insert(number, sender);
+        }
+        receiver
     }
 }
 
@@ -139,7 +205,7 @@ mod tests {
             let order = order.clone();
             calls.submit(move || {
                 order.lock().unwrap().push(2);
-                Err("no".into())
+                Err(refused())
             })
         };
         assert_eq!((first, second), (1, 2));
@@ -158,8 +224,115 @@ mod tests {
         assert_eq!(calls.answer(first), Answer::Unknown, "handed out once");
     }
 
-    fn calls_done(calls: &Calls, number: u64) -> Result<Value, String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    fn refused() -> Refused {
+        Refused {
+            error: Error::NoText,
+            reason: "no".into(),
+        }
+    }
+
+    #[test]
+    fn a_wait_gets_the_answer_of_its_call_before_and_after_the_call_ends() {
+        let calls = Calls::start().unwrap();
+        let (gate, held) = channel::<()>();
+        let early = calls.submit(move || {
+            held.recv().unwrap();
+            Err(refused())
+        });
+        let waits = calls.wait(early);
+        assert!(waits.try_recv().is_err(), "it still runs");
+        gate.send(()).unwrap();
+        for n in 0..=KEPT as u64 {
+            calls.submit(move || Ok(json!(n)));
+        }
+        let late = calls.submit(|| Ok(json!("late")));
+        let after = calls.submit(|| Ok(json!("after")));
+        calls_done(&calls, after).unwrap();
+        assert_eq!(waits.recv(), Ok(Err(refused())), "kept past newer answers");
+        assert_eq!(calls.answer(early), Answer::Unknown, "handed out once");
+        assert_eq!(calls.wait(late).recv(), Ok(Ok(json!("late"))));
+        assert_eq!(calls.answer(late), Answer::Unknown, "handed out once");
+    }
+
+    #[test]
+    fn a_wait_for_an_unknown_call_ends_at_once() {
+        let calls = Calls::start().unwrap();
+        let taken = calls.submit(|| Ok(json!(1)));
+        calls_done(&calls, taken).unwrap();
+        for number in [0, taken, taken + 1] {
+            assert!(calls.wait(number).recv().is_err(), "{number}");
+        }
+    }
+
+    #[test]
+    fn an_answer_nobody_waits_for_any_more_stops_no_later_call() {
+        let calls = Calls::start().unwrap();
+        let (gate, held) = channel::<()>();
+        let left = calls.submit(move || {
+            held.recv().unwrap();
+            Ok(json!(1))
+        });
+        drop(calls.wait(left));
+        gate.send(()).unwrap();
+        let next = calls.submit(|| Ok(json!(2)));
+        assert_eq!(calls_done(&calls, next), Ok(json!(2)));
+    }
+
+    /// Longer than any call here takes: a wait past it is one without end.
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn no_answer() -> Refused {
+        Refused {
+            error: Error::Failed(Fault::other(NO_ANSWER)),
+            reason: NO_ANSWER.into(),
+        }
+    }
+
+    #[test]
+    fn a_call_that_panics_is_refused_and_the_next_ones_still_run() {
+        let calls = Calls::start().unwrap();
+        let (gate, held) = channel::<()>();
+        let waited = calls.submit(move || {
+            held.recv().unwrap();
+            panic!("a test's panic")
+        });
+        let asked = calls.submit(|| panic!("a test's panic"));
+        let waits = calls.wait(waited);
+        gate.send(()).unwrap();
+        assert_eq!(waits.recv_timeout(DEADLINE), Ok(Err(no_answer())));
+        assert_eq!(calls_done(&calls, asked), Err(no_answer()));
+        assert_eq!(calls.answer(waited), Answer::Unknown, "it runs no more");
+        calls.run(|| panic!("a test's panic"));
+        let next = calls.submit(|| Ok(json!("next")));
+        assert_eq!(
+            calls.wait(next).recv_timeout(DEADLINE),
+            Ok(Ok(json!("next")))
+        );
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_queued_is_refused() {
+        let (jobs, inbox) = channel::<Job>();
+        let calls = Calls {
+            jobs: Some(jobs),
+            answers: Arc::default(),
+            thread: None,
+        };
+        let left = calls.submit(|| Ok(json!("left in the queue")));
+        let waits = calls.wait(left);
+        assert_eq!(calls.answer(left), Answer::Running);
+        drop(inbox);
+        assert_eq!(waits.recv_timeout(DEADLINE), Ok(Err(no_answer())));
+        let late = calls.submit(|| Ok(json!("too late")));
+        assert_eq!(
+            calls.wait(late).recv_timeout(DEADLINE),
+            Ok(Err(no_answer()))
+        );
+        assert_eq!(calls.answer(late), Answer::Unknown, "handed out once");
+    }
+
+    fn calls_done(calls: &Calls, number: u64) -> Result<Value, Refused> {
+        let deadline = std::time::Instant::now() + DEADLINE;
         loop {
             match calls.answer(number) {
                 Answer::Ready(answer) => return answer,

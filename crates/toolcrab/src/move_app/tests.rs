@@ -7,6 +7,7 @@ use toolcrab_update::bundle::Output;
 
 use super::*;
 
+const OLD: &str = ".toolcrab-old-Toolcrab";
 const HOME: &str = "/Users/me";
 const DOWNLOADS: &str = "/Users/me/Downloads/Toolcrab.app";
 const DISK_IMAGE: &str = "/Volumes/Toolcrab 0.1.5/Toolcrab.app";
@@ -214,6 +215,130 @@ fn without_a_writable_applications_the_users_own_folder_is_used() {
             assert_eq!(plan(&facts), expected, "{why} {app:?}");
         }
     }
+}
+
+#[test]
+fn a_move_goes_to_the_folder_whose_app_is_stranded() {
+    use AtTarget::{Absent, Ours, Stranded};
+    let system = "/Applications";
+    let user = "/Users/me/Applications";
+    let ours = Ours { running: false };
+    for (why, mut facts, trash) in sources() {
+        for (at_system, at_user, expected, replace) in [
+            ((true, Stranded), (true, Absent), system, false),
+            ((true, Absent), (true, Stranded), user, false),
+            ((true, ours), (true, Stranded), user, false),
+            ((true, Stranded), (true, Stranded), system, false),
+            ((true, ours), (false, Stranded), system, true),
+            ((false, Stranded), (true, ours), user, true),
+        ] {
+            facts.system = folder(at_system.0, at_system.1);
+            facts.user = folder(at_user.0, at_user.1);
+            assert_eq!(
+                plan(&facts),
+                Plan::Move {
+                    folder: expected.into(),
+                    replace,
+                    trash,
+                },
+                "{why} {at_system:?} {at_user:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn not_now_stops_the_question_at_the_start_but_not_the_repair_of_a_stranded_app() {
+    let system = Path::new("/Applications");
+    let user = Path::new("/Users/me/Applications");
+    for (why, mut facts, trash) in sources() {
+        let declined = declined_key(&facts);
+        assert!(!offers(Reach::InPlace, &facts, &declined), "healthy: {why}");
+        assert!(offers(Reach::InPlace, &facts, ""), "healthy: {why}");
+        facts.user.app = AtTarget::Stranded;
+        assert!(!offers(Reach::InPlace, &facts, &declined), "{why}");
+        assert!(offers(Reach::InPlace, &facts, ""), "{why}");
+        assert!(repairs(&facts, user), "{why}");
+        assert!(!repairs(&facts, system), "{why}: another folder");
+        assert_eq!(
+            plan(&facts),
+            Plan::Move {
+                folder: user.into(),
+                replace: false,
+                trash,
+            },
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn only_a_move_into_the_empty_place_repairs_a_stranded_app() {
+    use AtTarget::{Absent, Foreign, Ours, Stranded};
+    let system = Path::new("/Applications");
+    let user = Path::new("/Users/me/Applications");
+    let mut facts = facts(Some(DOWNLOADS), DOWNLOADS, false);
+    facts.system = folder(false, Stranded);
+    assert!(!repairs(&facts, system), "the user cannot write there");
+    assert!(!repairs(&facts, user), "nor does a move elsewhere");
+    for back in [Ours { running: false }, Ours { running: true }, Foreign] {
+        facts.system = folder(true, back);
+        assert!(!repairs(&facts, system), "an app is back: {back:?}");
+    }
+    facts.system = folder(true, Stranded);
+    facts.user = folder(true, Stranded);
+    assert!(repairs(&facts, system) && !repairs(&facts, user));
+    facts.user.app = Absent;
+    facts.place = None;
+    assert!(!repairs(&facts, system), "macOS hides where this copy is");
+}
+
+#[test]
+fn a_copy_that_is_in_an_applications_folder_repairs_the_other_one() {
+    use AtTarget::{Ours, Stranded};
+    let system = "/Applications";
+    let user = "/Users/me/Applications";
+    let running = folder(true, Ours { running: true });
+    for (here, there, trash) in [(system, user, false), (user, system, true)] {
+        let place = format!("{here}/Toolcrab.app");
+        let mut facts = facts(Some(&place), &place, false);
+        (facts.system, facts.user) = if here == system {
+            (running, folder(true, Stranded))
+        } else {
+            (folder(true, Stranded), running)
+        };
+        assert!(!offers(Reach::InPlace, &facts, ""), "{here}");
+        assert!(repairs(&facts, Path::new(there)), "{here}");
+        let expected = Plan::Move {
+            folder: there.into(),
+            replace: false,
+            trash,
+        };
+        assert_eq!(plan(&facts), expected);
+    }
+}
+
+#[test]
+fn a_folder_with_only_the_hidden_app_is_seen_as_stranded() {
+    let temp = TempDir::new("move-app-folder");
+    let dir = temp.path().join("Applications");
+    let seen = |app| assert_eq!(super::folder(&dir), folder(true, app));
+    seen(AtTarget::Absent);
+    write_app(&dir.join(OLD), "older");
+    seen(AtTarget::Stranded);
+    write_app(&dir.join(APP_NAME), "no Info.plist");
+    seen(AtTarget::Foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn both_applications_folders_are_looked_in() {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("a home folder"));
+    let folders = applications_folders();
+    assert_eq!(
+        folders,
+        [SYSTEM_APPLICATIONS.into(), home.join("Applications")]
+    );
 }
 
 #[test]
@@ -483,7 +608,7 @@ fn stranded() -> Run {
 #[track_caller]
 fn assert_older_app_is_hidden(run: &Run) {
     let folder = run.folder();
-    assert_eq!(mark(&folder.join(OLD_BUNDLE)).as_deref(), Some("older"));
+    assert_eq!(mark(&folder.join(OLD)).as_deref(), Some("older"));
     assert!(!folder.join(APP_NAME).exists());
     assert!(run.started.borrow().is_empty() && run.trashed.borrow().is_empty());
 }
@@ -518,17 +643,14 @@ fn a_retry_fills_the_empty_place_and_keeps_the_hidden_app() {
             "replace: {replace}"
         );
         assert_eq!(mark(&target).as_deref(), Some("this"));
-        assert_eq!(
-            mark(&run.folder().join(OLD_BUNDLE)).as_deref(),
-            Some("older")
-        );
+        assert_eq!(mark(&run.folder().join(OLD)).as_deref(), Some("older"));
     }
 }
 
 #[test]
 fn a_move_that_cannot_put_the_app_aside_leaves_it_as_it_was() {
     let run = Run::new(Some("older"));
-    run.blocked.borrow_mut().push(run.folder().join(OLD_BUNDLE));
+    run.blocked.borrow_mut().push(run.folder().join(OLD));
     assert_eq!(
         run.go(&GOOD, false, true, true, true),
         Err(MoveError::Replace)
@@ -552,13 +674,13 @@ fn a_move_that_fails_into_an_empty_folder_strands_nothing() {
 fn every_failed_move_has_a_text_and_a_stranded_app_its_place() {
     let folder = Path::new("/Applications");
     let stranded = error_text(MoveError::Stranded, folder);
-    assert!(stranded.contains("/Applications") && stranded.contains(OLD_BUNDLE));
-    assert!(!error_text(MoveError::Replace, folder).contains(OLD_BUNDLE));
+    assert!(stranded.contains("/Applications") && stranded.contains(OLD));
+    assert!(!error_text(MoveError::Replace, folder).contains(OLD));
     for language in toolcrab_ui::i18n::LANGUAGES {
         let args: [(&str, &dyn std::fmt::Display); 2] =
-            [("folder", &"/Applications"), ("name", &OLD_BUNDLE)];
+            [("folder", &"/Applications"), ("name", &OLD)];
         let text = toolcrab_ui::i18n::text_in(language.code, "move_app.stranded", &args);
-        for part in ["/Applications", OLD_BUNDLE, "Toolcrab.app"] {
+        for part in ["/Applications", OLD, "Toolcrab.app"] {
             assert!(text.contains(part), "{}: {text}", language.code);
         }
     }

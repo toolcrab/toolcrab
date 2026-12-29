@@ -53,6 +53,8 @@ use super::panel_actions::{
     self, FieldShows, ReviewActions, Stamp, Translate, cancel_command, run_command,
     translate_command, translate_width, undo_command,
 };
+#[cfg(test)]
+use super::section::HINT_TIP;
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
 use crate::commands::{
@@ -65,6 +67,7 @@ use crate::service::{
     RewriterState, Snapshot, State, dictation, review,
 };
 use crate::{ID, Shared};
+use toolcrab_ui::clicks::first_click;
 
 /// What the panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +103,10 @@ const REVIEW_TOP: f64 = toolcrab_ui::tokens::PANEL_TOP_ROW as f64;
 const FIELD_PADDING: f64 = 16.0;
 /// Height of one line over the review's buttons, in points.
 const FAILURE_HEIGHT: f64 = 24.0;
+/// The holder of the review's action line and its tooltip.
+const ACTION_LINE_TIP: &str = "dictation-review-action-line-tip";
+const REVIEW_LINE_TIP: &str = "dictation-review-line-tip";
+const DELETE_QUESTION_TIP: &str = "dictation-panel-delete-question-tip";
 /// Lines of the draft shown; older ones are cut off at the top.
 pub const TEXT_LINES: usize = 3;
 /// Height of one line of the draft, in points.
@@ -1692,15 +1699,22 @@ impl PanelView {
             )
         };
         if self.confirming {
+            let tips = &cx.global::<Panel>().tips;
+            let question = SharedString::from(question);
+            let shown = div().truncate().child(question.clone());
             return row
                 .child(time)
-                .child(div().flex_1().min_w_0().truncate().child(question))
+                .child(h_flex().flex_1().min_w_0().child(tips.tipped_line(
+                    DELETE_QUESTION_TIP,
+                    Some(question),
+                    shown,
+                )))
                 .child(
                     Button::new("dictation-panel-delete")
                         .danger()
                         .small()
                         .label(t!("dictation.panel.delete"))
-                        .on_click(|_, _, cx| dispatch(DISCARD, cx)),
+                        .on_click(first_click(|_, _, cx| dispatch(DISCARD, cx))),
                 )
                 .child(
                     Button::new("dictation-panel-keep")
@@ -2312,13 +2326,19 @@ impl PanelView {
                     &line,
                     "dictation-review-get-model",
                     panel_actions::open_text_settings,
+                    (ACTION_LINE_TIP.into(), &|id, tip, element| {
+                        tips.tipped_line(id, tip, element)
+                    }),
                     true,
                 ))
             });
-        let line = reviewed
-            .as_ref()
-            .and_then(|r| review_line_text(&r.review, now_ms()))
-            .map(|text| line_box().child(div().min_w_0().truncate().child(text)));
+        let line = reviewed.as_ref().and_then(|r| {
+            let now = now_ms();
+            let text = SharedString::from(review_line_text(&r.review, now)?);
+            let whole = countdown(&r.review, now).is_none().then(|| text.clone());
+            let shown = div().truncate().child(text);
+            Some(line_box().child(tips.tipped_line(REVIEW_LINE_TIP, whole, shown)))
+        });
         let pasting = |send| buttons.pasting == Some(send);
         let right = buttons
             .groups()
@@ -2706,7 +2726,11 @@ impl PanelView {
                 .items_center()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(language_hint_view(&hint, true, cx))
+                .child(language_hint_view(
+                    &hint,
+                    Some(&cx.global::<Panel>().tips),
+                    cx,
+                ))
         });
         let panel = toolcrab_ui::popup_surface(
             v_flex()
@@ -2742,6 +2766,7 @@ mod tests {
     use super::*;
     use crate::service::{RewriteError, Running, Waiting, dictation};
     use toolcrab_platform::{Caret, CaretSide, Display, ScreenRect};
+    use toolcrab_speech::LangCode;
     use toolcrab_speech::recorder::BAND_RANGE_HZ;
     use toolcrab_ui::panel::{CARET_GAP, MARGIN, WindowStep, window_step};
 
@@ -5856,6 +5881,108 @@ mod tests {
         window.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
         window.run_until_parked();
         assert_eq!(tips.shown(), None, "gone on a press");
+    }
+
+    #[gpui::test]
+    fn the_action_line_of_a_review_gives_its_whole_sentence_in_a_tip_cut_or_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_ui::action_row::{GET_MODEL, failure_text};
+        for (failure, model) in [
+            (Some(RewriteError::OutOfMemory), RewriterState::Ready),
+            (Some(RewriteError::Empty), RewriterState::Ready),
+            (None, RewriterState::Absent),
+        ] {
+            let mut review = reviewed(ReviewState::Open, true, Some("the words"));
+            review.actions.rewriter = model;
+            review.actions.failure = failure.clone();
+            let phase = Phase::Review { decoding: false };
+            let (window, tips, body) = drawn_panel(phase, Some(review), cx);
+            let (text, tip, line) = hover_tip(window, &tips, ACTION_LINE_TIP, body);
+            let whole = match &failure {
+                Some(error) => failure_text("en", error).unwrap(),
+                None => t!(GET_MODEL),
+            };
+            assert_eq!(text, toolcrab_ui::tooltip::text(whole));
+            right_above(tip, line);
+            assert!(
+                line.width > 0.0 && line.x + line.width <= body.x + body.width - 12.0,
+                "inside the panel's padding, so the text is cut: {line:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_other_line_of_a_review_gives_its_whole_sentence_in_a_tip_but_a_countdown_none(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let failed = |why| reviewed(ReviewState::Failed(why), true, Some("the words"));
+        let mut unaimed = reviewed(ReviewState::Open, true, Some("the words"));
+        unaimed.review.app = None;
+        let phase = Phase::Review { decoding: false };
+        for review in [
+            failed(ReviewFailure::NoAccess),
+            failed(ReviewFailure::NotInFront),
+            failed(ReviewFailure::Elevated),
+            failed(ReviewFailure::Failed("raw".into())),
+            reviewed(ReviewState::Open, false, Some("the words")),
+            unaimed,
+        ] {
+            let whole = review_line_text(&review.review, 0).expect("a line");
+            let (window, tips, body) = drawn_panel(phase, Some(review), cx);
+            let (text, tip, line) = hover_tip(window, &tips, REVIEW_LINE_TIP, body);
+            assert_eq!(text, toolcrab_ui::tooltip::text(whole));
+            right_above(tip, line);
+            assert!(
+                line.width > 0.0 && line.x + line.width <= body.x + body.width - 12.0,
+                "inside the panel's padding: {line:?}"
+            );
+        }
+
+        let until_ms = now_ms() + 60_000;
+        let counting = reviewed(ReviewState::Sending { until_ms }, true, Some("the words"));
+        let (window, tips, body) = drawn_panel(phase, Some(counting), cx);
+        let (at, _) = holder(window, REVIEW_LINE_TIP, body);
+        window.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        wait(window, 1000);
+        assert_eq!(tips.shown(), None, "its seconds would stand still in a tip");
+    }
+
+    #[gpui::test]
+    fn the_question_before_a_discard_and_the_language_line_give_their_whole_text_in_a_tip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, tips, body) = drawn_panel(Phase::Recording, None, cx);
+        window.update(|window, cx| {
+            let view = window.root::<PanelView>().flatten().expect("the panel");
+            view.update(cx, |view, cx| {
+                view.confirming = true;
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let (text, tip, line) = hover_tip(window, &tips, DELETE_QUESTION_TIP, body);
+        let question = t!("dictation.panel.delete_question");
+        assert_eq!(text, toolcrab_ui::tooltip::text(question));
+        right_above(tip, line);
+
+        window.update(|window, cx| {
+            let model = DictationModel::new(Arc::new(Shared::default()), cx);
+            model.update(cx, |model, _| {
+                model.language_hint = Some(LangCode("fr".into()))
+            });
+            cx.set_global(super::super::contract::DictationUi(model));
+            window.refresh();
+        });
+        window.simulate_resize(gpui::size(gpui::px(SIZE.0 as f32), gpui::px(200.0)));
+        let corner = gpui::point(gpui::px(1.0), gpui::px(1.0));
+        window.simulate_mouse_move(corner, None, gpui::Modifiers::none());
+        wait(window, 1000);
+        let hint = window
+            .update(|_, cx| language_hint(cx))
+            .expect("a suggestion");
+        let (text, ..) = hover_tip(window, &tips, HINT_TIP, body);
+        assert_eq!(text, toolcrab_ui::tooltip::text(hint.short));
     }
 
     /// A review of "the words" in Ukrainian with a ready rewriter, Summarize, Translate and an

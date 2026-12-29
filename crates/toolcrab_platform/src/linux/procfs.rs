@@ -4,9 +4,10 @@
 //! and start time.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{ListeningPort, Pid, ProcessSample};
 
@@ -249,6 +250,30 @@ fn read(fs: &impl ProcFs, clock: Clock, me: u32, pid: Pid) -> Option<(ProcessSam
 pub fn process_args(fs: &impl ProcFs, pid: Pid) -> Option<Vec<String>> {
     fs.read(&format!("{pid}/cmdline"))
         .map(|bytes| crate::nul_separated(&bytes))
+}
+
+/// The AppImage file `pid` runs from, by its environment and its program
+/// ([`crate::appimage_program`]); `real` resolves the links in the mount's path.
+pub fn appimage(
+    fs: &impl ProcFs,
+    pid: Pid,
+    real: impl Fn(&Path) -> PathBuf,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let environment = crate::nul_separated(&fs.read(&format!("{pid}/environ"))?);
+    let value = |name: &str| {
+        environment
+            .iter()
+            .find_map(|entry| entry.strip_prefix(name))
+    };
+    let mount = real(Path::new(value("APPDIR=")?));
+    crate::appimage_program(
+        true,
+        value("APPIMAGE=").map(OsStr::new),
+        Some(mount.as_os_str()),
+        Path::new(&fs.link(&format!("{pid}/exe"))?),
+        is_file,
+    )
 }
 
 pub fn working_dir(fs: &impl ProcFs, pid: Pid) -> Option<String> {
@@ -938,6 +963,37 @@ mod tests {
             "kernel thread"
         );
         assert_eq!(process_args(&fs, Pid(44)), None, "gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimage_is_told_only_for_a_program_in_its_own_mount() {
+        let environment = |file: &str, mount: &str| {
+            format!("HOME=/home/me\0MY_APPIMAGE=/x\0APPIMAGE={file}\0APPDIR={mount}\0")
+        };
+        let file = "/home/me/Toolcrab.AppImage";
+        let fs = Fake::default()
+            .file("1/environ", environment(file, "/link/.mount_a"))
+            .link("1/exe", "/tmp/.mount_a/usr/bin/toolcrab")
+            .file("2/environ", environment(file, "/link/.mount_a"))
+            .link("2/exe", "/usr/bin/firefox")
+            .file("3/environ", "HOME=/home/me\0")
+            .link("3/exe", "/usr/bin/toolcrab")
+            .file("4/environ", environment(file, "/link/.mount_a"))
+            .link("5/exe", "/tmp/.mount_a/usr/bin/toolcrab");
+        let real = |path: &Path| Path::new("/tmp").join(path.strip_prefix("/link").unwrap());
+        let told = |pid| appimage(&fs, Pid(pid), real, |path| path == Path::new(file));
+        assert_eq!(told(1), Some(file.into()));
+        assert_eq!(
+            told(2),
+            None,
+            "started by the app: it inherits both variables"
+        );
+        assert_eq!(told(3), None, "no AppImage");
+        assert_eq!(told(4), None, "no readable program");
+        assert_eq!(told(5), None, "no readable environment");
+        let none = appimage(&fs, Pid(1), real, |_| false);
+        assert_eq!(none, None, "the file is gone");
     }
 
     #[test]

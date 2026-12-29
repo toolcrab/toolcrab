@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use gpui::{App, Global};
+use serde_json::Value;
 use toolcrab_clipboard::KeptCheck;
 use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::selection::{PressEngine, SelectionHub};
-use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
+use toolcrab_core::{Command, CommandError, Feature, FeatureInfo, Registry};
 use toolcrab_dictation::DictationFeature;
 use toolcrab_dictation_service::DictationService;
 use toolcrab_engine_kit::{Budget, WallClock};
@@ -304,6 +305,7 @@ pub(crate) fn install_host(cx: &mut App) {
         update: |cx, change| settings::update(cx, |settings| change(settings)),
         store: crate::settings_window::store,
         dispatch,
+        ask,
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
@@ -425,21 +427,24 @@ fn name_clipboard_agents(cx: &mut App) {
     });
 }
 
-/// Runs a command for the UI through the registry. Errors are logged with the command's name,
-/// arguments refused as a warning without their message, which may quote them; true on success.
+/// Runs a command for the UI through the registry; true on success. Logs as [`ask`].
 pub fn dispatch(command: Command, cx: &mut App) -> bool {
+    ask(command, cx).is_ok()
+}
+
+/// Runs a command for the UI through the registry. Errors are logged with the command's name,
+/// arguments refused as a warning without their message, which may quote them.
+fn ask(command: Command, cx: &mut App) -> Result<Value, CommandError> {
     let name = command.name.clone();
-    match cx.global_mut::<Features>().0.dispatch(command) {
-        Ok(_) => true,
+    let answer = cx.global_mut::<Features>().0.dispatch(command);
+    match &answer {
+        Ok(_) => {}
         Err(error) if error.code == toolcrab_core::ErrorCode::InvalidArgs => {
             log::warn!("{name} refused its arguments");
-            false
         }
-        Err(error) => {
-            log::error!("{name}: {}", error.message);
-            false
-        }
+        Err(error) => log::error!("{name}: {}", error.message),
     }
+    answer
 }
 
 /// Turns a feature on or off (the Modules page, `settings.set features.<id>`): saves

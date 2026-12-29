@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::{App, Global};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use toolcrab_core::{Command, Settings};
+use toolcrab_core::{Command, CommandError, Settings};
 
 use crate::Presentation;
 
@@ -27,6 +27,8 @@ pub struct Host {
     pub store: fn(&str, Value, &mut App),
     /// Runs a command through the feature registry; false (logged) when it fails.
     pub dispatch: fn(Command, &mut App) -> bool,
+    /// As `dispatch`, with the command's answer or its refusal.
+    pub ask: fn(Command, &mut App) -> Result<Value, CommandError>,
     /// Whether command `name`, sent from a panel (the popover, the island, the launcher window),
     /// closes the panels: the user's attention moves elsewhere (the app's one list).
     pub leaves_panels: fn(&str) -> bool,
@@ -121,6 +123,11 @@ pub fn store(name: &str, value: Value, cx: &mut App) {
 
 pub fn dispatch(command: Command, cx: &mut App) -> bool {
     (host(cx).dispatch)(command, cx)
+}
+
+/// As [`dispatch`], with the command's answer or its refusal.
+pub fn ask(command: Command, cx: &mut App) -> Result<Value, CommandError> {
+    (host(cx).ask)(command, cx)
 }
 
 /// Runs `command` sent from a section shown in `from`: from a panel, not the main window, a command

@@ -16,6 +16,7 @@ use serde_json::json;
 use toolcrab_clipboard::ui::apps_logic::app_name;
 use toolcrab_core::setting::{self, Place, SettingSpec};
 use toolcrab_platform::{AppId, Capabilities, Capability};
+use toolcrab_ui::clicks::first_click;
 use toolcrab_ui::settings_page::{setting_description, setting_label, setting_restart};
 use toolcrab_ui::{Lucide, t};
 
@@ -179,23 +180,25 @@ impl AgentsModel {
             return;
         };
         self.agents[index].status = None;
+        self.agents[index].add = None;
         cx.notify();
         cx.spawn(async move |model, cx| {
-            let (status, seen) = cx
+            let (status, add, seen) = cx
                 .background_executor()
                 .spawn(async move {
                     let cli = cli();
-                    let status = connect::status(Os::CURRENT, &RealSystem, &detection, &cli);
+                    let (status, add) = connect::check(Os::CURRENT, &RealSystem, &detection, &cli);
                     let program = (!matches!(status, Ok(Status::Stale))).then_some(cli.as_path());
                     let seen = (detection.id == AgentId::ClaudeDesktop)
                         .then(|| connect::desktop_seen(Os::CURRENT, &RealSystem, program))
                         .flatten();
-                    (status, seen)
+                    (status, add, seen)
                 })
                 .await;
             let _ = model.update(cx, |model, cx| {
                 let state = &mut model.agents[index];
                 state.status = Some(status);
+                state.add = add;
                 state.seen = seen;
                 cx.notify();
             });
@@ -374,23 +377,21 @@ fn once_group(cx: &App) -> Option<SettingGroup> {
             h_flex()
                 .gap_2()
                 .when(allowable, |this| {
-                    this.child(
-                        Button::new(SharedString::from(format!("agent-once-allow-{id}")))
-                            .label(t!("settings.agents.once.allow"))
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                once::allow(id, cx);
-                            }),
-                    )
+                    this.child(row_button(
+                        format!("agent-once-allow-{id}"),
+                        t!("settings.agents.once.allow"),
+                        move |cx| {
+                            once::allow(id, cx);
+                        },
+                    ))
                 })
-                .child(
-                    Button::new(SharedString::from(format!("agent-once-dismiss-{id}")))
-                        .label(t!("settings.agents.once.dismiss"))
-                        .small()
-                        .on_click(move |_, _, cx| {
-                            once::dismiss(id, cx);
-                        }),
-                )
+                .child(row_button(
+                    format!("agent-once-dismiss-{id}"),
+                    t!("settings.agents.once.dismiss"),
+                    move |cx| {
+                        once::dismiss(id, cx);
+                    },
+                ))
         });
         SettingItem::new(row.agent, field).description(description)
     });
@@ -407,7 +408,36 @@ fn once_group(cx: &App) -> Option<SettingGroup> {
     )
 }
 
-/// "Connect agents": a row per agent with its status and button, "Show what will change" under
+/// A small button for what another button or row may take the place of: `run` runs once for a row
+/// of fast clicks. Its debug selector is `id`.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
+pub(crate) fn row_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut App) + 'static,
+) -> Button {
+    let id = id.into();
+    let selector = id.to_string();
+    Button::new(id)
+        .debug_selector(move || selector)
+        .label(label)
+        .small()
+        .on_click(first_click(move |_, _, cx| run(cx)))
+}
+
+/// The button for `action` on agent `index`, which `run` does.
+fn action_button(
+    index: usize,
+    action: Action,
+    enabled: bool,
+    run: impl Fn(&mut App) + 'static,
+) -> Button {
+    let id = format!("agent-action-{action:?}-{index}");
+    row_button(id, action_label(action), run).disabled(!enabled)
+}
+
+/// "Connect agents": a row per agent with its status and buttons, "Show what will change" under
 /// it when open, and Refresh. Drawing it the first time starts the checks.
 fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
     let state = model.read(cx);
@@ -424,10 +454,19 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
         };
         let (toggle, act) = (model.clone(), model.clone());
         let has_preview = row.preview.is_some();
-        let button = row.button;
+        let (button, disconnect) = (row.button, row.disconnect);
         let field = SettingField::render(move |_, _, _| {
+            let button_for = |action, enabled| {
+                let model = act.clone();
+                action_button(index, action, enabled, move |cx| {
+                    model.update(cx, |model, cx| model.run(index, action, cx));
+                })
+            };
             h_flex()
                 .gap_2()
+                .when_some(disconnect, |this, enabled| {
+                    this.child(button_for(Action::Disconnect, enabled))
+                })
                 .when(has_preview, |this| {
                     let toggle = toggle.clone();
                     this.child(
@@ -449,16 +488,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                     )
                 })
                 .when_some(button, |this, (action, enabled)| {
-                    let act = act.clone();
-                    this.child(
-                        Button::new(SharedString::from(format!("agent-action-{index}")))
-                            .label(action_label(action))
-                            .small()
-                            .disabled(!enabled)
-                            .on_click(move |_, _, cx| {
-                                act.update(cx, |model, cx| model.run(index, action, cx));
-                            }),
-                    )
+                    this.child(button_for(action, enabled))
                 })
         });
         group = group.item(SettingItem::new(agent.id.agent().name, field).description(description));
@@ -469,7 +499,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
         group = permission_items(group, agent.id.as_str(), None, cx);
         if let Some(preview) = row.preview.filter(|_| open) {
             let id = SharedString::from(format!("agent-copy-{index}"));
-            let text = SharedString::from(preview.text);
+            let text = preview.text.map(SharedString::from);
             let place = preview.place;
             let with_bridge = crate::agent_hub::bridge_with_connect(cx);
             let bridge = agent_rows::connect_bridge(
@@ -488,7 +518,9 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                     .when_some(place.clone(), |this, place| {
                         this.child(div().text_xs().child(place))
                     })
-                    .child(copy_block(id.clone(), text.clone(), cx))
+                    .when_some(text.clone(), |this, text| {
+                        this.child(copy_block(id.clone(), text, cx))
+                    })
                     .when_some(bridge.clone(), |this, bridge| {
                         this.child(div().text_xs().child(t!("agent_hub.claude.preview_place")))
                             .child(copy_block(
@@ -560,28 +592,44 @@ fn bridge_item(
         None => t!("settings.agents.bridge.description"),
     };
     let field = SettingField::render(move |_, _, _| {
-        let (update, remove) = (link.clone(), link.clone());
-        h_flex()
-            .gap_2()
-            .when(bridge == Bridge::Stale && !by_row, |this| {
-                this.child(
-                    Button::new("agents-bridge-update")
-                        .label(action_label(Action::Update))
-                        .small()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| update.update(cx, |link, cx| link.run(true, cx))),
-                )
-            })
-            .child(
-                Button::new("agents-bridge-remove")
-                    .label(t!("agent_hub.claude.remove"))
-                    .small()
-                    .loading(busy)
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| remove.update(cx, |link, cx| link.run(false, cx))),
-            )
+        let link = link.clone();
+        bridge_buttons(
+            bridge == Bridge::Stale && !by_row,
+            busy,
+            move |install, cx| link.update(cx, |link, cx| link.run(install, cx)),
+        )
     });
     group.item(SettingItem::new(t!("settings.agents.bridge.title"), field).description(description))
+}
+
+/// Remove of the usage bridge, and Update before it when `update`; `run` gets whether to install.
+fn bridge_buttons(
+    update: bool,
+    busy: bool,
+    run: impl Fn(bool, &mut App) + Clone + 'static,
+) -> gpui::Div {
+    let install = run.clone();
+    h_flex()
+        .gap_2()
+        .when(update, |this| {
+            this.child(
+                row_button(
+                    "agents-bridge-update",
+                    action_label(Action::Update),
+                    move |cx| install(true, cx),
+                )
+                .disabled(busy),
+            )
+        })
+        .child(
+            row_button(
+                "agents-bridge-remove",
+                t!("agent_hub.claude.remove"),
+                move |cx| run(false, cx),
+            )
+            .loading(busy)
+            .disabled(busy),
+        )
 }
 
 /// The permission of agent `key` under its row ([`agent_rows::permission_row`]). `shared` is the
@@ -611,13 +659,14 @@ fn permission_items(
         let answers = row.answers.clone();
         let field = SettingField::render(move |_, _, _| {
             h_flex().gap_2().children(answers.iter().map(|&answer| {
-                Button::new(SharedString::from(format!("agent-answer-{key}-{answer:?}")))
-                    .label(answer_label(answer))
-                    .small()
-                    .on_click(move |_, _, cx| {
+                row_button(
+                    format!("agent-answer-{key}-{answer:?}"),
+                    answer_label(answer),
+                    move |cx| {
                         let now = setting::agent_permission(settings::get(cx), key);
                         permission::store(key, agent_rows::answered(answer, now), cx);
-                    })
+                    },
+                )
             }))
         });
         let item = SettingItem::new(label, field);
@@ -815,3 +864,6 @@ fn plain_name(name: &str) -> bool {
         && !numbered
         && !reserved
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

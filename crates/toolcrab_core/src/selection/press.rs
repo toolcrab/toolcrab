@@ -539,12 +539,12 @@ impl PressEngine {
     /// is left alone when Toolcrab or the user made it, when it changed again or when `alive` fails
     /// meanwhile. Plain text alone (no files, no image) goes to `verdict`, called with no lock of
     /// the engine held, and is kept or put back as that says; anything else is put back. Nothing is
-    /// put back once the clipboard no longer holds the change. Every outcome but
-    /// [`Judged::Overtaken`] ends the press; an error leaves that to dropping it. While a listener
-    /// fetches and the press's gesture is not forgotten, the hub then keeps for that gesture the
-    /// plain text and whether it was kept (`Kept`, or put back or not), or no text (any other
-    /// outcome), as [`Inbox::copied`] tells. Once a later press took the mark (this one's time ran
-    /// out), nothing is touched: `Overtaken`.
+    /// put back once the clipboard no longer holds the change. Every outcome ends the press; an
+    /// error leaves that to dropping it. While a listener fetches and the press's gesture is not
+    /// forgotten, the hub then keeps for that gesture the plain text and whether it was kept
+    /// (`Kept`, or put back or not), or no text (any other outcome), as [`Inbox::copied`] tells.
+    /// Once a later press took the mark (this one's time ran out), nothing is touched, neither the
+    /// clipboard nor what the later press set: [`Judged::Overtaken`].
     pub fn judge<T>(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -646,7 +646,10 @@ impl PressEngine {
     ///
     /// Blocks about [`PRESS_PENDING`] + [`PRESS_WAIT`], plus the clipboard reads: never call it on
     /// the UI thread.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the clipboard, the inbox and the offer belong to different owners, and `alive` and `may_press` are the caller's closures of unnamed types"
+    )]
     pub fn fetch_text(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -674,7 +677,10 @@ impl PressEngine {
     /// [`PressEngine::fetch_text`] before its last check of `live`, with how it went for the log.
     ///
     /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes what `fetch_text` takes, which it splits off only to log how each way out went"
+    )]
     fn fetch(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -855,7 +861,7 @@ mod tests {
     /// restores. Its flags make a read fail, a snapshot inexact, the app's Copy copy nothing,
     /// and its press find the app not in front or fail; `on_press` runs once after a press. A
     /// write raises the count by one plus `write_extra`, or fails at `write_fails`; the user
-    /// copies `after_write` right after it.
+    /// copies `after_write` right after it, and `during_read` while the next read runs.
     #[derive(Clone, Default)]
     struct Board(Arc<Mutex<BoardState>>);
 
@@ -875,6 +881,7 @@ mod tests {
         write_extra: i64,
         write_fails: bool,
         after_write: Option<&'static str>,
+        during_read: Option<&'static str>,
     }
 
     impl Board {
@@ -896,10 +903,16 @@ mod tests {
         }
 
         fn read(&self) -> Result<PasteboardRead> {
-            let state = self.0.lock().unwrap();
-            anyhow::ensure!(!state.unreadable, "unreadable");
+            let (text, during) = {
+                let mut state = self.0.lock().unwrap();
+                anyhow::ensure!(!state.unreadable, "unreadable");
+                (state.text.clone(), state.during_read.take())
+            };
+            if let Some(during) = during {
+                self.copy(during, false);
+            }
             Ok(PasteboardRead::Content {
-                content: PasteboardContent::Text(state.text.clone()),
+                content: PasteboardContent::Text(text),
                 source_app: None,
                 rich: RichText::default(),
             })
@@ -2047,6 +2060,41 @@ mod tests {
             assert_eq!(inbox.copied(), CopiedState::Awaited, "the successor's");
             assert_eq!(presses(&board), 2);
             drop(successor);
+        }
+    }
+
+    #[test]
+    fn a_change_overtaken_with_no_later_press_ends_the_press_and_stays() {
+        for (during_read, alive, left) in [
+            (Some("the user's copy"), true, "the user's copy"),
+            (None, false, "chat words"),
+        ] {
+            let (engine, board, _listener, inbox) = fetching("chat words");
+            let first = press(&engine, &board, &inbox);
+            let Waited::Changed(first) = engine.first_wait(&board, first) else {
+                panic!("the app copied");
+            };
+            set(&board, |state| state.during_read = during_read);
+            let judged = engine.judge(
+                &board,
+                &inbox,
+                &first,
+                || alive,
+                |_| -> PressVerdict<()> { panic!("no verdict asked") },
+            );
+            assert!(matches!(judged, Ok(Judged::Overtaken)), "{judged:?}");
+            let own = |engine: &PressEngine| {
+                let own = lock(&engine.marks);
+                (own.press_until, own.last)
+            };
+            assert_eq!(own(&engine), (None, None), "ended before it is dropped");
+            assert_eq!(inbox.copied(), CopiedState::NoText);
+            board.state(|state| assert!(state.text == left && state.restores == 0));
+            let second = press(&engine, &board, &inbox);
+            let mark = own(&engine);
+            drop(first);
+            assert_eq!(own(&engine), mark, "the next press's mark");
+            drop(second);
         }
     }
 

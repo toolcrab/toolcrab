@@ -171,7 +171,7 @@ fn an_unmanaged_copy_takes_no_request_at_all() {
     let error = asked(Request::CheckNow, Some(&status(State::Idle)), false).unwrap_err();
     assert_eq!(error.code, ErrorCode::Failed);
     assert_eq!(
-        status_json(&status(State::Idle), false)["managed"],
+        status_json(&status(State::Idle), false, None)["managed"],
         json!(false)
     );
 }
@@ -218,7 +218,7 @@ fn the_status_answer_has_stable_fields_and_no_text_for_people() {
     downloading.snoozed = true;
     downloading.last_check = Some(1_700_000_000);
     downloading.error = Some(Failure::Server(503));
-    let shown = status_json(&downloading, true);
+    let shown = status_json(&downloading, true, None);
     assert_eq!(
         shown,
         json!({
@@ -232,13 +232,14 @@ fn the_status_answer_has_stable_fields_and_no_text_for_people() {
             "snoozed": true,
             "last_check": 1_700_000_000u64,
             "error": { "code": "server", "status": 503 },
+            "stranded": false,
             "progress": { "done": 512, "total": 2048 },
         })
     );
     let mut idle = status(State::Idle);
     idle.page_only = Some(PageReason::Manual);
     idle.error = Some(Failure::RateLimited { until: 42 });
-    let shown = status_json(&idle, false);
+    let shown = status_json(&idle, false, None);
     assert_eq!(shown["state"], json!("idle"));
     assert_eq!(shown["version"], Value::Null);
     assert_eq!(shown["offered"], Value::Null);
@@ -248,7 +249,7 @@ fn the_status_answer_has_stable_fields_and_no_text_for_people() {
         shown["error"],
         json!({ "code": "rate_limited", "until": 42 })
     );
-    let updated = status_json(&status(State::Updated { version: v2() }), true);
+    let updated = status_json(&status(State::Updated { version: v2() }), true, None);
     assert_eq!(
         (&updated["state"], &updated["version"]),
         (&json!("updated"), &json!("0.2.0"))
@@ -288,27 +289,142 @@ fn every_state_and_failure_has_its_own_word() {
     );
 }
 
+/// A home with `Downloads/Toolcrab.app` and the two Applications folders to look in.
+struct Folders {
+    temp: toolcrab_core::testing::TempDir,
+    applications: [PathBuf; 2],
+}
+
+impl Folders {
+    fn new(name: &str) -> Self {
+        let temp = toolcrab_core::testing::TempDir::new(name);
+        let applications = ["system", "user"].map(|dir| temp.path().join(dir));
+        std::fs::create_dir_all(temp.path().join("Downloads/Toolcrab.app")).unwrap();
+        Self { temp, applications }
+    }
+
+    fn found(&self, bundle: PathBuf, in_place: bool) -> Option<Stranded> {
+        let install = Install::MacApp(MacApp { bundle, in_place });
+        stranded_of(&install, &self.applications)
+    }
+
+    /// What a copy that runs from Downloads finds, replaceable there or not.
+    fn seen_in_downloads(&self) -> Option<Stranded> {
+        let copy = self.temp.path().join("Downloads/Toolcrab.app");
+        let found = self.found(copy.clone(), true);
+        assert_eq!(self.found(copy, false), found);
+        found
+    }
+}
+
 #[test]
-fn a_mac_app_is_stranded_only_while_its_place_is_empty_and_the_hidden_one_is_there() {
-    let temp = toolcrab_core::testing::TempDir::new("update-stranded");
+fn the_app_this_copy_was_started_from_is_found_stranded_beside_its_place() {
+    let folders = Folders::new("update-stranded-own");
+    let place = folders.temp.path().join("Apps/Toolcrab Beta.app");
+    let hidden = bundle::hidden(&place);
+    std::fs::create_dir_all(&place).unwrap();
+    assert_eq!(folders.found(place.clone(), true), None);
+    std::fs::rename(&place, &hidden).unwrap();
+    let own = Some(Stranded { hidden, own: true });
+    assert_eq!(folders.found(place.clone(), true), own);
+    assert_eq!(folders.found(place.clone(), false), None, "never swapped");
+    assert_eq!(
+        stranded_of(&Install::AppImage(place.clone()), &folders.applications),
+        None
+    );
+    std::fs::create_dir(&place).unwrap();
+    assert_eq!(folders.found(place, true), None, "an update filled it");
+}
+
+#[test]
+fn an_app_stranded_in_an_applications_folder_is_found_from_a_copy_elsewhere() {
+    for index in [0, 1] {
+        for name in [".toolcrab-old-Toolcrab", bundle::SHARED_HIDDEN_NAME] {
+            let folders = Folders::new(&format!("update-stranded-{index}{name}"));
+            assert_eq!(folders.seen_in_downloads(), None, "no Applications folder");
+            for folder in &folders.applications {
+                std::fs::create_dir_all(folder.join("Toolcrab.app")).unwrap();
+            }
+            assert_eq!(folders.seen_in_downloads(), None, "both at their place");
+            let place = folders.applications[index].join("Toolcrab.app");
+            let hidden = place.with_file_name(name);
+            std::fs::remove_dir(&place).unwrap();
+            std::fs::write(&hidden, "").unwrap();
+            assert_eq!(folders.seen_in_downloads(), None, "a file is no app");
+            std::fs::remove_file(&hidden).unwrap();
+            std::fs::create_dir(&hidden).unwrap();
+            let found = Some(Stranded { hidden, own: false });
+            assert_eq!(folders.seen_in_downloads(), found);
+            let other = folders.applications[1 - index].join("Toolcrab.app");
+            assert_eq!(folders.found(other, true), found, "from the other folder");
+            assert_eq!(
+                stranded_of(&Install::Unmanaged, &folders.applications),
+                None,
+                "a development copy"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn update_status_tells_a_stranded_app_until_it_is_repaired(cx: &mut gpui::TestAppContext) {
+    let temp = toolcrab_core::testing::TempDir::new("update-status-stranded");
     let bundle = temp.path().join("Toolcrab.app");
-    let old = temp.path().join(service::OLD_BUNDLE);
-    let app = |in_place| {
-        Install::MacApp(MacApp {
-            bundle: bundle.clone(),
-            in_place,
+    let old = bundle::hidden(&bundle);
+    let install = Install::MacApp(MacApp {
+        bundle: bundle.clone(),
+        in_place: true,
+    });
+    let shown = |state: State, error: Option<Failure>| {
+        cx.update(|cx| {
+            cx.set_global(Update {
+                worker: None,
+                status: Some(Status {
+                    error,
+                    ..status(state)
+                }),
+                managed: true,
+                restart_asked: false,
+                seen_notice: 0,
+            });
+            let command = Command::new(STATUS, json!({}));
+            let answer = run_with(&command, || stranded_of(&install, &[]), cx).unwrap();
+            (answer["stranded"].clone(), answer["error"].clone())
         })
     };
-    assert!(!stranded_beside(&app(true)), "nothing there");
-    std::fs::write(&old, "").unwrap();
-    assert!(!stranded_beside(&app(true)), "a file is no app");
-    std::fs::remove_file(&old).unwrap();
-    std::fs::create_dir(&old).unwrap();
-    assert!(stranded_beside(&app(true)));
-    assert!(!stranded_beside(&app(false)), "never swapped");
-    assert!(!stranded_beside(&Install::AppImage(bundle.clone())));
+    let failed = || State::InstallFailed { version: v2() };
+    let stranded = json!({ "code": "stranded" });
+
     std::fs::create_dir(&bundle).unwrap();
-    assert!(!stranded_beside(&app(true)), "an update filled the place");
+    assert_eq!(shown(State::Idle, None), (json!(false), Value::Null));
+
+    std::fs::rename(&bundle, &old).unwrap();
+    assert_eq!(
+        shown(failed(), Some(Failure::Stranded)),
+        (json!(true), stranded)
+    );
+    assert_eq!(
+        shown(State::UpToDate, None),
+        (json!(true), Value::Null),
+        "a later check cleared the error, not the fact"
+    );
+    assert_eq!(
+        shown(State::CheckFailed, Some(Failure::Offline)),
+        (json!(true), json!({ "code": "offline" })),
+        "a later error does not hide it"
+    );
+
+    std::fs::rename(&old, &bundle).unwrap();
+    assert_eq!(
+        shown(failed(), Some(Failure::Stranded)),
+        (json!(false), Value::Null),
+        "put back by hand before any check"
+    );
+    assert_eq!(
+        shown(failed(), Some(Failure::NotReplaced)),
+        (json!(false), json!({ "code": "not_replaced" }))
+    );
+    assert_eq!(shown(State::UpToDate, None), (json!(false), Value::Null));
 }
 
 #[test]

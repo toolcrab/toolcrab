@@ -1,24 +1,93 @@
 //! Toolcrab's entry in the JSON config files of Claude Desktop (`claude_desktop_config.json`,
 //! strict JSON: `mcpServers.toolcrab = {command, args}`) and OpenCode (`opencode.json[c]`, with
 //! comments: `{type: "local", command: [...]}` under `mcp.servers.toolcrab` (2.x) or `mcp.toolcrab`
-//! (1.x)). [`status`] reads it; [`plan_add`] and [`plan_remove`] give the whole text before and
-//! after one change of only the entry's bytes, checked before it is offered; [`apply`] keeps a
-//! backup and writes it safely. Pure but for [`read`] and [`apply`], which go through [`System`];
+//! (1.x)). [`desktop_status`] and [`opencode_status`] read it; [`plan_add`], [`plan_turn_on`] and [`plan_remove`] give the whole
+//! text before and after one change of only the entry's bytes, checked before it is offered;
+//! [`apply`] keeps a backup and writes it safely. [`plan_remove`] also takes the entry out of Claude
+//! Code's `.claude.json`; [`codex_held`] and [`hermes_held`] only look. Pure but for [`read`] and [`apply`], which go through [`System`];
 //! both block, so never on the UI thread.
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::connect::{self, SERVER_ARG, SERVER_NAME, Status};
+use super::connect::{self, SERVER_NAME, Status};
 use super::jsonc::{self, Json, Kind, Lookup, PathError, Splice, Value};
-use super::{AgentId, ReplaceError, System};
+use super::{AgentId, Os, ReplaceError, System, home};
 
 /// Appended to the config file's path for the copy kept before each write.
 const BACKUP_SUFFIX: &str = ".toolcrab-backup";
 
-const DESKTOP_PATHS: &[&[&str]] = &[&["mcpServers", SERVER_NAME]];
-const OPENCODE_PATHS: &[&[&str]] = &[&["mcp", "servers", SERVER_NAME], &["mcp", SERVER_NAME]];
+/// Where an agent's config file can hold Toolcrab's entry.
+struct Place {
+    /// The keys from the top level to the entry.
+    keys: &'static [&'static str],
+    /// `None` when the agent's entries have no switch.
+    switch: Option<Switch>,
+}
+
+impl Place {
+    /// Whether it is OpenCode's `mcp.servers`.
+    fn in_servers(&self) -> bool {
+        self.keys.contains(&"servers")
+    }
+}
+
+/// The entry's member that turns it on or off; without it the entry is on.
+struct Switch {
+    key: &'static str,
+    /// The JSON text of the value that means on.
+    on: &'static str,
+}
+
+const DESKTOP_KEYS: &[&str] = &["mcpServers", SERVER_NAME];
+static MCP_SERVERS_PLACES: [Place; 1] = [Place {
+    keys: DESKTOP_KEYS,
+    switch: None,
+}];
+static OPENCODE_PLACES: [Place; 2] = [
+    Place {
+        keys: &["mcp", "servers", SERVER_NAME],
+        switch: Some(Switch {
+            key: "disabled",
+            on: "false",
+        }),
+    },
+    Place {
+        keys: &["mcp", SERVER_NAME],
+        switch: Some(Switch {
+            key: "enabled",
+            on: "true",
+        }),
+    },
+];
+
+/// The keys from the top level of a config file to an entry of Toolcrab's.
+pub type Keys = Vec<String>;
+
+/// Where Claude Code's own file holds the entry of the local scope of the folder `home`: under the
+/// path as it is and with `/` for each `\\`.
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+pub(super) fn local_scope_keys(home: &Path) -> [Keys; 2] {
+    let home = home.to_string_lossy();
+    [home.to_string(), home.replace('\\', "/")].map(|folder| {
+        ["projects", &folder, "mcpServers", SERVER_NAME]
+            .map(String::from)
+            .to_vec()
+    })
+}
+
+/// Every place of `id`'s JSON config file that a removal looks at: for Claude Code the user scope and
+/// the local scope of the home folder, an error when that folder is unknown.
+pub fn removal_places(os: Os, system: &dyn System, id: AgentId) -> Result<Vec<Keys>, FileError> {
+    let mut keys = fixed_places(id);
+    if id == AgentId::ClaudeCode {
+        let home = home(system, os).ok_or(FileError::NoPath)?;
+        keys.extend(local_scope_keys(&home));
+    }
+    Ok(keys)
+}
 
 /// One planned change of a config file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,30 +216,161 @@ pub fn read(system: &dyn System, path: &Path) -> Result<Option<String>, FileErro
     }
 }
 
-/// Whether `text` (of `id`'s config file at `path`, `None`: no file) holds Toolcrab's entry with
-/// the command `cli mcp`. With both OpenCode places filled it is connected only when both are.
+/// Which place of its config file a version of OpenCode takes Toolcrab's entry from.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// Only `mcp.<name>`: before [`SERVERS_SINCE`]. A file with an `mcp.servers` is refused whole.
+    Flat,
+    /// `mcp.<name>`, without one `mcp.servers.<name>`: 1.x since [`SERVERS_SINCE`].
+    FlatFirst,
+    /// `mcp.servers.<name>`, without a valid one `mcp.<name>`: 2.x.
+    ServersFirst,
+}
+
+/// The first OpenCode version that reads `mcp.servers`.
+pub const SERVERS_SINCE: &str = "1.18.24";
+
+impl Reads {
+    pub const ALL: [Reads; 3] = [Reads::Flat, Reads::FlatFirst, Reads::ServersFirst];
+
+    /// What the OpenCode `version` does.
+    pub fn of(version: Release) -> Reads {
+        if version[0] >= 2 {
+            Reads::ServersFirst
+        } else if release(SERVERS_SINCE).is_some_and(|since| version >= since) {
+            Reads::FlatFirst
+        } else {
+            Reads::Flat
+        }
+    }
+}
+
+/// The major, minor and patch number of a version.
+pub type Release = [u32; 3];
+
+/// The version a program's `--version` prints in `output`: its first word of the form
+/// `v?<major>.<minor>.<patch><suffix>` (`1.19.6`, `opencode v2.6.7`), the suffix aside. `None`
+/// without one and for the `0.0.0-…` of a snapshot.
+pub fn release(output: &str) -> Option<Release> {
+    let numbers = |word: &str| -> Option<Release> {
+        let mut parts = word.strip_prefix('v').unwrap_or(word).splitn(3, '.');
+        let (major, minor, rest) = (parts.next()?, parts.next()?, parts.next()?);
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let (patch, suffix) = rest.split_at(end);
+        if suffix.starts_with('.') {
+            return None;
+        }
+        Some([
+            major.parse().ok()?,
+            minor.parse().ok()?,
+            patch.parse().ok()?,
+        ])
+    };
+    output
+        .split_whitespace()
+        .find_map(numbers)
+        .filter(|version| *version != [0; 3])
+}
+
+/// Whether `text` (of Claude Desktop's config file at `path`, `None`: no file) holds Toolcrab's
+/// entry for `cli`. Never [`Status::Unknown`]: what cannot be read is an error.
+pub fn desktop_status(path: &Path, text: Option<&str>, cli: &str) -> Result<Status, FileError> {
+    let id = AgentId::ClaudeDesktop;
+    let Some(root) = parse(id, path, text.unwrap_or_default())? else {
+        return Ok(Status::NotConnected);
+    };
+    Ok(match entries(id, path, &root)?.first() {
+        Some((_, entry)) => connect::entry_status(is_ours(id, entry, cli), true),
+        None => Status::NotConnected,
+    })
+}
+
+/// What an OpenCode that `reads` so makes of Toolcrab's entry for `cli` in `text` (of its config
+/// file at `path`, `None`: no file): the status of the entry it takes, another one aside. A switch
+/// it cannot read counts as off. `Ok(None)`: it refuses the whole file, with or without an entry.
 /// Never [`Status::Unknown`]: what cannot be read is an error.
-pub fn status(
-    id: AgentId,
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
+pub fn opencode_status(
+    reads: Reads,
     path: &Path,
     text: Option<&str>,
     cli: &str,
-) -> Result<Status, FileError> {
-    let Some(root) = text
-        .map(|text| parse(id, path, text))
-        .transpose()?
-        .flatten()
-    else {
-        return Ok(Status::NotConnected);
+) -> Result<Option<Status>, FileError> {
+    let id = AgentId::OpenCode;
+    let text = text.unwrap_or_default();
+    let Some(root) = parse(id, path, text)? else {
+        return Ok(Some(Status::NotConnected));
     };
     let entries = entries(id, path, &root)?;
-    Ok(if entries.is_empty() {
-        Status::NotConnected
-    } else if entries.iter().all(|entry| is_ours(id, entry, cli)) {
-        Status::Connected
-    } else {
-        Status::Stale
+    if reads == Reads::Flat && has_servers(path, &root)? {
+        return Ok(None);
+    }
+    Ok(Some(match taken(reads, text, &entries) {
+        Some((place, entry)) => connect::entry_status(
+            is_ours(id, entry, cli),
+            turned_off(reads, place, text, entry).is_none(),
+        ),
+        None => Status::NotConnected,
+    }))
+}
+
+/// Whether `root` groups servers under `mcp.servers`, which may also be a server of that name.
+fn has_servers(path: &Path, root: &Value) -> Result<bool, FileError> {
+    Ok(match lookup(path, root, &["mcp", "servers"])? {
+        Lookup::Found { object, index } => {
+            let servers = &jsonc::members(object)[index].value;
+            ["type", "enabled"]
+                .iter()
+                .all(|key| jsonc::field(servers, key).is_none())
+        }
+        Lookup::Missing { .. } => false,
     })
+}
+
+/// The one of `entries` that an OpenCode takes that `reads` so.
+fn taken<'a>(
+    reads: Reads,
+    text: &str,
+    entries: &[(&'static Place, &'a Value)],
+) -> Option<(&'static Place, &'a Value)> {
+    let at = |servers: bool| {
+        entries
+            .iter()
+            .copied()
+            .find(|(place, _)| place.in_servers() == servers)
+    };
+    let (servers, flat) = (at(true), at(false));
+    match reads {
+        Reads::Flat => flat,
+        Reads::FlatFirst => flat.or(servers),
+        Reads::ServersFirst => servers
+            .filter(|(place, entry)| flat.is_none() || is_valid(place, text, entry))
+            .or(flat),
+    }
+}
+
+/// Whether OpenCode 2.x takes `entry` for a server; it drops another one.
+fn is_valid(place: &Place, text: &str, entry: &Value) -> bool {
+    let is_text = |value: &Value| matches!(value.kind, Kind::String(_));
+    let runs = match jsonc::field(entry, "type").map(|value| &value.kind) {
+        Some(Kind::String(kind)) if kind == "local" => jsonc::field(entry, "command").is_some_and(
+            |command| matches!(&command.kind, Kind::Array(items) if items.iter().all(is_text)),
+        ),
+        Some(Kind::String(kind)) if kind == "remote" => {
+            jsonc::field(entry, "url").is_some_and(is_text)
+        }
+        _ => false,
+    };
+    let switch = place
+        .switch
+        .as_ref()
+        .and_then(|switch| last_member(text, entry, switch.key));
+    runs && switch.is_none_or(|(_, value)| matches!(value, "true" | "false"))
 }
 
 /// Claude Desktop's config at `path` (text `before`) with the entry for `cli mcp`: added, with
@@ -183,7 +383,7 @@ pub fn plan_add(
     cli: &str,
 ) -> Result<Option<Change>, FileError> {
     let id = AgentId::ClaudeDesktop;
-    let keys = DESKTOP_PATHS[0];
+    let keys = DESKTOP_KEYS;
     let fields = desktop_fields(cli);
     let entry = Json::Object(fields.to_vec());
     let root = before
@@ -226,13 +426,55 @@ pub fn plan_add(
             format!("{bom}{}", desktop_entry(cli))
         }
     };
-    finish(path, before, after, cli)
+    let status = desktop_status(path, Some(&after), cli);
+    finish(path, before, after, status == Ok(Status::Connected))
+}
+
+/// OpenCode's config at `path` (text `before`) with Toolcrab's entries for `cli` turned on that are
+/// off for an OpenCode that `reads` so: only the switch's value changes. An entry it does not take
+/// that runs another command stays as it is. `None` when none is turned off.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
+pub fn plan_turn_on(
+    path: &Path,
+    before: Option<String>,
+    cli: &str,
+    reads: Reads,
+) -> Result<Option<Change>, FileError> {
+    let id = AgentId::OpenCode;
+    let Some(text) = before.as_deref() else {
+        return Ok(None);
+    };
+    let mut after = text.to_string();
+    loop {
+        let Some(root) = parse(id, path, &after)? else {
+            return Ok(None);
+        };
+        let entries = entries(id, path, &root)?;
+        let taken = taken(reads, &after, &entries).map(|(_, entry)| entry);
+        let off = entries
+            .iter()
+            .filter(|(_, entry)| {
+                taken.is_some_and(|taken| std::ptr::eq(taken, *entry)) || is_ours(id, entry, cli)
+            })
+            .find_map(|(place, entry)| Some((entry, turned_off(reads, place, &after, entry)?)));
+        let Some((entry, (member, on))) = off else {
+            break;
+        };
+        let splices = jsonc::replace(&after, &root, entry, member, &Json::Raw(on));
+        after = checked_splice(path, &after, &splices)?;
+    }
+    if after == text {
+        return Ok(None);
+    }
+    let status = opencode_status(reads, path, Some(&after), cli);
+    finish(path, before, after, status == Ok(Some(Status::Connected)))
 }
 
 /// Claude Desktop's config holding only Toolcrab's entry (`cli mcp --agent claude_desktop`): what
 /// [`plan_add`] writes into a missing or empty file.
 pub fn desktop_entry(cli: &str) -> String {
-    let keys = DESKTOP_PATHS[0];
+    let keys = DESKTOP_KEYS;
     let entry = Json::Object(desktop_fields(cli).to_vec());
     jsonc::document(&Json::Object(vec![(
         keys[0],
@@ -258,7 +500,7 @@ fn set_fields(path: &Path, text: &str, fields: &[(&str, Json)]) -> Result<String
     for (key, value) in fields {
         let root =
             parse(AgentId::ClaudeDesktop, path, &after)?.ok_or(FileError::Unsafe(path.into()))?;
-        let mut keys = DESKTOP_PATHS[0].to_vec();
+        let mut keys = DESKTOP_KEYS.to_vec();
         keys.push(key);
         let splices = match lookup(path, &root, &keys)? {
             Lookup::Found { object, index } => {
@@ -295,14 +537,14 @@ fn holds(old: &Value, value: &Json) -> bool {
     }
 }
 
-/// The change from `before` to `after`, offered only when `after` reads back connected.
+/// The change from `before` to `after`, offered only when `after` reads back `connected`.
 fn finish(
     path: &Path,
     before: Option<String>,
     after: String,
-    cli: &str,
+    connected: bool,
 ) -> Result<Option<Change>, FileError> {
-    if status(AgentId::ClaudeDesktop, path, Some(&after), cli) != Ok(Status::Connected) {
+    if !connected {
         return Err(FileError::Unsafe(path.into()));
     }
     Ok(Some(Change {
@@ -312,25 +554,71 @@ fn finish(
     }))
 }
 
-/// `id`'s config at `path` (text `before`) without Toolcrab's entries that `takes` the program
-/// of (`None`: the entry names none), whatever the rest of their command; for OpenCode from
-/// both places. An object that held only the entry stays, empty. `None` when no entry goes.
+/// [`plan_remove_at`] the places that are the same on every computer: for OpenCode both, for Claude
+/// Code only the user scope.
 pub fn plan_remove(
     id: AgentId,
     path: &Path,
     before: Option<String>,
     takes: &dyn Fn(Option<&str>) -> bool,
 ) -> Result<Option<Change>, FileError> {
+    plan_remove_at(id, path, before, &fixed_places(id), takes)
+}
+
+/// `id`'s config at `path` (text `before`) without Toolcrab's entries at `places` that `takes` the
+/// program of (`None`: the entry names none), whatever the rest of their command. An object that
+/// held only the entry stays, empty. `None` when no entry goes.
+pub fn plan_remove_at(
+    id: AgentId,
+    path: &Path,
+    before: Option<String>,
+    places: &[Keys],
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<Option<Change>, FileError> {
+    remove_where(id, path, before, places, &|_, program| takes(program))
+}
+
+/// OpenCode's config at `path` (text `before`) made ready for a new entry: without the one that an
+/// OpenCode that `reads` so takes, and without any other that `takes` the program of. `None` when no
+/// entry goes.
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+pub fn plan_replace(
+    path: &Path,
+    before: Option<String>,
+    reads: Reads,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<Option<Change>, FileError> {
+    let id = AgentId::OpenCode;
+    let text = before.as_deref().unwrap_or_default();
+    let Some(root) = parse(id, path, text)? else {
+        return Ok(None);
+    };
+    let used = taken(reads, text, &entries(id, path, &root)?).map(|(place, _)| place.keys);
+    remove_where(id, path, before, &fixed_places(id), &|keys, program| {
+        used.is_some_and(|used| keys == used) || takes(program)
+    })
+}
+
+/// `id`'s config at `path` (text `before`) without the entries at `places` that `goes` tells by their
+/// keys and program. `None` when no entry goes.
+fn remove_where(
+    id: AgentId,
+    path: &Path,
+    before: Option<String>,
+    places: &[Keys],
+    goes: &dyn Fn(&[String], Option<&str>) -> bool,
+) -> Result<Option<Change>, FileError> {
     let Some(text) = before.as_deref() else {
         return Ok(None);
     };
     let mut after = text.to_string();
-    for keys in paths(id) {
+    for keys in places {
         let Some(root) = parse(id, path, &after)? else {
             return Ok(None);
         };
         if let Lookup::Found { object, index } = lookup(path, &root, keys)?
-            && takes(program(id, &jsonc::members(object)[index].value))
+            && goes(keys, program(id, &jsonc::members(object)[index].value))
         {
             let splices = jsonc::remove(&after, object, index);
             after = checked_splice(path, &after, &splices)?;
@@ -339,13 +627,7 @@ pub fn plan_remove(
     if after == text {
         return Ok(None);
     }
-    let left = parse(id, path, &after).and_then(|root| match root {
-        Some(root) => Ok(entries(id, path, &root)?
-            .iter()
-            .any(|entry| takes(program(id, entry)))),
-        None => Ok(false),
-    });
-    if left != Ok(false) {
+    if holds_where(id, path, &after, places, goes) != Ok(false) {
         return Err(FileError::Unsafe(path.into()));
     }
     Ok(Some(Change {
@@ -353,6 +635,92 @@ pub fn plan_remove(
         before,
         after,
     }))
+}
+
+/// Whether `text` of `id`'s JSON config at `path` holds an entry of Toolcrab's that `takes` the
+/// program of, as [`plan_remove`] looks for it.
+pub fn holds_entry(
+    id: AgentId,
+    path: &Path,
+    text: &str,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<bool, FileError> {
+    holds_entry_at(id, path, text, &fixed_places(id), takes)
+}
+
+/// [`holds_entry`] at `places`, as [`plan_remove_at`] looks for it.
+pub fn holds_entry_at(
+    id: AgentId,
+    path: &Path,
+    text: &str,
+    places: &[Keys],
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<bool, FileError> {
+    holds_where(id, path, text, places, &|_, program| takes(program))
+}
+
+/// Whether `text` holds an entry that [`remove_where`] would take out.
+fn holds_where(
+    id: AgentId,
+    path: &Path,
+    text: &str,
+    places: &[Keys],
+    goes: &dyn Fn(&[String], Option<&str>) -> bool,
+) -> Result<bool, FileError> {
+    let Some(root) = parse(id, path, text)? else {
+        return Ok(false);
+    };
+    for keys in places {
+        if let Some(program) = program_at(id, path, &root, keys)?
+            && goes(keys, program.as_deref())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What a config file that Toolcrab only reads holds of its entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    No,
+    /// An entry that runs this program (`None`: it names none).
+    Entry(Option<String>),
+    /// The file names Toolcrab outside a comment; its format cannot be read here.
+    Named,
+}
+
+/// What Codex' `config.toml` at `path` with this `text` holds.
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+pub fn codex_held(path: &Path, text: &str) -> Result<Held, FileError> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let config: toml::Table = toml::from_str(text).map_err(|error: toml::de::Error| {
+        let offset = error.span().map_or(0, |span| span.start);
+        let (line, column) = jsonc::line_column(text, offset);
+        FileError::Syntax {
+            path: path.into(),
+            line,
+            column,
+        }
+    })?;
+    let entry = config
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(SERVER_NAME));
+    Ok(entry.map_or(Held::No, |entry| {
+        let program = entry.get("command").and_then(toml::Value::as_str);
+        Held::Entry(program.map(str::to_string))
+    }))
+}
+
+/// What Hermes' `config.yaml` with this `text` holds; never [`Held::Entry`].
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+pub fn hermes_held(text: &str) -> Held {
+    let named = text
+        .lines()
+        .any(|line| !line.trim_start().starts_with('#') && line.contains(SERVER_NAME));
+    if named { Held::Named } else { Held::No }
 }
 
 /// Writes `change`: first a copy of the current text to `<path>.toolcrab-backup` (none when the
@@ -395,18 +763,26 @@ pub fn apply(system: &dyn System, change: &Change) -> Result<(), FileError> {
 }
 
 /// The backup's path: `<path>.toolcrab-backup`.
-pub(super) fn backup_path(path: &Path) -> PathBuf {
+pub(crate) fn backup_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(BACKUP_SUFFIX);
     PathBuf::from(name)
 }
 
-fn paths(id: AgentId) -> &'static [&'static [&'static str]] {
-    if id == AgentId::ClaudeDesktop {
-        DESKTOP_PATHS
+fn places(id: AgentId) -> &'static [Place] {
+    if id == AgentId::OpenCode {
+        &OPENCODE_PLACES
     } else {
-        OPENCODE_PATHS
+        &MCP_SERVERS_PLACES
     }
+}
+
+/// The keys of [`places`].
+fn fixed_places(id: AgentId) -> Vec<Keys> {
+    places(id)
+        .iter()
+        .map(|place| place.keys.iter().copied().map(String::from).collect())
+        .collect()
 }
 
 /// The top-level object of `text`; `None` when the text is blank (taken as an empty config).
@@ -442,9 +818,10 @@ pub(super) fn parse(id: AgentId, path: &Path, text: &str) -> Result<Option<Value
 pub(super) fn lookup<'a>(
     path: &Path,
     root: &'a Value,
-    keys: &[&str],
+    keys: &[impl AsRef<str>],
 ) -> Result<Lookup<'a>, FileError> {
-    jsonc::lookup(root, keys).map_err(|error| match error {
+    let keys: Vec<&str> = keys.iter().map(AsRef::as_ref).collect();
+    jsonc::lookup(root, &keys).map_err(|error| match error {
         PathError::NotObject(depth) => FileError::NotObject {
             path: path.into(),
             key: keys[..depth].join("."),
@@ -456,24 +833,79 @@ pub(super) fn lookup<'a>(
     })
 }
 
-/// Every entry of Toolcrab's in `root`.
-fn entries<'a>(id: AgentId, path: &Path, root: &'a Value) -> Result<Vec<&'a Value>, FileError> {
+/// The program of the entry of `id` at `keys` in `root` (`Some(None)`: it names none); `None` when no
+/// entry is there.
+pub(super) fn program_at(
+    id: AgentId,
+    path: &Path,
+    root: &Value,
+    keys: &[String],
+) -> Result<Option<Option<String>>, FileError> {
+    Ok(match lookup(path, root, keys)? {
+        Lookup::Found { object, index } => {
+            Some(program(id, &jsonc::members(object)[index].value).map(str::to_string))
+        }
+        Lookup::Missing { .. } => None,
+    })
+}
+
+/// Every entry of Toolcrab's in `root`, with its place.
+fn entries<'a>(
+    id: AgentId,
+    path: &Path,
+    root: &'a Value,
+) -> Result<Vec<(&'static Place, &'a Value)>, FileError> {
     let mut found = Vec::new();
-    for keys in paths(id) {
-        if let Lookup::Found { object, index } = lookup(path, root, keys)? {
-            found.push(&jsonc::members(object)[index].value);
+    for place in places(id) {
+        if let Lookup::Found { object, index } = lookup(path, root, place.keys)? {
+            found.push((place, &jsonc::members(object)[index].value));
         }
     }
     Ok(found)
 }
 
-/// The program `entry` runs: Claude Desktop's `command`, the first item of OpenCode's.
+/// The index of the member of `entry` (at `place` in `text`) that turns it off for an OpenCode that
+/// `reads` so, with the value that turns it on; `None` when it is on. Of a repeated member the last
+/// one counts.
+fn turned_off(
+    reads: Reads,
+    place: &Place,
+    text: &str,
+    entry: &Value,
+) -> Option<(usize, &'static str)> {
+    let switch = place.switch.as_ref()?;
+    if reads != Reads::FlatFirst {
+        let (index, value) = last_member(text, entry, switch.key)?;
+        return (value != switch.on).then_some((index, switch.on));
+    }
+    let disabled = last_member(text, entry, "disabled");
+    if let Some((index, value)) = disabled
+        && place.in_servers()
+        && !matches!(value, "true" | "false")
+    {
+        return Some((index, "false"));
+    }
+    match (last_member(text, entry, "enabled"), disabled) {
+        (Some((index, value)), _) => (value != "true").then_some((index, "true")),
+        (None, Some((index, value))) => (value == "true").then_some((index, "false")),
+        (None, None) => None,
+    }
+}
+
+/// The last member `key` of `entry` in `text`: its index and the source of its value.
+fn last_member<'a>(text: &'a str, entry: &Value, key: &str) -> Option<(usize, &'a str)> {
+    let members = jsonc::members(entry);
+    let index = members.iter().rposition(|member| member.key == key)?;
+    Some((index, jsonc::source(text, &members[index].value)))
+}
+
+/// The program `entry` runs: the first item of OpenCode's `command`, any other agent's `command`.
 fn program(id: AgentId, entry: &Value) -> Option<&str> {
     let command = &jsonc::field(entry, "command")?.kind;
     let command = match (id, command) {
-        (AgentId::ClaudeDesktop, command) => command,
-        (_, Kind::Array(items)) => &items.first()?.kind,
-        _ => return None,
+        (AgentId::OpenCode, Kind::Array(items)) => &items.first()?.kind,
+        (AgentId::OpenCode, _) => return None,
+        (_, command) => command,
     };
     match command {
         Kind::String(text) => Some(text),
@@ -481,25 +913,30 @@ fn program(id: AgentId, entry: &Value) -> Option<&str> {
     }
 }
 
-/// Whether `entry` runs `cli mcp`, further arguments and other fields aside.
+/// Whether `entry` runs `cli` as [`connect::starts_server`] takes its arguments, its other fields
+/// aside.
 fn is_ours(id: AgentId, entry: &Value, cli: &str) -> bool {
-    let is_text = |value: Option<&Value>, want: &str| matches!(value.map(|value| &value.kind), Some(Kind::String(text)) if text == want);
-    let starts_with = |value: Option<&Value>, want: &[&str]| match value.map(|value| &value.kind) {
-        Some(Kind::Array(items)) => {
-            items.len() >= want.len()
-                && items
-                    .iter()
-                    .zip(want)
-                    .all(|(item, want)| matches!(&item.kind, Kind::String(text) if text == want))
-        }
-        _ => false,
+    let texts = |key: &str| match jsonc::field(entry, key).map(|value| &value.kind) {
+        Some(Kind::Array(items)) => items
+            .iter()
+            .map(|item| match &item.kind {
+                Kind::String(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
     };
+    let is_text = |key: &str, want: &str| matches!(jsonc::field(entry, key).map(|value| &value.kind), Some(Kind::String(text)) if text == want);
     if id == AgentId::ClaudeDesktop {
-        is_text(jsonc::field(entry, "command"), cli)
-            && starts_with(jsonc::field(entry, "args"), &[SERVER_ARG])
+        is_text("command", cli)
+            && texts("args").is_some_and(|args| connect::starts_server(id, &args))
     } else {
-        is_text(jsonc::field(entry, "type"), "local")
-            && starts_with(jsonc::field(entry, "command"), &[cli, SERVER_ARG])
+        is_text("type", "local")
+            && texts("command").is_some_and(|command| {
+                command.split_first().is_some_and(|(program, args)| {
+                    *program == cli && connect::starts_server(id, args)
+                })
+            })
     }
 }
 
@@ -528,11 +965,15 @@ mod tests {
     const OPENCODE: &str = "/home/me/.config/opencode/opencode.jsonc";
 
     fn desktop_status(text: Option<&str>) -> Result<Status, FileError> {
-        status(AgentId::ClaudeDesktop, Path::new(DESKTOP), text, CLI)
+        super::desktop_status(Path::new(DESKTOP), text, CLI)
     }
 
     fn opencode_status(text: &str) -> Result<Status, FileError> {
-        status(AgentId::OpenCode, Path::new(OPENCODE), Some(text), CLI)
+        read_by(Reads::ServersFirst, text).map(Option::unwrap)
+    }
+
+    fn read_by(reads: Reads, text: &str) -> Result<Option<Status>, FileError> {
+        super::opencode_status(reads, Path::new(OPENCODE), Some(text), CLI)
     }
 
     fn add(before: Option<&str>) -> Result<Option<String>, FileError> {
@@ -552,6 +993,81 @@ mod tests {
 
     fn ours() -> String {
         format!(r#"{{"command": "{CLI}", "args": ["mcp"]}}"#)
+    }
+
+    #[test]
+    fn claude_codes_entry_goes_and_every_other_byte_stays() {
+        let head = "{\r\n  \"oauth\": {\"x\" : [1,2]},\r\n  \"mcpServers\": {\r\n    \"a\": {\"command\":\"a\"}";
+        let tail = "\r\n  },\r\n  \"projects\": {\"/p\": {\"mcpServers\": {}}}\r\n}";
+        let entry = format!(
+            ",\r\n    \"toolcrab\": {{\"type\": \"stdio\", \"command\": \"{CLI}\", \"args\": [\"mcp\"], \"env\": {{}}}}"
+        );
+        let path = Path::new("/home/me/.claude.json");
+        let change = |text: String| {
+            plan_remove(AgentId::ClaudeCode, path, Some(text), &|program| {
+                program == Some(CLI)
+            })
+            .map(|change| change.map(|change| change.after))
+        };
+        assert_eq!(
+            change(format!("{head}{entry}{tail}")),
+            Ok(Some(format!("{head}{tail}")))
+        );
+        assert_eq!(change(format!("{head}{tail}")), Ok(None));
+        let other = entry.replace(CLI, "/other/toolcrab");
+        assert_eq!(change(format!("{head}{other}{tail}")), Ok(None));
+    }
+
+    #[test]
+    fn codex_config_tells_the_entry_and_its_program_in_every_toml_form() {
+        let held = |text: &str| codex_held(Path::new("/c/config.toml"), text);
+        let runs = |program: &str| Ok(Held::Entry(Some(program.into())));
+        for text in [
+            "[mcp_servers.toolcrab]\ncommand = \"/a\"\nargs = [\"mcp\"]\n",
+            "\u{FEFF}[mcp_servers.\"toolcrab\"]\r\ncommand = '/a'\r\n",
+            "mcp_servers.toolcrab.command = \"/a\"",
+            "mcp_servers = { toolcrab = { command = \"/a\" } }",
+            "[mcp_servers.toolcrab.env]\nA = \"1\"\n[mcp_servers.toolcrab]\ncommand = \"/a\"",
+        ] {
+            assert_eq!(held(text), runs("/a"), "{text}");
+        }
+        for text in [
+            "",
+            "model = \"toolcrab\"",
+            "# [mcp_servers.toolcrab]",
+            "[mcp_servers.toolcrab-notes]\ncommand = \"/a\"",
+            "[projects.toolcrab]\ncommand = \"/a\"",
+            "mcp_servers = 1",
+        ] {
+            assert_eq!(held(text), Ok(Held::No), "{text}");
+        }
+        assert_eq!(
+            held("[mcp_servers.toolcrab]\nurl = \"x\""),
+            Ok(Held::Entry(None))
+        );
+        let broken = held("model = \"m\"\n[mcp_servers.toolcrab\n");
+        assert!(
+            matches!(broken, Err(FileError::Syntax { line: 2, .. })),
+            "{broken:?}"
+        );
+    }
+
+    #[test]
+    fn hermes_config_is_named_unless_toolcrab_is_only_in_comments() {
+        for text in [
+            "mcp_servers:\n  toolcrab:\n    command: /a\n",
+            "mcp_servers: {toolcrab: {command: /a}}",
+            "mcp_servers:\r\n  \"toolcrab\": # ours\r\n",
+        ] {
+            assert_eq!(hermes_held(text), Held::Named, "{text}");
+        }
+        for text in [
+            "",
+            "mcp_servers: {}\n",
+            "  # toolcrab:\n#toolcrab\nmodel: x\n",
+        ] {
+            assert_eq!(hermes_held(text), Held::No, "{text}");
+        }
     }
 
     #[test]
@@ -790,12 +1306,7 @@ mod tests {
             .unwrap()
             .after;
         assert!(after.contains(r#""command": "C:\\Program Files\\Toolcrab\\toolcrab.exe""#));
-        let status = status(
-            AgentId::ClaudeDesktop,
-            Path::new(DESKTOP),
-            Some(&after),
-            cli,
-        );
+        let status = super::desktop_status(Path::new(DESKTOP), Some(&after), cli);
         assert_eq!(status, Ok(Status::Connected));
     }
 
@@ -825,7 +1336,8 @@ mod tests {
             opencode_status(&both(&local, &local)),
             Ok(Status::Connected)
         );
-        assert_eq!(opencode_status(&both(&local, old)), Ok(Status::Stale));
+        assert_eq!(opencode_status(&both(&local, old)), Ok(Status::Connected));
+        assert_eq!(opencode_status(&both(old, &local)), Ok(Status::Stale));
         assert_eq!(
             opencode_status(r#"{"mcp": "x"}"#),
             Err(FileError::NotObject {
@@ -833,6 +1345,356 @@ mod tests {
                 key: "mcp".into()
             })
         );
+    }
+
+    const LOCAL: &str = r#""type": "local", "command": ["CLI", "mcp"]"#;
+
+    /// OpenCode's config with an entry of `members` in the 2.x place.
+    fn opencode_v2(members: &str) -> String {
+        format!(r#"{{"mcp": {{"servers": {{"toolcrab": {{{members}}}}}}}}}"#).replace("CLI", CLI)
+    }
+
+    /// OpenCode's config with an entry of `members` in the 1.x place.
+    fn opencode_v1(members: &str) -> String {
+        format!(r#"{{"mcp": {{"toolcrab": {{{members}}}}}}}"#).replace("CLI", CLI)
+    }
+
+    fn turn_on(before: &str) -> Result<Option<String>, FileError> {
+        turn_on_by(Reads::ServersFirst, before)
+    }
+
+    fn turn_on_by(reads: Reads, before: &str) -> Result<Option<String>, FileError> {
+        plan_turn_on(Path::new(OPENCODE), Some(before.into()), CLI, reads)
+            .map(|change| change.map(|change| change.after))
+    }
+
+    #[test]
+    fn opencode_status_reads_the_switch_of_each_place() {
+        let v2 = |switch: &str| opencode_status(&opencode_v2(&format!("{LOCAL}{switch}")));
+        let v1 = |switch: &str| opencode_status(&opencode_v1(&format!("{LOCAL}{switch}")));
+        assert_eq!(v2(""), Ok(Status::Connected));
+        assert_eq!(v2(r#", "disabled": false"#), Ok(Status::Connected));
+        assert_eq!(v2(r#", "disabled": true"#), Ok(Status::Disabled));
+        assert_eq!(v1(""), Ok(Status::Connected));
+        assert_eq!(v1(r#", "enabled": true"#), Ok(Status::Connected));
+        assert_eq!(v1(r#", "enabled": false"#), Ok(Status::Disabled));
+        assert_eq!(
+            v2(r#", "enabled": false"#),
+            Ok(Status::Connected),
+            "OpenCode ignores the 1.x switch in the 2.x place"
+        );
+        assert_eq!(
+            v1(r#", "disabled": true"#),
+            Ok(Status::Connected),
+            "and the 2.x switch in the 1.x place"
+        );
+        assert_eq!(
+            v2(r#", "disabled": true, "disabled": false"#),
+            Ok(Status::Connected),
+            "the last one counts"
+        );
+        assert_eq!(
+            v2(r#", "disabled": false, "disabled": true"#),
+            Ok(Status::Disabled)
+        );
+        for wrong in [r#""false""#, r#""true""#, "0", "1", "null", "[]", "{}"] {
+            assert_eq!(
+                v2(&format!(r#", "disabled": {wrong}"#)),
+                Ok(Status::Disabled),
+                "{wrong}"
+            );
+            assert_eq!(
+                v1(&format!(r#", "enabled": {wrong}"#)),
+                Ok(Status::Disabled),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_opencode_entry_with_another_command_is_stale_whatever_its_switch() {
+        for switch in ["", r#", "disabled": true"#, r#", "disabled": false"#] {
+            for command in [r#"["/old/toolcrab", "mcp"]"#, r#"["CLI", "serve"]"#] {
+                let members = format!(r#""type": "local", "command": {command}{switch}"#);
+                let text = opencode_v2(&members);
+                assert_eq!(opencode_status(&text), Ok(Status::Stale), "{text}");
+                let text = opencode_v1(&members.replace("disabled", "enabled"));
+                assert_eq!(opencode_status(&text), Ok(Status::Stale), "{text}");
+            }
+        }
+        let off = opencode_v2(r#""type": "local", "command": ["/old", "mcp"], "disabled": true"#);
+        assert_eq!(turn_on(&off), Err(FileError::Unsafe(OPENCODE.into())));
+    }
+
+    /// OpenCode's config with an entry of these members in the 2.x place and in the 1.x place.
+    fn opencode_both(servers: &str, flat: &str) -> String {
+        format!(
+            r#"{{"mcp": {{"servers": {{"toolcrab": {{{servers}}}}}, "toolcrab": {{{flat}}}}}}}"#
+        )
+        .replace("CLI", CLI)
+    }
+
+    #[test]
+    fn with_both_places_filled_the_one_the_version_takes_decides() {
+        let (on2, off2) = (r#", "disabled": false"#, r#", "disabled": true"#);
+        let (on1, off1) = (r#", "enabled": true"#, r#", "enabled": false"#);
+        let (on, off) = (Status::Connected, Status::Disabled);
+        for (servers, flat, by_servers, by_flat) in [
+            (on2, on1, &on, &on),
+            ("", "", &on, &on),
+            (on2, off1, &on, &off),
+            (off2, on1, &off, &on),
+            (off2, off1, &off, &off),
+        ] {
+            let text = opencode_both(&format!("{LOCAL}{servers}"), &format!("{LOCAL}{flat}"));
+            for (reads, expected) in [
+                (Reads::ServersFirst, Some(by_servers)),
+                (Reads::FlatFirst, Some(by_flat)),
+                (Reads::Flat, None),
+            ] {
+                let read = read_by(reads, &text).unwrap();
+                assert_eq!(read.as_ref(), expected, "{reads:?} {text}");
+                if expected == Some(&off) {
+                    let turned_on =
+                        opencode_both(&format!("{LOCAL}{on2}"), &format!("{LOCAL}{on1}"));
+                    assert_eq!(turn_on_by(reads, &text), Ok(Some(turned_on)), "{reads:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_filled_place_is_read_by_the_versions_that_know_it() {
+        let flat = opencode_v1(LOCAL);
+        let servers = opencode_v2(LOCAL);
+        for reads in Reads::ALL {
+            assert_eq!(read_by(reads, &flat), Ok(Some(Status::Connected)));
+            assert_eq!(read_by(reads, "{}"), Ok(Some(Status::NotConnected)));
+        }
+        assert_eq!(
+            read_by(Reads::FlatFirst, &servers),
+            Ok(Some(Status::Connected))
+        );
+        assert_eq!(read_by(Reads::Flat, &servers), Ok(None));
+    }
+
+    #[test]
+    fn an_old_opencode_refuses_a_file_with_grouped_servers_but_not_a_server_named_so() {
+        let with = |servers: &str| {
+            format!(r#"{{"mcp": {{"servers": {servers}, "toolcrab": {{{LOCAL}}}}}}}"#)
+                .replace("CLI", CLI)
+        };
+        for grouped in ["{}", r#"{"other": {"type": "local", "command": ["x"]}}"#] {
+            assert_eq!(read_by(Reads::Flat, &with(grouped)), Ok(None), "{grouped}");
+        }
+        for server in [
+            r#"{"type": "local", "command": ["x"]}"#,
+            r#"{"enabled": false}"#,
+        ] {
+            assert_eq!(
+                read_by(Reads::Flat, &with(server)),
+                Ok(Some(Status::Connected)),
+                "{server}"
+            );
+        }
+        let others = r#"{"mcp": {"servers": {"other": {}}}}"#;
+        assert_eq!(
+            read_by(Reads::Flat, others),
+            Ok(None),
+            "refused without an entry of ours too"
+        );
+        for reads in [Reads::FlatFirst, Reads::ServersFirst] {
+            assert_eq!(read_by(reads, others), Ok(Some(Status::NotConnected)));
+        }
+    }
+
+    #[test]
+    fn opencode_2_falls_back_to_the_old_place_when_it_drops_the_new_entry() {
+        for dropped in [
+            r#""type": "local", "command": ["CLI", "mcp"], "disabled": "no""#,
+            r#""command": ["CLI", "mcp"]"#,
+            r#""type": "local", "command": ["CLI", 1]"#,
+            r#""type": "local", "command": "CLI""#,
+            r#""type": "remote""#,
+        ] {
+            let text = opencode_both(dropped, LOCAL);
+            assert_eq!(opencode_status(&text), Ok(Status::Connected), "{dropped}");
+            let off = opencode_both(dropped, &format!(r#"{LOCAL}, "enabled": false"#));
+            assert_eq!(opencode_status(&off), Ok(Status::Disabled), "{dropped}");
+        }
+        let remote = opencode_both(r#""type": "remote", "url": "http://x""#, LOCAL);
+        assert_eq!(opencode_status(&remote), Ok(Status::Stale));
+    }
+
+    #[test]
+    fn opencode_1_reads_either_switch_in_either_place() {
+        let by = |text: String| read_by(Reads::FlatFirst, &text).unwrap().unwrap();
+        let (on, off) = (Status::Connected, Status::Disabled);
+        for (switch, flat, servers) in [
+            ("", &on, &on),
+            (r#", "enabled": true"#, &on, &on),
+            (r#", "enabled": false"#, &off, &off),
+            (r#", "enabled": "true""#, &off, &off),
+            (r#", "disabled": false"#, &on, &on),
+            (r#", "disabled": true"#, &off, &off),
+            (r#", "disabled": "no""#, &on, &off),
+            (r#", "disabled": true, "enabled": true"#, &on, &on),
+            (r#", "disabled": false, "enabled": false"#, &off, &off),
+            (r#", "disabled": 0, "enabled": false"#, &off, &off),
+        ] {
+            let members = format!("{LOCAL}{switch}");
+            for (text, expected) in [
+                (opencode_v1(&members), flat),
+                (opencode_v2(&members), servers),
+            ] {
+                assert_eq!(&by(text.clone()), expected, "{text}");
+                let turned_on = turn_on_by(Reads::FlatFirst, &text).unwrap();
+                assert_eq!(turned_on.is_some(), expected == &off, "{text}");
+                if let Some(turned_on) = turned_on {
+                    assert_eq!(by(turned_on), on, "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turning_on_leaves_another_command_in_the_place_that_is_not_taken() {
+        let other = r#""type": "local", "command": ["/old/toolcrab", "mcp"], "enabled": false"#;
+        let before = opencode_both(&format!(r#"{LOCAL}, "disabled": true"#), other);
+        let after = opencode_both(&format!(r#"{LOCAL}, "disabled": false"#), other);
+        assert_eq!(turn_on(&before), Ok(Some(after)));
+    }
+
+    #[test]
+    fn the_version_tells_how_opencode_reads() {
+        for (output, expected) in [
+            ("opencode v2.4.0\n", Some(Reads::ServersFirst)),
+            ("opencode v2.6.7", Some(Reads::ServersFirst)),
+            ("2.0.0", Some(Reads::ServersFirst)),
+            ("2.0.0-beta.1", Some(Reads::ServersFirst)),
+            ("10.0.0", Some(Reads::ServersFirst)),
+            ("1.19.6\n", Some(Reads::FlatFirst)),
+            ("1.18.24", Some(Reads::FlatFirst)),
+            ("1.18.23", Some(Reads::Flat)),
+            ("1.9.30", Some(Reads::Flat)),
+            ("0.15.31", Some(Reads::Flat)),
+            ("0.0.0-next-202606270058", None),
+            ("local", None),
+            ("2.4", None),
+            ("2.4.0.1", None),
+            ("2.x.0", None),
+            ("", None),
+        ] {
+            assert_eq!(release(output).map(Reads::of), expected, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_is_read_in_both_forms_opencode_prints() {
+        for (output, expected) in [
+            ("1.19.6", Some([1, 19, 6])),
+            ("1.19.6\n", Some([1, 19, 6])),
+            ("v1.19.6\r\n", Some([1, 19, 6])),
+            ("opencode v2.6.7", Some([2, 6, 7])),
+            ("opencode v2.6.7\n", Some([2, 6, 7])),
+            ("open code cli 2.6.7\n", Some([2, 6, 7])),
+            ("\nA note.\nopencode v2.6.7\n", Some([2, 6, 7])),
+            ("1.19.6\nUpdate available: 2.6.7\n", Some([1, 19, 6])),
+            ("2.0.0-beta.1", Some([2, 0, 0])),
+            ("1.17.0+build.5", Some([1, 17, 0])),
+            ("1.17.0rc1 (abc)", Some([1, 17, 0])),
+            ("", None),
+            ("\n", None),
+            ("opencode", None),
+            ("v", None),
+            ("1.19", None),
+            ("1.19.", None),
+            ("1.19.x", None),
+            ("1..6", None),
+            ("1.2.3.4", None),
+            ("99999999999.0.0", None),
+            ("0.0.0-next-202606270058\nUpdate available: 2.6.7", None),
+        ] {
+            assert_eq!(release(output), expected, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn ours_is_told_by_every_argument() {
+        for (args, desktop, opencode) in [
+            (r#""mcp""#, true, true),
+            (r#""mcp", "--full""#, true, true),
+            (r#""mcp", "--agent", "claude_desktop""#, true, false),
+            (r#""mcp", "--agent", "opencode""#, false, true),
+            (r#""mcp", "--agent", "opencode", "--full""#, false, true),
+            (r#""mcp", "--agent""#, false, false),
+            (r#""mcp", "--other""#, false, false),
+            (r#""mcp", 1"#, false, false),
+        ] {
+            let text = format!(
+                r#"{{"mcpServers": {{"toolcrab": {{"command": "{CLI}", "args": [{args}]}}}}}}"#
+            );
+            let expected = |ours| Ok(connect::entry_status(ours, true));
+            assert_eq!(desktop_status(Some(&text)), expected(desktop), "{args}");
+            let text = opencode_v2(&format!(r#""type": "local", "command": ["CLI", {args}]"#));
+            assert_eq!(opencode_status(&text), expected(opencode), "{args}");
+        }
+    }
+
+    #[test]
+    fn turning_on_changes_only_the_switch() {
+        let before = "{\n  // mine\n  \"theme\": \"x\",\n  \"mcp\": {\n    \"servers\": {\n      \"toolcrab\": {\n        \"type\": \"local\",\n        \"command\": [\"CLI\", \"mcp\", \"--full\"],\n        \"disabled\": true, // for now\n        \"environment\": { \"A\" :  \"b\" },\n        \"timeout\": {\"startup\": 9000},\n      },\n      \"other\": {\"type\": \"local\", \"command\": [\"x\"], \"disabled\": true},\n    },\n  },\n}\n"
+            .replace("CLI", CLI);
+        let after = turn_on(&before).unwrap().unwrap();
+        assert_eq!(
+            after,
+            before.replace(
+                "\"disabled\": true, // for now",
+                "\"disabled\": false, // for now"
+            )
+        );
+        assert_eq!(opencode_status(&after), Ok(Status::Connected));
+        assert_eq!(turn_on(&after), Ok(None), "already on");
+
+        let wrong = opencode_v1(&format!(r#""enabled": "no", {LOCAL}, "cwd": "/w""#));
+        assert_eq!(
+            turn_on(&wrong),
+            Ok(Some(wrong.replace(r#""no""#, "true"))),
+            "a switch that is no boolean"
+        );
+        let twice = opencode_v2(&format!(r#""disabled": true, {LOCAL}, "disabled": true"#));
+        assert_eq!(
+            opencode_status(&turn_on(&twice).unwrap().unwrap()),
+            Ok(Status::Connected)
+        );
+    }
+
+    #[test]
+    fn turning_on_without_a_turned_off_entry_plans_nothing() {
+        for text in ["", "{}", r#"{"mcp": {}}"#, &opencode_v2(LOCAL)] {
+            assert_eq!(turn_on(text), Ok(None), "{text}");
+        }
+        for reads in Reads::ALL {
+            assert_eq!(
+                plan_turn_on(Path::new(OPENCODE), None, CLI, reads),
+                Ok(None)
+            );
+        }
+        assert!(matches!(turn_on("{"), Err(FileError::Syntax { .. })));
+    }
+
+    #[test]
+    fn claude_desktop_has_no_switch() {
+        for member in [r#""disabled": true"#, r#""enabled": false"#] {
+            let text = format!(
+                r#"{{"mcpServers": {{"toolcrab": {{"command": "{CLI}", "args": ["mcp"], {member}}}}}}}"#
+            );
+            assert_eq!(
+                desktop_status(Some(&text)),
+                Ok(Status::Connected),
+                "{member}"
+            );
+        }
     }
 
     #[test]

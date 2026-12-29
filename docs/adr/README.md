@@ -27,15 +27,18 @@ Write an ADR for a decision that a reader cannot recover from the code:
 - a workaround for how an OS, a library or hardware behaves;
 - an invariant that spans more than one function;
 - a rule that a future change must keep;
-- a real limit that makes the code weaker than it should be: a "known limit" ADR
-  ([0108](0108-no-silent-shortcuts.md)).
+- a real limit that makes the code weaker than it should be, once the owner has accepted it: a
+  "known limit" ADR ([0108](0108-no-silent-shortcuts.md)). Only the owner accepts a limit. An agent
+  stops that part and gives the owner the limit, the options and its pick. The ADR is written after
+  the owner accepts the limit.
 
 It goes in the same change as the code and gives the reason: why this way. The code gets the
 `Decision record:` line.
 
 A decision made in a working session must not stay only in the chat
 ([0107](0107-session-decisions-become-adrs.md)). It counts however it was reached: in a discussion
-with the owner, by an agent alone, by research, a spike or a measurement, or by comparing options.
+with the owner, by an agent alone (but never the acceptance of a limit, which is the owner's), by
+research, a spike or a measurement, or by comparing options.
 Write its ADR before the work is called done, in the same change or, when there is no code change,
 in a change of its own. This includes process, tooling, release and scope: such an ADR names docs
 or scripts under Code, or says "No code", and needs no `Decision record:` line.
@@ -196,3 +199,31 @@ The ADRs of 2026-12-28 made from code comments have no "Options considered": the
 | [0109](0109-doc-comments-state-the-contract.md) | A doc comment states the contract, and its references are checked links | Accepted |
 | [0110](0110-launcher-typo-check.md) | The typo check tries an edit only at the first letter that differs | Accepted |
 | [0111](0111-dictation-final-chunks.md) | A chunk of a growing dictation is final when no later audio can change it | Accepted |
+| [0112](0112-known-limit-update-list-unsigned.md) | Known limit: the update does not verify a signature of SHA256SUMS | Accepted |
+| [0113](0113-known-limit-linux-selection-and-drag-out.md) | Known limit: Linux offers no selection reading and no dragging out of files | Accepted |
+| [0114](0114-known-limit-no-native-wayland-backend.md) | Known limit: there is no native Wayland backend | Accepted |
+| [0115](0115-known-limit-german-dots-join-spanish.md) | Known limit: a German short form can join two Spanish sentences | Accepted |
+| [0116](0116-known-limit-hermes-before-1-0.md) | Known limit: Hermes Agent older than 1.0 is not supported | Accepted |
+| [0117](0117-known-limit-hermes-broken-config.md) | Known limit: with a broken Hermes config the status may be out of date | Accepted |
+| [0118](0118-known-limit-hermes-masked-path.md) | Known limit: a Toolcrab path that Hermes masks is not understood | Accepted |
+| [0119](0119-stranded-app-never-deleted.md) | A stranded app is never deleted by a retry | Accepted |
+| [0120](0120-appimage-identity-content-hash.md) | An AppImage's identity is a hash of its content | Accepted |
+| [0121](0121-clipboard-entry-put-back.md) | A clipboard entry put back goes by the serial of its copy | Accepted |
+| [0122](0122-learned-names-rough-latin.md) | A learned name must be close to the heard words in rough Latin | Accepted |
+| [0123](0123-known-failures-of-the-model-suite.md) | The real-model suite tells known failures from new ones | Accepted |
+| [0124](0124-speech-detector-reports-every-change.md) | The speech detector reports every change | Accepted |
+| [0125](0125-hermes-status-and-confirmation.md) | Hermes is read by mcp get --json, and every change is confirmed by a status read | Accepted |
+| [0126](0126-portuguese-number-words.md) | Portuguese number words are a setting, and its default follows CLDR's regions | Accepted |
+| [0127](0127-currency-named-twice.md) | A currency named twice is said once | Accepted |
+| [0128](0128-unknown-cyrillic-letter.md) | A Cyrillic letter that no known language has means no answer | Accepted |
+| [0129](0129-status-line-put-back-or-left.md) | The status line bridge is removed only when the user's own line can be put back | Accepted |
+| [0130](0130-dictation-refusal-reaches-its-reader.md) | A dictation form waits for the typed refusal, and people and callers get different texts | Accepted |
+| [0131](0131-tests-wait-on-state.md) | Tests of a worker thread wait on its state, never for a fixed time | Accepted |
+| [0132](0132-tooltip-line-breaks.md) | Tooltips break Korean at spaces and keep a key hint whole | Accepted |
+| [0133](0133-known-limit-claude-code-off-for-home-folder.md) | Known limit: Claude Code turned off for the home folder only still reads "Connected" | Accepted |
+| [0134](0134-known-limit-unwaited-program-stays-zombie.md) | Known limit: a program that no thread waits for can stay a zombie for a while | Accepted |
+| [0135](0135-uninstall-takes-the-whole-bridge.md) | An uninstall takes the whole usage bridge, and every removal takes each hook of Toolcrab's | Accepted |
+| [0136](0136-uninstall-leaves-no-entry-or-backup-unsaid.md) | An uninstall looks into the config file when an agent's CLI is missing, and removes its backups | Accepted |
+| [0137](0137-uninstall-one-plan-one-executor.md) | One pure plan and one executor for every uninstall surface | Accepted |
+| [0138](0138-uninstall-quits-the-app-first.md) | The uninstall quits the app before anything that the app holds | Accepted |
+| [0139](0139-removal-watcher-asks-never-acts-alone.md) | The removal watcher asks, and never acts alone | Accepted |

@@ -7,6 +7,9 @@ publish.workspace = true
 description = "Small everyday tools in the top bar"
 repository.workspace = true
 
+[lints]
+workspace = true
+
 # The .deb (packaging/linux/build-deb.sh).
 # depends:
 #   $auto                what the binary links, from dpkg-shlibdeps (libc, libstdc++, ALSA,

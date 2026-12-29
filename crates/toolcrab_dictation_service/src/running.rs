@@ -15,7 +15,7 @@ use super::actions::{self, Action, SavedActions};
 use super::replacements;
 use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
-use super::{ACTIONS_BUSY, Controller, Error, ID_TRIES, Msg, NOTICE, Refusal, SAVED};
+use super::{ACTIONS_BUSY, Controller, Error, Fault, ID_TRIES, Msg, NOTICE, Refusal, SAVED};
 
 /// The partial answer in [`crate::Snapshot::action`] changes at most this often. Ours.
 pub const PARTIAL_EVERY_MS: u64 = 100;
@@ -320,7 +320,8 @@ impl Controller {
         self.dirty = true;
         let (Some(i), Ok(found)) = (self.index(&id), actions::find(&self.saved_actions, &action))
         else {
-            let error = RewriteError::Failed(format!("no action {action}"));
+            let error = RewriteError::UnknownAction(action.clone());
+            log::warn!("dictation {id}: action {action} did not start: {error}");
             self.auto_ended(&id, then, false);
             self.action_failure = Some(ActionFailure { id, action, error });
             return;
@@ -376,6 +377,7 @@ impl Controller {
             }
             Err(error) => {
                 let error = RewriteError::Failed(error.to_string());
+                log::warn!("dictation {id}: action {action} did not start: {error}");
                 self.auto_ended(&id, then, false);
                 self.action_failure = Some(ActionFailure { id, action, error });
             }
@@ -456,7 +458,7 @@ impl Controller {
     /// The step ended: its text becomes the dictation's and the chain goes on, or it stops. An
     /// answer cut at its bound ([`RewriteError::Cut`]) becomes the text too, and the chain stops on
     /// it as on a failure; where the chain hands its text over unseen ([`Self::hands_over_unseen`])
-    /// it is a plain failure instead, and the text stays as it was before the step.
+    /// it is [`RewriteError::Dropped`] instead, and the text stays as it was before the step.
     ///
     /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn rewritten(&mut self, result: Result<String, RewriteError>) {
@@ -475,8 +477,8 @@ impl Controller {
             }
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
             Ok(text) => self.take_answer(i, (&r.action, r.target.as_deref()), &text, false),
-            Err(cut @ RewriteError::Cut(_)) if self.hands_over_unseen(r.then) => {
-                Err(RewriteError::Failed(cut.to_string()))
+            Err(RewriteError::Cut(_)) if self.hands_over_unseen(r.then) => {
+                Err(RewriteError::Dropped)
             }
             Err(RewriteError::Cut(text)) => {
                 self.take_answer(i, (&r.action, r.target.as_deref()), &text, true)
@@ -532,7 +534,7 @@ impl Controller {
                 return Ok(id);
             }
         }
-        Err(Error::Failed("no free action id; try again".into()))
+        Err(Error::Failed(Fault::other("no free action id; try again")))
     }
 
     /// Applies `change` to a copy of the actions and writes it; the action it gives.
@@ -544,7 +546,7 @@ impl Controller {
         let action = change(&mut next).map_err(Error::Action)?;
         self.store
             .save_actions(&next)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.saved_actions = next;
         self.dirty = true;
         Ok(action)

@@ -8,8 +8,7 @@
 //! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
-//! the desktop entries (`gio launch` starts them) and their icons from the icon theme; the Wayland
-//! module is an empty placeholder for a native Wayland backend not written yet.
+//! the desktop entries (`gio launch` starts them) and their icons from the icon theme.
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
 //! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
@@ -43,8 +42,6 @@ pub(crate) mod paste;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
 #[cfg(target_os = "linux")]
-pub(crate) mod primary;
-#[cfg(target_os = "linux")]
 pub(crate) mod processes;
 pub mod procfs;
 pub mod programs;
@@ -61,8 +58,6 @@ pub mod thumbnail_cache;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
 pub mod user;
-#[cfg(target_os = "linux")]
-mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -332,19 +327,6 @@ pub(crate) fn pasteboard_support() -> crate::Support {
     }
 }
 
-/// Copy on select where the clipboard watch has `pasteboard`: only in an X11 session, where
-/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections.
-pub fn selection_copy_for(
-    session: &session::Session,
-    pasteboard: crate::Support,
-) -> crate::Support {
-    if session.protocol == Protocol::X11 && pasteboard.usable() {
-        crate::Support::Available
-    } else {
-        crate::Support::Absent
-    }
-}
-
 /// How far this session tells a copy's app, where the clipboard watch has `pasteboard`.
 #[cfg(target_os = "linux")]
 pub(crate) fn source_app_support(pasteboard: crate::Support) -> crate::Support {
@@ -577,32 +559,6 @@ mod tests {
             "said to be X11; the probe still has to reach the server"
         );
         assert!(!x11_reachable(&session(&[])));
-    }
-
-    #[test]
-    fn copy_on_select_is_offered_only_in_an_x11_session_with_the_clipboard_watch() {
-        use crate::Support::{Absent, Available};
-        let session = |vars: &[(&str, &str)]| {
-            session::detect(|name| {
-                vars.iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.to_string())
-            })
-        };
-        let x11 = session(&[("DISPLAY", ":0")]);
-        assert_eq!(selection_copy_for(&x11, Available), Available);
-        assert_eq!(
-            selection_copy_for(&x11, Absent),
-            Absent,
-            "no XFIXES or no server"
-        );
-        for other in [
-            session(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]),
-            session(&[("WAYLAND_DISPLAY", "wayland-0")]),
-            session(&[]),
-        ] {
-            assert_eq!(selection_copy_for(&other, Available), Absent, "{other:?}");
-        }
     }
 
     #[test]

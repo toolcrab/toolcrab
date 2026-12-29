@@ -20,7 +20,8 @@ use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
 use super::panel_actions::{self, FieldShows, Left, ReviewActions};
 use crate::commands::{
-    DISMISS_LANGUAGE_HINT, MicAccess, replacement_refusal, voice_command_name, voice_phrase_refusal,
+    DISMISS_LANGUAGE_HINT, MicAccess, mic_text, replacement_refusal, voice_command_name,
+    voice_phrase_refusal,
 };
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
@@ -28,8 +29,8 @@ use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::voice::{self, UserPhrase};
 use crate::service::{
-    Audio, Delivery, Dictation, MicProblem, ModelState, Playing, Probe, ProbeAsked, ProbeFailure,
-    ProbeState, State,
+    Audio, Delivery, Dictation, Failure, MicProblem, ModelState, Playing, Probe, ProbeAsked,
+    ProbeFailure, ProbeState, State,
 };
 use toolcrab_speech::models::Suggestion;
 use toolcrab_ui::i18n::speech_language_name;
@@ -365,12 +366,7 @@ pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> St
     if is_blocked(problem, permission) {
         return t!(crate::commands::MIC_BLOCKED);
     }
-    match problem {
-        MicProblem::Silent => t!("dictation.section.mic_silent"),
-        MicProblem::NoDevice => t!("dictation.section.mic_no_device"),
-        MicProblem::Failed(why) => t!("dictation.section.mic_failed", reason = why),
-        MicProblem::DiskFull => t!("dictation.section.mic_disk_full"),
-    }
+    mic_text(&toolcrab_ui::i18n::locale(), problem)
 }
 
 fn is_blocked(problem: &MicProblem, permission: Permission) -> bool {
@@ -435,9 +431,11 @@ fn probe_hearing(state: &ProbeState) -> Hearing {
         ProbeState::Failed(ProbeFailure::Mic(problem)) => {
             Err(phrase_mic_text(problem, toolcrab_platform::microphone()))
         }
-        ProbeState::Failed(ProbeFailure::Error(why)) => {
-            Err(t!("settings.dictation.voice_phrase_failed", reason = why))
-        }
+        ProbeState::Failed(ProbeFailure::Fault(fault)) => Err(t!(fault.cause.text())),
+        ProbeState::Failed(ProbeFailure::Decode(failure)) => Err(match failure {
+            Failure::Model => t!(failure.text()),
+            Failure::Audio | Failure::Decoder => t!("settings.dictation.voice_phrase_failed"),
+        }),
     })
 }
 
@@ -453,7 +451,8 @@ pub struct Item {
     pub waiting: bool,
     /// The text on one line, at most [`PREVIEW_CHARS`] characters (cut with "…").
     pub preview: String,
-    pub error: Option<String>,
+    /// What it failed on, when known.
+    pub failure: Option<Failure>,
     /// Its text was changed by hand ([`Dictation::edited_at`]).
     pub edited: bool,
 }
@@ -493,7 +492,7 @@ pub fn items(listed: &[Dictation]) -> Vec<Item> {
             state: d.state,
             waiting: d.waiting.is_some(),
             preview: preview(&d.text),
-            error: d.error.clone(),
+            failure: d.failure,
             edited: d.edited_at.is_some(),
         })
         .collect()
@@ -904,8 +903,8 @@ pub enum Status {
     Empty,
     Transcribing,
     WaitingForModel,
-    /// With its reason.
-    Failed(String),
+    /// With what it failed on, when known.
+    Failed(Option<Failure>),
 }
 
 /// One row as drawn.
@@ -927,12 +926,7 @@ pub fn row_view(item: &Item, offset: i32) -> RowView {
     let status = match item.state {
         State::Done if item.preview.is_empty() => Status::Empty,
         State::Done => Status::Done,
-        State::Failed => Status::Failed(
-            item.error
-                .clone()
-                .filter(|why| !why.trim().is_empty())
-                .unwrap_or_else(|| t!("dictation.notice.failed")),
-        ),
+        State::Failed => Status::Failed(item.failure),
         State::Pending if item.waiting => Status::WaitingForModel,
         State::Pending | State::Transcribing | State::Recording => Status::Transcribing,
     };
@@ -957,7 +951,8 @@ pub fn status_text(status: &Status) -> Option<String> {
         Status::Empty => Some(t!("dictation.notice.empty")),
         Status::Transcribing => Some(t!("dictation.panel.transcribing")),
         Status::WaitingForModel => Some(t!("dictation.section.waiting_model")),
-        Status::Failed(why) => Some(why.clone()),
+        Status::Failed(Some(failure)) => Some(t!(failure.text())),
+        Status::Failed(None) => Some(t!("dictation.notice.failed")),
     }
 }
 
@@ -1948,6 +1943,7 @@ mod tests {
 
     #[test]
     fn a_probe_without_text_says_why_in_words() {
+        use crate::service::{Cause, Fault};
         let why = |state| match phrase_hearing(1, Some(&probe(Some(1), state)), asked(1, false)) {
             Hearing::Done(Err(text)) => text,
             other => panic!("{other:?}"),
@@ -1975,8 +1971,19 @@ mod tests {
                 phrase_mic_text(&problem, toolcrab_platform::microphone())
             );
         }
-        let failed = why(ProbeState::Failed(ProbeFailure::Error("disk gone".into())));
-        assert!(failed.contains("disk gone"), "{failed}");
+        for cause in Cause::ALL {
+            let reason = "disk gone".into();
+            let failed = ProbeFailure::Fault(Fault { cause, reason });
+            assert_eq!(why(ProbeState::Failed(failed)), t!(cause.text()));
+        }
+        let decode = |failure| why(ProbeState::Failed(ProbeFailure::Decode(failure)));
+        assert_eq!(decode(Failure::Model), t!(Failure::Model.text()));
+        for failure in [Failure::Audio, Failure::Decoder] {
+            assert_eq!(
+                decode(failure),
+                "The phrase could not be recognized. Say it again."
+            );
+        }
     }
 
     #[test]
@@ -2257,19 +2264,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_row_shows_its_error_and_can_be_retried() {
-        let mut failed = dictation_in(State::Failed, "");
-        failed.error = Some("the model file is broken".into());
-        let row = view(failed);
+    fn a_failed_row_says_what_failed_without_the_english_error_and_can_be_retried() {
+        for failure in Failure::ALL {
+            let mut failed = dictation_in(State::Failed, "");
+            failed.error = Some("whisper: error -7".into());
+            failed.failure = Some(failure);
+            let row = view(failed);
+            assert_eq!(status_text(&row.status), Some(t!(failure.text())));
+            assert!(row.can_retry && !row.can_copy);
+        }
+        let mut older = dictation_in(State::Failed, "Half a sentence");
+        older.error = Some("whisper: error -7".into());
+        older.failure = None;
+        let row = view(older);
         assert_eq!(
-            row.status,
-            Status::Failed("the model file is broken".into())
+            status_text(&row.status).as_deref(),
+            Some("Dictation failed"),
+            "saved before what failed was kept"
         );
-        assert!(row.can_retry && !row.can_copy);
-        let mut silent = dictation_in(State::Failed, "Half a sentence");
-        silent.error = Some(" ".into());
-        let row = view(silent);
-        assert_eq!(row.status, Status::Failed("Dictation failed".into()));
         assert!(
             row.can_retry && row.can_copy,
             "the part decoded can be copied"
@@ -4034,11 +4046,9 @@ mod tests {
         let failed = MicProblem::Failed("access denied".into());
         assert_eq!(mic_problem_text_with(&failed, BLOCKED), blocked);
         assert_eq!(mic_problem_text_with(&MicProblem::Silent, BLOCKED), blocked);
-        let raw = mic_problem_text_with(&failed, Permission::NotNeeded);
-        assert!(
-            raw.contains("access denied"),
-            "allowed: the raw error: {raw}"
-        );
+        let allowed = mic_problem_text_with(&failed, Permission::NotNeeded);
+        assert_eq!(allowed, t!("dictation.section.mic_failed"));
+        assert!(!allowed.contains("access denied"), "{allowed}");
         assert_ne!(
             mic_problem_text_with(&MicProblem::NoDevice, BLOCKED),
             blocked,

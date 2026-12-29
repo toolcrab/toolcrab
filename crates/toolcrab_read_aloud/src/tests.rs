@@ -287,16 +287,49 @@ fn the_country_of_portuguese_follows_the_tag_as_cldr_groups_them() {
         ("es-PT", Brazil),
         ("fr-CH", Brazil),
         ("ptx-PT", Brazil),
+        ("C", Brazil),
+        ("C.UTF-8", Brazil),
+        ("POSIX", Brazil),
         ("", Brazil),
         ("-", Brazil),
     ] {
-        assert_eq!(portuguese_of(tag), want, "{tag:?}");
+        assert_eq!(portuguese_of(&[tag]), want, "{tag:?}");
     }
     let children_of_pt_pt = [
         "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL",
     ];
     for region in children_of_pt_pt {
-        assert_eq!(portuguese_of(&format!("pt-{region}")), Portugal, "{region}");
+        assert_eq!(
+            portuguese_of(&[format!("pt-{region}")]),
+            Portugal,
+            "{region}"
+        );
+    }
+}
+
+#[test]
+fn the_first_portuguese_of_the_systems_languages_decides() {
+    use Portuguese::{Brazil, Portugal};
+    for (languages, want) in [
+        (&[][..], Brazil),
+        (&["en-US", "de-DE"], Brazil),
+        (&["en-US", "pt-PT"], Portugal),
+        (&["en-US", "pt-BR"], Brazil),
+        (&["en-US", "pt-AO"], Portugal),
+        (&["en-US", "uk-UA", "de-DE", "pt-PT"], Portugal),
+        (&["pt-PT", "pt-BR"], Portugal),
+        (&["pt-BR", "pt-PT"], Brazil),
+        (&["en-US", "pt-PT", "pt-BR"], Portugal),
+        (&["en-US", "pt-BR", "pt-PT"], Brazil),
+        (&["pt", "pt-PT"], Brazil),
+        (&["pt-PT", "pt"], Portugal),
+        (&["pt-US", "pt-PT"], Brazil),
+        (&["es-PT", "pt-BR"], Brazil),
+        (&["fr-CH", "pt-BR"], Brazil),
+        (&["C", "pt_PT.UTF-8"], Portugal),
+        (&["POSIX", "", "PT-latn-pt"], Portugal),
+    ] {
+        assert_eq!(portuguese_of(languages), want, "{languages:?}");
     }
 }
 
@@ -309,11 +342,12 @@ fn a_stored_country_wins_over_the_system_and_an_unknown_word_follows_it() {
         (None, &["pt-MZ"], Portugal),
         (None, &["pt"], Brazil),
         (None, &["en-US"], Brazil),
-        (None, &["en-US", "pt-PT"], Brazil),
+        (None, &["en-US", "pt-PT"], Portugal),
         (None, &["pt-PT", "pt-BR"], Portugal),
         (None, &[], Brazil),
         (Some("auto"), &["pt-PT"], Portugal),
         (Some("brazil"), &["pt-PT"], Brazil),
+        (Some("brazil"), &["en-US", "pt-PT"], Brazil),
         (Some("portugal"), &["pt-BR"], Portugal),
         (Some("portugal"), &[], Portugal),
         (Some("angola"), &["pt-PT"], Portugal),

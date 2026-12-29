@@ -352,7 +352,8 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     let Err(Error::Failed(why)) = handle.review_continue(&next, None, None) else {
         panic!("a continuation without its audio");
     };
-    assert!(why.contains("cannot be read"), "{why}");
+    assert!(why.reason.contains("cannot be read"), "{why}");
+    assert_eq!(why.cause, Cause::FileGone);
     assert_eq!(review_state(&handle), Some(ReviewState::Open));
     assert_eq!(find(&handle, &next).state, State::Done);
     handle.shutdown();

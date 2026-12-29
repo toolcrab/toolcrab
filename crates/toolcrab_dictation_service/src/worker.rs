@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use serde::{Deserialize, Serialize};
 use toolcrab_engine_kit::{Holder, Keep, Load};
 use toolcrab_speech::SAMPLE_RATE;
 use toolcrab_speech::cut::MAX_CHUNK;
@@ -95,7 +96,8 @@ pub enum Report {
 }
 
 /// What a job failed on ([`Report::Failed`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Failure {
     /// The speech model did not load.
     Model,
@@ -103,6 +105,19 @@ pub enum Failure {
     Audio,
     /// The decoder gave an error.
     Decoder,
+}
+
+impl Failure {
+    pub const ALL: [Self; 3] = [Self::Model, Self::Audio, Self::Decoder];
+
+    /// The key of its UI text.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Model => "dictation.failure.model",
+            Self::Audio => "dictation.failure.audio",
+            Self::Decoder => "dictation.failure.decoder",
+        }
+    }
 }
 
 impl Report {

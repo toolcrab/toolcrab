@@ -35,7 +35,7 @@ pub(super) enum Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Member {
     /// The key, escapes decoded.
-    key: String,
+    pub(super) key: String,
     /// The key's span, quotes included.
     key_span: Range<usize>,
     pub(super) value: Value,
@@ -110,6 +110,14 @@ pub(super) fn line_column(text: &str, offset: usize) -> (usize, usize) {
 pub(super) fn members(value: &Value) -> &[Member] {
     match &value.kind {
         Kind::Object(members) => members,
+        _ => &[],
+    }
+}
+
+/// The items of `value`; none when it is not an array.
+pub(super) fn items(value: &Value) -> &[Value] {
+    match &value.kind {
+        Kind::Array(items) => items,
         _ => &[],
     }
 }
@@ -256,48 +264,88 @@ pub(super) fn replace(
 ///
 /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 pub(super) fn remove(text: &str, object: &Value, index: usize) -> Vec<Splice> {
-    let members = members(object);
-    let member = &members[index];
-    let key = member.key_span.start;
-    let own = own_line(text, key);
-    let end = member.value.span.end;
+    let slots: Vec<Slot> = members(object)
+        .iter()
+        .map(|member| Slot {
+            range: member.key_span.start..member.value.span.end,
+            comma: member.comma,
+        })
+        .collect();
+    take_out(text, object, &slots, index)
+}
+
+/// [`remove`] for item `index` of `array`; one left with only whitespace inside becomes `[]`.
+pub(super) fn remove_item(text: &str, array: &Value, index: usize) -> Vec<Splice> {
+    let slots: Vec<Slot> = items(array)
+        .iter()
+        .map(|item| Slot {
+            range: item.span.clone(),
+            comma: comma_after(text, item.span.end),
+        })
+        .collect();
+    take_out(text, array, &slots, index)
+}
+
+/// The byte of the comma after the value that ends at `pos`, when there is one.
+fn comma_after(text: &str, pos: usize) -> Option<usize> {
+    let mut parser = Parser {
+        text,
+        bytes: text.as_bytes(),
+        pos,
+        depth: 0,
+    };
+    parser.trivia().ok()?;
+    (parser.peek() == Some(b',')).then_some(parser.pos)
+}
+
+/// A member or an item of a container: its bytes and the comma after it.
+struct Slot {
+    range: Range<usize>,
+    comma: Option<usize>,
+}
+
+/// Removes slot `index` of `slots`, all that `container` holds, as [`remove`] tells.
+fn take_out(text: &str, container: &Value, slots: &[Slot], index: usize) -> Vec<Splice> {
+    let slot = &slots[index];
+    let (first, end) = (slot.range.start, slot.range.end);
+    let own = own_line(text, first);
     let own_start = |after: usize| {
         if code_follows(text, after) {
-            line_start(text, key)
+            line_start(text, first)
         } else {
-            break_before(text, key)
+            break_before(text, first)
         }
     };
-    let cuts = match member.comma {
+    let cuts = match slot.comma {
         Some(comma) => {
-            let (mut start, mut stop) = (key, comma + 1);
+            let (mut start, mut stop) = (first, comma + 1);
             if own && !code_follows(text, stop) {
-                start = break_before(text, key);
+                start = break_before(text, first);
             } else if own || index == 0 {
                 stop = text.len() - text[stop..].trim_start_matches([' ', '\t']).len();
             } else {
-                start = text[..key].trim_end_matches([' ', '\t']).len();
+                start = text[..first].trim_end_matches([' ', '\t']).len();
             }
             join(text, start..end, comma..stop)
         }
         None if index == 0 => {
-            std::iter::once(if own { own_start(end) } else { key }..end).collect()
+            std::iter::once(if own { own_start(end) } else { first }..end).collect()
         }
         None => {
-            let comma = members[index - 1]
+            let comma = slots[index - 1]
                 .comma
-                .expect("a member before another has a comma");
-            if own && text[comma + 1..break_before(text, key)].is_empty() {
+                .expect("a slot before another has a comma");
+            if own && text[comma + 1..break_before(text, first)].is_empty() {
                 std::iter::once(comma..end).collect()
             } else if own {
                 vec![comma..comma + 1, own_start(end)..end]
             } else {
-                join(text, comma..comma + 1, key..end)
+                join(text, comma..comma + 1, first..end)
             }
         }
     };
-    let inner = object.span.start + 1..object.span.end - 1;
-    if members.len() == 1 {
+    let inner = container.span.start + 1..container.span.end - 1;
+    if slots.len() == 1 {
         let mut left = text[inner.clone()].to_string();
         for cut in cuts.iter().rev() {
             left.replace_range(cut.start - inner.start..cut.end - inner.start, "");
@@ -910,6 +958,38 @@ mod tests {
             drop_key("{\n  \"a\": 1, // e\n  \"b\": 2}", &[], "b"),
             "{\n  \"a\": 1 // e\n}"
         );
+    }
+
+    /// `text`, an array, without its item `index`.
+    fn drop_item(text: &str, index: usize) -> String {
+        let root = parse(text).unwrap();
+        let after = splice(text, &remove_item(text, &root, index));
+        parse(&after).unwrap_or_else(|e| panic!("{e:?} in {after:?}"));
+        after
+    }
+
+    #[test]
+    fn removes_first_middle_last_and_only_item_and_keeps_the_other_bytes() {
+        let lines = "[\n  1,\n  {\"a\":   2},\n  [3]\n]";
+        assert_eq!(drop_item(lines, 0), "[\n  {\"a\":   2},\n  [3]\n]");
+        assert_eq!(drop_item(lines, 1), "[\n  1,\n  [3]\n]");
+        assert_eq!(drop_item(lines, 2), "[\n  1,\n  {\"a\":   2}\n]");
+        assert_eq!(drop_item("[1, 2, 3]", 0), "[2, 3]");
+        assert_eq!(drop_item("[1, 2, 3]", 1), "[1, 3]");
+        assert_eq!(drop_item("[1, 2, 3]", 2), "[1, 2]");
+        for only in ["[1]", "[ 1 ]", "[\n  1\n]", "[1,]"] {
+            assert_eq!(drop_item(only, 0), "[]", "{only:?}");
+        }
+        assert_eq!(
+            drop_item("[\r\n\t1, // one\r\n\t2, // two\r\n]", 1),
+            "[\r\n\t1, // one // two\r\n]"
+        );
+        assert_eq!(
+            drop_item("[1 /* , */, 2]", 0),
+            "[ /* , */2]",
+            "a comma in a comment is not the item's"
+        );
+        assert_eq!(drop_item("[1, 2 /* no comma */]", 1), "[1 /* no comma */]");
     }
 
     #[test]

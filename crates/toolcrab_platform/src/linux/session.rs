@@ -61,6 +61,8 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> Session {
 /// The protocol the app's windows should use in `session`: X11 through XWayland on GNOME, whose
 /// Wayland compositor lets no client place its windows or keep them on top; elsewhere the
 /// session's own protocol.
+///
+/// Decision record: `docs/adr/0114-known-limit-no-native-wayland-backend.md`.
 pub fn backend(session: &Session) -> Protocol {
     if session.protocol == Protocol::Wayland
         && session.desktop == Desktop::Gnome

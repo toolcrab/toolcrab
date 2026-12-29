@@ -9,10 +9,19 @@ use toolcrab_update::version::Version;
 
 use super::*;
 
+const OLD: &str = ".toolcrab-old-Toolcrab";
 const NOW: u64 = 1_800_000_000;
 
 fn v(text: &str) -> Version {
     Version::parse(text).unwrap()
+}
+
+/// This process's own app, stranded.
+fn own() -> Stranded {
+    Stranded {
+        hidden: Path::new("/Applications").join(OLD),
+        own: true,
+    }
 }
 
 fn offer() -> Arc<Offer> {
@@ -82,7 +91,7 @@ fn every_state() -> Vec<State> {
 }
 
 fn actions(status: &Status) -> Vec<Action> {
-    panel(status, true, NOW, false).actions
+    panel(status, true, NOW, None).actions
 }
 
 #[test]
@@ -105,7 +114,7 @@ fn each_state_offers_only_the_buttons_that_fit_it() {
     ];
     for (state, (name, buttons, check_now)) in every_state().into_iter().zip(expected) {
         assert_eq!(super::super::state_name(&state), name);
-        let shown = panel(&status(state), true, NOW, false);
+        let shown = panel(&status(state), true, NOW, None);
         assert_eq!(shown.actions, buttons, "{name}");
         assert_eq!(shown.check_now, check_now, "{name}");
     }
@@ -145,7 +154,7 @@ fn an_update_toolcrab_cannot_install_opens_the_page_and_says_why() {
             version: v("0.2.0"),
         });
         available.page_only = Some(reason);
-        let shown = panel(&available, true, NOW, false);
+        let shown = panel(&available, true, NOW, None);
         assert_eq!(
             shown.actions,
             [Action::OpenPage, Action::Later, Action::Skip],
@@ -177,7 +186,7 @@ fn a_snoozed_offer_has_no_later_and_is_still_on_the_page() {
         version: v("0.2.0"),
     });
     available.snoozed = true;
-    let shown = panel(&available, true, NOW, false);
+    let shown = panel(&available, true, NOW, None);
     assert_eq!(shown.actions, [Action::Update, Action::Skip]);
     assert!(shown.offer.is_some());
     let mut ready = status(State::Ready {
@@ -210,7 +219,7 @@ fn downloading(done: u64, total: u64) -> Progress {
         }),
         true,
         NOW,
-        false,
+        None,
     )
     .progress
     .unwrap()
@@ -241,7 +250,7 @@ fn the_progress_handles_an_unknown_total_a_start_an_end_and_an_overrun() {
             }),
             true,
             NOW,
-            false
+            None
         )
         .progress
         .is_none()
@@ -278,13 +287,13 @@ fn a_failure_reads_as_its_own_sentence_only_in_a_failed_state() {
         ] {
             let mut failed = status(state);
             failed.error = Some(failure);
-            let shown = panel(&failed, true, NOW, false);
+            let shown = panel(&failed, true, NOW, (failure == Failure::Stranded).then(own));
             assert_eq!(shown.detail, Some(Detail::Failure(failure)));
             sentences.push(shown.detail_text().unwrap());
         }
         let mut stale = status(State::UpToDate);
         stale.error = Some(failure);
-        assert_eq!(panel(&stale, true, NOW, false).detail, None, "{failure:?}");
+        assert_eq!(panel(&stale, true, NOW, None).detail, None, "{failure:?}");
     }
     let server = &sentences[6];
     assert!(server.contains("503"), "{server}");
@@ -292,7 +301,7 @@ fn a_failure_reads_as_its_own_sentence_only_in_a_failed_state() {
     sentences.dedup();
     assert_eq!(sentences.len(), failures.len(), "{sentences:?}");
     assert_eq!(
-        panel(&status(State::CheckFailed), true, NOW, false).detail,
+        panel(&status(State::CheckFailed), true, NOW, None).detail,
         None
     );
 }
@@ -301,20 +310,26 @@ fn a_failure_reads_as_its_own_sentence_only_in_a_failed_state() {
 fn a_stranded_app_is_told_in_every_state_and_only_once() {
     for state in every_state() {
         let status = status(state.clone());
-        let text = panel(&status, true, NOW, true).stranded_text();
+        let text = panel(&status, true, NOW, Some(own())).stranded_text();
         let text = text.unwrap_or_else(|| panic!("not told in {state:?}"));
-        assert!(text.contains(OLD_BUNDLE), "{text}");
-        assert_eq!(panel(&status, true, NOW, false).stranded_text(), None);
+        assert!(text.contains(OLD), "{text}");
+        assert_eq!(panel(&status, true, NOW, None).stranded_text(), None);
     }
     let mut failed = status(State::InstallFailed {
         version: v("0.2.0"),
     });
     failed.error = Some(Failure::Stranded);
-    let shown = panel(&failed, true, NOW, true);
-    assert!(shown.detail_text().unwrap().contains(OLD_BUNDLE));
+    let shown = panel(&failed, true, NOW, Some(own()));
+    assert!(shown.detail_text().unwrap().contains(OLD));
     assert_eq!(shown.stranded_text(), None, "the failure says it");
+    let repaired = panel(&failed, true, NOW, None);
+    assert_eq!(
+        (repaired.detail_text(), repaired.stranded_text()),
+        (None, None),
+        "the app is back in its place"
+    );
     failed.error = Some(Failure::Unverified);
-    let shown = panel(&failed, true, NOW, true);
+    let shown = panel(&failed, true, NOW, Some(own()));
     assert!(shown.detail_text().is_some() && shown.stranded_text().is_some());
 }
 
@@ -322,9 +337,56 @@ fn a_stranded_app_is_told_in_every_state_and_only_once() {
 fn the_stranded_sentence_names_the_hidden_app_in_every_language() {
     for language in LANGUAGES {
         let key = failure_key(Failure::Stranded);
-        let text = text_in(language.code, key, &[("name", &OLD_BUNDLE)]);
-        assert!(text.contains(OLD_BUNDLE), "{}: {text}", language.code);
+        let text = text_in(language.code, key, &[("name", &OLD)]);
+        assert!(text.contains(OLD), "{}: {text}", language.code);
         assert!(text.contains("Toolcrab.app"), "{}: {text}", language.code);
+    }
+}
+
+#[test]
+fn a_stranded_app_this_copy_does_not_run_from_is_told_with_its_folder_for_the_move() {
+    let elsewhere = Stranded {
+        hidden: Path::new("/Users/me/Applications").join(OLD),
+        own: false,
+    };
+    for state in every_state() {
+        let shown = panel(&status(state), true, NOW, Some(elsewhere.clone()));
+        let text = shown.stranded_text().unwrap();
+        for part in ["/Users/me/Applications", OLD] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert_eq!(
+            shown.move_folder(),
+            Some(Path::new("/Users/me/Applications"))
+        );
+        assert!(!text.contains("Update again"), "{text}");
+    }
+    let mut failed = status(State::InstallFailed {
+        version: v("0.2.0"),
+    });
+    failed.error = Some(Failure::Stranded);
+    let shown = panel(&failed, true, NOW, Some(elsewhere));
+    assert_eq!(shown.detail, None, "this copy's own app is back");
+    assert!(shown.stranded_text().is_some() && shown.move_folder().is_some());
+}
+
+#[test]
+fn no_move_is_offered_for_this_copys_own_app_or_when_no_app_is_stranded() {
+    for state in every_state() {
+        let status = status(state);
+        assert_eq!(panel(&status, true, NOW, Some(own())).move_folder(), None);
+        assert_eq!(panel(&status, true, NOW, None).move_folder(), None);
+    }
+}
+
+#[test]
+fn the_sentence_about_an_app_elsewhere_names_what_to_do_in_every_language() {
+    for language in LANGUAGES {
+        let key = "settings.about.stranded_elsewhere";
+        let text = text_in(language.code, key, &[("folder", &"/F"), ("name", &OLD)]);
+        for part in ["/F", OLD, "Toolcrab.app"] {
+            assert!(text.contains(part), "{}: {text}", language.code);
+        }
     }
 }
 
@@ -332,7 +394,7 @@ fn the_stranded_sentence_names_the_hidden_app_in_every_language() {
 fn the_state_line_names_the_version_and_the_idle_line_follows_the_setting() {
     for state in every_state() {
         let (key, version) = line_key(&state, true);
-        let line = panel(&status(state.clone()), true, NOW, false).line();
+        let line = panel(&status(state.clone()), true, NOW, None).line();
         assert_ne!(line, key, "{key} has a text");
         assert_eq!(
             version.is_some(),
@@ -347,7 +409,7 @@ fn the_state_line_names_the_version_and_the_idle_line_follows_the_setting() {
             }),
             true,
             NOW,
-            false
+            None
         )
         .line(),
         "Toolcrab was updated to 0.2.0."
@@ -361,14 +423,14 @@ fn the_state_line_names_the_version_and_the_idle_line_follows_the_setting() {
 #[test]
 fn the_last_check_reads_as_a_time_ago_and_never_in_the_future() {
     let mut checked = status(State::UpToDate);
-    assert_eq!(panel(&checked, true, NOW, false).checked_text(), None);
+    assert_eq!(panel(&checked, true, NOW, None).checked_text(), None);
     checked.last_check = Some(NOW - 5 * 60);
-    let shown = panel(&checked, true, NOW, false);
+    let shown = panel(&checked, true, NOW, None);
     assert_eq!(shown.checked_ago, Some(300));
     assert_eq!(shown.checked_text().unwrap(), "Last checked 5 min ago");
     checked.last_check = Some(NOW + 3600);
     assert_eq!(
-        panel(&checked, true, NOW, false).checked_ago,
+        panel(&checked, true, NOW, None).checked_ago,
         Some(0),
         "clock went back"
     );
@@ -712,6 +774,7 @@ fn every_update_text_reads_in_every_language() {
     );
     keys.extend([
         AGENTS_WARNING,
+        "settings.about.stranded_move",
         "attention.update.available",
         "attention.update.ready",
         "attention.update.failed",
