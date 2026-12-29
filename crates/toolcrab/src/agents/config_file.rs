@@ -1,15 +1,18 @@
 //! Toolcrab's entry in the JSON config files of Claude Desktop (`claude_desktop_config.json`,
 //! strict JSON: `mcpServers.toolcrab = {command, args}`) and OpenCode (`opencode.json[c]`, with
 //! comments: `{type: "local", command: [...]}` under `mcp.servers.toolcrab` (2.x) or `mcp.toolcrab`
-//! (1.x)). [`desktop_status`] and [`opencode_status`] read it; [`plan_add`], [`plan_turn_on`] and [`plan_remove`] give the whole
+//! (1.x)). [`desktop_status`] and [`opencode_status`] read it; [`plan_add`], [`plan_turn_on`] and [`plan_remove_at`] give the whole
 //! text before and after one change of only the entry's bytes, checked before it is offered;
-//! [`apply`] keeps a backup and writes it safely. [`plan_remove`] also takes the entry out of Claude
-//! Code's `.claude.json`; [`codex_held`] and [`hermes_held`] only look. Pure but for [`read`] and [`apply`], which go through [`System`];
+//! [`apply`] keeps a backup and writes it safely. [`plan_remove_at`] also takes the entry out of Claude
+//! Code's `.claude.json` and Codex' `config.toml`; [`codex_held`] and [`hermes_held`] only look. Pure but for [`read`] and [`apply`], which go through [`System`];
 //! both block, so never on the UI thread.
 
 use std::fmt;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+use toolcrab_core::fault::Fault;
 
 use super::connect::{self, SERVER_NAME, Status};
 use super::jsonc::{self, Json, Kind, Lookup, PathError, Splice, Value};
@@ -79,7 +82,8 @@ pub(super) fn local_scope_keys(home: &Path) -> [Keys; 2] {
 }
 
 /// Every place of `id`'s JSON config file that a removal looks at: for Claude Code the user scope and
-/// the local scope of the home folder, an error when that folder is unknown.
+/// the local scope of the home folder, an error when that folder is unknown. Codex' TOML file has one
+/// place, which these keys do not tell.
 pub fn removal_places(os: Os, system: &dyn System, id: AgentId) -> Result<Vec<Keys>, FileError> {
     let mut keys = fixed_places(id);
     if id == AgentId::ClaudeCode {
@@ -98,8 +102,28 @@ pub struct Change {
     pub after: String,
 }
 
+/// Why a config file was not written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unwritten {
+    /// The file is marked read-only; nothing was tried.
+    ReadOnly,
+    Failed(Fault),
+}
+
+impl Unwritten {
+    /// The raw detail for the log and the terminal, never for the screen.
+    pub fn detail(&self) -> &str {
+        match self {
+            Unwritten::ReadOnly => "the file is read-only",
+            Unwritten::Failed(fault) => &fault.reason,
+        }
+    }
+}
+
 /// Why a config file was not read or changed. The texts name the file and a line, never its
 /// content: config files can hold tokens.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
     /// The file's place is unknown: there is no home folder.
@@ -108,7 +132,7 @@ pub enum FileError {
     NoFolder(PathBuf),
     Unreadable {
         path: PathBuf,
-        reason: String,
+        fault: Fault,
     },
     NotUtf8(PathBuf),
     Syntax {
@@ -137,8 +161,41 @@ pub enum FileError {
     Changed(PathBuf),
     Unwritable {
         path: PathBuf,
-        reason: String,
+        why: Unwritten,
     },
+}
+
+impl FileError {
+    /// `path` could not be read.
+    fn unreadable(path: &Path, error: io::Error) -> Self {
+        FileError::Unreadable {
+            path: path.into(),
+            fault: Fault::of(&error.into()),
+        }
+    }
+
+    /// `path` could not be written.
+    pub(super) fn not_written(path: &Path, error: impl Into<anyhow::Error>) -> Self {
+        FileError::Unwritable {
+            path: path.into(),
+            why: Unwritten::Failed(Fault::of(&error.into())),
+        }
+    }
+
+    /// Logs the raw detail that the text for the screen leaves out; nothing for the other errors,
+    /// whose text says all. For a caller that shows the error on a screen: a terminal gets the
+    /// detail in the command's own line, and the log goes to its stderr.
+    pub(crate) fn log(&self) {
+        match self {
+            FileError::Unreadable { path, fault } => {
+                log::warn!("cannot read {}: {}", path.display(), fault.reason);
+            }
+            FileError::Unwritable { path, why } => {
+                log::warn!("cannot write {}: {}", path.display(), why.detail());
+            }
+            _ => {}
+        }
+    }
 }
 
 impl fmt::Display for FileError {
@@ -154,10 +211,11 @@ impl fmt::Display for FileError {
                 "{} does not exist; start the agent once, then try again",
                 dir.display()
             ),
-            FileError::Unreadable { path, reason } => write!(
+            FileError::Unreadable { path, fault } => write!(
                 f,
-                "cannot read {}: {reason}; check its permissions",
-                path.display()
+                "cannot read {}: {}; check its permissions",
+                path.display(),
+                fault.reason
             ),
             FileError::NotUtf8(path) => {
                 write!(f, "{} is not UTF-8 text; {by_hand}", path.display())
@@ -193,10 +251,11 @@ impl fmt::Display for FileError {
                 "{} changed while Toolcrab was editing it; nothing was written, try again",
                 path.display()
             ),
-            FileError::Unwritable { path, reason } => write!(
+            FileError::Unwritable { path, why } => write!(
                 f,
-                "cannot write {}: {reason}; check its permissions",
-                path.display()
+                "cannot write {}: {}; check its permissions",
+                path.display(),
+                why.detail()
             ),
         }
     }
@@ -209,10 +268,7 @@ pub fn read(system: &dyn System, path: &Path) -> Result<Option<String>, FileErro
         Ok(Some(bytes)) => String::from_utf8(bytes)
             .map(Some)
             .map_err(|_| FileError::NotUtf8(path.into())),
-        Err(error) => Err(FileError::Unreadable {
-            path: path.into(),
-            reason: error.to_string(),
-        }),
+        Err(error) => Err(FileError::unreadable(path, error)),
     }
 }
 
@@ -537,14 +593,14 @@ fn holds(old: &Value, value: &Json) -> bool {
     }
 }
 
-/// The change from `before` to `after`, offered only when `after` reads back `connected`.
+/// The change from `before` to `after`, offered only when `after` reads back as `wanted`.
 fn finish(
     path: &Path,
     before: Option<String>,
     after: String,
-    connected: bool,
+    wanted: bool,
 ) -> Result<Option<Change>, FileError> {
-    if !connected {
+    if !wanted {
         return Err(FileError::Unsafe(path.into()));
     }
     Ok(Some(Change {
@@ -554,20 +610,10 @@ fn finish(
     }))
 }
 
-/// [`plan_remove_at`] the places that are the same on every computer: for OpenCode both, for Claude
-/// Code only the user scope.
-pub fn plan_remove(
-    id: AgentId,
-    path: &Path,
-    before: Option<String>,
-    takes: &dyn Fn(Option<&str>) -> bool,
-) -> Result<Option<Change>, FileError> {
-    plan_remove_at(id, path, before, &fixed_places(id), takes)
-}
-
 /// `id`'s config at `path` (text `before`) without Toolcrab's entries at `places` that `takes` the
 /// program of (`None`: the entry names none), whatever the rest of their command. An object that
-/// held only the entry stays, empty. `None` when no entry goes.
+/// held only the entry stays, empty. `None` when no entry goes. For Codex `places` does not count, and
+/// an entry that names no program stays whatever `takes` says.
 pub fn plan_remove_at(
     id: AgentId,
     path: &Path,
@@ -575,6 +621,9 @@ pub fn plan_remove_at(
     places: &[Keys],
     takes: &dyn Fn(Option<&str>) -> bool,
 ) -> Result<Option<Change>, FileError> {
+    if id == AgentId::Codex {
+        return plan_remove_codex(path, before, takes);
+    }
     remove_where(id, path, before, places, &|_, program| takes(program))
 }
 
@@ -637,8 +686,8 @@ fn remove_where(
     }))
 }
 
-/// Whether `text` of `id`'s JSON config at `path` holds an entry of Toolcrab's that `takes` the
-/// program of, as [`plan_remove`] looks for it.
+/// [`holds_entry_at`] the places that are the same on every computer: for OpenCode both, for Claude
+/// Code only the user scope.
 pub fn holds_entry(
     id: AgentId,
     path: &Path,
@@ -648,7 +697,8 @@ pub fn holds_entry(
     holds_entry_at(id, path, text, &fixed_places(id), takes)
 }
 
-/// [`holds_entry`] at `places`, as [`plan_remove_at`] looks for it.
+/// Whether `text` of `id`'s config at `path` holds an entry of Toolcrab's at `places` that `takes` the
+/// program of. For Codex `places` does not count.
 pub fn holds_entry_at(
     id: AgentId,
     path: &Path,
@@ -656,6 +706,10 @@ pub fn holds_entry_at(
     places: &[Keys],
     takes: &dyn Fn(Option<&str>) -> bool,
 ) -> Result<bool, FileError> {
+    if id == AgentId::Codex {
+        let held = codex_held(path, text)?;
+        return Ok(matches!(held, Held::Entry(program) if takes(program.as_deref())));
+    }
     holds_where(id, path, text, places, &|_, program| takes(program))
 }
 
@@ -680,7 +734,7 @@ fn holds_where(
     Ok(false)
 }
 
-/// What a config file that Toolcrab only reads holds of its entry.
+/// What a config file that is not JSON holds of Toolcrab's entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     No,
@@ -690,12 +744,12 @@ pub enum Held {
     Named,
 }
 
-/// What Codex' `config.toml` at `path` with this `text` holds.
-///
-/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
-pub fn codex_held(path: &Path, text: &str) -> Result<Held, FileError> {
+/// The table of Codex' `config.toml` that holds its MCP servers.
+const CODEX_SERVERS: &str = "mcp_servers";
+
+fn codex_table(path: &Path, text: &str) -> Result<toml::Table, FileError> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let config: toml::Table = toml::from_str(text).map_err(|error: toml::de::Error| {
+    toml::from_str(text).map_err(|error: toml::de::Error| {
         let offset = error.span().map_or(0, |span| span.start);
         let (line, column) = jsonc::line_column(text, offset);
         FileError::Syntax {
@@ -703,14 +757,183 @@ pub fn codex_held(path: &Path, text: &str) -> Result<Held, FileError> {
             line,
             column,
         }
-    })?;
-    let entry = config
-        .get("mcp_servers")
+    })
+}
+
+/// What Codex' `config.toml` at `path` with this `text` holds.
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+pub fn codex_held(path: &Path, text: &str) -> Result<Held, FileError> {
+    let entry = codex_table(path, text)?;
+    let entry = entry
+        .get(CODEX_SERVERS)
         .and_then(|servers| servers.get(SERVER_NAME));
     Ok(entry.map_or(Held::No, |entry| {
         let program = entry.get("command").and_then(toml::Value::as_str);
         Held::Entry(program.map(str::to_string))
     }))
+}
+
+/// [`plan_remove_at`] of Codex, refused unless the new text reads as the old one without the entry.
+fn plan_remove_codex(
+    path: &Path,
+    before: Option<String>,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<Option<Change>, FileError> {
+    let Some(text) = before.as_deref() else {
+        return Ok(None);
+    };
+    match codex_held(path, text)? {
+        Held::Entry(Some(program)) if takes(Some(&program)) => {}
+        _ => return Ok(None),
+    }
+    let mut wanted = codex_table(path, text)?;
+    if let Some(servers) = wanted
+        .get_mut(CODEX_SERVERS)
+        .and_then(toml::Value::as_table_mut)
+    {
+        servers.remove(SERVER_NAME);
+    }
+    let after = without_codex_entry(text).ok_or_else(|| FileError::Unsafe(path.into()))?;
+    let mut left = codex_table(path, &after).map_err(|_| FileError::Unsafe(path.into()))?;
+    left.entry(CODEX_SERVERS)
+        .or_insert_with(|| toml::Table::new().into());
+    finish(path, before, after, left == wanted)
+}
+
+/// `text` of Codex' `config.toml` without Toolcrab's entry, in whichever form TOML writes it; every
+/// byte outside the entry stays: the header of a `mcp_servers` that is left empty, blank lines, and
+/// comments but those between the entry's own lines. `None` when it is not TOML.
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+fn without_codex_entry(text: &str) -> Option<String> {
+    let body = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let bom = &text[..text.len() - body.len()];
+    let mut left = body.to_string();
+    loop {
+        let document = toml_edit::Document::parse(left.as_str()).ok()?;
+        let cuts = codex_entry_cuts(&left, &document)?;
+        if cuts.is_empty() {
+            return Some(format!("{bom}{left}"));
+        }
+        for cut in cuts.into_iter().rev() {
+            left.replace_range(cut, "");
+        }
+    }
+}
+
+/// The parts of `text`, ascending, to cut next so that Toolcrab's entry goes from `document`, which
+/// was parsed from it; of an entry inside an inline `mcp_servers` one member at a time. Empty when no
+/// entry is there, `None` when its place cannot be told.
+fn codex_entry_cuts(text: &str, document: &toml_edit::Document<&str>) -> Option<Vec<Range<usize>>> {
+    let entry = match document.get(CODEX_SERVERS) {
+        Some(toml_edit::Item::Table(servers)) => servers.get_key_value(SERVER_NAME),
+        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(servers))) => {
+            return match servers.get_key_value(SERVER_NAME) {
+                Some((key, member)) => member_cuts(text, key, member),
+                None => Some(Vec::new()),
+            };
+        }
+        _ => None,
+    };
+    let mut statements = Vec::new();
+    if let Some((key, entry)) = entry {
+        push_statements(key, entry, &mut statements)?;
+    }
+    statements.sort_by_key(|range| range.start);
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    for range in statements {
+        let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+        let end = text[range.end..]
+            .find('\n')
+            .map_or(text.len(), |at| range.end + at + 1);
+        match cuts.last_mut() {
+            Some(last) if only_comments(&text[last.end..start]) => last.end = end,
+            _ => cuts.push(start..end),
+        }
+    }
+    Some(cuts)
+}
+
+/// Whether `lines` are blank or comments.
+fn only_comments(lines: &str) -> bool {
+    lines
+        .lines()
+        .map(str::trim_start)
+        .all(|line| line.is_empty() || line.starts_with('#'))
+}
+
+/// Adds the place of every table header and every `key = value` that makes up `item` at `key`.
+fn push_statements(
+    key: &toml_edit::Key,
+    item: &toml_edit::Item,
+    out: &mut Vec<Range<usize>>,
+) -> Option<()> {
+    let tables: Vec<&toml_edit::Table> = match item {
+        toml_edit::Item::None => Vec::new(),
+        toml_edit::Item::Value(value) => {
+            out.push(key.span()?.start..value.span()?.end);
+            Vec::new()
+        }
+        toml_edit::Item::Table(table) => vec![table],
+        toml_edit::Item::ArrayOfTables(tables) => tables.iter().collect(),
+    };
+    for table in tables {
+        if !table.is_implicit() {
+            out.push(table.span()?);
+        }
+        for (name, _) in table.iter() {
+            let (key, item) = table.get_key_value(name)?;
+            push_statements(key, item, out)?;
+        }
+    }
+    Some(())
+}
+
+/// The cuts that take the member `key` = `member` out of its inline table in `text`, with one comma;
+/// of a member written with dotted keys its first part.
+fn member_cuts<'a>(
+    text: &str,
+    mut key: &'a toml_edit::Key,
+    mut member: &'a toml_edit::Item,
+) -> Option<Vec<Range<usize>>> {
+    while let Some(table) = member.as_inline_table().filter(|table| table.is_dotted()) {
+        let (name, _) = table.iter().next()?;
+        (key, member) = table.get_key_value(name)?;
+    }
+    let before = key.leaf_decor().prefix()?.span()?;
+    let (start, end) = (before.end, member.span()?.end);
+    let after = skip_comments(text, end);
+    let comma_before = text[..before.start].ends_with(',');
+    let (cut, second) = if text[after..].starts_with(',') {
+        let next = after + 1;
+        let blank = text[next..].len() - text[next..].trim_start().len();
+        if text[end..after].contains('#') {
+            (start..end, Some(after..next))
+        } else {
+            (start..next + blank, None)
+        }
+    } else if !comma_before {
+        (start..end, None)
+    } else if text[before.clone()].contains('#') {
+        (before.start - 1..before.start, Some(start..end))
+    } else {
+        (before.start - 1..end, None)
+    };
+    Some(std::iter::once(cut).chain(second).collect())
+}
+
+/// The first place in `text` from `at` on that is neither blank nor in a comment.
+fn skip_comments(text: &str, at: usize) -> usize {
+    let rest = text[at..].trim_start();
+    let at = text.len() - rest.len();
+    match rest.strip_prefix('#') {
+        Some(comment) => {
+            let line = comment.find('\n').unwrap_or(comment.len());
+            skip_comments(text, at + 1 + line)
+        }
+        None => at,
+    }
 }
 
 /// What Hermes' `config.yaml` with this `text` holds; never [`Held::Entry`].
@@ -728,19 +951,18 @@ pub fn hermes_held(text: &str) -> Held {
 /// longer holds `change.before`. A read-only file is refused before anything is written.
 pub fn apply(system: &dyn System, change: &Change) -> Result<(), FileError> {
     let path = &change.path;
-    let unwritable = |path: &Path, error: io::Error| FileError::Unwritable {
-        path: path.into(),
-        reason: error.to_string(),
-    };
     if system.is_read_only(path) {
-        return Err(unwritable(path, io::Error::other("the file is read-only")));
+        return Err(FileError::Unwritable {
+            path: path.clone(),
+            why: Unwritten::ReadOnly,
+        });
     }
     match &change.before {
         Some(before) => {
             let backup = backup_path(path);
             system
                 .write_backup(&backup, before.as_bytes())
-                .map_err(|error| unwritable(&backup, error))?;
+                .map_err(|error| FileError::not_written(&backup, error))?;
         }
         None => {
             if let Some(dir) = path.parent()
@@ -758,7 +980,7 @@ pub fn apply(system: &dyn System, change: &Change) -> Result<(), FileError> {
         )
         .map_err(|error| match error {
             ReplaceError::Changed => FileError::Changed(path.clone()),
-            ReplaceError::Io(error) => unwritable(path, error),
+            ReplaceError::Io(error) => FileError::not_written(path, error),
         })
 }
 
@@ -959,8 +1181,10 @@ pub(super) fn checked_splice(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{CLI, FakeSystem};
+    use super::super::tests::{CLI, FakeSystem, unix_home};
     use super::*;
+    use toolcrab_core::fault::Cause;
+    use toolcrab_core::testing::{capture_logs, logged_here};
     const DESKTOP: &str = "/home/me/.config/Claude/claude_desktop_config.json";
     const OPENCODE: &str = "/home/me/.config/opencode/opencode.jsonc";
 
@@ -987,8 +1211,14 @@ mod tests {
         } else {
             OPENCODE
         };
-        plan_remove(id, Path::new(path), Some(before.into()), &|_| true)
-            .map(|change| change.map(|c| c.after))
+        plan_remove_at(
+            id,
+            Path::new(path),
+            Some(before.into()),
+            &fixed_places(id),
+            &|_| true,
+        )
+        .map(|change| change.map(|c| c.after))
     }
 
     fn ours() -> String {
@@ -1004,7 +1234,8 @@ mod tests {
         );
         let path = Path::new("/home/me/.claude.json");
         let change = |text: String| {
-            plan_remove(AgentId::ClaudeCode, path, Some(text), &|program| {
+            let id = AgentId::ClaudeCode;
+            plan_remove_at(id, path, Some(text), &fixed_places(id), &|program| {
                 program == Some(CLI)
             })
             .map(|change| change.map(|change| change.after))
@@ -1050,6 +1281,173 @@ mod tests {
             matches!(broken, Err(FileError::Syntax { line: 2, .. })),
             "{broken:?}"
         );
+    }
+
+    /// `text` of Codex' config without the entry that runs `/a`.
+    fn codex_without(text: &str) -> Result<Option<String>, FileError> {
+        let path = Path::new("/c/config.toml");
+        let change = plan_remove_at(AgentId::Codex, path, Some(text.into()), &[], &|program| {
+            program == Some("/a")
+        })?;
+        Ok(change.map(|change| {
+            assert_eq!(change.before.as_deref(), Some(text));
+            change.after
+        }))
+    }
+
+    #[test]
+    fn codexs_entry_goes_in_every_toml_form_and_every_other_byte_stays() {
+        let table = "[mcp_servers.toolcrab]\ncommand = \"/a\"\nargs = [\n  \"mcp\", # it\n]\n";
+        let env = "[mcp_servers.toolcrab.env]\nA = \"1\"\n";
+        let head =
+            "# mine\nmodel  =  'm' # keep\n\n[mcp_servers.a] # a\ncommand = \"a\"\n# of a\n\n";
+        let tail = "\n# of b\n[mcp_servers.b]\ncommand=\"b\"\n[projects.\"/p\"]\ntrust = 1";
+        for (name, text, left) in [
+            ("alone", table.into(), String::new()),
+            ("first", format!("{table}{tail}"), tail.into()),
+            ("last", format!("{head}{table}"), head.into()),
+            ("between", format!("{head}{table}{tail}"), format!("{head}{tail}")),
+            (
+                "no final newline",
+                format!("{head}{}", table.trim_end()),
+                head.into(),
+            ),
+            (
+                "sub-table right after",
+                format!("{head}{table}\n# our env\n{env}{tail}"),
+                format!("{head}{tail}"),
+            ),
+            (
+                "sub-table first, another server between",
+                format!("{env}{tail}\n{table}"),
+                format!("{tail}\n"),
+            ),
+            (
+                "comments inside",
+                format!("{head}[mcp_servers.toolcrab] # ours\n# in\n\n  command = \"/a\" # x\n# after\n{tail}"),
+                format!("{head}# after\n{tail}"),
+            ),
+            (
+                "quoted keys and spaces",
+                "x = 1\n  [ mcp_servers . \"toolcrab\" ]\n\t'command' = '/a'\n".into(),
+                "x = 1\n".into(),
+            ),
+            (
+                "a string that looks like a table",
+                format!("n = \"\"\"\n{table}\"\"\"\n{table}"),
+                format!("n = \"\"\"\n{table}\"\"\"\n"),
+            ),
+            (
+                "the user's own header",
+                format!("[mcp_servers]\n{table}"),
+                "[mcp_servers]\n".into(),
+            ),
+            (
+                "a member of the user's table",
+                "[mcp_servers]\na = {}\ntoolcrab = { command = \"/a\" } # x\nb = {}\n".into(),
+                "[mcp_servers]\na = {}\nb = {}\n".into(),
+            ),
+            (
+                "dotted at the top",
+                "mcp_servers.toolcrab.command = \"/a\"\nmodel = 1\nmcp_servers.toolcrab.args = []\nmcp_servers.b.command = \"b\"\n".into(),
+                "model = 1\nmcp_servers.b.command = \"b\"\n".into(),
+            ),
+            (
+                "dotted in the table",
+                "[mcp_servers]\ntoolcrab.command = \"/a\"\ntoolcrab.env.A = \"1\"\nb.command = \"b\"\n".into(),
+                "[mcp_servers]\nb.command = \"b\"\n".into(),
+            ),
+        ] {
+            assert_eq!(codex_without(&text), Ok(Some(left.clone())), "{name}");
+            let (dos, dos_left) = (text.replace('\n', "\r\n"), left.replace('\n', "\r\n"));
+            assert_eq!(codex_without(&dos), Ok(Some(dos_left)), "{name}, CRLF");
+            let bom = |text: &str| format!("\u{FEFF}{text}");
+            assert_eq!(codex_without(&bom(&text)), Ok(Some(bom(&left))), "{name}, BOM");
+            assert_eq!(codex_without(&left), Ok(None), "{name}, again");
+        }
+        assert_eq!(
+            codex_without(&format!("a = 1\r\nb = 2\n{table}[c]\r\nd = 1\n")),
+            Ok(Some("a = 1\r\nb = 2\n[c]\r\nd = 1\n".into()))
+        );
+    }
+
+    #[test]
+    fn codexs_entry_goes_from_an_inline_table_with_one_comma() {
+        let ours = "toolcrab = { command = \"/a\", args = [\"mcp\"] }";
+        for (inside, left) in [
+            (format!(" {ours} "), "  "),
+            (ours.into(), ""),
+            (
+                format!(" {ours}, b = {{ command = \"b\" }} "),
+                " b = { command = \"b\" } ",
+            ),
+            (format!(" b = {{}}, {ours} "), " b = {} "),
+            (format!("b={{}},{ours}"), "b={}"),
+            (format!(" b = {{}}, {ours} , c = {{}} "), " b = {}, c = {} "),
+            (
+                " toolcrab.command = \"/a\", b.x = 1, toolcrab.args = [], toolcrab.env.A = \"1\" "
+                    .into(),
+                " b.x = 1 ",
+            ),
+            (
+                format!("\n  b = {{}}, # of b\n  {ours}\n"),
+                "\n  b = {} # of b\n  \n",
+            ),
+            (
+                format!("\n  {ours}, # ours\n  b = {{}},\n"),
+                "\n  # ours\n  b = {},\n",
+            ),
+            (
+                format!("\n  {ours} # ours\n  , b = {{}}\n"),
+                "\n   # ours\n   b = {}\n",
+            ),
+        ] {
+            let text = |inside: &str| format!("x = 1\nmcp_servers = {{{inside}}} # end\ny = 2");
+            assert_eq!(
+                codex_without(&text(&inside)),
+                Ok(Some(text(left))),
+                "{inside}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_config_without_an_entry_to_take_is_not_edited() {
+        for text in [
+            "",
+            "# [mcp_servers.toolcrab]\n",
+            "[mcp_servers.b]\ncommand = \"/a\"\n",
+            "[mcp_servers.toolcrab]\ncommand = \"/other\"\n",
+            "[mcp_servers.toolcrab]\nurl = \"x\"\n",
+            "[[mcp_servers.toolcrab]]\ncommand = \"/a\"\n",
+            "mcp_servers = 1\n",
+        ] {
+            assert_eq!(codex_without(text), Ok(None), "{text}");
+        }
+        let untold = "[mcp_servers.toolcrab]\nurl = \"x\"\n";
+        let all = |text: &str| {
+            let path = Path::new("/c/config.toml");
+            plan_remove_at(AgentId::Codex, path, Some(text.into()), &[], &|_| true)
+        };
+        assert_eq!(all(untold), Ok(None), "no program is told");
+        for (text, line) in [
+            (
+                "[mcp_servers.toolcrab]\ncommand = \"/a\"\ncommand = \"/a\"\n",
+                3,
+            ),
+            (
+                "[mcp_servers.toolcrab]\ncommand = \"/a\"\n[mcp_servers.toolcrab]\n",
+                3,
+            ),
+            ("[mcp_servers.toolcrab]\ncommand = \"/a\"\nargs = [\n", 3),
+            ("[mcp_servers.toolcrab]\ncommand = \"/a\"\nx = {\"\n", 3),
+        ] {
+            let error = codex_without(text);
+            assert!(
+                matches!(error, Err(FileError::Syntax { line: at, .. }) if at == line),
+                "{text}: {error:?}"
+            );
+        }
     }
 
     #[test]
@@ -1709,7 +2107,13 @@ mod tests {
         assert_eq!(remove(AgentId::OpenCode, &after), Ok(None));
         assert_eq!(remove(AgentId::OpenCode, ""), Ok(None));
         assert_eq!(
-            plan_remove(AgentId::OpenCode, Path::new(OPENCODE), None, &|_| true),
+            plan_remove_at(
+                AgentId::OpenCode,
+                Path::new(OPENCODE),
+                None,
+                &fixed_places(AgentId::OpenCode),
+                &|_| true
+            ),
             Ok(None)
         );
     }
@@ -1780,11 +2184,200 @@ mod tests {
             apply(&system, &change),
             Err(FileError::Unwritable {
                 path: path.into(),
-                reason: "the file is read-only".into()
+                why: Unwritten::ReadOnly
             })
         );
         assert_eq!(system.text(&backup_path(path)), None, "no backup written");
         assert_eq!(system.text(path).as_deref(), Some("{}"));
+    }
+
+    /// The lines about `path` that this test logged so far.
+    fn logged_about(path: &Path) -> Vec<String> {
+        logged_here()
+            .into_iter()
+            .filter(|line| line.contains(&*path.to_string_lossy()))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_read_or_write_keeps_its_cause_and_logs_the_detail_once() {
+        use std::io::ErrorKind;
+        capture_logs();
+        for (n, (kind, cause)) in [
+            (ErrorKind::PermissionDenied, Cause::NoPermission),
+            (ErrorKind::ReadOnlyFilesystem, Cause::NoPermission),
+            (ErrorKind::StorageFull, Cause::DiskFull),
+            (ErrorKind::NotFound, Cause::FileGone),
+            (ErrorKind::ResourceBusy, Cause::Busy),
+            (ErrorKind::TimedOut, Cause::TimedOut),
+            (ErrorKind::IsADirectory, Cause::Other),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let raw = || io::Error::new(kind, "raw detail");
+            let fault = Fault {
+                cause,
+                reason: "raw detail".into(),
+            };
+            let path = PathBuf::from(format!("/home/me/cause-{n}.json"));
+            let unread = FileError::unreadable(&path, raw());
+            assert_eq!(
+                unread,
+                FileError::Unreadable {
+                    path: path.clone(),
+                    fault: fault.clone()
+                }
+            );
+            let unwritten = FileError::not_written(&path, raw());
+            assert_eq!(
+                unwritten,
+                FileError::Unwritable {
+                    path: path.clone(),
+                    why: Unwritten::Failed(fault)
+                }
+            );
+            assert_eq!(
+                logged_about(&path),
+                [""; 0],
+                "a terminal tells it in its own line"
+            );
+            unread.log();
+            let read = format!("cannot read {}: raw detail", path.display());
+            assert_eq!(logged_about(&path), [read.as_str()]);
+            unwritten.log();
+            let write = format!("cannot write {}: raw detail", path.display());
+            assert_eq!(logged_about(&path), [read, write]);
+        }
+    }
+
+    #[test]
+    fn an_error_whose_text_says_all_is_not_logged() {
+        capture_logs();
+        let path = PathBuf::from("/home/me/says-all.json");
+        for error in [
+            FileError::NoFolder(path.clone()),
+            FileError::NotUtf8(path.clone()),
+            FileError::Unsafe(path.clone()),
+            FileError::Changed(path.clone()),
+        ] {
+            error.log();
+        }
+        assert_eq!(logged_about(&path), [""; 0]);
+    }
+
+    #[test]
+    fn a_failed_backup_names_its_cause_on_the_screen_and_its_detail_in_the_log() {
+        use crate::agents::status_bridge;
+        use crate::settings_window::agent_rows::file_text;
+        use std::io::ErrorKind;
+        capture_logs();
+        let path = Path::new(DESKTOP);
+        let settings = "/home/me/.claude/settings.json";
+        let saved = Path::new("/data/claude-status-line.json");
+        let own_line = r#"{"statusLine": {"command": "line.sh"}}"#;
+        for (n, (kind, cause)) in [
+            (ErrorKind::PermissionDenied, Cause::NoPermission),
+            (ErrorKind::ReadOnlyFilesystem, Cause::NoPermission),
+            (ErrorKind::StorageFull, Cause::DiskFull),
+            (ErrorKind::NotFound, Cause::FileGone),
+            (ErrorKind::ResourceBusy, Cause::Busy),
+            (ErrorKind::TimedOut, Cause::TimedOut),
+            (ErrorKind::IsADirectory, Cause::Other),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut system = unix_home().file(path, "{}").file(settings, own_line);
+            system.no_backup = Some(kind);
+            let change = plan_add(path, Some("{}".into()), CLI).unwrap().unwrap();
+            let entry = apply(&system, &change).unwrap_err();
+            let bridge = status_bridge::install(Os::Linux, &system, CLI, saved).unwrap_err();
+            for (m, (error, copy)) in [(entry, backup_path(path)), (bridge, saved.into())]
+                .into_iter()
+                .enumerate()
+            {
+                let copy = copy.display();
+                assert_eq!(
+                    file_text(&error),
+                    format!("Cannot write {copy}: {}", toolcrab_ui::fault::reason(cause)),
+                    "{kind:?}"
+                );
+                error.log();
+                let logged = logged_here();
+                assert_eq!(logged.len(), 2 * n + m + 1, "{logged:?}");
+                assert_eq!(
+                    logged.last().unwrap(),
+                    &format!("cannot write {copy}: cannot write the copy: raw detail")
+                );
+            }
+            assert_eq!(system.text(path).as_deref(), Some("{}"), "{kind:?}");
+            assert_eq!(system.text(Path::new(settings)).as_deref(), Some(own_line));
+        }
+    }
+
+    #[test]
+    fn a_terminal_command_tells_a_failed_read_in_its_own_line_only() {
+        use crate::agents::detect::Detection;
+        use crate::settings_window::agent_rows::error_text;
+        use crate::uninstall::{Real, Scope, entry_tests::Computer, remove};
+        capture_logs();
+        let saved = Path::new("/data/claude-status-line.json");
+        let mut system = unix_home().file(DESKTOP, &desktop_entry(CLI));
+        system.unreadable.insert(DESKTOP.into());
+        let detections = [Detection {
+            id: AgentId::ClaudeDesktop,
+            installed: true,
+            program: None,
+            config: None,
+            chatgpt_app: false,
+        }];
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let detail = format!("Cannot read {DESKTOP}: {denied}. Check its permissions.");
+
+        let computer = Computer::new(None, || panic!("an entry of the OS was removed"));
+        let mut real = Real {
+            os: Os::Linux,
+            system: &system,
+            detections: &detections,
+            cli: Path::new(CLI),
+            saved,
+            outside: &computer,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        remove(Scope::Integrations, &mut real, &mut out, &mut err);
+        let err = String::from_utf8(err).unwrap().replace('\\', "/");
+        assert_eq!(
+            err,
+            format!(
+                "Claude Desktop MCP server: failed: {detail} To finish by hand, delete the \
+                 `toolcrab` server in {DESKTOP}.\n"
+            )
+        );
+
+        let done = connect::disconnect_all(Os::Linux, &system, &detections, Path::new(CLI), saved);
+        let told: Vec<String> = done
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().err())
+            .map(|error| error_text(AgentId::ClaudeDesktop, error).replace('\\', "/"))
+            .filter(|text| text.contains(&detail))
+            .collect();
+        assert_eq!(told.len(), 1, "{done:?}");
+        assert_eq!(logged_here(), [""; 0], "the log goes to stderr too");
+    }
+
+    #[test]
+    fn a_read_only_file_is_logged_once() {
+        capture_logs();
+        let path = Path::new("/home/me/read-only-once.json");
+        let mut system = FakeSystem::default().file(path, "{}");
+        system.read_only.insert(path.into());
+        let change = plan_add(path, Some("{}".into()), CLI).unwrap().unwrap();
+        apply(&system, &change).unwrap_err().log();
+        assert_eq!(
+            logged_about(path),
+            ["cannot write /home/me/read-only-once.json: the file is read-only"]
+        );
     }
 
     #[test]
@@ -1838,10 +2431,11 @@ mod tests {
                     "claude_desktop_config.json.toolcrab-backup"
                 ]
             );
-            let again = plan_remove(
+            let again = plan_remove_at(
                 AgentId::ClaudeDesktop,
                 &path,
                 read(&RealSystem, &path).unwrap(),
+                &fixed_places(AgentId::ClaudeDesktop),
                 &|_| true,
             )
             .unwrap()
@@ -1860,10 +2454,11 @@ mod tests {
             let path = dir.join("opencode.json");
             fs::write(&path, r#"{"mcp": {"toolcrab": {}}}"#).unwrap();
             set_mode(&path, 0o640);
-            let change = plan_remove(
+            let change = plan_remove_at(
                 AgentId::OpenCode,
                 &path,
                 read(&RealSystem, &path).unwrap(),
+                &fixed_places(AgentId::OpenCode),
                 &|_| true,
             )
             .unwrap()
@@ -1914,6 +2509,73 @@ mod tests {
                 1,
                 "no backup, no temp"
             );
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_missing_file_folder_and_a_refused_one_are_told_apart() {
+            let dir = TempDir::new("agents-config-causes");
+            let file = dir.join("config.json");
+            assert_eq!(read(&RealSystem, &file), Ok(None), "no file is no failure");
+            let folder = dir.join("gone");
+            let nested = folder.join("config.json");
+            let change = plan_add(&nested, None, CLI).unwrap().unwrap();
+            assert_eq!(
+                apply(&RealSystem, &change),
+                Err(FileError::NoFolder(folder))
+            );
+
+            fs::write(&file, "{}").unwrap();
+            set_mode(&file, 0o000);
+            let Err(FileError::Unreadable { fault, .. }) = read(&RealSystem, &file) else {
+                panic!("read");
+            };
+            assert_eq!(fault.cause, Cause::NoPermission);
+            assert!(fault.reason.contains("os error 13"), "{}", fault.reason);
+            let Err(FileError::Unreadable { fault, .. }) = read(&RealSystem, dir.path()) else {
+                panic!("a folder is no config file");
+            };
+            assert_eq!(fault.cause, Cause::Other);
+
+            let locked = dir.join("locked");
+            fs::create_dir(&locked).unwrap();
+            set_mode(&locked, 0o500);
+            let change = plan_add(&locked.join("config.json"), None, CLI)
+                .unwrap()
+                .unwrap();
+            let refused = apply(&RealSystem, &change);
+            set_mode(&locked, 0o700);
+            let Err(FileError::Unwritable {
+                why: Unwritten::Failed(fault),
+                ..
+            }) = refused
+            else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(fault.cause, Cause::NoPermission);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_refused_backup_of_an_existing_file_says_no_permission() {
+            let dir = TempDir::new("agents-config-backup-refused");
+            let path = dir.join("config.json");
+            fs::write(&path, "{}").unwrap();
+            let change = plan_add(&path, Some("{}".into()), CLI).unwrap().unwrap();
+            set_mode(dir.path(), 0o500);
+            let refused = apply(&RealSystem, &change);
+            set_mode(dir.path(), 0o700);
+            let Err(FileError::Unwritable {
+                path: copy,
+                why: Unwritten::Failed(fault),
+            }) = refused
+            else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(copy, backup_path(&path));
+            assert_eq!(fault.cause, Cause::NoPermission);
+            assert!(fault.reason.contains("os error 13"), "{}", fault.reason);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
         }
 
         #[test]

@@ -46,6 +46,13 @@ ui:
     with_drag_hint: "%{tooltip} (yeniden sıralamak için sürükleyin)"
   tabs:
     tooltip: "%{title} (%{ctrl}⇥ sonraki; yeniden sıralamak için sürükleyin veya %{alt}%{shift}← / %{alt}%{shift}→)"
+  failure:
+    no_permission: "Toolcrab'ın buna izni yok. İzinleri denetleyin, sonra yeniden deneyin."
+    disk_full: "disk dolu. Yer açın, sonra yeniden deneyin."
+    file_gone: "bir dosya veya klasör bulunamadı. Hâlâ yerinde olup olmadığını denetleyin, sonra yeniden deneyin."
+    busy: "bir dosya başka bir program tarafından kullanılıyor. O programı kapatın, sonra yeniden deneyin."
+    timed_out: "işlem çok uzun sürdü. Yeniden deneyin."
+    unexpected: "beklenmeyen bir hata oluştu. Yeniden deneyin; nedeni günlükte yazıyor."
 
 features:
   agent_hub:
@@ -485,7 +492,10 @@ settings:
       off_in_startup_apps: "Görev Yöneticisi → Başlangıç uygulamaları'nda kapatılmış. Oturum açılınca yeniden başlaması için Toolcrab'i orada açın."
       off_in_desktop_tool: "Masaüstü ortamının başlangıç uygulamaları ayarlarında kapatılmış. Oturum açılınca yeniden başlaması için Toolcrab'i orada açın."
       off_in_login_items: "Sistem Ayarları → Genel → Giriş Öğeleri’nde kapatıldı. Oturum açınca yeniden başlaması için Toolcrab’ı orada açın."
-      failed: "Oturum açtığınızda Toolcrab'i arka planda başlatır. Değişiklik yapılamadı: %{error}"
+      failed: "Oturum açtığınızda Toolcrab'i arka planda başlatır. Değişiklik yapılamadı: %{reason}"
+      not_working: "Oturum açtığınızda Toolcrab'i arka planda başlatır. Bu şu anda çalışmıyor: %{reason}"
+      moved: "Toolcrab çalışırken taşındı veya değiştirildi. Toolcrab'dan çıkıp yeniden açın."
+      temporary_copy: "Toolcrab geçici bir kopyadan çalışıyor. Onu Uygulamalar klasörüne taşıyın, sonra oradan açın."
     language:
       description: "Toolcrab pencerelerinin dili. Sistem, %{os} listesinde Toolcrab'ın sunduğu ilk dili kullanır."
       system: "Sistem"
@@ -626,10 +636,8 @@ settings:
     failure:
       network: "internet bağlantısı yok veya kesildi. Bağlantıyı denetleyin, sonra yeniden deneyin."
       server: "sunucu %{status} hatasıyla yanıt verdi. Daha sonra yeniden deneyin."
-      disk_full: "disk dolu. Yer açın, sonra yeniden deneyin."
       disk: "modeller klasörü okunamıyor veya yazılamıyor. İzinlerini denetleyin, sonra yeniden deneyin."
       corrupt: "indirilen dosya bozuktu ve silindi. Yeniden deneyin."
-      unexpected: "beklenmeyen bir hata oluştu. Yeniden deneyin; nedeni günlükte yazıyor."
     download: "İndir"
     cancel: "İptal"
     retry: "Yeniden dene"
@@ -643,7 +651,6 @@ settings:
     model_checking: "Kontrol ediliyor…"
     licence: "Yalnızca ticari olmayan kullanım için (CC BY-NC 4.0)"
     model_delete: "Disk alanı açmak için dosyaları silin. Yeniden indirilebilirler"
-    delete_failed: "Dosyalar silinemedi"
     helper: "Konuşma yardımcısı"
     helper_missing: "Bulunamadı: uygulamayı yeniden yükleyin"
     helper_failed: "Başlatılamadı: uygulamayı yeniden açın"
@@ -974,24 +981,30 @@ settings:
       removes_then_command: "Toolcrab önce %{path} dosyasındaki eski girdisini kaldırır; ardından komut yenisini oraya yazar."
       turns_on: "Toolcrab %{path} dosyasındaki girdisini yeniden açar; girdinin geri kalanı olduğu gibi kalır."
       error:
-        not_installed: "Ajanın programı bulunamadı."
+        not_installed: "%{name} programı bulunamadı."
         cli_unknown: "Bağlamak için yüklü uygulama gerekir."
-        blocked: "Toolcrab'ı ajanın kendisi kapalı tutuyor: %{reason}"
-        not_confirmed: "Ajan bağlantıyı onaylamadı; yeniden deneyin ya da elle bağlayın."
-        still_off: "Toolcrab kayıtlı, ama ajan onu hâlâ kapalı tutuyor. Bunun nedeni ajanın başka bir yapılandırma dosyası, örneğin bir yöneticininki olabilir."
-        not_removed: "Toolcrab kaldırıldıktan sonra da ajanda kayıtlı; yeniden deneyin ya da elle kaldırın."
-        entry_left: "Ajanın programı bulunamadı ve Toolcrab onsuz %{path} dosyasını değiştiremez. Oradaki [mcp_servers.toolcrab] tablosunu ve adı mcp_servers.toolcrab ile başlayan tüm tabloları elle silin."
-        may_be_left: "Ajanın programı bulunamadı ve Toolcrab, içinde Toolcrab adı geçen %{path} dosyasının biçimini okuyamıyor. toolcrab sunucusu orada hâlâ mcp_servers altındaysa elle silin."
-        not_run: "%{program} çalışmadı: %{reason}."
+        blocked: "Toolcrab'ı %{name} uygulamasının kendisi kapalı tutuyor."
+        said: "%{program} mesajı: “%{said}”"
+        not_confirmed: "%{name} bağlantıyı onaylamadı; yeniden deneyin ya da elle bağlayın."
+        still_off: "Toolcrab kayıtlı, ama %{name} onu hâlâ kapalı tutuyor. Bunun nedeni %{name} uygulamasının başka bir yapılandırma dosyası, örneğin bir yöneticininki olabilir."
+        not_removed: "%{name}, kaldırma işleminden sonra da Toolcrab'ı listeliyor; yeniden deneyin ya da elle kaldırın."
+        entry_left: "%{name} programı bulunamadı ve %{path} dosyasındaki toolcrab sunucusu hangi programı başlattığını belirtmiyor; bu yüzden Toolcrab onu orada bıraktı. Oradaki [mcp_servers.toolcrab] tablosunu ve adı mcp_servers.toolcrab ile başlayan tüm tabloları elle silin."
+        may_be_left: "%{name} programı bulunamadı ve Toolcrab, içinde Toolcrab adı geçen %{path} dosyasının biçimini okuyamıyor. toolcrab sunucusu orada hâlâ mcp_servers altındaysa elle silin."
+        not_run: "%{program} çalışmadı: %{reason}"
+        no_home: "ana klasör bilinmiyor. Bilgisayarda oturumunuzu kapatıp yeniden açın, sonra yeniden deneyin."
+        program_gone: "program ya da ihtiyaç duyduğu bir şey bulunamadı. %{program} programını yeniden yükleyin, sonra yeniden deneyin."
+        program_busy: "program şu anda kullanılıyor ya da güncelleniyor. Biraz bekleyin, sonra yeniden deneyin."
+        timed_out: "%{program} zamanında yanıt vermedi. Yeniden deneyin."
         not_understood: "%{program} yanıtı anlaşılamadı; daha yeni bir sürüm olabilir."
         too_old: "Bu %{program} sürümü çok eski; %{version} veya daha yeni bir sürüme güncelleyin."
         failed: "%{program} %{code} çıkış koduyla başarısız oldu."
         signal: "%{program} bir sinyalle sonlandırıldı."
       file:
         no_path: "Yapılandırma dosyası bulunamıyor: ana klasör bilinmiyor."
-        no_folder: "%{path} yok; ajanı bir kez başlatın, sonra yeniden deneyin."
-        unreadable: "%{path} okunamıyor: %{reason}. İzinlerini denetleyin."
-        unwritable: "%{path} yazılamıyor: %{reason}. İzinlerini denetleyin."
+        no_folder: "%{path} yok; %{name} uygulamasını bir kez başlatın, sonra yeniden deneyin."
+        unreadable: "%{path} okunamıyor: %{reason}"
+        unwritable: "%{path} yazılamıyor: %{reason}"
+        read_only: "dosya salt okunur. Değiştirilmesine izin verin, sonra yeniden deneyin."
         not_utf8: "%{path} UTF-8 metni değil."
         syntax: "%{path} dosyasında %{line}. satır, %{column}. sütunda sözdizimi hatası var."
         top_not_object: "%{path} dosyasının üst düzeyi bir nesne değil."
@@ -1001,8 +1014,10 @@ settings:
         unsafe: "Toolcrab, %{path} için güvenli bir değişiklik planlayamadı; hiçbir şey değişmedi."
         changed: "Toolcrab düzenlerken %{path} değişti; hiçbir şey yazılmadı, yeniden deneyin."
         connect_by_hand: "Bunu düzeltin ya da elle bağlayın."
-        remove_by_hand: "Bunu düzeltip yeniden deneyin ya da toolcrab sunucusunu ajanın yapılandırma dosyasından elle silin."
+        remove_by_hand: "Bunu düzeltip yeniden deneyin ya da toolcrab sunucusunu %{name} uygulamasının yapılandırma dosyasından elle silin."
         bridge_by_hand: "Bunu düzeltip yeniden deneyin ya da Toolcrab’ın durum satırını ve kancalarını Claude Code’un settings.json dosyasından elle silin."
+        or_remove_by_hand: "Ya da toolcrab sunucusunu %{name} uygulamasının yapılandırma dosyasından elle silin."
+        or_bridge_by_hand: "Ya da Toolcrab’ın durum satırını ve kancalarını Claude Code’un settings.json dosyasından elle silin."
     # Claude Code's status line and hooks bridge, with Remove.
     bridge:
       title: "Claude Code kullanımı ve oturumları"
@@ -1149,6 +1164,7 @@ main_window:
   error:
     ok: "Tamam"
     feature_start: "Özellik başlatılamadı"
+    feature_stays_off: "Kapalı kalıyor: %{reason}"
 
 move_app:
   title: "Toolcrab Uygulamalar'a taşınsın mı?"
@@ -1164,6 +1180,60 @@ move_app:
   copy_failed: "Toolcrab %{folder} içine kopyalanamadı. Bu kopya çalışmaya devam ediyor."
   stranded: "Kopya %{folder} içine konamadı, oradaki uygulama da geri konamadı. O uygulama hâlâ %{folder} içinde, %{name} gizli adıyla duruyor. Bu kopya çalışmaya devam ediyor. Ayarlar → Hakkında bölümünde yeniden deneyin ya da Finder'da gizli uygulamanın adını Toolcrab.app yapın (Cmd+Shift+. gizli dosyaları gösterir)."
   start_failed: "Toolcrab %{folder} içine kopyalandı ama orada başlatılamadı. Oradan açın."
+removal_question:
+  title: "Toolcrab’dan kalanlar kaldırılsın mı?"
+  in_trash: "Toolcrab Çöp Sepeti’nde."
+  gone: "Toolcrab bu bilgisayardan kaldırıldı."
+  left: "Kurulumunun bir bölümü hâlâ burada olabilir: yapay zekâ ajanlarınızdaki MCP sunucusu girdileri, Claude Code’daki durum satırı ile kancalar ve oturum açınca başlatma."
+  choices: "“%{remove}” bunların hepsini kaldırır. “%{keep}” hiçbir şeyi değiştirmez ve bu soru bir daha gelmez."
+  remove: "Kalanları kaldır"
+  keep: "Her şeyi koru"
+
+removal_result:
+  in_progress: "Toolcrab’dan kalanlar kaldırılıyor. Bu birkaç dakika sürebilir. Temizlik bitene kadar bu pencere açık kalır."
+  done: "Temizlik bitti."
+  some_left: "Bazı şeyler hâlâ duruyor. Elle ne yapabileceğiniz listede yazıyor. Bu pencere bir daha gelmez."
+  nothing_tried: "Toolcrab kendi klasörlerini bulamadığı için hiçbir şey kaldırılmadı. Şunları elle silebilirsiniz: ajanlarınızın yapılandırma dosyalarındaki toolcrab sunucusu, Claude Code’un settings.json dosyasındaki Toolcrab durum satırı ile kancaları ve oturum açınca Toolcrab’ı başlatan %{path} dosyası."
+  close: "Kapat"
+  bridge_removed: "%{agent} içindeki durum satırı ve kancalar kaldırıldı."
+  entry_removed: "%{agent} içindeki MCP sunucusu kaldırıldı."
+  login_removed: "Oturum açınca başlatma kaldırıldı."
+  bridge_nothing: "%{agent} içinde Toolcrab’ın durum satırı veya kancaları yoktu."
+  entry_nothing: "%{agent} içinde Toolcrab’ın MCP sunucusu yoktu."
+  login_nothing: "Oturum açınca başlatma ayarlı değildi."
+  bridge_kept: "%{agent} içindeki durum satırı ve kancalar kalıyor, çünkü Toolcrab’ın başka bir kopyasına ait."
+  entry_kept: "%{agent} içindeki MCP sunucusu kalıyor, çünkü Toolcrab’ın başka bir kopyasına ait."
+  login_other_program: "Oturum açınca başlatma kalıyor, çünkü başka bir programı başlatıyor: %{path}"
+  login_not_understood: "Oturum açınca başlatma kalıyor, çünkü Toolcrab hangi programı başlattığını anlayamıyor. Toolcrab’a aitse %{path} dosyasını elle silin."
+  line_back: "Kendi durum satırınız geri geldi."
+  line_lost: "Kendi durum satırınız geri getirilemedi."
+  line_lost_by_hand: "Ondan saklananlar %{kept} dosyasında. %{settings} dosyasında elle ayarlayabilirsiniz."
+  other_copy_stays: "Toolcrab’ın başka bir kopyasının ekledikleri kalıyor."
+  bridge_failed: "%{agent} içindeki durum satırı ve kancalar kaldırılamadı."
+  entry_failed: "%{agent} içindeki MCP sunucusu kaldırılamadı."
+  login_failed: "Oturum açınca başlatma kaldırılamadı."
+  bridge_by_hand: "%{agent} için settings.json dosyasından Toolcrab’ın durum satırını ve kancalarını elle silin."
+  entry_by_hand: "%{agent} yapılandırma dosyasından toolcrab sunucusunu elle silin."
+  bridge_by_hand_in: "%{path} içinden Toolcrab’ın durum satırını ve kancalarını elle silin."
+  entry_by_hand_in: "%{path} içinden toolcrab sunucusunu elle silin."
+  login_by_hand: "%{path} dosyasını elle silin."
+  not_run: "%{program} çalışmadı."
+  too_slow: "%{program} zamanında bitmedi."
+  too_old: "Bu %{program} sürümü Toolcrab için çok eski."
+  still_listed: "Toolcrab kaldırıldıktan sonra da %{agent} içinde kayıtlı."
+  unreadable: "%{path} okunamıyor."
+  unwritable: "%{path} yazılamıyor."
+  read_only: "Dosya salt okunur."
+  no_folder: "%{path} yok."
+  changed: "Toolcrab düzenlerken %{path} değişti; hiçbir şey yazılmadı."
+  no_permission: "Toolcrab’ın buna izni yok."
+  disk_full: "Disk dolu."
+  file_gone: "Bir dosya veya klasör bulunamadı."
+  busy: "Bir dosya başka bir program tarafından kullanılıyor."
+  timed_out: "İşlem çok uzun sürdü."
+  unexpected: "Beklenmeyen bir hata oluştu."
+  unexpected_in_log: "Beklenmeyen bir hata oluştu. Nedeni %{path} günlüğünde yazıyor."
+
 home:
   title: "Ana Sayfa"
   version: "Toolcrab %{version}"
@@ -1255,6 +1325,9 @@ attention:
     copy_failed:
       one: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
       other: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
+  awake:
+    failed: "“Uyanık tut” açılamadı"
+    ended: "“Uyanık tut” kendiliğinden kapandı"
   launcher:
     open_failed: "%{file} açılamadı"
     file_failed: "Bir dosya açılamadı"
@@ -1445,6 +1518,8 @@ audio:
     widget_tooltip: "Çıkış: %{name} — değiştirmek için mikseri açın"
     widget_none_tooltip: "Çıkış: Çıkış yok — değiştirmek için mikseri açın"
     plain_tooltip: "Çıkış: %{name}"
+    unread: "Çıkış bilinmiyor"
+    unread_tooltip: "Toolcrab ses çıkışını okuyamadı: sistem hata verdi. Sistemin ses ayarlarında bir çıkış aygıtı seçin; işe yaramazsa Toolcrab'ı yeniden başlatın. Nedeni günlükte yazıyor."
   device_controls:
     show: "Aygıt denetimlerini göster"
     hide: "Aygıt denetimlerini gizle"
@@ -1464,6 +1539,8 @@ audio:
     none: "Giriş yok"
     tooltip: "Giriş: %{name} — değiştirmek için tıklayın"
     none_tooltip: "Giriş: Giriş yok — değiştirmek için tıklayın"
+    unread: "Giriş bilinmiyor"
+    unread_tooltip: "Toolcrab ses girişini okuyamadı: sistem hata verdi. Sistemin ses ayarlarında bir giriş aygıtı seçin; işe yaramazsa Toolcrab'ı yeniden başlatın. Nedeni günlükte yazıyor."
   reason:
     no_bundle: "Bundle kimliği yok, bu yüzden ses düzeyi hatırlanamadı."
     toolcrab: "Bu, Toolcrab'ın kendisi."
@@ -1481,11 +1558,11 @@ audio:
       devices: "Ekolayzer bu uygulamada çalışamıyor: uygulama aynı anda birden çok cihazda çalıyor; ekolayzer için tek cihaz gerekir."
       toolcrab: "Ekolayzer bu uygulamada çalışamıyor: Toolcrab bu uygulamadan başlatıldı; Toolcrab'ın kendi sesi de yakalanırdı."
       capture: "Ekolayzer şimdilik bu uygulamada çalışamıyor: sistem, uygulama sesinin kopyasını durdurdu. Toolcrab birkaç saniyede bir yeniden dener."
-    failed: "Ses sistemi bir adımı tamamlayamadı (%{step}, hata %{status})."
+    failed: "Toolcrab bu uygulamanın sesini denetleyemedi. Ses düzeyini yeniden ayarlayın; işe yaramazsa Toolcrab'ı yeniden başlatın. Nedeni günlükte yazıyor."
     no_microphone_access: "Toolcrab'in mikrofonu kullanma izni yok."
     refused:
-      macos: "macOS ses yakalamayı (audio tap) reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
-      others: "%{os} ses yakalamayı reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: %{settings_app} uygulamasında Toolcrab'a izin verin."
+      macos: "macOS ses yakalamayı (audio tap) reddetti; ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
+      others: "%{os} ses yakalamayı reddetti; ses yakalama izni büyük olasılıkla eksik: %{settings_app} uygulamasında Toolcrab'a izin verin."
   permission:
     text:
       macos: "Toolcrab uygulamaların ses düzeylerini değiştiremiyor. Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde izin verin."
@@ -1521,6 +1598,8 @@ audio:
     mic_mute_tooltip: "Mikrofonu kapat"
     mic_unmute: "Mikrofonu aç"
     no_mic_control: "Bu giriş aygıtında sessize alma denetimi yok"
+    unread_mute_control: "Toolcrab bu çıkış aygıtının sessize alma denetimini okuyamadı. Nedeni günlükte yazıyor."
+    unread_mic_control: "Toolcrab bu giriş aygıtının sessize alma denetimini okuyamadı. Nedeni günlükte yazıyor."
 
 awake:
   quick:
@@ -1529,6 +1608,11 @@ awake:
       others: "%{computer} uyanık kalsın"
     "on": "Uyanık tut: açık"
     "off": "Uyanık tut: kapalı"
+  failure:
+    text: "“Uyanık tut” açılamadı: %{reason}"
+    no_way: "bu sistemde bunun bir yolu yok. Bunun yerine sistem ayarlarından uyku süresini değiştirin."
+    refused: "sistem bunu reddetti veya yapamadı. Yeniden deneyin."
+    ended: "“Uyanık tut” kendiliğinden kapandı: sistem bunu sonlandırdı. Yeniden açın."
 
 clipboard:
   saving_off: "yeniden başlatma bunu geri alabilir: kaydetme kapalı"
@@ -1663,6 +1747,8 @@ color:
     pick: "Renk seç"
     pick_tooltip: "Ekranın herhangi bir yerinden renk seçin (Esc iptal eder)"
     pick_failed: "Renk seçilemedi: %{reason}"
+    pick_no_picker: "bu masaüstünde renk seçici yok. Bunun yerine rengi yazın veya yapıştırın."
+    pick_refused: "masaüstü bunu reddetti veya yapamadı. Yeniden deneyin."
     no_colour: "Henüz renk yok"
     input_placeholder: "Bir renk yazın veya yapıştırın, örn. #1e90ff"
   format:
@@ -1989,18 +2075,17 @@ homebrew:
       macos: "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın."
       others: "%{name} sabitlenmiş. Önce %{terminal} uygulamasında sabitlemesini kaldırın."
   failure:
-    not_found: "brew bulunamadı."
-    spawn: "brew çalıştırılamadı: %{error}"
+    not_found: "Homebrew bulunamadı. brew.sh adresinden yükleyin, sonra yeniden deneyin."
+    spawn: "brew çalıştırılamadı: %{reason}"
   check_error:
-    run: "brew çalıştırılamadı: %{error}"
     timed_out:
       one: "“brew %{command}” %{count} saniyeden uzun sürdü."
       other: "“brew %{command}” %{count} saniyeden uzun sürdü."
     failed_exit: "“brew %{command}” %{code} çıkış koduyla başarısız oldu."
-    failed_exit_detail: "“brew %{command}” %{code} çıkış koduyla başarısız oldu: %{detail}"
+    failed_exit_detail: "“brew %{command}” %{code} çıkış koduyla başarısız oldu. Homebrew'un mesajı: “%{detail}”"
     failed_signal: "“brew %{command}” bir sinyalle durduruldu."
-    failed_signal_detail: "“brew %{command}” bir sinyalle durduruldu: %{detail}"
-    unreadable: "Homebrew'un yanıtı okunamadı: %{detail}"
+    failed_signal_detail: "“brew %{command}” bir sinyalle durduruldu. Homebrew'un mesajı: “%{detail}”"
+    unreadable: "Homebrew'un yanıtı okunamadı. Homebrew'u güncelleyin, sonra yeniden deneyin; nedeni günlükte yazıyor."
 
 island:
   panel:
@@ -2154,7 +2239,9 @@ processes:
     not_yours: "Bu işlem başka bir kullanıcıya ait."
     protected: "%{os} için %{name} gerekli; buradan asla durdurulmaz."
     ended: "Bu işlem sona erdi."
-    failed: "İşlem durdurulmadı: %{error}"
+    failed: "İşlem durdurulmadı: %{reason}"
+    no_permission: "Toolcrab'ın bu işlemi durdurma izni yok. İşlem başka bir kullanıcıya veya sisteme ait ya da daha yüksek yetkilerle çalışıyor."
+    parents_unknown: "Toolcrab, kendisini bu işlemin başlatıp başlatmadığını denetleyemedi; bu yüzden hiçbir şey durdurulmadı. Birazdan yeniden deneyin."
     force_needed: "Kapanması istenemiyor; yalnızca zorla durdurma onu durdurur."
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
 
@@ -2196,7 +2283,7 @@ read_aloud:
   read:
     starting: "Sesli okuma başlatılıyor; birazdan yeniden deneyin."
     helper_missing: "Konuşma yardımcısı bulunamadı; Toolcrab’ı yeniden yükleyin."
-    engine_failed: "Konuşma motoru başlamadı: %{reason}"
+    engine_failed: "Konuşma motoru başlamadı. Toolcrab’dan çıkıp yeniden açın; nedeni günlükte yazıyor."
     no_model: "Ses modeli indirilmedi; Ayarlar → Sesli okuma bölümünden indirin."
     downloading: "Ses modeli hâlâ iniyor; bittiğinde yeniden deneyin."
     download_failed: "Ses modelinin indirilmesi başarısız oldu; Ayarlar → Sesli okuma bölümünden yeniden indirin."
@@ -2207,6 +2294,18 @@ read_aloud:
     recording: "Dikte kaydederken hiçbir şey sesli okunmaz."
     focus_stayed: "Odak Toolcrab’da kaldığı için seçim okunmadı. Metnin olduğu uygulamaya tıklayın, sonra Seçimi oku’yu kullanın."
     failed: "Sesli okuma başarısız oldu: %{reason}"
+    why:
+      not_running: "Sesli okuma kapalı. Ayarlar → Modüller bölümünden açın, sonra yeniden deneyin."
+      clipboard: "pano okunamadı. Metni yeniden kopyalayın, sonra yeniden deneyin."
+      selection: "seçilen metin okunamadı. Metni kopyalayın, sonra Panoyu oku’yu kullanın."
+      needs_accessibility: "Toolcrab’ın seçilen metni okuma izni yok. Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik bölümünde izin verin, sonra yeniden deneyin."
+      no_output: "ses çıkışı yok. Hoparlör ya da kulaklık bağlayın veya ses ayarlarında bir çıkış aygıtı seçin."
+      output: "ses çıkışı başarısız oldu. Sistemin ses ayarlarında çıkış aygıtını denetleyin."
+      helper_not_allowed: "sistem, konuşma yardımcısının çalışmasına izin vermedi. Toolcrab’ı yeniden yükleyin, sonra yeniden deneyin."
+      helper_not_started: "konuşma yardımcısı başlamadı. Toolcrab’dan çıkıp yeniden açın; nedeni günlükte yazıyor."
+      model_not_loaded: "ses modeli yüklenemedi. Yeniden deneyin. Yine olmazsa modeli Ayarlar → Sesli okuma bölümünden silin ve yeniden indirin."
+      engine_stopped: "konuşma motoru durdu. Yeniden deneyin; nedeni günlükte yazıyor."
+      text_refused: "konuşma motoru metnin bir bölümünü okuyamadı. Metnin başka bir bölümünü deneyin."
 
 text:
   selection:

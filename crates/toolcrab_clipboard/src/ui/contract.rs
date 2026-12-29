@@ -14,6 +14,7 @@ use gpui_component::{Disableable, Sizable, v_flex};
 use toolcrab_core::Settings;
 use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::capture::{CaptureMode, mode_of};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{
     FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, read_given,
 };
@@ -443,7 +444,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                         .label(t!("settings.clipboard.reveal_config"))
                         .small()
                         .disabled(path.is_none())
-                        .on_click(move |_, _, _| {
+                        .on_first_click(move |_, _, _| {
                             if let Some(path) = &path
                                 && let Err(error) = toolcrab_platform::reveal_in_file_manager(path)
                             {

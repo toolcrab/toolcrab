@@ -12,21 +12,21 @@ use std::ptr::{NonNull, null};
 
 use anyhow::{Result, bail};
 use objc2_core_audio::{
-    AudioObjectGetPropertyData, AudioObjectHasProperty, AudioObjectID,
-    AudioObjectIsPropertySettable, AudioObjectPropertyAddress, AudioObjectPropertySelector,
-    AudioObjectSetPropertyData, kAudioDevicePropertyStereoPan, kAudioObjectPropertyElementMain,
+    AudioObjectGetPropertyData, AudioObjectID, AudioObjectIsPropertySettable,
+    AudioObjectPropertyAddress, AudioObjectPropertySelector, AudioObjectSetPropertyData,
+    kAudioDevicePropertyStereoPan, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeOutput,
 };
+
+use super::audio::{control_in, first_control, settable};
+use super::mute::Side;
+use crate::audio::{DeviceControl, TapError};
 
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainBalance` ('vmbc'), from AudioToolbox.
 const VIRTUAL_MAIN_BALANCE: AudioObjectPropertySelector = 0x766d_6263;
 
 #[link(name = "AudioToolbox", kind = "framework")]
 unsafe extern "C" {
-    fn AudioHardwareServiceHasProperty(
-        object: AudioObjectID,
-        address: *const AudioObjectPropertyAddress,
-    ) -> u8;
     fn AudioHardwareServiceIsPropertySettable(
         object: AudioObjectID,
         address: *const AudioObjectPropertyAddress,
@@ -69,32 +69,27 @@ impl Control {
         }
     }
 
-    fn settable_on(self, device: AudioObjectID) -> bool {
+    /// This control when `device` has it and it can be set.
+    fn on(self, device: AudioObjectID) -> Result<Option<Self>, TapError> {
         let address = self.address();
-        let mut settable: u8 = 0;
-        // SAFETY: a valid address that lives for each call; `settable` is a writable byte (a
+        // SAFETY: a valid address that lives for each call; `answer` is a writable byte (a
         // `Boolean`). The calls only read.
-        let status = unsafe {
+        let settable = settable(|answer| unsafe {
             match self {
                 Control::VirtualBalance => {
-                    if AudioHardwareServiceHasProperty(device, &address) == 0 {
-                        return false;
-                    }
-                    AudioHardwareServiceIsPropertySettable(device, &address, &mut settable)
+                    AudioHardwareServiceIsPropertySettable(device, &address, answer)
                 }
-                Control::StereoPan => {
-                    if !AudioObjectHasProperty(device, NonNull::from(&address)) {
-                        return false;
-                    }
-                    AudioObjectIsPropertySettable(
-                        device,
-                        NonNull::from(&address),
-                        NonNull::from(&mut settable),
-                    )
-                }
+                Control::StereoPan => AudioObjectIsPropertySettable(
+                    device,
+                    NonNull::from(&address),
+                    NonNull::from(answer),
+                ),
             }
-        };
-        status == 0 && settable != 0
+        });
+        control_in(
+            DeviceControl::Balance,
+            settable.map(|settable| settable.then_some(self)),
+        )
     }
 
     fn get(self, device: AudioObjectID) -> Result<f32> {
@@ -160,23 +155,22 @@ impl Control {
 }
 
 /// The settable balance control of `device`, if it has one.
-fn control(device: AudioObjectID) -> Option<Control> {
-    [Control::VirtualBalance, Control::StereoPan]
-        .into_iter()
-        .find(|control| control.settable_on(device))
+fn control(device: AudioObjectID) -> Result<Option<Control>, TapError> {
+    let controls = [Control::VirtualBalance, Control::StereoPan];
+    first_control(controls.into_iter().map(|control| control.on(device)))
 }
 
 /// The balance of `device` from 0 to 1; `Ok(None)` when it has no settable balance.
 pub(crate) fn device_balance(device: AudioObjectID) -> Result<Option<f32>> {
-    control(device)
+    control(device)?
         .map(|control| control.get(device))
         .transpose()
 }
 
 /// The balance of the default output device (`Ok(None)`: no device, or no settable balance).
 pub(crate) fn output_balance() -> Result<Option<f32>> {
-    match super::audio::default_output() {
-        Some((device, _)) => device_balance(device),
+    match Side::Output.device()? {
+        Some(device) => device_balance(device),
         None => Ok(None),
     }
 }
@@ -186,24 +180,36 @@ pub(crate) fn set_output_balance(value: f32) -> Result<()> {
     let Some(value) = crate::checked_balance(value) else {
         bail!("the balance must be a number from 0 to 1");
     };
-    let Some((device, _)) = super::audio::default_output() else {
-        bail!("there is no audio output device");
-    };
-    let Some(control) = control(device) else {
-        bail!("this output device has no balance control");
-    };
-    control.set(device, value)
+    let device = Side::Output.device_there()?;
+    DeviceControl::Balance
+        .there(Side::Output.audio(), control(device))?
+        .set(device, value)
 }
 
 #[cfg(test)]
 mod tests {
+    use objc2_core_audio::kAudioHardwareBadObjectError;
+
+    use super::super::audio::SYSTEM;
     use super::*;
 
     #[test]
-    fn a_missing_device_has_no_balance() {
-        assert_eq!(control(0), None);
-        assert_eq!(device_balance(0).unwrap(), None);
-        assert_eq!(device_balance(AudioObjectID::MAX).unwrap(), None);
+    fn a_missing_device_is_an_error_not_a_device_without_a_balance() {
+        for device in [0, AudioObjectID::MAX] {
+            let failed = TapError::Failed {
+                step: "look up the device's balance control",
+                status: kAudioHardwareBadObjectError,
+            };
+            assert_eq!(control(device), Err(failed.clone()));
+            let told = device_balance(device).unwrap_err();
+            assert_eq!(told.downcast::<TapError>().unwrap(), failed);
+        }
+    }
+
+    #[test]
+    fn an_object_without_a_balance_has_none() {
+        assert_eq!(control(SYSTEM), Ok(None));
+        assert_eq!(device_balance(SYSTEM).unwrap(), None);
     }
 
     #[test]
@@ -216,13 +222,12 @@ mod tests {
     #[test]
     #[ignore = "reads the real default output device"]
     fn reads_the_default_output_balance() {
-        let device = super::super::audio::default_output().map(|(device, uid)| {
-            println!("default output: {uid}, control {:?}", control(device));
-            device
-        });
+        let device = Side::Output.device().unwrap();
+        let control = device.and_then(|device| control(device).unwrap());
+        println!("default output: {device:?}, {control:?}");
         let balance = output_balance().unwrap();
         println!("default output balance: {balance:?}");
-        assert_eq!(balance.is_some(), device.and_then(control).is_some());
+        assert_eq!(balance.is_some(), control.is_some());
         if let Some(balance) = balance {
             assert!((0.0..=1.0).contains(&balance));
         }

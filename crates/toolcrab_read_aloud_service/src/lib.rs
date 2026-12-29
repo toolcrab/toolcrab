@@ -22,8 +22,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use toolcrab_core::duck::Ducking;
+use toolcrab_core::fault::Fault;
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
-use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
+use toolcrab_fetch::set::{
+    self, DownloadFailure, Downloads, FailureCause, Fetch, ModelState, Report,
+};
 use toolcrab_fetch::{DownloadError, File};
 use toolcrab_platform::TextBlock;
 use toolcrab_speech::arbiter::Arbiter;
@@ -42,8 +45,8 @@ pub use languages::{LANGUAGES, code_of, language_of, sample};
 #[cfg(any(test, feature = "test-support"))]
 pub use read::prepared;
 pub use read::{
-    Chosen, Control, ControlError, Found, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
-    ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
+    Chosen, Control, ControlError, Failure, Found, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT,
+    ReadError, ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
 };
 use read::{Job, silence};
 pub use service::{AsSet, Hooks, ReadAloudService, StartModel, Stopped, Tell};
@@ -73,8 +76,8 @@ pub enum Reason {
     Starting,
     /// The `toolcrab-tts` helper program is not at this path: the app is installed incompletely.
     HelperMissing(PathBuf),
-    /// The engine or its holder did not start for another reason: the error as written.
-    EngineFailed(String),
+    /// The engine or its holder did not start for another reason.
+    EngineFailed(Fault),
     NoModel,
     /// Bytes of the whole set.
     Downloading {
@@ -85,13 +88,15 @@ pub enum Reason {
 }
 
 /// Why the last deletion failed: it stopped at a file it could not delete, and the files after
-/// it stay.
+/// it stay. The error itself, with the file's path, is in the log only.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteFailure {
-    /// The kind of the error, which names no path.
+    /// What a window says.
+    pub cause: FailureCause,
+    /// The kind of the error, for the CLI and MCP.
     pub kind: ErrorKind,
-    /// The error as written, with the file's path: for the log and the page's tooltip.
-    pub detail: String,
 }
 
 /// What the page and `read_aloud.status` show, as the service last found it.
@@ -389,7 +394,7 @@ fn engine_failed(error: Error) -> Reason {
         }
         other => {
             log::error!("read aloud: the speech engine did not start: {other}");
-            Reason::EngineFailed(other.to_string())
+            Reason::EngineFailed(Fault::other(other.to_string()))
         }
     }
 }
@@ -464,8 +469,9 @@ pub fn start<E: Engine + 'static>(
                     None => Holder::start(loads, clock, THREAD),
                 };
                 holder.map_err(|error| {
-                    log::error!("read aloud: the voice model's holder did not start: {error}");
-                    Reason::EngineFailed(format!("the voice model's holder did not start: {error}"))
+                    let why = format!("the voice model's holder did not start: {error}");
+                    log::error!("read aloud: {why}");
+                    Reason::EngineFailed(Fault::other(why))
                 })
             });
             let Some(claim) = Claim::take(&model.dir, &model.stopped) else {
@@ -656,8 +662,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Err(error) => {
                 log::warn!("read aloud: the voice model was not deleted: {error}");
                 Some(DeleteFailure {
+                    cause: FailureCause::of_disk(&error),
                     kind: error.kind(),
-                    detail: error.to_string(),
                 })
             }
         };

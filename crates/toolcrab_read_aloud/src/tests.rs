@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
+use toolcrab_core::fault::Fault;
 use toolcrab_core::setting::validate;
 use toolcrab_core::testing::{capture_logs, logged};
 use toolcrab_engine_kit::Budget;
@@ -737,8 +738,8 @@ fn the_status_answers_every_reason_and_names_no_path() {
         detail: "connection reset".into(),
     };
     let undeleted = DeleteFailure {
+        cause: FailureCause::Disk,
         kind: std::io::ErrorKind::PermissionDenied,
-        detail: "/Users/someone/models/voice/codec.gguf: permission denied".into(),
     };
     let helper = PathBuf::from("/Users/someone/Toolcrab.app/Contents/MacOS/toolcrab-tts");
     let downloading = |done, total| ModelState::Downloading { done, total };
@@ -768,7 +769,9 @@ fn the_status_answers_every_reason_and_names_no_path() {
             }),
         ),
         (
-            State::Unready(Reason::EngineFailed("speech engine I/O: no threads".into())),
+            State::Unready(Reason::EngineFailed(Fault::other(
+                "speech engine I/O: no threads",
+            ))),
             ModelState::Failed(failure.clone()),
             json!({
                 "reason": "engine_failed",
@@ -970,6 +973,28 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
     ] {
         assert_eq!(needs(name), None, "{name}");
     }
+}
+
+/// The click number `click_count` of a row of clicks, at `position`.
+pub(crate) fn click_at(
+    position: gpui::Point<gpui::Pixels>,
+    click_count: usize,
+    window: &mut gpui::VisualTestContext,
+) {
+    let button = gpui::MouseButton::Left;
+    window.simulate_event(gpui::MouseDownEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.run_until_parked();
 }
 
 /// A model that reads reading 7 until it is stopped, and keeps what it was told to `refuse`.
@@ -1652,7 +1677,7 @@ fn every_read_error_is_translated_in_every_language() {
     let errors = [
         ReadError::Unready(Reason::Starting),
         ReadError::Unready(Reason::HelperMissing("/app/toolcrab-tts".into())),
-        ReadError::Unready(Reason::EngineFailed("boom".into())),
+        ReadError::Unready(Reason::EngineFailed(Fault::other("boom"))),
         ReadError::Unready(Reason::NoModel),
         ReadError::Unready(Reason::Downloading { done: 1, total: 2 }),
         ReadError::Unready(Reason::DownloadFailed(failure)),
@@ -1662,7 +1687,7 @@ fn every_read_error_is_translated_in_every_language() {
         ReadError::CopyFirst,
         ReadError::Recording,
         ReadError::FocusStayed,
-        ReadError::Failed("boom".into()),
+        ReadError::Failed(Failure::NoOutput),
     ];
     for error in &errors {
         let english = read_error_text("en", error);
@@ -1680,6 +1705,179 @@ fn every_read_error_is_translated_in_every_language() {
             );
         }
     }
+}
+
+#[test]
+fn an_engine_that_did_not_start_keeps_its_raw_reason_for_the_answer_only() {
+    let raw = "speech engine I/O: cannot start a thread (os error 35)";
+    let error = ReadError::Unready(Reason::EngineFailed(Fault::other(raw)));
+    assert_eq!(
+        read_error_text("en", &error),
+        "The speech engine did not start. Quit Toolcrab and open it again; the log says why."
+    );
+    for language in toolcrab_ui::i18n::LANGUAGES {
+        let text = read_error_text(language.code, &error);
+        assert!(!text.contains("os error"), "{}: {text}", language.code);
+        assert!(!text.contains("speech engine I/O"), "{text}");
+        assert!(text.contains("Toolcrab"), "{}: {text}", language.code);
+        assert!(text.ends_with(['.', '。']), "{}: {text}", language.code);
+    }
+    let answer = outcome_json(1, Outcome::Failed(error)).unwrap_err();
+    assert_eq!(
+        answer.to_string(),
+        format!("The speech engine did not start: {raw}")
+    );
+}
+
+/// Every failure of a reading, its faults with `raw` as the reason.
+fn failures(raw: &str) -> Vec<Failure> {
+    let other = || Fault::other(raw);
+    let caused = |cause| Fault {
+        cause,
+        reason: raw.into(),
+    };
+    let mut all = vec![
+        Failure::NotRunning,
+        Failure::Clipboard(other()),
+        Failure::Selection(other()),
+        Failure::NeedsAccessibility,
+        Failure::NoOutput,
+        Failure::Output(other()),
+        Failure::EngineNotStarted(caused(Cause::NoPermission)),
+        Failure::EngineNotStarted(other()),
+        Failure::ModelNotLoaded(other()),
+        Failure::EngineStopped(other()),
+        Failure::Refused,
+        Failure::Internal(other()),
+    ];
+    all.extend(
+        Cause::ALL
+            .into_iter()
+            .filter(|cause| *cause != Cause::Other)
+            .map(|cause| Failure::VoiceFile(caused(cause))),
+    );
+    all
+}
+
+#[test]
+fn each_failure_of_a_reading_says_why_in_each_language_and_its_raw_reason_to_the_caller_only() {
+    let raw = "raw detail (os error 13)";
+    let all = failures(raw);
+    let english: Vec<String> = all
+        .iter()
+        .map(|why| read_error_text("en", &ReadError::Failed(why.clone())))
+        .collect();
+    assert_eq!(
+        english[3],
+        "Reading aloud failed: Toolcrab is not allowed to read the selected text. Allow it in \
+         System Settings → Privacy & Security → Accessibility, then try again."
+    );
+    for language in toolcrab_ui::i18n::LANGUAGES {
+        let code = language.code;
+        let mut seen: Vec<String> = Vec::new();
+        for (why, english) in all.iter().zip(&english) {
+            let error = ReadError::Failed(why.clone());
+            let text = read_error_text(code, &error);
+            assert!(!text.contains("raw detail"), "{code}: {text}");
+            assert!(!text.contains("os error"), "{code}: {text}");
+            assert!(!text.contains("%{"), "{code}: {text}");
+            assert!(!text.contains("read_aloud."), "{code}: {text}");
+            assert!(text.ends_with(['.', '。']), "{code}: {text}");
+            assert!(!seen.contains(&text), "{code}: {text} twice");
+            let said = failure_text(code, why);
+            assert!(text.ends_with(&said), "{code}: {text}");
+            assert!(
+                code == "en" || !english.ends_with(&said),
+                "{why:?} untranslated in {code}"
+            );
+            seen.push(text);
+        }
+    }
+    for why in all {
+        let detail = why.detail().to_owned();
+        assert!(!detail.is_empty(), "{why:?}");
+        let answer = outcome_json(1, Outcome::Failed(ReadError::Failed(why))).unwrap_err();
+        assert_eq!(
+            answer.to_string(),
+            format!("Reading aloud failed: {detail}")
+        );
+    }
+}
+
+#[test]
+fn a_reading_that_failed_logs_its_raw_reason_once_and_answers_with_it() {
+    capture_logs();
+    let raw = "the clipboard's owner of this test is gone (os error 32)";
+    let sources = Arc::new(FakeSources::default());
+    *sources.clipboard.lock().unwrap() = Err(Failure::Clipboard(Fault::other(raw)));
+    let (mut feature, dir) = reading_feature("feature-unread", true, sources);
+    wait_for_state(&mut feature, "ready");
+    let answer = run(&mut feature, READ_CLIPBOARD).and_then(|begun| follow(&mut feature, begun));
+    assert_eq!(
+        answer.unwrap_err().to_string(),
+        format!("Reading aloud failed: {raw}")
+    );
+    let lines: Vec<String> = logged()
+        .into_iter()
+        .filter(|line| line.contains(raw))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_reading_refused_before_it_started_is_logged_too() {
+    capture_logs();
+    let sources = Arc::new(FakeSources::default());
+    let (mut feature, dir) = reading_feature("feature-refused", true, sources);
+    wait_for_state(&mut feature, "ready");
+    let model = feature.service().model().unwrap();
+    feature.stop();
+    let refused = read(
+        &*model,
+        reading(&ReadAloudSettings::default(), Source::Clipboard),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Reading aloud failed: Read aloud is not running"
+    );
+    let lines = toolcrab_core::testing::logged_here();
+    let told = |line: &&String| line.contains("a reading did not start: NotRunning");
+    assert_eq!(lines.iter().filter(told).count(), 1, "{lines:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_failed_deletion_logs_the_error_once_with_its_file_and_answers_without_it() {
+    capture_logs();
+    let (mut feature, dir) =
+        reading_feature("feature-undeleted", true, Arc::new(FakeSources::default()));
+    wait_for_state(&mut feature, "ready");
+    let codec = dir.join(service::testing::SET.codec.name);
+    std::fs::remove_file(&codec).unwrap();
+    std::fs::create_dir(&codec).unwrap();
+    run(&mut feature, MODEL_DELETE).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        let answer = run(&mut feature, STATUS).unwrap();
+        if answer.get("delete_error").is_some() {
+            break answer;
+        }
+        assert!(Instant::now() < deadline, "no failure: {answer}");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let path = codec.display().to_string();
+    assert!(!answer.to_string().contains(&path), "{answer}");
+    let lines: Vec<String> = logged()
+        .into_iter()
+        .filter(|line| line.contains(&path))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("was not deleted"), "{lines:?}");
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

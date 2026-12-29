@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use toolcrab_core::{MovedAside, VersionedFile, keep_bytes_as, kept_copies, write_atomically};
+use toolcrab_platform::owner_only::{OLD_TEMP_SUFFIX, TEMP_SUFFIX};
 
 use super::history::{Entry, RichFiles};
 
@@ -94,7 +95,7 @@ impl Store {
 
     /// Loads the saved entries. A missing file gives an empty history, and the images and
     /// formatting files in `images/` and `rich/` no entry owns are deleted (also those a crash
-    /// between a save and its deletes left behind, and the `.tmp` files of a write a crash cut
+    /// between a save and its deletes left behind, and the temp files of a write a crash cut
     /// off), except those a kept `history.json.broken*` or `history.json.unread*` file may name;
     /// while one of them cannot be read as a history file of this version, nothing is deleted.
     ///
@@ -372,8 +373,9 @@ impl Store {
         }
     }
 
-    /// The store's own files: `.png` in `images/`, `.rtf` / `.html` in `rich/`, and their `.tmp`
-    /// forms a crash during a write leaves; any other file there is not one.
+    /// The store's own files: `.png` in `images/`, `.rtf` / `.html` in `rich/`, and the
+    /// temp files a crash during a write leaves of them ([`TEMP_SUFFIX`], or [`OLD_TEMP_SUFFIX`] of
+    /// an older release); any other file there is not one.
     fn own_files(&self) -> Vec<OwnFile> {
         let own: [(PathBuf, &[&str]); 2] = [
             (self.images_dir(), &[".png"]),
@@ -388,7 +390,10 @@ impl Store {
                 let Ok(name) = item.file_name().into_string() else {
                     continue;
                 };
-                let target = name.strip_suffix(TEMP_SUFFIX).unwrap_or(&name);
+                let target = [TEMP_SUFFIX, OLD_TEMP_SUFFIX]
+                    .iter()
+                    .find_map(|suffix| name.strip_suffix(suffix))
+                    .unwrap_or(&name);
                 if is_plain_name(target)
                     && extensions
                         .iter()
@@ -439,9 +444,6 @@ pub fn is_stored_image(images_dir: &Path, path: &Path) -> bool {
             _ => false,
         }
 }
-
-/// The suffix [`write_atomically`] adds to the temp file it writes beside its target.
-const TEMP_SUFFIX: &str = ".tmp";
 
 /// Deletes the file at `path`; one already gone is not an error.
 fn remove(path: &Path) {

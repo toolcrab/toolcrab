@@ -10,15 +10,17 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, Window, div, px,
+    Anchor, AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::attention::Tone;
+use toolcrab_ui::failure_line::failure_line;
 use toolcrab_ui::phrase::{Mic, Phrase};
 use toolcrab_ui::{Lucide, icon_button, t, tokens, tooltip};
 
@@ -28,17 +30,21 @@ use super::panel::sends;
 use super::sending::{Change, send_and_wait, send_detached};
 use super::text_actions::offered;
 use super::voice_commands::{
-    Field, Fields, Kind, Save, action_choices, action_name, does_line, ending_choices,
+    DoesLine, Field, Fields, Kind, Save, action_choices, action_name, does_line, ending_choices,
     ending_label, first_phrase_refusal, phrase_to_add, phrases_command, ready, save_command,
     to_save, without_phrase,
 };
 use crate::commands::{VOICE_COMMAND_REMOVE, VOICE_PHRASE_ADD, VOICE_PHRASE_REMOVE};
 use crate::service::voice::{self, Ending, OwnCommand};
 use crate::service::{OwnCommandRow, RewriterState, UserPhrase};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
 
-/// The debug selector of the reason of a change outside the open form.
+/// The [`failure_line`] of a refused change outside the open form.
 const ASIDE: &str = "dictation-voice-aside-refused";
+/// The [`failure_line`] of the open form, under the field it is about.
+const FORM_REFUSED: &str = "dictation-voice-form-refused";
+/// The [`failure_line`] of an own command whose text action was deleted, in its [`does_view`].
+const ACTION_GONE: &str = "dictation-voice-action-gone";
 /// The text field to insert grows from this many lines up to `TEXT_ROWS.1`.
 const TEXT_ROWS: (usize, usize) = (2, 6);
 
@@ -474,16 +480,9 @@ impl Form {
 }
 
 /// The reason under `field`, when the form's refusal is about it.
-fn reason(state: &Form, field: Field, cx: &App) -> Option<Div> {
+fn reason(state: &Form, field: Field, cx: &App) -> Option<Stateful<Div>> {
     let (at, text) = state.error.as_ref()?;
-    (*at == field).then(|| refusal(text, cx))
-}
-
-fn refusal(text: &str, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(cx.theme().danger)
-        .child(text.to_string())
+    (*at == field).then(|| failure_line(FORM_REFUSED, Tone::Error, text.clone(), cx))
 }
 
 /// A phrase of `of`, the user's, with its remove button unless it is the `only` one it must keep.
@@ -513,9 +512,9 @@ fn chip(form: &Entity<Form>, of: Of, phrase: String, only: bool, cx: &App) -> An
                     .debug_selector(move || selector)
                     .flex_none()
                     .disabled(busy)
-                    .on_click(first_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         form.update(cx, |form, cx| form.remove_phrase(of.clone(), &phrase, cx));
-                    })),
+                    }),
             )
         })
         .into_any_element()
@@ -535,6 +534,7 @@ fn mic_view(form: &Entity<Form>, mic: Mic, busy: bool) -> Option<Button> {
             _ => (Lucide::Mic, t!("settings.dictation.voice_phrase_say")),
         };
         Button::new("dictation-voice-phrase-say")
+            .debug_selector(|| "dictation-voice-phrase-say".into())
             .small()
             .flex_none()
             .icon(icon)
@@ -545,7 +545,7 @@ fn mic_view(form: &Entity<Form>, mic: Mic, busy: bool) -> Option<Button> {
             })
             .loading(mic == Mic::Decoding)
             .disabled(busy)
-            .on_click(move |_, _, cx| hearing.update(cx, |form, cx| form.mic(cx)))
+            .on_first_click(move |_, _, cx| hearing.update(cx, |form, cx| form.mic(cx)))
     })
 }
 
@@ -584,24 +584,26 @@ fn phrase_form(form: &Entity<Form>, mic: Mic, cx: &App) -> Div {
                     .children(mic_view(form, mic, busy))
                     .child(
                         Button::new("dictation-voice-phrase-add")
+                            .debug_selector(|| "dictation-voice-phrase-add".into())
                             .small()
                             .primary()
                             .flex_none()
                             .label(t!("settings.dictation.voice_phrase_save"))
                             .loading(busy)
                             .disabled(state.under_way())
-                            .on_click(move |_, window, cx| {
+                            .on_first_click(move |_, window, cx| {
                                 adding.update(cx, |form, cx| form.add(window, cx));
                             }),
                     )
                     .child(
                         Button::new("dictation-voice-phrase-cancel")
+                            .debug_selector(|| "dictation-voice-phrase-cancel".into())
                             .small()
                             .ghost()
                             .flex_none()
                             .label(t!("settings.dictation.voice_phrase_cancel"))
                             .disabled(busy)
-                            .on_click(move |_, window, cx| {
+                            .on_first_click(move |_, window, cx| {
                                 closing.update(cx, |form, cx| form.show(None, window, cx));
                             }),
                     ),
@@ -624,6 +626,7 @@ fn choice<T: Clone + PartialEq + 'static>(
 ) -> AnyElement {
     let form = form.clone();
     let button = Button::new(id)
+        .debug_selector(|| id.into())
         .small()
         .outline()
         .dropdown_caret(true)
@@ -632,13 +635,13 @@ fn choice<T: Clone + PartialEq + 'static>(
         return button.disabled(true).into_any_element();
     }
     button
-        .dropdown_menu(move |menu, _, _| {
+        .menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
             options.iter().fold(menu, |menu, (value, label)| {
                 let (value, form) = (value.clone(), form.clone());
                 menu.item(
                     PopupMenuItem::new(label.clone())
                         .checked(value == current)
-                        .on_click(move |_, _, cx| {
+                        .on_first_click(move |_, _, cx| {
                             form.update(cx, |form, cx| {
                                 set(form, value.clone());
                                 cx.notify();
@@ -693,7 +696,7 @@ fn command_form(form: &Entity<Form>, new: bool, mic: Mic, cx: &App) -> Div {
             .label(label)
             .selected(state.kind == kind)
             .disabled(busy)
-            .on_click(move |_, _, cx| {
+            .on_first_click(move |_, _, cx| {
                 form.update(cx, |form, cx| {
                     form.kind = kind;
                     form.error = None;
@@ -795,19 +798,20 @@ fn command_form(form: &Entity<Form>, new: bool, mic: Mic, cx: &App) -> Div {
                 .flex_none()
                 .label(t!("dictation.section.cancel"))
                 .disabled(busy)
-                .on_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     closing.update(cx, |form, cx| form.show(None, window, cx));
                 }),
         )
         .child(
             Button::new("dictation-voice-command-save")
+                .debug_selector(|| "dictation-voice-command-save".into())
                 .small()
                 .primary()
                 .flex_none()
                 .label(t!("dictation.section.save"))
                 .loading(busy)
                 .disabled(state.under_way() || !ready(&fields, new))
-                .on_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     saving.update(cx, |form, cx| form.save(window, cx));
                 }),
         );
@@ -838,11 +842,11 @@ fn add_phrase(n: usize, of: Of, form: &Entity<Form>, busy: bool) -> Button {
         .icon(Lucide::Plus)
         .label(t!("settings.dictation.voice_phrase_add"))
         .disabled(busy)
-        .on_click(first_click(move |_, window, cx| {
+        .on_first_click(move |_, window, cx| {
             opening.update(cx, |form, cx| {
                 form.show(Some(Open::Phrase(of.clone())), window, cx)
             });
-        }))
+        })
 }
 
 /// The width of an own command's Edit and Delete, kept empty on the built-in lines while there
@@ -872,6 +876,20 @@ fn line(name: impl IntoElement, phrases: Vec<AnyElement>, edge: Vec<AnyElement>)
         .children(edge)
 }
 
+/// What the own command `id` does, under its name: muted, or the [`failure_line`] when its text
+/// action is gone. Its id goes by the command's, so several lines and a new name keep them apart.
+fn does_view(id: &str, does: DoesLine, cx: &App) -> Stateful<Div> {
+    let id = SharedString::from(format!("dictation-voice-command-does-{id}"));
+    let block = div().debug_selector(|| id.to_string()).id(id);
+    match does.warning {
+        true => block.child(failure_line(ACTION_GONE, Tone::Warning, does.text, cx)),
+        false => block
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(does.text),
+    }
+}
+
 /// The row's control for the languages `chosen`; it follows the service's lists.
 ///
 /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
@@ -888,8 +906,8 @@ fn view(form: &Entity<Form>, chosen: &[String], cx: &App) -> AnyElement {
     let mine = rows(cx);
     let aside = form.read(cx).aside_error.clone();
     let said = |text: &str| {
-        let text = refusal(text, cx).debug_selector(|| ASIDE.into());
-        indented(text.flex_1().min_w_0())
+        let line = failure_line(ASIDE, Tone::Error, text.to_string(), cx);
+        indented(line.flex_1().min_w_0())
     };
     let refused = |of: &Of| {
         let (at, text) = aside.as_ref()?;
@@ -898,10 +916,7 @@ fn view(form: &Entity<Form>, chosen: &[String], cx: &App) -> AnyElement {
     let builtin = voice_rows(chosen, &own(cx));
     let locale = toolcrab_ui::i18n::locale();
     let offered = offered(cx);
-    let (muted, warning) = {
-        let theme = cx.theme();
-        (theme.muted_foreground, theme.warning)
-    };
+    let muted = cx.theme().muted_foreground;
     let mic = form.read(cx).phrase.mic(cx);
     let open = form.read(cx).open.clone();
     let busy = form.read(cx).sending.under_way();
@@ -952,12 +967,10 @@ fn view(form: &Entity<Form>, chosen: &[String], cx: &App) -> AnyElement {
     for (i, row) in mine.iter().enumerate() {
         let id = row.command.id.clone();
         let does = does_line(&locale, row, &offered);
-        let name = v_flex().min_w_0().child(row.command.name.clone()).child(
-            div()
-                .text_xs()
-                .text_color(if does.warning { warning } else { muted })
-                .child(does.text),
-        );
+        let name = v_flex()
+            .min_w_0()
+            .child(row.command.name.clone())
+            .child(does_view(&id, does, cx));
         let phrases = row
             .command
             .phrases
@@ -986,9 +999,9 @@ fn view(form: &Entity<Form>, chosen: &[String], cx: &App) -> AnyElement {
                 .debug_selector(move || pencil)
                 .selected(is_editing)
                 .disabled(busy)
-                .on_click(first_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     toggling.update(cx, |form, cx| form.toggle(editing.clone(), window, cx));
-                })),
+                }),
             )
             .child(
                 icon_button(
@@ -998,9 +1011,9 @@ fn view(form: &Entity<Form>, chosen: &[String], cx: &App) -> AnyElement {
                 )
                 .debug_selector(move || trash)
                 .disabled(form.read(cx).under_way())
-                .on_click(first_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     deleting.update(cx, |form, cx| form.delete(&gone_id, window, cx));
-                })),
+                }),
             );
         let edge = vec![
             add_phrase(first_own + i, Of::Own(id.clone()), form, busy).into_any_element(),
@@ -1041,9 +1054,9 @@ fn view(form: &Entity<Form>, chosen: &[String], cx: &App) -> AnyElement {
                         .icon(Lucide::Plus)
                         .label(t!("settings.dictation.voice_command_add"))
                         .disabled(busy)
-                        .on_click(first_click(move |_, window, cx| {
+                        .on_first_click(move |_, window, cx| {
                             opening.update(cx, |form, cx| form.show(Some(Open::New), window, cx));
-                        })),
+                        }),
                 )
                 .into_any_element()
         }
@@ -1073,8 +1086,13 @@ mod tests {
     use super::super::sending::testing::{self, hold, install, press, turn_off, window};
     use super::*;
     use crate::Shared;
-    use crate::commands::{VOICE_COMMAND_ADD, voice_command_refusal};
+    use crate::commands::{
+        ACTION_ADD, ACTION_REMOVE, VOICE_COMMAND_ADD, VOICE_COMMAND_UPDATE, refusal_text,
+        voice_command_refusal,
+    };
     use crate::service::testing::{rig, wait_for};
+    use crate::service::{Cause, Error, Fault};
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
 
     #[gpui::test]
     fn a_refused_change_says_why_with_and_without_an_open_form(cx: &mut TestAppContext) {
@@ -1492,9 +1510,229 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let form = cx.new(|cx| Form::new(window, cx));
             made = Some(form.clone());
-            testing::Page::new(move |_, cx| view(&form, &[], cx))
+            testing::Page::new(move |_, cx| {
+                let all = div().w_full().debug_selector(|| ALL.into());
+                let all = all.child(view(&form, &[], cx));
+                div().size_full().child(all).into_any_element()
+            })
         });
         (shared, made.unwrap(), cx)
+    }
+
+    /// Everything the row draws, in [`listed`].
+    const ALL: &str = "dictation-voice-all";
+
+    #[gpui::test]
+    fn why_a_phrase_or_command_was_refused_is_whole_and_the_row_grows(cx: &mut TestAppContext) {
+        const GAP: f32 = 4.0;
+        const BLOCK_GAP: f32 = 8.0;
+        const NAME_COLUMN: f32 = 172.0;
+        let error = Error::Failed(Fault {
+            cause: Cause::NoPermission,
+            reason: "raw".into(),
+        });
+        let longest = toolcrab_ui::i18n::available()
+            .into_iter()
+            .map(|locale| refusal_text(locale, &error))
+            .max_by_key(|text| text.chars().count())
+            .unwrap();
+        let mine: [(&str, &[&str]); 1] = [("Mine", &ABC)];
+        let (shared, form, cx) = listed("ui-voice-why", &mine, &[], cx);
+        let own = Of::Own(id_of(&shared, "Mine"));
+        let edit = Open::Edit(id_of(&shared, "Mine"));
+        let builtin = Of::Builtin(voice::Command::Stop);
+        let insert = Kind::Insert;
+        let in_form = [
+            (Open::Phrase(builtin.clone()), Field::Phrase),
+            (Open::Phrase(own.clone()), Field::Form),
+            (Open::New, Field::Name),
+            (Open::New, Field::Text),
+            (Open::New, Field::Phrase),
+            (edit, Field::Form),
+        ]
+        .map(|(open, field)| (Some(open), Some(field), None, FORM_REFUSED, GAP));
+        let gone = Of::Own("gone".into());
+        let outside = [(builtin, GAP), (own, GAP), (gone, BLOCK_GAP)]
+            .map(|(of, gap)| (None, None, Some(of), ASIDE, gap));
+        for width in [480.0, 1600.0] {
+            cx.simulate_resize(gpui::size(px(width), px(1200.0)));
+            for (open, field, of, id, gap) in in_form.iter().chain(&outside) {
+                let words: &'static str = Box::leak(format!("{id}-text").into_boxed_str());
+                cx.update(|window, cx| {
+                    form.update(cx, |form, cx| {
+                        form.show(open.clone(), window, cx);
+                        form.kind = insert;
+                    })
+                });
+                let mut drawn = |reason: Option<&str>| {
+                    form.update(cx, |form, _| {
+                        let reason = reason.map(String::from);
+                        form.error = (*field).zip(reason.clone());
+                        form.aside_error = of.clone().zip(reason);
+                    });
+                    for _ in 0..2 {
+                        testing::draw(cx);
+                        cx.run_until_parked();
+                    }
+                    let height = f32::from(cx.debug_bounds(ALL).expect(ALL).size.height);
+                    let sizes = [*id, words].map(|id| cx.debug_bounds(id).map(|b| b.size));
+                    (height, sizes)
+                };
+                let before = drawn(None);
+                assert_eq!(before.1, [None, None]);
+                let shown = ["Not done.", &longest].map(|text| (text, drawn(Some(text))));
+                assert_eq!(drawn(None), before, "given back");
+                let room = width - NAME_COLUMN;
+                for (text, (height, [line, words])) in shown {
+                    let at = format!("{open:?}, {field:?}, {of:?} at {width}: {text}");
+                    let whole = cx.update(|_, cx| failure_height(text, room, cx));
+                    let line = line.expect(&at);
+                    assert_eq!(line, gpui::size(px(room), px(whole)), "{at}");
+                    assert_eq!(words.expect(&at).height, line.height, "{at}");
+                    assert_eq!(height - before.0, whole + gap, "{at}");
+                    let wraps = text == longest && width == 480.0;
+                    assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{at}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn what_a_command_without_its_action_does_is_whole_in_each_language(cx: &mut TestAppContext) {
+        const COLUMN: f32 = 160.0;
+        cx.update(gpui_component::init);
+        let row = |ending| OwnCommandRow {
+            command: OwnCommand {
+                id: "v1".into(),
+                name: "Ship".into(),
+                phrases: vec!["ship it now".into()],
+                effect: voice::Effect::Stop(voice::StopWith {
+                    action: Some("a0bad".into()),
+                    ending,
+                }),
+            },
+            action_missing: true,
+        };
+        let endings = [
+            Ending::AsSet,
+            Ending::Review,
+            Ending::Paste,
+            Ending::PasteAndSend,
+        ];
+        let lines: Vec<DoesLine> = toolcrab_ui::i18n::available()
+            .into_iter()
+            .flat_map(|locale| endings.map(|ending| does_line(locale, &row(ending), &[])))
+            .collect();
+        assert_eq!(lines.len(), 12 * endings.len());
+        for width in [COLUMN, 480.0, 1600.0] {
+            for does in &lines {
+                let text = does.text.clone();
+                let does = does.clone();
+                let (_, cx) = cx.add_window_view(|_, _| {
+                    testing::Page::new(move |_, cx| {
+                        let name = v_flex().child(div().h(px(20.0)).child("Ship"));
+                        let name = name.child(does_view("v1", does.clone(), cx));
+                        let all = div().w(px(width)).debug_selector(|| ALL.into());
+                        let all = all.child(line(name, Vec::new(), Vec::new()));
+                        v_flex().child(all).into_any_element()
+                    })
+                });
+                cx.run_until_parked();
+                let whole = cx.update(|_, cx| failure_height(&text, COLUMN, cx));
+                let at = format!("{text:?} at {width}");
+                let drawn = cx.debug_bounds(ACTION_GONE).expect(&at);
+                assert_eq!(drawn.size, gpui::size(px(COLUMN), px(whole)), "{at}");
+                let words = cx.debug_bounds("dictation-voice-action-gone-text").unwrap();
+                assert_eq!(words.size.height, drawn.size.height, "{at}");
+                assert!(words.right() <= drawn.right(), "{at}");
+                let all = cx.debug_bounds(ALL).unwrap();
+                assert_eq!(all.size.height, px(20.0 + whole), "{at}");
+                assert!(whole > FAILURE_LINE_HEIGHT, "{at}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn each_command_whose_action_is_gone_says_so_under_its_own_id(cx: &mut TestAppContext) {
+        let plain: [(&str, &[&str]); 1] = [("Plain", &["say hello"])];
+        let (shared, _, cx) = listed("ui-voice-action-gone", &plain, &[], cx);
+        let ask = |name, args, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| toolcrab_ui::host::ask(Command::new(name, args), cx).unwrap());
+        };
+        let action = |name: &str| {
+            let find = |s: &crate::service::Snapshot| {
+                let mut all = s.actions.iter();
+                all.find(|a| a.name == name).map(|a| a.id.clone())
+            };
+            shared.read_snapshot(find).flatten()
+        };
+        for name in ["Gone", "Kept"] {
+            let args = json!({ "name": name, "instruction": "Do it." });
+            ask(ACTION_ADD, args, cx);
+            wait_for("the action", || action(name).is_some());
+        }
+        let (gone, kept) = (action("Gone").unwrap(), action("Kept").unwrap());
+        let made = [
+            ("One", "call one", &gone),
+            ("Two", "call two", &gone),
+            ("Three", "call three", &kept),
+        ];
+        for (name, phrase, action) in made {
+            let args = json!({
+                "name": name, "phrases": [phrase], "effect": "stop", "action": action,
+                "ending": "paste",
+            });
+            ask(VOICE_COMMAND_ADD, args, cx);
+        }
+        wait_for("the commands", || {
+            shared.read_snapshot(|s| s.voice_commands.len()) == Some(4)
+        });
+        let ids = ["One", "Two", "Three", "Plain"].map(|name| id_of(&shared, name));
+        let blocks: [&'static str; 4] = ids.each_ref().map(|id| {
+            let id = format!("dictation-voice-command-does-{id}");
+            &*Box::leak(id.into_boxed_str())
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            testing::follow(&shared, cx);
+            testing::draw(cx);
+            blocks.map(|id| cx.debug_bounds(id).expect(id))
+        };
+        let missing = || {
+            shared.read_snapshot(|s| s.voice_commands.iter().filter(|c| c.action_missing).count())
+        };
+
+        let before = draw(cx);
+        assert_eq!(cx.debug_bounds(ACTION_GONE), None, "each action exists");
+
+        ask(ACTION_REMOVE, json!({ "action": gone }), cx);
+        wait_for("the lost action", || missing() == Some(2));
+        let after = draw(cx);
+        let text = |name: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let row = rows(cx).into_iter().find(|row| row.command.name == name);
+                does_line(&toolcrab_ui::i18n::locale(), &row.unwrap(), &offered(cx)).text
+            })
+        };
+        let said = text("One", cx);
+        let whole = cx.update(|_, cx| failure_height(&said, 160.0, cx));
+        for (n, block) in after.iter().enumerate().take(2) {
+            assert_eq!(block.size, gpui::size(px(160.0), px(whole)), "{n}");
+        }
+        assert!(after[0].bottom() <= after[1].top(), "both show");
+        let line = cx.debug_bounds(ACTION_GONE).unwrap();
+        assert_eq!(line, after[1], "the last one drawn fills its block");
+        for n in [2, 3] {
+            assert_eq!(after[n].size, before[n].size, "muted as before");
+        }
+
+        let args = json!({ "id": ids[0], "name": "Renamed" });
+        ask(VOICE_COMMAND_UPDATE, args, cx);
+        wait_for("the new name", || {
+            shared.read_snapshot(|s| s.voice_commands.iter().any(|c| c.command.name == "Renamed"))
+                == Some(true)
+        });
+        assert_eq!(draw(cx), after, "the id goes by the command, not its name");
+        assert_eq!(text("Renamed", cx), said);
     }
 
     fn phrases_of(shared: &Shared, name: &str) -> Vec<String> {
@@ -1680,6 +1918,160 @@ mod tests {
                 names.collect::<Vec<_>>()
             });
             assert_eq!(names.unwrap(), [left]);
+        }
+    }
+
+    /// Clicks 2 and 3 of a row begun elsewhere, then a row of three; whether each one acts.
+    const ROW: [(usize, bool); 5] = [(2, false), (3, false), (1, true), (2, false), (3, false)];
+
+    /// Clicks [`ROW`] on `button`, which sends the form to a host that refuses: only click 1 sends.
+    fn sends_once(button: &'static str, form: &Entity<Form>, cx: &mut VisualTestContext) {
+        for (click_count, acts) in ROW {
+            form.update(cx, |form, _| form.error = None);
+            testing::click_at(testing::middle(button, cx), click_count, cx);
+            cx.run_until_parked();
+            let sent = form.read_with(cx, |form, _| {
+                assert!(form.open.is_some(), "{button}: a refused form stays");
+                matches!(form.error, Some((Field::Form, _)))
+            });
+            assert_eq!(sent, acts, "{button}: click {click_count}");
+        }
+    }
+
+    /// Clicks [`ROW`] on the place of `button`: only click 1 turns the open form from `before`
+    /// into `after`.
+    fn turns_once(
+        button: &'static str,
+        [before, after]: [Option<Open>; 2],
+        form: &Entity<Form>,
+        cx: &mut VisualTestContext,
+    ) {
+        let at = testing::middle(button, cx);
+        let mut expected = before;
+        for (click_count, acts) in ROW {
+            if acts {
+                expected = after.clone();
+            }
+            testing::click_at(at, click_count, cx);
+            cx.run_until_parked();
+            let open = form.read_with(cx, |form, _| form.open.clone());
+            assert_eq!(open, expected, "{button}: click {click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_phrase_form_counts_once(cx: &mut TestAppContext) {
+        let mine: [(&str, &[&str]); 1] = [("Mine", &ABC[..1])];
+        let (shared, form, cx) = listed("ui-voice-row-phrase", &mine, &[], cx);
+        let open = Some(Open::Phrase(Of::Own(id_of(&shared, "Mine"))));
+        let phrases = cx.update(|window, cx| {
+            cx.set_global(quiet_host());
+            form.update(cx, |form, cx| {
+                form.show(open.clone(), window, cx);
+                let input = form.input.clone();
+                input.update(cx, |input, cx| input.set_value(ABC[1], window, cx));
+            });
+            FakePhrases::install(cx)
+        });
+        sends_once("dictation-voice-phrase-add", &form, cx);
+
+        for (click_count, acts) in ROW {
+            let at = testing::middle("dictation-voice-phrase-say", cx);
+            testing::click_at(at, click_count, cx);
+            let expected: &[&str] = if acts { &["start 1"] } else { &[] };
+            assert_eq!(phrases.calls(), expected, "microphone: click {click_count}");
+        }
+        turns_once("dictation-voice-phrase-cancel", [open, None], &form, cx);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_command_form_counts_once(cx: &mut TestAppContext) {
+        let Shown { form, cx } = Shown::new(cx);
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                for (field, text) in [(&form.name, "Greet"), (&form.first, "greet them")] {
+                    field.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+                form.text
+                    .update(cx, |input, cx| input.set_value("Hello", window, cx));
+            });
+        });
+        sends_once("dictation-voice-command-save", &form, cx);
+
+        let [insert, stop] = BUTTONS;
+        for ((from, _), (to, button)) in [(insert, stop), (stop, insert)] {
+            for (click_count, acts) in ROW {
+                form.update(cx, |form, _| form.kind = from);
+                testing::click_at(testing::middle(button, cx), click_count, cx);
+                let kind = form.read_with(cx, |form, _| form.kind);
+                let expected = if acts { to } else { from };
+                assert_eq!(kind, expected, "{button}: click {click_count}");
+            }
+        }
+
+        for (click_count, acts) in ROW {
+            form.update(cx, |form, _| {
+                form.kind = Kind::Stop;
+                form.ending = Ending::Paste;
+            });
+            let menu = testing::middle("dictation-voice-command-ending", cx);
+            testing::click_at(menu, 1, cx);
+            cx.run_until_parked();
+            testing::click_at(menu + point(px(0.0), px(32.0)), click_count, cx);
+            cx.run_until_parked();
+            let ending = form.read_with(cx, |form, _| form.ending);
+            let expected = if acts { Ending::AsSet } else { Ending::Paste };
+            assert_eq!(ending, expected, "a choice: click {click_count}");
+        }
+        let new = Some(Open::New);
+        turns_once("dictation-voice-command-cancel", [new, None], &form, cx);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_choice_leaves_its_menu_open(cx: &mut TestAppContext) {
+        let Shown { form, cx } = Shown::new(cx);
+        for (row, opens) in [
+            (&[2, 3][..], false),
+            (&[1, 2], true),
+            (&[1, 2, 3], true),
+            (&[1, 2, 1, 2], false),
+        ] {
+            form.update(cx, |form, cx| {
+                form.kind = Kind::Stop;
+                form.ending = Ending::Paste;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let button = testing::middle("dictation-voice-command-ending", cx);
+            for &click_count in row {
+                testing::click_at(button, click_count, cx);
+                cx.run_until_parked();
+            }
+            testing::click_at(button + point(px(0.0), px(32.0)), 1, cx);
+            cx.run_until_parked();
+            let ending = form.read_with(cx, |form, _| form.ending);
+            let expected = if opens { Ending::AsSet } else { Ending::Paste };
+            assert_eq!(ending, expected, "the first line after clicks {row:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_what_opens_a_form_opens_it_once(cx: &mut TestAppContext) {
+        let mine: [(&str, &[&str]); 1] = [("Mine", &ABC[..1])];
+        let (shared, form, cx) = listed("ui-voice-row-open", &mine, &[], cx);
+        for (button, open) in [
+            (
+                "dictation-voice-command-edit-Mine",
+                Open::Edit(id_of(&shared, "Mine")),
+            ),
+            (
+                "dictation-voice-phrase-open-0",
+                Open::Phrase(Of::Builtin(voice::Command::ALL[0])),
+            ),
+            ("dictation-voice-command-add", Open::New),
+        ] {
+            turns_once(button, [None, Some(open)], &form, cx);
+            cx.update(|window, cx| form.update(cx, |form, cx| form.show(None, window, cx)));
         }
     }
 

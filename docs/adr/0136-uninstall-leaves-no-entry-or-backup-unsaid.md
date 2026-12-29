@@ -25,9 +25,19 @@ backups. A backup is a full copy of another program's settings and can hold its 
 - Claude Code's `.claude.json` is JSON. The entry is taken out with the same byte-keeping edit, guards and
   owner rule as Claude Desktop's, from the user scope and from the local scope of the home folder. A file
   that cannot be edited safely is an error that names it.
-- Codex' `config.toml` is only read, with the `toml` crate that the app already uses for its own settings.
-  That crate cannot write a file back with its comments and layout. An entry of this copy is an error
-  that names the file and the tables to delete.
+- Toolcrab edits Codex' `config.toml` with `toml_edit` when the CLI is missing. Decided by the owner on
+  2026-12-29. The user who deleted Codex should not have to edit a file by hand for an entry that Toolcrab
+  added. The owner rule, the guards and the backup are the same as for the JSON files.
+  - `toml_edit` tells where the entry's tables, keys and values are, in each form TOML has for them, and
+    Toolcrab cuts these bytes out of the text. The crate's own writer is not used: it drops the carriage
+    returns of CRLF line ends, and a removed table takes the comments above it with it, which can belong to
+    the table before.
+  - Whole lines go, and the comments between the entry's own lines. Blank lines, comments above and below
+    the entry, and a `[mcp_servers]` header that is left empty stay.
+  - The new text must read as the old one without the entry, else nothing is written.
+  - A file with a syntax error is not edited: the error names the file. An entry that names no program is
+    not edited either, because Toolcrab never writes one and cannot tell whose it is. That is an error that
+    names the file and the tables to delete.
 - Hermes' `config.yaml` is not parsed, because no YAML parser is in the app. A line outside a comment that
   contains `toolcrab` is an error that says the entry may be there. It cannot tell another copy's entry.
 - This holds for every removal, also for Disconnect and `toolcrab disconnect-agents`: an entry left
@@ -58,7 +68,8 @@ go. This is the same for Claude Code's scopes, OpenCode's files and Claude Deskt
 **Backups**
 
 - `toolcrab uninstall` removes the backup of each file in which nothing of Toolcrab's is left, after all
-  removals. A half-written `<file>.toolcrab-backup.tmp` always goes.
+  removals. A half-written backup always goes, as every temp file of Toolcrab does
+  ([0138](0138-uninstall-quits-the-app-first.md)).
 - A backup stays, and the report names it, when its file still holds an entry of any copy or cannot be
   read, and when the user's own status line cannot be read
   ([0135](0135-uninstall-takes-the-whole-bridge.md)). That last test looks at the kept file and not at what
@@ -67,30 +78,37 @@ go. This is the same for Claude Code's scopes, OpenCode's files and Claude Deskt
 
 **The report**: every item has one line on stdout. Each line that asks the user for something is written
 to stderr too, because the Windows uninstaller shows only stderr. The exit code is 1 when a step failed
-or something is left against the will of this copy. A backup kept for the lost status line is not a
-failure, as in 0135.
+or something is left against the will of this copy. When this copy's entry was removed and another
+copy's stays in the same agent, the line says both, and the exit code stays 0. A backup kept for the
+lost status line is not a failure, as in 0135.
 
 ## Options considered
 
 - **Take the table out of `config.toml` by searching the text.** Not done: TOML writes the same table in
-  several ways, and a wrong cut breaks Codex' settings. Whether to add an editing crate is open.
+  several ways, and a wrong cut breaks Codex' settings.
+- **Only read `config.toml` and tell the user which tables to delete.** This was the first version. It needs
+  no crate for editing, but it leaves work to a user who only wanted to uninstall.
 - **Treat a missing CLI as a failure always.** It lost because a user need not have all five agents.
 - **Remove the backups at Disconnect too.** It lost because the user would have no way back from a wrong
   edit.
 - **Remove `<file>.<pid>-<n>.tmp` as well.** Not done: the name does not show that Toolcrab wrote it.
+  Releases after 0.5.0 give their temp files a name that does.
 
 ## Consequences
 
-- Without the CLI, an entry in Codex' or Hermes' config needs the user, and the exit code is 1 until it is
-  gone. For Hermes any other mention of `toolcrab` in the file does the same.
+- Without the CLI, an entry in Hermes' config needs the user, and the exit code is 1 until it is gone. Any
+  other mention of `toolcrab` in that file does the same. For Codex this is so only when the entry names no
+  program or the file cannot be read or changed.
+- The app has one more direct dependency, `toml_edit`, at a version that was already in `Cargo.lock`.
 - `disconnect-agents` can now end with exit code 1 where it said "not installed".
 
 ## Code
 
 - `crates/toolcrab/src/agents.rs`: `Agent::config_files`.
 - `crates/toolcrab/src/agents/connect.rs`: `disconnect_owned`, `take_from_files`, `look`,
-  `claude_file_entries`, `disconnect_claude`, `holds_taken`.
-- `crates/toolcrab/src/agents/config_file.rs`: `codex_held`, `hermes_held`, `removal_places`,
-  `plan_replace`.
+  `claude_file_entries`, `disconnect_claude`, `holds_taken`,
+  `names_no_program`.
+- `crates/toolcrab/src/agents/config_file.rs`: `codex_held`, `without_codex_entry`, `hermes_held`,
+  `removal_places`, `plan_replace`.
 - `crates/toolcrab/src/agents/backups.rs`: `clear`.
 - `crates/toolcrab/src/uninstall.rs`: `remove`.

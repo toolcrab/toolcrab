@@ -7,7 +7,8 @@ use toolcrab_platform::AudioSide;
 use super::*;
 use crate::service::device_percent;
 use logic::{
-    MASTER_ROW_HEIGHT, MasterRows, ROW_PART_GAP, input_name, input_tooltip, listen_tooltip,
+    CurrentDevice, MASTER_ROW_HEIGHT, MasterRows, ROW_PART_GAP, input_name, input_tooltip,
+    listen_tooltip,
 };
 
 /// Three 2 pt bars with 1 pt between them ([`level_indicator`]).
@@ -209,10 +210,10 @@ impl MixerSection {
         id: &str,
         cx: &Context<Self>,
     ) -> (Button, String) {
-        let model = self.model.read(cx);
-        let (label, (tooltip, muted, no_control), icon) = match side {
+        let mute = self.model.read(cx).handle.device_mute(side);
+        let (label, (tooltip, muted, disabled), icon) = match side {
             AudioSide::Output => {
-                let state = logic::mute_all_button(model.output_muted);
+                let state = logic::mute_all_button(&mute);
                 let icon = if state.1 {
                     Lucide::VolumeX
                 } else {
@@ -221,17 +222,21 @@ impl MixerSection {
                 (t!("audio.master.speakers"), state, icon)
             }
             AudioSide::Input => {
-                let state = logic::mic_button(model.input_muted);
+                let state = logic::mic_button(&mute);
                 let icon = if state.1 { Lucide::MicOff } else { Lucide::Mic };
                 (t!("audio.master.microphone"), state, icon)
             }
         };
+        #[cfg(test)]
+        super::tests::MUTE_TOOLTIPS
+            .with_borrow_mut(|texts| texts.insert(format!("{id}-mute"), tooltip.clone()));
         let model = self.model.clone();
         let mute = icon_button(SharedString::from(format!("{id}-mute")), icon, tooltip)
+            .debug_selector(|| format!("{id}-mute"))
             .flex_none()
             .when(muted, |this| this.danger())
-            .disabled(no_control)
-            .on_click(move |_, _, cx| {
+            .disabled(disabled)
+            .on_first_click(move |_, _, cx| {
                 toggle_device_mute(&model, side, cx);
             });
         (mute, label)
@@ -242,9 +247,10 @@ impl MixerSection {
         let on = self.model.read(cx).handle.mic_listening();
         let model = self.model.clone();
         icon_button("master-listen", Lucide::AudioLines, listen_tooltip(on))
+            .debug_selector(|| "master-listen".into())
             .flex_none()
             .selected(on)
-            .on_click(move |_, _, cx| {
+            .on_first_click(move |_, _, cx| {
                 model.update(cx, |model, cx| model.set_listening(!on, cx));
             })
     }
@@ -263,11 +269,12 @@ impl MixerSection {
             logic::master_equalizer_tooltip(master.choice, &model.presets),
             processed,
         );
-        let button = lit_while_open(button, "master-equalizer", lit).on_click(move |_, _, cx| {
-            toggle.update(cx, |model, cx| {
-                model.toggle_extra(ExtraRow::MasterEqualizer, cx)
+        let button =
+            lit_while_open(button, "master-equalizer", lit).on_first_click(move |_, _, cx| {
+                toggle.update(cx, |model, cx| {
+                    model.toggle_extra(ExtraRow::MasterEqualizer, cx)
+                });
             });
-        });
         Some(with_processed_bar(button, id, processed, cx))
     }
 
@@ -451,24 +458,21 @@ pub(super) fn device_picker(
         AudioSide::Output => handle.outputs(),
         AudioSide::Input => handle.inputs(),
     };
-    let (devices, default) = list(&handle);
-    let current = devices
-        .iter()
-        .find(|device| Some(&device.uid) == default.as_ref());
-    let name = current.map(|device| device.name.as_str());
+    let current = CurrentDevice::of(&handle.default_device(side), &list(&handle).0);
     let choosable = side == AudioSide::Input
         || toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::OutputChoice));
     let (icon, tooltip, name) = match side {
         AudioSide::Output => (
-            current.map_or(Lucide::Speaker, |device| {
-                logic::transport_icon(device.transport)
-            }),
-            logic::output_tooltip(name, choosable),
-            logic::output_name(name),
+            current.output_icon(),
+            logic::output_tooltip(&current, choosable),
+            logic::output_name(&current),
         ),
-        AudioSide::Input => (Lucide::Mic, input_tooltip(name), input_name(name)),
+        AudioSide::Input => (Lucide::Mic, input_tooltip(&current), input_name(&current)),
     };
+    #[cfg(test)]
+    super::tests::DEVICE_TEXTS
+        .with_borrow_mut(|texts| texts.insert(id, (name.clone(), tooltip.clone())));
     let button = Button::new(id)
         .icon(icon)
         .ghost()
@@ -483,7 +487,7 @@ pub(super) fn device_picker(
         return button.into_any_element();
     }
     button
-        .dropdown_menu(move |menu, _, _| {
+        .menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
             let handle = handle.clone();
             let (devices, default) = list(&handle);
             let lines = logic::default_device_menu(&devices, default.as_deref());

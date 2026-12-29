@@ -12,7 +12,8 @@ mod view;
 use toolcrab_core::notice::Label;
 use toolcrab_engine_kit::RewriteError;
 pub use view::{
-    GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, line_content, more_width,
+    FAILED_LINE, GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, line_content,
+    more_width,
 };
 
 use crate::i18n::{SPEECH_LANGUAGE_NAMES, text_in};

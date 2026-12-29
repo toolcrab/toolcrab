@@ -328,7 +328,7 @@ fn disconnect_report(
                 writeln!(
                     err,
                     "{name}: {}",
-                    crate::settings_window::agent_rows::error_text(error)
+                    crate::settings_window::agent_rows::error_text(*id, error)
                 )
             }
         };
@@ -1843,8 +1843,9 @@ mod tests {
     #[test]
     fn disconnect_agents_exits_1_only_when_an_agent_failed_and_names_it_on_stderr() {
         use crate::agents::AgentId;
-        use crate::agents::config_file::FileError;
+        use crate::agents::config_file::{FileError, Unwritten};
         use crate::agents::connect::Error;
+        use toolcrab_core::fault::{Cause, Fault};
         let report = |results: &[(AgentId, Result<(), Error>)]| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = disconnect_report(results, &mut out, &mut err);
@@ -1865,7 +1866,10 @@ mod tests {
         );
         let unwritable = Error::File(FileError::Unwritable {
             path: PathBuf::from("/home/me/.claude/settings.json"),
-            reason: "read-only".into(),
+            why: Unwritten::Failed(Fault {
+                cause: Cause::DiskFull,
+                reason: "No space left on device (os error 28)".into(),
+            }),
         });
         let (code, out, err) = report(&[
             (AgentId::ClaudeCode, Err(unwritable)),
@@ -1876,8 +1880,11 @@ mod tests {
         assert_eq!(out, "Codex: disconnected\n");
         let lines: Vec<&str> = err.lines().collect();
         assert_eq!(lines.len(), 2, "{err}");
-        assert!(lines[0].starts_with("Claude Code: "), "{err}");
-        assert!(lines[0].contains("settings.json"), "{err}");
+        assert_eq!(
+            lines[0],
+            "Claude Code: Cannot write /home/me/.claude/settings.json: No space left on device \
+             (os error 28). Check its permissions."
+        );
         assert!(lines[1].starts_with("Claude Desktop: "), "{err}");
         assert_eq!(
             report(&[(AgentId::Hermes, Err(Error::CliUnknown))]).0,

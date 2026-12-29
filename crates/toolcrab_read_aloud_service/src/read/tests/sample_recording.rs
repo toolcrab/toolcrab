@@ -191,7 +191,10 @@ fn a_recording_that_does_not_match_its_text_fails_untouched() {
         .read_with(Source::Sample(text), Language::En, &[])
         .unwrap();
     assert!(
-        matches!(rig.ended(id), Outcome::Failed(ReadError::Failed(_))),
+        matches!(
+            rig.ended(id),
+            Outcome::Failed(ReadError::Failed(Failure::Internal(_)))
+        ),
         "{:?}",
         rig.outcome(id)
     );

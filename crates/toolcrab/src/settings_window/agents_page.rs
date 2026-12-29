@@ -2,7 +2,7 @@
 //! MCP server, the switches about agents and the newest rows of the agent log. Hand-written: the rows, copy blocks and the log
 //! are no setting controls.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,18 +16,20 @@ use serde_json::json;
 use toolcrab_clipboard::ui::apps_logic::app_name;
 use toolcrab_core::setting::{self, Place, SettingSpec};
 use toolcrab_platform::{AppId, Capabilities, Capability};
-use toolcrab_ui::clicks::first_click;
-use toolcrab_ui::settings_page::{setting_description, setting_label, setting_restart};
+use toolcrab_ui::clicks::OnFirstClick;
+use toolcrab_ui::settings_page::{
+    setting_description, setting_label, setting_restart, switch_field,
+};
 use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
 use crate::agents::config_file::FileError;
-use crate::agents::connect::Status;
+use crate::agents::connect::{OpencodeAdd, Reason, Status};
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
 use crate::agents::status_bridge::Bridge;
-use crate::agents::{AGENTS, AgentId, Os, RealSystem, connect};
+use crate::agents::{AGENTS, AgentId, Os, RealSystem, System, connect};
 use crate::settings;
 use toolcrab_core::setting::AgentPermission;
 
@@ -187,7 +189,7 @@ impl AgentsModel {
                 .background_executor()
                 .spawn(async move {
                     let cli = cli();
-                    let (status, add) = connect::check(Os::CURRENT, &RealSystem, &detection, &cli);
+                    let (status, add) = look(Os::CURRENT, &RealSystem, &detection, &cli);
                     let program = (!matches!(status, Ok(Status::Stale))).then_some(cli.as_path());
                     let seen = (detection.id == AgentId::ClaudeDesktop)
                         .then(|| connect::desktop_seen(Os::CURRENT, &RealSystem, program))
@@ -226,7 +228,10 @@ impl AgentsModel {
         cx.spawn(async move |model, cx| {
             let done = cx
                 .background_executor()
-                .spawn(async move { operate(action, &detection) })
+                .spawn(async move {
+                    let saved = crate::agent_hub::live::saved_path();
+                    operate(Os::CURRENT, &RealSystem, action, &detection, &cli(), saved)
+                })
                 .await;
             let _ = model.update(cx, |model, cx| {
                 let now = setting::agent_permission(settings::get(cx), key);
@@ -268,20 +273,56 @@ impl AgentsModel {
     }
 }
 
+/// [`connect::check`]; logs a config file that could not be read. Blocking.
+fn look(
+    os: Os,
+    system: &dyn System,
+    detection: &Detection,
+    cli: &Path,
+) -> (
+    Result<Status, connect::Error>,
+    Option<Result<OpencodeAdd, connect::Error>>,
+) {
+    let (status, add) = connect::check(os, system, detection, cli);
+    match &status {
+        Ok(Status::Unknown(Reason::File(error))) => error.log(),
+        Ok(_) => {}
+        Err(error) => log_file_error(error),
+    }
+    (status, add)
+}
+
 /// Connects or disconnects the detected agent; a Disconnect answers what
-/// [`connect::disconnect_with_bridge`] does. Blocking.
-fn operate(action: Action, detection: &Detection) -> Result<Option<FileError>, connect::Error> {
-    match action {
+/// [`connect::disconnect_with_bridge`] does with `saved`. Logs a config file that could not be read
+/// or written. Blocking.
+fn operate(
+    os: Os,
+    system: &dyn System,
+    action: Action,
+    detection: &Detection,
+    cli: &Path,
+    saved: Result<PathBuf, FileError>,
+) -> Result<Option<FileError>, connect::Error> {
+    let done = match action {
         Action::Connect | Action::Update => {
-            connect::connect(Os::CURRENT, &RealSystem, detection, &cli()).map(|()| None)
+            connect::connect(os, system, detection, cli).map(|()| None)
         }
-        Action::Disconnect => connect::disconnect_with_bridge(
-            Os::CURRENT,
-            &RealSystem,
-            detection,
-            &cli(),
-            crate::agent_hub::live::saved_path(),
-        ),
+        Action::Disconnect => connect::disconnect_with_bridge(os, system, detection, cli, saved),
+    };
+    match &done {
+        Ok(Some(left)) => left.log(),
+        Ok(None) => {}
+        Err(error) => log_file_error(error),
+    }
+    done
+}
+
+/// Logs the config file's failure in `error`, if it is one: for a caller with a screen, as
+/// [`FileError::log`].
+pub(crate) fn log_file_error(error: &connect::Error) {
+    use connect::Error;
+    if let Error::File(error) | Error::Removal(error) | Error::Bridge(error) = error {
+        error.log();
     }
 }
 
@@ -295,15 +336,7 @@ pub(super) fn agents_page(
     model: &Entity<AgentsModel>,
     cx: &App,
 ) -> SettingPage {
-    let switches = offered_switches(capabilities).into_iter().map(|spec| {
-        let description = switch_description(&spec);
-        let (read, name) = (spec.clone(), spec.name());
-        let field = SettingField::switch(
-            move |cx| agent_switch_on(&read, settings::get(cx)),
-            move |on, cx| super::store(&name, json!(on), cx),
-        );
-        SettingItem::new(setting_label(&spec.name()), field).description(description)
-    });
+    let switches = offered_switches(capabilities).into_iter().map(switch_item);
     let recent = crate::agent_log::recent_labels(RECENT_ROWS, cx);
     let muted = cx.theme().muted_foreground;
     let page = SettingPage::new(title).description(t!("settings.agents.intro"));
@@ -337,6 +370,18 @@ pub(super) fn agents_page(
                         .children(recent.iter().map(|line| div().child(line.clone())))
                 })),
         )
+}
+
+/// The row of agent switch `spec`.
+fn switch_item(spec: SettingSpec) -> SettingItem {
+    let (label, description) = (setting_label(&spec.name()), switch_description(&spec));
+    let name = spec.name();
+    let field = switch_field(
+        label.clone(),
+        move |cx| agent_switch_on(&spec, settings::get(cx)),
+        move |on, cx| super::store(&name, json!(on), cx),
+    );
+    SettingItem::new(label, field).description(description)
 }
 
 /// A row per call waiting for "Allow once" ([`agent_rows::once_row`]) with Allow once and Dismiss,
@@ -408,8 +453,8 @@ fn once_group(cx: &App) -> Option<SettingGroup> {
     )
 }
 
-/// A small button for what another button or row may take the place of: `run` runs once for a row
-/// of fast clicks. Its debug selector is `id`.
+/// A small button whose `run` runs once for a row of fast clicks, also when another button or row
+/// takes its place. Its debug selector is `id`.
 ///
 /// Decision record: `docs/adr/0040-launcher-double-click.md`.
 pub(crate) fn row_button(
@@ -423,7 +468,7 @@ pub(crate) fn row_button(
         .debug_selector(move || selector)
         .label(label)
         .small()
-        .on_click(first_click(move |_, _, cx| run(cx)))
+        .on_first_click(move |_, _, cx| run(cx))
 }
 
 /// The button for `action` on agent `index`, which `run` does.
@@ -435,6 +480,24 @@ fn action_button(
 ) -> Button {
     let id = format!("agent-action-{action:?}-{index}");
     row_button(id, action_label(action), run).disabled(!enabled)
+}
+
+/// "Show what will change" of agent `index`, which opens and closes its preview; `open`: how it
+/// is now.
+fn preview_button(index: usize, open: bool, model: Entity<AgentsModel>) -> Button {
+    let id = format!("agent-preview-{index}");
+    row_button(id, t!("settings.agents.connect.show"), move |cx| {
+        model.update(cx, |model, cx| {
+            model.open[index] = !model.open[index];
+            cx.notify();
+        });
+    })
+    .icon(Icon::from(if open {
+        Lucide::ChevronUp
+    } else {
+        Lucide::ChevronDown
+    }))
+    .ghost()
 }
 
 /// "Connect agents": a row per agent with its status and buttons, "Show what will change" under
@@ -468,24 +531,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                     this.child(button_for(Action::Disconnect, enabled))
                 })
                 .when(has_preview, |this| {
-                    let toggle = toggle.clone();
-                    this.child(
-                        Button::new(SharedString::from(format!("agent-preview-{index}")))
-                            .label(t!("settings.agents.connect.show"))
-                            .icon(Icon::from(if open {
-                                Lucide::ChevronUp
-                            } else {
-                                Lucide::ChevronDown
-                            }))
-                            .ghost()
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                toggle.update(cx, |model, cx| {
-                                    model.open[index] = !model.open[index];
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                    this.child(preview_button(index, open, toggle.clone()))
                 })
                 .when_some(button, |this, (action, enabled)| {
                     this.child(button_for(action, enabled))
@@ -551,7 +597,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                 .label(t!("settings.agents.connect.refresh"))
                 .small()
                 .disabled(!idle)
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     refresh.update(cx, |model, cx| {
                         if model.idle() {
                             model.refresh(cx);
@@ -676,7 +722,9 @@ fn permission_items(
         });
     }
     if row.clipboard_reads.is_some() {
-        let field = SettingField::switch(
+        let label = t!("settings.agents.permission.clipboard_reads");
+        let field = switch_field(
+            format!("{}: {label}", permission::name(key)),
             move |cx| setting::agent_permission(settings::get(cx), key).clipboard_reads,
             move |on, cx| {
                 let now = setting::agent_permission(settings::get(cx), key);
@@ -688,7 +736,7 @@ fn permission_items(
             },
         );
         group = group.item(
-            SettingItem::new(t!("settings.agents.permission.clipboard_reads"), field)
+            SettingItem::new(label, field)
                 .description(t!("settings.agents.permission.clipboard_reads_description")),
         );
     }

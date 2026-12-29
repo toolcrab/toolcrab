@@ -17,7 +17,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::utc_offset;
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::{OnEachPress, OnFirstClick};
 use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
@@ -252,6 +252,8 @@ impl LauncherSection {
 
     /// The row of the file or the mass of files at `index`, the same in both layouts but for the
     /// sizes that match the apps beside it. `last`: no row follows.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     pub(super) fn render_file(
         &self,
         index: usize,
@@ -378,8 +380,8 @@ impl LauncherSection {
             .child(text)
             .children(cloud)
             .child(reveal_button(&id, &tile, cx))
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click(&tile, FileUse::Open, event, window, cx);
+            .on_first_click(cx.listener(move |this, _, window, cx| {
+                this.open(tile.clone(), FileUse::Open, window, cx);
             }))
             .when_some(dragged, |this, dragged| {
                 this.on_drag(dragged, move |dragged, at, _, cx| {
@@ -574,9 +576,9 @@ impl LauncherSection {
                 .track_focus(focus)
                 .tab_stop(true)
                 .child(content)
-                .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                .on_first_click(cx.listener(move |this, _, window, cx| {
                     this.show_only(Some(period), window, cx);
-                })))
+                }))
                 .into_any_element();
         }
         let is_mass = heading == FileHeading::Mass;
@@ -592,10 +594,10 @@ impl LauncherSection {
                 .tooltip(toolcrab_ui::tooltip::text(label))
                 .track_focus(&focus)
                 .tab_stop(true)
-                .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                .on_first_click(cx.listener(move |this, _, window, cx| {
                     let only = this.answer.only.filter(|_| is_mass);
                     this.show_only(only, window, cx);
-                })))
+                }))
         });
         let hide = (heading == FileHeading::Recent).then(|| self.render_hide_recent(&locale, cx));
         h_flex()
@@ -640,10 +642,10 @@ impl LauncherSection {
             .tooltip(toolcrab_ui::tooltip::text(label))
             .track_focus(&focus)
             .tab_stop(true)
-            .on_click(first_click(move |_, window, cx| {
+            .on_first_click(move |_, window, cx| {
                 host::store("launcher.recent", json!(false), cx);
                 let _ = view.update(cx, |this, cx| this.focus_field(window, cx));
-            }))
+            })
     }
 
     /// Whether the row of what was understood in the text has its room above the list, where files
@@ -1232,9 +1234,9 @@ fn render_chip(
         .tab_stop(true)
         .children(icon)
         .child(text)
-        .on_click(first_click(cx.listener(move |this, _, window, cx| {
+        .on_first_click(cx.listener(move |this, _, window, cx| {
             this.take_as_name(part, window, cx);
-        })));
+        }));
     match is_in_force {
         true => button.primary().px(px(CHIP_PADDING + CHIP_OUTLINE)),
         false => button.outline().px(px(CHIP_PADDING)),
@@ -1299,13 +1301,15 @@ fn render_bar(
         .track_focus(focus)
         .tab_stop(true)
         .child(content)
-        .on_click(first_click(cx.listener(move |this, _, window, cx| {
+        .on_first_click(cx.listener(move |this, _, window, cx| {
             this.show_only(only, window, cx);
-        })))
+        }))
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:
 /// the keyboard has a key for it.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn reveal_button(id: &str, tile: &Tile, cx: &Context<LauncherSection>) -> Button {
     let id = format!("{id}-reveal");
     let label = t!("launcher.section.show_file_in_folder", file = tile.title);
@@ -1319,17 +1323,17 @@ fn reveal_button(id: &str, tile: &Tile, cx: &Context<LauncherSection>) -> Button
             "launcher.section.show_in_folder"
         )))
         .tab_stop(false)
-        .on_mouse_down(
-            MouseButton::Left,
+        .on_each_press(
+            Some(MouseButton::Left),
             cx.listener(|this, _, window, cx| {
                 // Else a press that moves drags the row too. The section does not see it then.
                 cx.stop_propagation();
                 this.focus_field(window, cx);
             }),
         )
-        .on_click(cx.listener(move |this, event, window, cx| {
+        .on_first_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.click(&tile, FileUse::Reveal, event, window, cx);
+            this.open(tile.clone(), FileUse::Reveal, window, cx);
         }))
 }
 

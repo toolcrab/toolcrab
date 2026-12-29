@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use toolcrab_core::duck::Ducking;
+use toolcrab_core::fault::Fault;
 use toolcrab_engine_kit::{Budget, Holder, Keep};
 use toolcrab_fetch::DownloadError;
 use toolcrab_speech::arbiter::{Arbiter, Voice};
@@ -536,8 +537,8 @@ fn the_selection_is_read_only_when_given_and_the_clipboard_is_never_touched() {
         ),
         (Ok(Found::CopyOnly), ReadError::CopyFirst, Cue::Error),
         (
-            Err("reading the selection needs the Accessibility permission".into()),
-            ReadError::Failed("reading the selection needs the Accessibility permission".into()),
+            Err(Failure::NeedsAccessibility),
+            ReadError::Failed(Failure::NeedsAccessibility),
             Cue::Error,
         ),
     ] {
@@ -959,10 +960,7 @@ fn a_panic_on_the_reading_thread_ends_it_as_failed_and_the_next_one_reads() {
     );
     rig.gates.panic.store(true, Ordering::SeqCst);
     rig.open();
-    assert_eq!(
-        rig.ended(id),
-        Outcome::Failed(ReadError::Failed(BROKE.into()))
-    );
+    assert_eq!(rig.ended(id), Outcome::Failed(Failure::internal(BROKE)));
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
     rig.silent();
     assert!(!rig.loaded(), "the engine in an unknown state is dropped");
@@ -1005,7 +1003,9 @@ fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
     let id = rig.read_text("Fails.");
     assert_eq!(
         rig.ended(id),
-        Outcome::Failed(ReadError::Failed("the speech engine stopped: crash".into()))
+        Outcome::Failed(ReadError::Failed(Failure::EngineStopped(Fault::other(
+            "the speech engine stopped: crash"
+        ))))
     );
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
 
@@ -1016,7 +1016,7 @@ fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
     let id = rig.read_text("Refused.");
     assert_eq!(
         rig.ended(id),
-        Outcome::Failed(ReadError::Failed(REFUSED.into())),
+        Outcome::Failed(ReadError::Failed(Failure::Refused)),
         "no size of the text in the error"
     );
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
@@ -1026,17 +1026,93 @@ fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
     let id = rig.read_text("No speaker.");
     assert_eq!(
         rig.ended(id),
-        Outcome::Failed(ReadError::Failed("no output device".into()))
+        Outcome::Failed(ReadError::Failed(Failure::NoOutput))
     );
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
     assert_eq!(
         rig.sounds.notices(),
         [
-            ReadError::Failed("the speech engine stopped: crash".into()),
-            ReadError::Failed(REFUSED.into()),
-            ReadError::Failed("no output device".into()),
+            ReadError::Failed(Failure::EngineStopped(Fault::other(
+                "the speech engine stopped: crash"
+            ))),
+            ReadError::Failed(Failure::Refused),
+            ReadError::Failed(Failure::NoOutput),
         ],
         "one notice per failed reading"
+    );
+}
+
+#[test]
+fn each_error_of_the_engine_has_its_own_reason_and_a_cancel_has_none() {
+    use std::io::ErrorKind;
+    let other = |reason: &str| Fault::other(reason);
+    let refused = |kind| Error::Io {
+        kind,
+        reason: "cannot start it".into(),
+    };
+    let not_started = |cause| {
+        ReadError::Failed(Failure::EngineNotStarted(Fault {
+            cause,
+            reason: "speech engine I/O: cannot start it".into(),
+        }))
+    };
+    let room = NoRoom { needs: 2, busy: 1 };
+    let stopped = "the speech engine stopped: crash";
+    for (error, want) in [
+        (Error::Cancelled, None),
+        (Error::NoRoom(room), Some(ReadError::NoRoom(room))),
+        (
+            Error::HelperMissing("/app/tts".into()),
+            Some(ReadError::Unready(Reason::HelperMissing("/app/tts".into()))),
+        ),
+        (
+            Error::BadRequest("text of 451 characters".into()),
+            Some(ReadError::Failed(Failure::Refused)),
+        ),
+        (
+            Error::LoadFailed("bad file".into()),
+            Some(ReadError::Failed(Failure::ModelNotLoaded(other(
+                "cannot load the speech model: bad file",
+            )))),
+        ),
+        (
+            Error::HelperDied("crash".into()),
+            Some(ReadError::Failed(Failure::EngineStopped(other(stopped)))),
+        ),
+        (
+            Error::GivenUpDied("crash".into()),
+            Some(ReadError::Failed(Failure::EngineStopped(other(stopped)))),
+        ),
+        (
+            Error::NotLoaded,
+            Some(ReadError::Failed(Failure::EngineStopped(other(
+                "the speech engine is not loaded",
+            )))),
+        ),
+        (
+            refused(ErrorKind::PermissionDenied),
+            Some(not_started(Cause::NoPermission)),
+        ),
+        (
+            refused(ErrorKind::WouldBlock),
+            Some(not_started(Cause::Other)),
+        ),
+    ] {
+        assert_eq!(engine_error(error), want);
+    }
+}
+
+#[test]
+fn a_voice_file_that_cannot_be_written_ends_the_reading_with_its_own_reason() {
+    let rig = Rig::new("voice-unwritten");
+    std::fs::write(rig.dir.join(VOICES_DIR), "a file, not a folder").unwrap();
+    let id = rig.read_text("No voice.");
+    let Outcome::Failed(ReadError::Failed(Failure::VoiceFile(why))) = rig.ended(id) else {
+        panic!("{:?}", rig.outcome(id));
+    };
+    assert!(
+        why.reason.starts_with("cannot write the voice file: "),
+        "{why:?}"
     );
 }
 
@@ -1045,7 +1121,7 @@ fn an_output_that_fails_to_start_ends_the_reading_as_failed_and_tells() {
     let rig = Rig::new("start-fails");
     rig.sounds.fail_start.store(true, Ordering::SeqCst);
     let id = rig.read_text("No sound.");
-    let failed = ReadError::Failed("the device is gone".into());
+    let failed = Failure::output("the device is gone");
     assert_eq!(rig.ended(id), Outcome::Failed(failed.clone()));
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
     assert_eq!(rig.sounds.notices(), [failed]);
@@ -1181,11 +1257,16 @@ fn each_unready_reason_refuses_the_reading_at_once_with_the_error_cue() {
     refuses(&missing, Reason::HelperMissing("/app/toolcrab-tts".into()));
 
     let failed = Rig::with("unready-engine", true, |deps| {
-        deps.engine = Box::new(|| Err(Error::Io("no pipe".into())));
+        deps.engine = Box::new(|| {
+            Err(Error::Io {
+                kind: std::io::ErrorKind::BrokenPipe,
+                reason: "no pipe".into(),
+            })
+        });
     });
     refuses(
         &failed,
-        Reason::EngineFailed("speech engine I/O: no pipe".into()),
+        Reason::EngineFailed(Fault::other("speech engine I/O: no pipe")),
     );
 
     refuses(

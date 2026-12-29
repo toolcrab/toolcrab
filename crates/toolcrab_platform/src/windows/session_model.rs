@@ -1115,13 +1115,32 @@ impl LastPlayed {
 /// How long a capture for the spectrum outlives the last sample request, so it does not stop
 /// and start again between two reads of the UI.
 pub const SAMPLES_GRACE: Duration = Duration::from_secs(1);
-/// How long a capture for the spectrum that failed to start waits before the next try.
+/// How long a capture for the spectrum that failed to start or ended by itself waits before the
+/// next try.
 pub const SAMPLES_RETRY: Duration = Duration::from_secs(5);
+
+/// When the capture for the spectrum last failed, for [`sample_capture`]: `now` when it was found
+/// `ended` by itself, however long it ran, else as before (`failed`).
+pub fn sampling_failure(ended: bool, failed: Option<Instant>, now: Instant) -> Option<Instant> {
+    if ended { Some(now) } else { failed }
+}
+
+/// The log line for a `failure` to start a hold's capture for the spectrum (`None`: it started);
+/// once while the starts fail with the same error. `logged` keeps that hold's last failure.
+pub fn sampling_failure_line(
+    logged: &mut Option<TapError>,
+    failure: Option<&TapError>,
+) -> Option<String> {
+    let before = std::mem::replace(logged, failure.cloned());
+    failure
+        .filter(|error| before.as_ref() != Some(*error))
+        .map(|error| format!("no spectrum for this app for now: {error}"))
+}
 
 /// Whether a hold that is not boosted runs a capture that only feeds the spectrum, at `now`:
 /// samples are asked for until `until` (one `running` keeps going [`SAMPLES_GRACE`] longer),
 /// `can_capture` (process loopback, an app whose streams may run, [`LastPlayed`]), and the last
-/// failed start (`failed`) is [`SAMPLES_RETRY`] ago.
+/// failure (`failed`, [`sampling_failure`]) is [`SAMPLES_RETRY`] ago.
 pub fn sample_capture(
     running: bool,
     until: Option<Instant>,
@@ -1519,6 +1538,36 @@ impl Ledger {
     pub fn route_exes(&self) -> Vec<String> {
         self.routes.keys().cloned().collect()
     }
+
+    /// The program names of the listed sessions and routed apps that are `free`, by identifier and
+    /// by exe path: they still wait for what they had.
+    pub fn waiting(
+        &self,
+        free: impl Fn(&str) -> bool,
+        free_route: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let sessions = self.sessions.keys().filter(|id| free(id));
+        let routes = self.routes.keys().filter(|exe| free_route(exe));
+        sessions
+            .map(|id| session_program(id))
+            .chain(routes.map(|exe| file_name(exe)))
+            .map(str::to_lowercase)
+            .collect()
+    }
+}
+
+/// The program file name in a session identifier, which has the form
+/// `device|path of the program%binstance`; the whole of one that has another form.
+fn session_program(id: &str) -> &str {
+    let program = id.split_once('|').and_then(|(_, rest)| {
+        let (path, _) = rest.rsplit_once("%b")?;
+        Some(file_name(path))
+    });
+    program.filter(|name| !name.is_empty()).unwrap_or(id)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('\\').next().unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -3728,6 +3777,108 @@ mod tests {
         );
     }
 
+    /// The ms at which a hold looked at every 50 ms until `last` starts its capture for the
+    /// spectrum, when each capture ends by itself `lives` ms after its start.
+    fn sampling_starts(lives: u64, last: u64) -> Vec<u64> {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut since, mut failed, mut starts) = (None, None, Vec::new());
+        for ms in (0..=last).step_by(50) {
+            let ended = since.take_if(|since| ms >= *since + lives).is_some();
+            failed = sampling_failure(ended, failed, at(ms));
+            let running = since.is_some();
+            let wanted = sample_capture(running, Some(at(last + 1)), at(ms), true, failed);
+            if wanted && !running {
+                since = Some(ms);
+                failed = None;
+                starts.push(ms);
+            }
+        }
+        starts
+    }
+
+    #[test]
+    fn a_spectrum_capture_that_ended_waits_like_a_failed_start() {
+        assert_eq!(sampling_starts(0, 5_000), [0], "found ended at 50");
+        assert_eq!(sampling_starts(0, 5_050), [0, 5_050], "the wait is over");
+        assert_eq!(sampling_starts(0, 12_000), [0, 5_050, 10_100]);
+        assert_eq!(sampling_starts(7_000, 11_950), [0], "it ran long");
+        assert_eq!(sampling_starts(7_000, 12_000), [0, 12_000]);
+        assert_eq!(sampling_starts(60_000, 30_000), [0], "it did not end");
+    }
+
+    #[test]
+    fn only_a_spectrum_capture_that_ended_changes_when_it_last_failed() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        for before in [None, Some(at(0)), Some(at(100))] {
+            assert_eq!(sampling_failure(false, before, at(100)), before);
+            assert_eq!(sampling_failure(true, before, at(100)), Some(at(100)));
+        }
+        let until = Some(at(10_000));
+        let failed = sampling_failure(true, None, at(100));
+        let may_start = |ms| sample_capture(false, until, at(ms), true, failed);
+        assert!(!may_start(100), "at once");
+        assert!(!may_start(5_099));
+        assert!(may_start(5_100));
+        assert!(may_start(5_101));
+    }
+
+    fn no_capture(step: &'static str, status: i32) -> TapError {
+        TapError::Failed { step, status }
+    }
+
+    #[test]
+    fn a_spectrum_capture_that_never_starts_is_logged_once_per_cause() {
+        let mut logged = None;
+        let mut line = |error: &TapError| sampling_failure_line(&mut logged, Some(error));
+        let first = no_capture("set up the app's capture", 5);
+        assert_eq!(
+            line(&first).as_deref(),
+            Some(
+                "no spectrum for this app for now: the audio system could not set up the app's \
+                 capture (error 0x00000005)"
+            )
+        );
+        for again in 1..=100 {
+            assert_eq!(line(&first), None, "repeat {again}");
+        }
+        let other_code = no_capture("set up the app's capture", 6);
+        assert!(line(&other_code).is_some_and(|line| line.contains("0x00000006")));
+        assert_eq!(line(&other_code), None);
+        let other_step = no_capture("make the capture event", 6);
+        assert!(line(&other_step).is_some_and(|line| line.contains("make the capture event")));
+        assert_eq!(line(&other_step), None);
+        assert!(line(&TapError::ProcessesGone).is_some(), "another kind");
+        assert!(line(&first).is_some(), "the first cause came back");
+    }
+
+    #[test]
+    fn a_spectrum_capture_that_started_has_its_next_failure_logged_again() {
+        let error = no_capture("set up the app's capture", 5);
+        let mut logged = None;
+        assert_eq!(sampling_failure_line(&mut logged, None), None, "it started");
+        assert!(sampling_failure_line(&mut logged, Some(&error)).is_some());
+        assert_eq!(sampling_failure_line(&mut logged, Some(&error)), None);
+        assert_eq!(sampling_failure_line(&mut logged, None), None, "recovered");
+        assert!(sampling_failure_line(&mut logged, Some(&error)).is_some());
+        assert_eq!(sampling_failure_line(&mut logged, Some(&error)), None);
+    }
+
+    #[test]
+    fn the_spectrum_failures_of_two_holds_are_logged_apart() {
+        let error = no_capture("set up the app's capture", 5);
+        let other = no_capture("set up the app's capture", 6);
+        let (mut one, mut two) = (None, None);
+        assert!(sampling_failure_line(&mut one, Some(&error)).is_some());
+        assert!(sampling_failure_line(&mut two, Some(&error)).is_some());
+        assert!(sampling_failure_line(&mut two, Some(&other)).is_some());
+        assert_eq!(sampling_failure_line(&mut one, Some(&error)), None);
+        assert_eq!(sampling_failure_line(&mut two, None), None, "recovered");
+        assert_eq!(sampling_failure_line(&mut one, Some(&error)), None);
+        assert!(sampling_failure_line(&mut two, Some(&other)).is_some());
+    }
+
     #[test]
     fn a_new_session_counts_only_for_the_apps_asked_about() {
         let boosted = |pid: u32| pid == 60 || pid == 50;
@@ -4941,6 +5092,40 @@ mod tests {
             route_key(r"C:\Program Files\Ä.exe"),
             r"c:\program files\ä.exe"
         );
+    }
+
+    #[test]
+    fn the_apps_that_wait_are_named_by_their_program() {
+        let id = |path: &str| format!("{{0.0.0.00000000}}.{{ab}}|{path}%b{{00000000-0000}}");
+        let player = id(r"\Device\HarddiskVolume3\Apps 100%best\Player.exe");
+        for (id, name) in [
+            (player.as_str(), "Player.exe"),
+            (&id("#"), "#"),
+            (&id(r"\Device\"), &id(r"\Device\")),
+            ("a|b.exe", "a|b.exe"),
+            ("b.exe%b{x}", "b.exe%b{x}"),
+            ("", ""),
+        ] {
+            assert_eq!(session_program(id), name);
+        }
+
+        let mut ledger = Ledger::default();
+        let all = |ledger: &Ledger| ledger.waiting(|_| true, |_| true);
+        assert!(all(&ledger).is_empty());
+        assert!(note(&mut ledger, &player, original(0.8, &[])));
+        assert!(note(&mut ledger, "odd", original(0.8, &[])));
+        assert!(ledger.note_route(r"C:\Apps\Tone.exe", [String::new(), String::new()]));
+        let mut names = all(&Ledger::decode(&ledger.encode()));
+        names.sort();
+        assert_eq!(names, ["odd", "player.exe", "tone.exe"]);
+        assert_eq!(
+            ledger.waiting(|id| id != player, |_| false),
+            ["odd"],
+            "what a tap holds does not wait"
+        );
+        ledger.remove("odd");
+        ledger.remove(&player);
+        assert_eq!(all(&ledger), ["tone.exe"]);
     }
 
     #[test]

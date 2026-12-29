@@ -10,6 +10,7 @@ use gpui::{AnyView, App, Context, Entity, Global, Subscription, Window};
 use toolcrab_core::Settings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::attention::{Item, Target, Tone};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{
@@ -61,7 +62,7 @@ impl Render for QuickWindow {
             window_tooltip(cx),
         )
         .debug_selector(|| "quick-launcher-window".into())
-        .on_click(|_, _, cx| host::open_launcher(cx))
+        .on_first_click(|_, _, cx| host::open_launcher(cx))
     }
 }
 
@@ -414,6 +415,39 @@ mod tests {
             "Open the launcher. Set a hotkey in Settings"
         );
         assert_eq!(tooltip(None, false), "Open the launcher");
+    }
+
+    #[gpui::test]
+    fn the_quick_button_takes_the_first_click_of_a_row(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Opened(usize);
+        impl Global for Opened {}
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(host::Host {
+                open_launcher: |cx| cx.default_global::<Opened>().0 += 1,
+                ..toolcrab_ui::testing::quiet_host()
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| QuickWindow);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("quick-launcher-window").unwrap();
+        for (click_count, opened) in [(2, 0), (3, 0), (1, 1), (2, 1), (3, 1), (1, 2)] {
+            let position = button.center();
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+            let now = cx.update(|_, cx| cx.default_global::<Opened>().0);
+            assert_eq!(now, opened, "{click_count}");
+        }
     }
 
     #[test]

@@ -934,6 +934,24 @@ fn a_click_on_refresh_reads_once_and_the_new_file_shows(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_later_clicks_of_a_row_on_refresh_read_nothing(cx: &mut TestAppContext) {
+    let mut rig = FileRig::open("launcher-files-refresh-row", &FEW_APPS, true, false, cx);
+    rig.list_under_files();
+    let at = rig.refresh_button().expect("drawn").0.center();
+    let (x, y) = (at.x.into(), at.y.into());
+    let walks = rig.walks();
+    rig.rig.click_number(1, x, y);
+    rig.wait("the end", |rig| !rig.looks_reading());
+    assert_eq!(rig.walks(), walks + 1);
+    for click_count in [2, 3] {
+        rig.rig.click_number(click_count, x, y);
+        assert!(!rig.looks_reading(), "{click_count}");
+    }
+    rig.settle();
+    assert_eq!(rig.walks(), walks + 1);
+}
+
+#[gpui::test]
 fn a_refresh_shows_at_once_and_a_late_second_one_starts_nothing(cx: &mut TestAppContext) {
     let mut rig = FileRig::open("launcher-files-stale", &FEW_APPS, true, false, cx);
     rig.list_under_files();

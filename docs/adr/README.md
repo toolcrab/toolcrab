@@ -227,3 +227,5 @@ The ADRs of 2026-12-28 made from code comments have no "Options considered": the
 | [0137](0137-uninstall-one-plan-one-executor.md) | One pure plan and one executor for every uninstall surface | Accepted |
 | [0138](0138-uninstall-quits-the-app-first.md) | The uninstall quits the app before anything that the app holds | Accepted |
 | [0139](0139-removal-watcher-asks-never-acts-alone.md) | The removal watcher asks, and never acts alone | Accepted |
+| [0140](0140-failures-say-why-in-the-apps-language.md) | A failure says why in the app's language, and the log keeps the raw detail | Accepted |
+| [0141](0141-every-click-handler-says-first-or-each.md) | Every click handler says whether it takes the first click or each one | Accepted |

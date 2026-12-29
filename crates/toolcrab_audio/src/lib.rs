@@ -417,37 +417,30 @@ impl AudioHandle {
         start: Option<Level>,
     ) -> Result<(), String> {
         let change = volume_change(volume, start, self.shared.max_volume());
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.changed(change),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| *setting = setting.changed(change))
     }
 
     /// Mutes or unmutes an app without waiting. Unmuting at 0 brings back the volume before 0, or
     /// 100 %.
     pub fn set_muted(&self, bundle_id: &str, muted: bool) -> Result<(), String> {
         let change = Change::Mute(muted);
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.changed(change),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| *setting = setting.changed(change))
+    }
+
+    fn change_app(
+        &self,
+        bundle_id: &str,
+        change: impl FnOnce(&mut service::Setting),
+    ) -> Result<(), String> {
+        self.shared.update(bundle_id, change, Apply::Async)?;
+        Ok(())
     }
 
     /// Sets an app's balance (-100..=100, snapped to the centre near it) without waiting.
     pub fn set_balance(&self, bundle_id: &str, balance: i64) -> Result<(), String> {
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_balance(balance),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_balance(balance);
+        })
     }
 
     /// Sets an app's equalizer (a preset, [`EqChoice::Custom`] for its own curve,
@@ -456,26 +449,16 @@ impl AudioHandle {
     /// user's preset that is gone; the curve is always the one the list has.
     pub fn set_equalizer(&self, bundle_id: &str, choice: EqChoice) -> Result<(), String> {
         require_equalizer(&self.shared)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer(choice),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer(choice);
+        })
     }
 
     /// Has an app follow the master equalizer again without waiting; its own custom curve and
     /// points are kept. Refused where this system offers no app equalizer.
     pub fn follow_master_equalizer(&self, bundle_id: &str) -> Result<(), String> {
         require_equalizer(&self.shared)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.following(),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| *setting = setting.following())
     }
 
     /// Sets one band (lowest first, below [`toolcrab_platform::equalizer::BANDS`]) of an app's
@@ -486,14 +469,9 @@ impl AudioHandle {
     pub fn set_equalizer_band(&self, bundle_id: &str, band: usize, db: i64) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         check_band(band)?;
-        let shared = &self.shared;
-        shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer_band(band, db, shared.master_played()),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer_band(band, db, self.shared.master_played());
+        })
     }
 
     /// Sets an app's whole own curve (exactly [`toolcrab_platform::equalizer::BANDS`] values in dB,
@@ -502,13 +480,9 @@ impl AudioHandle {
     pub fn set_equalizer_bands(&self, bundle_id: &str, bands: &[i64]) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         let curve = curve_of(bands)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer_curve(curve),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer_curve(curve);
+        })
     }
 
     /// Sets an app's own points (all of them; each keeps its slot) and plays them, without
@@ -517,13 +491,9 @@ impl AudioHandle {
     /// Refused where this system offers no app equalizer.
     pub fn set_equalizer_points(&self, bundle_id: &str, points: EqPoints) -> Result<(), String> {
         require_equalizer(&self.shared)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer_points(points),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer_points(points);
+        })
     }
 
     /// An app's own points as stored, also while something else plays; none for an unknown app.
@@ -576,9 +546,8 @@ impl AudioHandle {
 
     fn change_master(&self, change: impl FnOnce(EqSetting) -> EqSetting) -> Result<(), String> {
         require_master(&self.shared)?;
-        self.shared
-            .set_master_equalizer(change, Apply::Async)
-            .map(|_| ())
+        self.shared.set_master_equalizer(change, Apply::Async)?;
+        Ok(())
     }
 
     /// The user's own equalizer presets, in the order they were made.
@@ -669,15 +638,9 @@ impl AudioHandle {
 
     /// Sets an app back to 100 % and unmuted without waiting; its balance and equalizer stay.
     pub fn reset_volume(&self, bundle_id: &str) -> Result<(), String> {
-        self.shared
-            .update(
-                bundle_id,
-                |setting| {
-                    *setting = volume_reset(*setting).with_balance(setting.balance.into());
-                },
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = volume_reset(*setting).with_balance(setting.balance.into());
+        })
     }
 
     /// The output devices now and the default one's UID.
@@ -687,16 +650,14 @@ impl AudioHandle {
 
     /// Makes `uid` the default output device (the answer arrives with the next update).
     pub fn set_default_output(&self, uid: &str) -> Result<(), String> {
-        self.shared
-            .set_default_output(uid, Apply::Async)
-            .map(|_| ())
+        self.shared.set_default_output(uid, Apply::Async)?;
+        Ok(())
     }
 
     /// Plays `bundle_id` on `uid`, or on the system default with `None`.
     pub fn set_app_output(&self, bundle_id: &str, uid: Option<&str>) -> Result<(), String> {
-        self.shared
-            .set_app_output(bundle_id, uid, Apply::Async)
-            .map(|_| ())
+        self.shared.set_app_output(bundle_id, uid, Apply::Async)?;
+        Ok(())
     }
 
     /// How many apps [`Self::reset_volumes`] would change.
@@ -829,6 +790,14 @@ impl AudioHandle {
         self.shared.app_level(bundle_id)
     }
 
+    /// The default device of `side` as the system last answered (`Missing` while stopped).
+    pub fn default_device(
+        &self,
+        side: toolcrab_platform::AudioSide,
+    ) -> toolcrab_platform::DefaultDevice {
+        self.shared.answered_default(side)
+    }
+
     /// The input devices now and the default one's UID.
     pub fn inputs(&self) -> (Vec<toolcrab_platform::OutputDevice>, Option<String>) {
         (self.shared.inputs(), self.shared.default_input())
@@ -850,24 +819,37 @@ impl AudioHandle {
         self.shared.spectra()
     }
 
-    /// The system output mute (`None`: the device has no mute control, or not running).
+    /// The mute of the default device of `side` as the system last answered (`Absent` while
+    /// stopped).
+    pub fn device_mute(
+        &self,
+        side: toolcrab_platform::AudioSide,
+    ) -> toolcrab_platform::ControlState<bool> {
+        self.shared.answered_mute(side)
+    }
+
+    /// The system output mute (`None`: the device has no mute control, it could not be read, or
+    /// not running).
     pub fn output_muted(&self) -> Option<bool> {
         self.shared.output_muted()
     }
 
     /// Mutes or unmutes all sound (the system output mute) without waiting; `None` toggles.
     pub fn mute_all(&self, muted: Option<bool>) -> Result<bool, String> {
-        self.shared.mute_all(muted, Apply::Async)
+        let muted = self.shared.mute_all(muted, Apply::Async)?;
+        Ok(muted)
     }
 
-    /// The microphone mute (`None`: the input device has no mute control, or not running).
+    /// The microphone mute (`None`: the input device has no mute control, it could not be read,
+    /// or not running).
     pub fn input_muted(&self) -> Option<bool> {
         self.shared.input_muted()
     }
 
     /// Mutes or unmutes the microphone without waiting; `None` toggles.
     pub fn mic_mute(&self, muted: Option<bool>) -> Result<bool, String> {
-        self.shared.mic_mute(muted, Apply::Async)
+        let muted = self.shared.mic_mute(muted, Apply::Async)?;
+        Ok(muted)
     }
 
     /// The output balance, -100 (left) to 100 (right); `None`: the device has none.
@@ -991,8 +973,8 @@ pub(crate) mod tests {
     use toolcrab_core::{ErrorCode, Registry};
     use toolcrab_platform::equalizer::{BANDS, EqPreset};
     use toolcrab_platform::{
-        AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid,
-        TapError, TapGain, TapMeter, VolumeTap,
+        AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, ControlState,
+        OnAudioUpdate, Pid, TapError, TapGain, TapMeter, VolumeTap,
     };
 
     pub(crate) use toolcrab_core::testing::TempDir;
@@ -1012,13 +994,27 @@ pub(crate) mod tests {
     pub(crate) struct FakeState {
         callback: Option<OnAudioUpdate>,
         snapshot: AudioSnapshot,
+        /// The sides whose default device the next snapshots cannot find, and why.
+        lookup_fails: std::collections::BTreeMap<AudioSide, TapError>,
+        /// The sides whose mute (whose volume) the next snapshots cannot read, and why.
+        mute_lookup_fails: std::collections::BTreeMap<AudioSide, TapError>,
+        volume_lookup_fails: std::collections::BTreeMap<AudioSide, TapError>,
         watches: usize,
+        /// The watches beside the service's own that live now, and all that ever came.
+        second_watches: usize,
+        looks: usize,
+        /// Why such a watch gets an error in place of its snapshot.
+        look_fails: Option<&'static str>,
+        /// The default output as last emitted, whether its lookup failed or not.
+        emitted_output: Option<String>,
         /// Live taps: pids → meter, and the device each plays to.
         taps: Vec<(Vec<u32>, Arc<TapMeter>, String)>,
         /// The output devices the next snapshot lists.
         outputs: Vec<toolcrab_platform::OutputDevice>,
         /// Each `set_default_output` call, in order.
         default_calls: Vec<String>,
+        /// Why the system refuses every `set_default_output`.
+        default_fails: Option<&'static str>,
         /// Every `start_tap` call, in order, when it came and the equalizer it was given.
         started: Vec<Vec<u32>>,
         /// The pids of the taps that were relative from the start.
@@ -1043,7 +1039,8 @@ pub(crate) mod tests {
         own_outputs: std::collections::BTreeMap<u32, String>,
         /// Each `set_output_mute` call, in order.
         mute_calls: Vec<bool>,
-        mute_fails: bool,
+        /// Why the system refuses every mute, of the output and of the input.
+        mute_fails: Option<&'static str>,
         /// The device's mute as the next snapshot reports it (`None`: no mute control).
         output_muted: Option<bool>,
         input_muted: Option<bool>,
@@ -1099,15 +1096,23 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     pub(crate) struct FakeSource(Arc<Mutex<FakeState>>);
 
-    struct FakeWatch(Arc<Mutex<FakeState>>);
+    /// The service's own watch, or one more beside it (`second`), which gets no later update.
+    struct FakeWatch {
+        state: Arc<Mutex<FakeState>>,
+        second: bool,
+    }
 
     impl AudioWatch for FakeWatch {}
 
     impl Drop for FakeWatch {
         fn drop(&mut self) {
-            let mut state = self.0.lock().unwrap();
-            state.watches -= 1;
-            state.callback = None;
+            let mut state = self.state.lock().unwrap();
+            if self.second {
+                state.second_watches -= 1;
+            } else {
+                state.watches -= 1;
+                state.callback = None;
+            }
         }
     }
 
@@ -1154,6 +1159,37 @@ pub(crate) mod tests {
         }
     }
 
+    impl FakeState {
+        /// Makes and keeps the snapshot with `processes` and the default output `output`.
+        fn read(&mut self, processes: Vec<AudioProcess>, output: Option<String>) -> AudioSnapshot {
+            let answered = |side, uid| match self.lookup_fails.get(&side) {
+                Some(error) => Err(error.clone()),
+                None => Ok(uid),
+            };
+            let mute = |side, muted: Option<bool>| match self.mute_lookup_fails.get(&side) {
+                Some(error) => ControlState::Failed(error.clone()),
+                None => muted.into(),
+            };
+            let volume = |side, volume: Option<f32>| match self.volume_lookup_fails.get(&side) {
+                Some(error) => ControlState::Failed(error.clone()),
+                None => volume.into(),
+            };
+            let snapshot = AudioSnapshot {
+                processes,
+                default_output: answered(AudioSide::Output, output).into(),
+                output_muted: mute(AudioSide::Output, self.output_muted),
+                input_muted: mute(AudioSide::Input, self.input_muted),
+                output_volume: volume(AudioSide::Output, self.output_volume),
+                outputs: self.outputs.clone(),
+                default_input: answered(AudioSide::Input, self.default_input.clone()).into(),
+                input_volume: volume(AudioSide::Input, self.input_volume),
+                inputs: self.inputs.clone(),
+            };
+            self.snapshot = snapshot.clone();
+            snapshot
+        }
+    }
+
     impl FakeSource {
         pub(crate) fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
             // One delivery at a time, in the order the state changed.
@@ -1170,25 +1206,44 @@ pub(crate) mod tests {
             };
             let snapshot = {
                 let mut state = self.0.lock().unwrap();
-                let snapshot = AudioSnapshot {
-                    processes,
-                    default_output: output.map(str::to_string),
-                    output_muted: state.output_muted,
-                    input_muted: state.input_muted,
-                    output_volume: state.output_volume,
-                    outputs: state.outputs.clone(),
-                    default_input: state.default_input.clone(),
-                    input_volume: state.input_volume,
-                    inputs: state.inputs.clone(),
-                };
-                state.snapshot = snapshot.clone();
-                snapshot
+                state.emitted_output = output.map(str::to_string);
+                let output = state.emitted_output.clone();
+                state.read(processes, output)
             };
             callback(Ok(snapshot));
             let mut state = self.0.lock().unwrap();
             if state.watches > 0 {
                 state.callback = Some(callback);
             }
+        }
+
+        /// From the next snapshot on, the lookup of `side`'s default device fails with `error`
+        /// (`None`: it works again).
+        pub(crate) fn fail_lookup(&self, side: AudioSide, error: Option<TapError>) {
+            let fails = &mut self.0.lock().unwrap().lookup_fails;
+            match error {
+                Some(error) => fails.insert(side, error),
+                None => fails.remove(&side),
+            };
+        }
+
+        /// From the next snapshot on, the mute of `side`'s default device cannot be read because
+        /// of `error` (`None`: it can again).
+        pub(crate) fn fail_mute_lookup(&self, side: AudioSide, error: Option<TapError>) {
+            let fails = &mut self.0.lock().unwrap().mute_lookup_fails;
+            match error {
+                Some(error) => fails.insert(side, error),
+                None => fails.remove(&side),
+            };
+        }
+
+        /// Like [`Self::fail_mute_lookup`], for the volume.
+        fn fail_volume_lookup(&self, side: AudioSide, error: Option<TapError>) {
+            let fails = &mut self.0.lock().unwrap().volume_lookup_fails;
+            match error {
+                Some(error) => fails.insert(side, error),
+                None => fails.remove(&side),
+            };
         }
 
         /// Live taps as (pids, gain rounded to 4 places, to compare floats exactly).
@@ -1261,7 +1316,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
         }
 
         /// The system volume changes (the volume keys); the watcher reports it.
@@ -1272,7 +1327,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
         }
 
         /// The device's mute changes outside Toolcrab (the mute key); the watcher reports it.
@@ -1283,7 +1338,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
         }
 
         fn mute_calls(&self) -> Vec<bool> {
@@ -1359,12 +1414,33 @@ pub(crate) mod tests {
         }
 
         fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
-            let snapshot = self.0.lock().unwrap().snapshot.clone();
-            on_update(Ok(snapshot));
             let mut state = self.0.lock().unwrap();
-            state.callback = Some(on_update);
-            state.watches += 1;
-            Ok(Box::new(FakeWatch(self.0.clone())))
+            let second = state.watches > 0;
+            let update = if second {
+                state.looks += 1;
+                state.second_watches += 1;
+                match state.look_fails {
+                    Some(why) => Err(anyhow::anyhow!(why)),
+                    None => {
+                        let processes = state.snapshot.processes.clone();
+                        let output = state.emitted_output.clone();
+                        Ok(state.read(processes, output))
+                    }
+                }
+            } else {
+                Ok(state.snapshot.clone())
+            };
+            drop(state);
+            on_update(update);
+            if !second {
+                let mut state = self.0.lock().unwrap();
+                state.callback = Some(on_update);
+                state.watches += 1;
+            }
+            Ok(Box::new(FakeWatch {
+                state: self.0.clone(),
+                second,
+            }))
         }
 
         fn start_tap(
@@ -1413,14 +1489,9 @@ pub(crate) mod tests {
         fn set_output_mute(&self, muted: bool) -> Result<()> {
             let (processes, output) = {
                 let mut state = self.0.lock().unwrap();
-                let failure = if state.mute_fails {
-                    Some("the audio server said no")
-                } else if state.output_muted.is_none() {
-                    Some("this output device has no mute control")
-                } else {
-                    None
-                };
-                if let Some(failure) = failure {
+                let no_control = state.output_muted.is_none();
+                let no_control = no_control.then_some("this output device has no mute control");
+                if let Some(failure) = state.mute_fails.or(no_control) {
                     state.mute_calls.push(muted);
                     anyhow::bail!(failure);
                 }
@@ -1429,20 +1500,27 @@ pub(crate) mod tests {
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
             // Like the real watcher: the device reports its new state, then the call counts as done.
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
             self.0.lock().unwrap().mute_calls.push(muted);
             Ok(())
         }
 
         fn set_default_output(&self, uid: &str) -> Result<()> {
-            self.0.lock().unwrap().default_calls.push(uid.to_string());
-            Ok(())
+            let mut state = self.0.lock().unwrap();
+            state.default_calls.push(uid.to_string());
+            match state.default_fails {
+                Some(failure) => anyhow::bail!(failure),
+                None => Ok(()),
+            }
         }
 
         fn set_input_mute(&self, muted: bool) -> Result<()> {
             let (processes, output) = {
                 let mut state = self.0.lock().unwrap();
                 state.mic_calls.push(muted);
+                if let Some(failure) = state.mute_fails {
+                    anyhow::bail!(failure);
+                }
                 if state.input_muted.is_none() {
                     anyhow::bail!("this input device has no mute control");
                 }
@@ -1450,7 +1528,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
             Ok(())
         }
 
@@ -1543,6 +1621,9 @@ pub(crate) mod tests {
             let there = &state.snapshot.processes;
             if !there.iter().any(|process| pids.contains(&process.pid)) {
                 return Err(TapError::ProcessesGone);
+            }
+            if state.fail_with == Some(TapError::NoAudioThread) {
+                return Err(TapError::NoAudioThread);
             }
             let refused = matches!(state.fail_with, Some(TapError::Refused { .. }));
             if state.fail_meters || refused {
@@ -1694,6 +1775,20 @@ pub(crate) mod tests {
         }
         setup.source.emit(scene(), Some("speakers"));
         wait_until("input", || setup.handle.inputs().1.is_some());
+    }
+
+    /// From the next snapshot on, `uid` is the default input (`None`: there is none).
+    pub(crate) fn give_default_input(setup: &Setup, uid: Option<&str>) {
+        setup.source.0.lock().unwrap().default_input = uid.map(str::to_string);
+    }
+
+    /// The speakers and the microphone have a mute control, both off, and there is a second output
+    /// device; call it before the start.
+    pub(crate) fn give_mutes_and_desk(setup: &Setup) {
+        let mut state = setup.source.0.lock().unwrap();
+        state.outputs = vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        state.output_muted = Some(false);
+        state.input_muted = Some(false);
     }
 
     /// The output device has a balance control, at `balance`.
@@ -2621,10 +2716,74 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_mute_is_the_command_error_and_changes_nothing() {
         let mut setup = with_mute("au-mute-fail");
-        setup.source.0.lock().unwrap().mute_fails = true;
+        setup.source.0.lock().unwrap().mute_fails = Some("the audio server said no");
         let error = run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap_err();
         assert!(error.message.contains("said no"), "{}", error.message);
         assert_eq!(setup.handle.output_muted(), Some(false));
+    }
+
+    #[test]
+    fn a_mute_the_system_refuses_is_logged_once_and_says_so() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        const WHY: &str = "the mute was refused with 0x2a";
+        capture_logs();
+        let lines = || {
+            let mut lines = logged();
+            lines.retain(|line| line.contains(WHY));
+            lines
+        };
+        let mut setup = setup("au-mute-one-line");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_muted = Some(false);
+            state.input_muted = Some(false);
+        }
+        started(&mut setup);
+        wait_until("the mutes", || {
+            setup.handle.output_muted() == Some(false) && setup.handle.input_muted() == Some(false)
+        });
+        run(&mut setup.registry, MUTE_ALL, json!({ "muted": false })).unwrap();
+        setup.source.0.lock().unwrap().mute_fails = Some(WHY);
+        let output = format!("cannot change the output mute: {WHY}");
+        let microphone = format!("cannot change the microphone mute: {WHY}");
+        for (name, line) in [(MUTE_ALL, &output), (MIC_MUTE, &microphone)] {
+            let before = lines().len();
+            let refused = run(&mut setup.registry, name, json!({})).unwrap_err();
+            assert_eq!(&lines()[before..], std::slice::from_ref(line), "{name}");
+            assert_eq!(refused.message, WHY, "{name}: the caller's text");
+            assert_eq!(refused.code, ErrorCode::Failed, "{name}");
+            assert!(refused.is_logged(), "{name}: the app's buttons add no line");
+        }
+
+        let before = lines().len();
+        assert_eq!(setup.handle.mute_all(None), Ok(true), "the panel's button");
+        assert_eq!(setup.handle.mic_mute(None), Ok(true));
+        drained(&setup);
+        assert_eq!(lines()[before..], [output, microphone]);
+    }
+
+    #[test]
+    fn a_mute_that_never_reached_the_system_is_left_for_the_caller_to_log() {
+        let mut none = setup("au-mute-unlogged");
+        started(&mut none);
+        for name in [MUTE_ALL, MIC_MUTE] {
+            let refused = run(&mut none.registry, name, json!({})).unwrap_err();
+            assert!(refused.message.contains("no mute control"), "{refused}");
+            assert!(!refused.is_logged(), "{name}");
+        }
+
+        let mut slow = with_balance("au-mute-no-answer", Some(0.5));
+        slow.source.external_mute(Some(false));
+        wait_until("the mute", || slow.handle.output_muted() == Some(false));
+        let (entered, permit) = gate_balance_sets(&slow);
+        assert_eq!(slow.handle.set_output_balance(-50), Ok(-50));
+        let wait = Duration::from_secs(10);
+        entered.recv_timeout(wait).expect("the set started");
+        let refused = run(&mut slow.registry, MUTE_ALL, json!({})).unwrap_err();
+        assert!(refused.message.contains("did not answer"), "{refused}");
+        assert!(!refused.is_logged(), "no answer in time");
+        slow.source.0.lock().unwrap().balance_gate = None;
+        permit.send(()).unwrap();
     }
 
     fn device(uid: &str, name: &str) -> toolcrab_platform::OutputDevice {
@@ -2658,6 +2817,229 @@ pub(crate) mod tests {
         assert_eq!(set["default"], "desk");
         assert_eq!(setup.source.0.lock().unwrap().default_calls, ["desk"]);
         assert!(run(&mut setup.registry, SET_OUTPUT, json!({ "device": "nope" })).is_err());
+    }
+
+    #[test]
+    fn outputs_tell_no_default_device_from_one_that_could_not_be_read() {
+        let mut setup = with_devices("au-outputs-unread");
+        let mut listed = |error: Option<TapError>, output| {
+            setup.source.fail_lookup(AudioSide::Output, error);
+            setup.source.emit(scene(), output);
+            drained(&setup);
+            run(&mut setup.registry, OUTPUTS, json!({})).unwrap()
+        };
+        let speakers = |rest: Value| {
+            let mut row =
+                json!({ "id": "speakers", "name": "Speakers", "transport": "headphones" });
+            let rest = rest.as_object().unwrap().clone();
+            row.as_object_mut().unwrap().extend(rest);
+            row
+        };
+        let present = listed(None, Some("speakers"));
+        assert_eq!(present[0], speakers(json!({ "default": true })));
+        let missing = listed(None, None);
+        assert_eq!(missing[0], speakers(json!({ "default": false })));
+
+        let step = "find the listed output";
+        let failed = TapError::Failed { step, status: -50 };
+        let unread = listed(Some(failed.clone()), Some("speakers"));
+        let why = json!({ "default": null, "default_error": failed.to_string() });
+        assert_eq!(unread[0], speakers(why));
+        assert_eq!(unread[1]["default_error"], unread[0]["default_error"]);
+        assert!(failed.to_string().contains("0xffffffce"), "with its code");
+        assert_eq!(listed(None, Some("speakers")), present, "it works again");
+    }
+
+    /// The captured log lines that hold `text`.
+    fn lines_with(text: &str) -> Vec<String> {
+        let mut lines = toolcrab_core::testing::logged();
+        lines.retain(|line| line.contains(text));
+        lines
+    }
+
+    /// Runs a command as the app's own buttons do: an error without the mark is logged with the
+    /// command's name.
+    fn pressed(
+        setup: &mut Setup,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, toolcrab_core::CommandError> {
+        let answer = run(&mut setup.registry, name, args);
+        if let Err(error) = &answer
+            && !error.is_logged()
+        {
+            log::error!("{name}: {}", error.message);
+        }
+        answer
+    }
+
+    #[test]
+    fn an_output_switch_the_system_refuses_is_logged_once_and_says_so() {
+        const WHY: &str = "the switch was refused with 0x2b";
+        const LINE: &str = "cannot switch the output device: the switch was refused with 0x2b";
+        toolcrab_core::testing::capture_logs();
+        let mut setup = with_devices("au-switch-one-line");
+        let to = |device: &str| json!({ "device": device });
+        pressed(&mut setup, SET_OUTPUT, to("desk")).unwrap();
+        let switches = lines_with("cannot switch the output device");
+        assert!(switches.is_empty(), "{switches:?}");
+        let unknown = pressed(&mut setup, SET_OUTPUT, to("no-such-output")).unwrap_err();
+        assert_eq!(
+            lines_with("no-such-output"),
+            [format!("{SET_OUTPUT}: {}", unknown.message)],
+            "the caller's line"
+        );
+
+        setup.source.0.lock().unwrap().default_fails = Some(WHY);
+        let refused = pressed(&mut setup, SET_OUTPUT, to("desk")).unwrap_err();
+        assert_eq!(lines_with(WHY), [LINE]);
+        assert_eq!(refused.message, WHY, "the caller's text");
+        assert_eq!(refused.code, ErrorCode::Failed);
+
+        assert_eq!(setup.handle.set_default_output("desk"), Ok(()));
+        drained(&setup);
+        assert_eq!(lines_with(WHY), [LINE, LINE], "the mixer's picker");
+    }
+
+    #[test]
+    fn an_output_switch_without_an_answer_is_left_for_the_caller_to_log() {
+        let mut slow = with_balance("au-switch-no-answer", Some(0.5));
+        slow.source.0.lock().unwrap().outputs = vec![device("desk", "Desk")];
+        slow.source.emit(scene(), Some("speakers"));
+        drained(&slow);
+        let (entered, permit) = gate_balance_sets(&slow);
+        assert_eq!(slow.handle.set_output_balance(-50), Ok(-50));
+        let wait = Duration::from_secs(10);
+        entered.recv_timeout(wait).expect("the set started");
+        let to_desk = json!({ "device": "desk" });
+        let refused = run(&mut slow.registry, SET_OUTPUT, to_desk).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "the audio server did not answer within 3 seconds"
+        );
+        assert!(!refused.is_logged());
+        slow.source.0.lock().unwrap().balance_gate = None;
+        permit.send(()).unwrap();
+    }
+
+    /// Two devices and one app, `id`, which no other test's log lines name; the master is on.
+    fn with_app_of_its_own(name: &str, id: &str) -> Setup {
+        toolcrab_core::testing::capture_logs();
+        let mut setup = setup(name);
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        start(&mut setup);
+        setup
+            .source
+            .emit(vec![process(600, Some(id), false)], Some("speakers"));
+        wait_until("the app", || setup.handle.apps().len() == 1);
+        setup.handle.set_master_equalizer_on(true);
+        drained(&setup);
+        setup
+    }
+
+    /// Every command that starts a tap of `app` on the default device.
+    fn tap_commands(app: &str) -> [(&'static str, Value); 5] {
+        [
+            (SET, json!({ "app": app, "volume": 40 })),
+            (BALANCE, json!({ "app": app, "balance": 50 })),
+            (EQUALIZER, json!({ "app": app, "preset": "rock" })),
+            (MUTE, json!({ "app": app })),
+            (MASTER_EQUALIZER, json!({ "preset": "rock" })),
+        ]
+    }
+
+    #[test]
+    fn a_tap_that_does_not_start_is_logged_once_and_says_so() {
+        const APP: &str = "com.example.one-line";
+        let mut setup = with_app_of_its_own("au-tap-one-line", APP);
+        let to = |device: &str| json!({ "app": APP, "device": device });
+        for (name, args) in tap_commands(APP) {
+            pressed(&mut setup, name, args).unwrap();
+            assert_eq!(setup.source.taps().len(), 1, "{name}");
+            run(&mut setup.registry, RESET, json!({})).unwrap();
+            wait_until("no tap", || setup.source.taps().is_empty());
+            drained(&setup);
+        }
+        pressed(&mut setup, APP_OUTPUT, to("desk")).unwrap();
+        pressed(&mut setup, APP_OUTPUT, to("default")).unwrap();
+        wait_until("no routed tap", || setup.source.taps().is_empty());
+        drained(&setup);
+        assert!(lines_with(APP).is_empty(), "{:?}", lines_with(APP));
+
+        let step = "create the one-line tap";
+        for error in [
+            TapError::Refused { step, status: 42 },
+            TapError::Failed { step, status: 43 },
+        ] {
+            let why = error.to_string();
+            setup.source.fail_taps(Some(error));
+            for (name, args) in tap_commands(APP) {
+                let before = lines_with(&why).len();
+                let refused = pressed(&mut setup, name, args).unwrap_err();
+                let lines = lines_with(&why).split_off(before);
+                assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+                assert!(lines[0].contains(APP), "{name}: {lines:?}");
+                assert_eq!(refused.message, why, "{name}: the caller's text");
+                assert_eq!(refused.code, ErrorCode::Failed, "{name}");
+                drained(&setup);
+            }
+        }
+
+        let error = TapError::NoAudioThread;
+        let before = lines_with(APP).len();
+        setup.source.fail_taps(Some(error.clone()));
+        let refused = pressed(&mut setup, APP_OUTPUT, to("desk")).unwrap_err();
+        assert_eq!(
+            lines_with(APP)[before..],
+            [format!("{APP} cannot play on its chosen device ({error})")]
+        );
+        assert_eq!(
+            refused.message,
+            format!("{APP} on Desk: saved, not applied: {error}")
+        );
+    }
+
+    #[test]
+    fn a_tap_that_was_not_tried_has_one_log_line_whoever_wrote_it() {
+        const APP: &str = "com.example.not-tried";
+        let mut setup = with_app_of_its_own("au-tap-not-tried", APP);
+        let to_unknown = json!({ "app": APP, "device": "no-such-desk" });
+        let unknown = pressed(&mut setup, APP_OUTPUT, to_unknown).unwrap_err();
+        assert_eq!(
+            lines_with("no-such-desk"),
+            [format!("{APP_OUTPUT}: {}", unknown.message)]
+        );
+
+        let app = || vec![process(600, Some(APP), false)];
+        setup.source.emit(app(), None);
+        drained(&setup);
+        for (name, args) in tap_commands(APP) {
+            let before = toolcrab_core::testing::logged_here().len();
+            let refused = pressed(&mut setup, name, args).unwrap_err();
+            assert_eq!(refused.message, "there is no audio output device", "{name}");
+            assert_eq!(
+                toolcrab_core::testing::logged_here()[before..],
+                [format!("{name}: there is no audio output device")],
+                "the caller's line"
+            );
+            run(&mut setup.registry, RESET, json!({})).unwrap();
+        }
+        assert!(lines_with(APP).is_empty(), "{:?}", lines_with(APP));
+
+        let step = "find the output of a tap not tried";
+        let failed = TapError::Failed { step, status: -50 };
+        setup
+            .source
+            .fail_lookup(AudioSide::Output, Some(failed.clone()));
+        setup.source.emit(app(), Some("speakers"));
+        drained(&setup);
+        for (name, args) in tap_commands(APP) {
+            let refused = pressed(&mut setup, name, args).unwrap_err();
+            assert_eq!(refused.message, failed.to_string(), "{name}");
+            assert_eq!(lines_with(step), [failed.to_string()], "{name}: the lookup");
+            run(&mut setup.registry, RESET, json!({})).unwrap();
+        }
     }
 
     #[test]
@@ -2982,6 +3364,313 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_device_lookup_is_logged_once_per_failure_and_keeps_the_apps() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        let setup = with_devices("au-lookup-log");
+        let step = "find the default test output";
+        let failed = TapError::Failed { step, status: -50 };
+        let lines = || logged().iter().filter(|line| line.contains(step)).count();
+        let read = |error: Option<&TapError>| {
+            setup.source.fail_lookup(AudioSide::Output, error.cloned());
+            setup.source.emit(scene(), Some("speakers"));
+            drained(&setup);
+            assert_eq!(setup.handle.apps().len(), 4, "the snapshot goes on");
+            assert_eq!(setup.handle.outputs().1.is_none(), error.is_some());
+            lines()
+        };
+        assert_eq!(read(None), 0);
+        assert_eq!(read(Some(&failed)), 1);
+        assert_eq!(read(Some(&failed)), 1, "the same failure");
+        assert_eq!(read(None), 1, "it works again");
+        assert_eq!(read(Some(&failed)), 2, "it failed again");
+        assert!(logged().contains(&failed.to_string()), "with its code");
+    }
+
+    /// The speakers and a microphone; then the lookup of both default devices fails with an error
+    /// of `step`, and the system reports nothing more.
+    fn with_unread_devices(name: &str, step: &'static str) -> Setup {
+        toolcrab_core::testing::capture_logs();
+        let setup = with_devices(name);
+        plug_in_mic(&setup);
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let failed = TapError::Failed { step, status: -50 };
+            setup.source.fail_lookup(side, Some(failed));
+        }
+        setup.source.emit(scene(), Some("speakers"));
+        drained(&setup);
+        for side in [AudioSide::Output, AudioSide::Input] {
+            assert!(setup.handle.default_device(side).failure().is_some());
+        }
+        setup
+    }
+
+    #[test]
+    fn a_failed_default_lookup_is_tried_again_until_the_system_answers() {
+        use toolcrab_platform::DefaultDevice;
+        let step = "find a device that comes back";
+        let setup = with_unread_devices("au-lookup-again", step);
+        let state = || setup.source.0.lock().unwrap();
+        wait_until("two more tries", || state().looks >= 2);
+        drained(&setup);
+        assert_eq!(setup.handle.outputs().1, None);
+        assert_eq!(lines_with(step).len(), 2, "one line for each side");
+
+        for side in [AudioSide::Output, AudioSide::Input] {
+            setup.source.fail_lookup(side, None);
+        }
+        wait_until("both devices", || {
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.default_device(side))
+                == ["speakers", "mic"].map(|uid| DefaultDevice::Present(uid.into()))
+        });
+        assert_eq!(setup.handle.outputs().1.as_deref(), Some("speakers"));
+        drained(&setup);
+        nothing_scheduled(&setup, "no try after the answer");
+        assert_eq!(lines_with(step).len(), 2);
+        assert_eq!(state().second_watches, 0, "each try ends its watch");
+
+        setup.source.emit(scene(), Some("desk"));
+        drained(&setup);
+        let now = setup.handle.default_device(AudioSide::Output);
+        assert_eq!(now.uid(), Some("desk"), "the service still hears changes");
+    }
+
+    #[test]
+    fn a_missing_default_device_ends_the_tries() {
+        use toolcrab_platform::DefaultDevice;
+        let setup = with_unread_devices("au-lookup-missing", "find a device that is gone");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.lookup_fails.clear();
+            state.emitted_output = None;
+            state.default_input = None;
+        }
+        wait_until("both answers", || {
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.default_device(side))
+                == [DefaultDevice::Missing, DefaultDevice::Missing]
+        });
+        drained(&setup);
+        nothing_scheduled(&setup, "no try after the answer");
+    }
+
+    #[test]
+    fn a_default_lookup_that_waiting_cannot_cure_is_not_tried_again() {
+        let setup = with_unread_devices("au-lookup-stays", "find a device that stays away");
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let ended = Some(TapError::NoAudioThread);
+            setup.source.fail_lookup(side, ended);
+        }
+        setup.source.emit(scene(), Some("speakers"));
+        drained(&setup);
+        nothing_scheduled(&setup, "no try");
+    }
+
+    #[test]
+    fn a_try_that_gets_no_snapshot_is_logged_once_and_the_tries_go_on() {
+        let setup = with_unread_devices("au-lookup-no-answer", "find a device in a dead system");
+        let state = || setup.source.0.lock().unwrap();
+        let why = "the test system answers nothing";
+        state().look_fails = Some(why);
+        wait_until("two more tries", || state().looks >= 2);
+        drained(&setup);
+        let line = format!("cannot look up the default devices again: {why}");
+        assert_eq!(lines_with(why), [line]);
+        assert_eq!(setup.handle.apps().len(), 4, "the last snapshot stays");
+        {
+            let mut state = state();
+            state.look_fails = None;
+            state.lookup_fails.clear();
+        }
+        wait_until("the speakers", || {
+            setup.handle.outputs().1.as_deref() == Some("speakers")
+        });
+    }
+
+    #[test]
+    fn a_failed_control_lookup_is_logged_once_per_device_side_and_control() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        let setup = with_devices("au-control-log");
+        plug_in_mic(&setup);
+        let step = "look up the test device's control";
+        let failed = TapError::Failed { step, status: -50 };
+        let lines = || logged().iter().filter(|line| line.contains(step)).count();
+        let read = |output: &str| {
+            setup.source.emit(scene(), Some(output));
+            drained(&setup);
+            lines()
+        };
+        assert_eq!(read("speakers"), 0);
+        let fail = |error: Option<&TapError>| {
+            for side in [AudioSide::Output, AudioSide::Input] {
+                setup.source.fail_mute_lookup(side, error.cloned());
+                setup.source.fail_volume_lookup(side, error.cloned());
+            }
+        };
+        fail(Some(&failed));
+        assert_eq!(read("speakers"), 4);
+        for side in ["output", "input"] {
+            for control in ["mute", "volume"] {
+                let line = format!("cannot read the {side} {control}: {failed}");
+                assert!(logged().contains(&line), "{line}");
+            }
+        }
+        assert_eq!(read("speakers"), 4, "the same failures");
+        assert_eq!(read("desk"), 6, "another output, the same input");
+        fail(None);
+        assert_eq!(read("desk"), 6, "it works again");
+        fail(Some(&failed));
+        assert_eq!(read("desk"), 10, "it failed again");
+        setup
+            .source
+            .fail_lookup(AudioSide::Output, Some(failed.clone()));
+        assert_eq!(read("desk"), 11, "the device's own failure says it all");
+    }
+
+    #[test]
+    fn a_mute_that_could_not_be_read_is_answered_with_the_systems_error() {
+        let mut setup = setup("au-mute-unread");
+        give_mutes_and_desk(&setup);
+        started(&mut setup);
+        plug_in_mic(&setup);
+        let failed = |status| {
+            let step = "look up the device's mute control";
+            TapError::Failed { step, status }
+        };
+        let read = |setup: &Setup| {
+            setup.source.emit(scene(), Some("speakers"));
+            drained(setup);
+        };
+        let keys = ["output_muted", "input_muted"];
+        let errors = ["output_mute_error", "input_mute_error"];
+        let status = |setup: &mut Setup| run(&mut setup.registry, STATUS, json!({})).unwrap();
+        read(&setup);
+        let known = status(&mut setup);
+        for (key, error) in keys.iter().zip(errors) {
+            assert_eq!(known[key], false);
+            assert!(known.get(error).is_none(), "{known}");
+        }
+
+        for (side, status) in [(AudioSide::Output, -50), (AudioSide::Input, 7)] {
+            setup.source.fail_mute_lookup(side, Some(failed(status)));
+        }
+        read(&setup);
+        assert_eq!(
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.device_mute(side)),
+            [
+                ControlState::Failed(failed(-50)),
+                ControlState::Failed(failed(7))
+            ]
+        );
+        let unread = status(&mut setup);
+        for ((side, code), (key, error)) in [("output", "0xffffffce"), ("input", "0x00000007")]
+            .into_iter()
+            .zip(keys.iter().zip(errors))
+        {
+            assert!(unread[key].is_null());
+            let why = unread[error].as_str().unwrap();
+            assert!(why.contains(code), "{why}");
+            let command = if side == "output" { MUTE_ALL } else { MIC_MUTE };
+            for args in [json!({}), json!({ "muted": true })] {
+                let refused = run(&mut setup.registry, command, args).unwrap_err();
+                let wanted = format!("cannot read the {side} mute: {why}");
+                assert_eq!(refused.message, wanted);
+            }
+        }
+        assert!(setup.source.mute_calls().is_empty());
+
+        for side in [AudioSide::Output, AudioSide::Input] {
+            setup.source.fail_mute_lookup(side, None);
+        }
+        read(&setup);
+        assert_eq!(status(&mut setup), known, "it works again");
+        setup
+            .source
+            .fail_mute_lookup(AudioSide::Output, Some(failed(-50)));
+        read(&setup);
+        setup.registry.sync(&|_| false);
+        assert_eq!(
+            setup.handle.device_mute(AudioSide::Output),
+            ControlState::Absent,
+            "forgotten while stopped"
+        );
+    }
+
+    #[test]
+    fn a_volume_that_could_not_be_read_is_not_a_device_without_a_volume() {
+        let mut setup = setup("au-volume-unread");
+        started(&mut setup);
+        let set = || setup.handle.set_device_volume(AudioSide::Output, 0.5);
+        setup.source.external_volume(None);
+        drained(&setup);
+        assert_eq!(set(), Err("this device has no volume control".into()));
+
+        let step = "look up the device's volume control";
+        let failed = TapError::Failed { step, status: -50 };
+        setup
+            .source
+            .fail_volume_lookup(AudioSide::Output, Some(failed.clone()));
+        setup.source.external_volume(Some(0.4));
+        drained(&setup);
+        assert_eq!(setup.handle.device_volume(AudioSide::Output), None);
+        assert_eq!(
+            set(),
+            Err(format!("cannot read the output volume: {failed}"))
+        );
+
+        setup.source.fail_volume_lookup(AudioSide::Output, None);
+        setup.source.external_volume(Some(0.4));
+        drained(&setup);
+        assert_eq!(set(), Ok(0.5));
+    }
+
+    #[test]
+    fn a_default_device_is_present_missing_or_failed_and_missing_while_stopped() {
+        use toolcrab_platform::DefaultDevice;
+        let mut setup = with_devices("au-default-device");
+        plug_in_mic(&setup);
+        let failed = |status| {
+            let step = "find a default device";
+            TapError::Failed { step, status }
+        };
+        let sides = |setup: &Setup| {
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.default_device(side))
+        };
+        let read = |setup: &Setup, output: Option<&str>| {
+            setup.source.emit(scene(), output);
+            drained(setup);
+            sides(setup)
+        };
+        let speakers = DefaultDevice::Present("speakers".into());
+        let mic = DefaultDevice::Present("mic".into());
+        assert_eq!(
+            read(&setup, Some("speakers")),
+            [speakers.clone(), mic.clone()]
+        );
+        assert_eq!(read(&setup, None), [DefaultDevice::Missing, mic.clone()]);
+
+        setup.source.fail_lookup(AudioSide::Output, Some(failed(1)));
+        let output_failed = DefaultDevice::Failed(failed(1));
+        assert_eq!(read(&setup, Some("speakers")), [output_failed.clone(), mic]);
+        setup.source.fail_lookup(AudioSide::Input, Some(failed(2)));
+        let input_failed = DefaultDevice::Failed(failed(2));
+        assert_eq!(
+            read(&setup, Some("speakers")),
+            [output_failed, input_failed.clone()],
+            "each side keeps its own error"
+        );
+        setup.source.fail_lookup(AudioSide::Output, None);
+        assert_eq!(read(&setup, Some("speakers")), [speakers, input_failed]);
+
+        setup.registry.sync(&|_| false);
+        assert_eq!(
+            sides(&setup),
+            [DefaultDevice::Missing, DefaultDevice::Missing],
+            "forgotten while stopped"
+        );
+    }
+
+    #[test]
     fn a_restart_on_another_default_output_posts_no_switch_notice() {
         let (mut setup, got) = with_notices("au-output-restart");
         setup.source.0.lock().unwrap().outputs =
@@ -2996,7 +3685,7 @@ pub(crate) mod tests {
             (Vec::new(), None),
             "forgotten while stopped"
         );
-        setup.source.0.lock().unwrap().snapshot.default_output = Some("desk".into());
+        setup.source.0.lock().unwrap().snapshot.default_output = Some("desk".to_string()).into();
         start(&mut setup);
         wait_until("the desk", || {
             setup.handle.outputs().1.as_deref() == Some("desk")
@@ -3819,6 +4508,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_tap_gives_its_step_and_number_to_the_agent_and_once_to_the_log() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        for (name, error, detail) in [
+            (
+                "au-detail-refused",
+                TapError::Refused {
+                    step: "create the refused test tap",
+                    status: -50,
+                },
+                "(create the refused test tap, error -50)",
+            ),
+            (
+                "au-detail-failed",
+                TapError::Failed {
+                    step: "run the failed test step",
+                    status: 0x8889_0004_u32 as i32,
+                },
+                "could not run the failed test step (error 0x88890004)",
+            ),
+        ] {
+            let mut setup = setup(name);
+            started(&mut setup);
+            setup.source.fail_taps(Some(error));
+            let args = json!({ "app": "Music", "volume": 50 });
+            let answer = run(&mut setup.registry, SET, args).unwrap_err();
+            assert!(answer.message.contains(detail), "{}", answer.message);
+            let mut apps = setup.handle.apps().into_iter();
+            let music = apps.find(|app| app.name == "Music").unwrap();
+            let listed = commands::app_json(&music, None, None);
+            let reason = listed["reason"].as_str().unwrap();
+            assert!(reason.contains(detail), "{reason}");
+            setup.source.emit(scene(), Some("speakers"));
+            drained(&setup);
+            let lines = logged();
+            let ours = lines.iter().filter(|line| line.contains(detail));
+            assert_eq!(ours.count(), 1, "{detail}");
+        }
+    }
+
+    #[test]
     fn audio_capture_allowed_after_the_notice_clears_it_without_another_change() {
         let mut setup = setup("au-refused-allowed");
         started(&mut setup);
@@ -4057,6 +4787,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_volume_comes_back_once_the_sound_server_answers_again() {
+        let failed = TapError::Failed {
+            step: "read the app's streams",
+            status: 111,
+        };
+        let mut setup = saved_volumes_failing("au-heal-server", failed.clone());
+        started(&mut setup);
+        let shown = || {
+            let mut apps = setup.handle.apps().into_iter();
+            let music = apps.find(|app| app.name == "Music").unwrap();
+            (music.volume, music.tap_error)
+        };
+        wait_until("the failure shows", || {
+            shown() == (30, Some(failed.clone()))
+        });
+        setup.source.fail_taps(None);
+        wait_until_within("healed", Duration::from_secs(3), || shown() == (30, None));
+        assert!(setup.source.taps().contains(&(vec![200], 0.09)));
+    }
+
+    #[test]
     fn a_healable_failure_backs_off_between_tries() {
         let mut setup = saved_volumes_failing("au-backoff", TapError::NoOutputDevice);
         started(&mut setup);
@@ -4098,6 +4849,63 @@ pub(crate) mod tests {
         wait_until("retried on the user's change", || {
             setup.source.taps().contains(&(vec![200], 0.16))
         });
+    }
+
+    #[test]
+    fn a_saved_volume_is_tried_once_without_an_audio_thread() {
+        let mut setup = saved_volumes_failing("au-no-thread", TapError::NoAudioThread);
+        started(&mut setup);
+        wait_until("first try", || starts_on(&setup, &[200]) == 1);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(starts_on(&setup, &[200]), 1);
+        let shown = || {
+            let mut apps = setup.handle.apps().into_iter();
+            let music = apps.find(|app| app.name == "Music").unwrap();
+            (music.volume, music.tap_error)
+        };
+        assert_eq!(shown(), (30, Some(TapError::NoAudioThread)));
+        setup.handle.set_volume(MUSIC, 40).unwrap();
+        wait_until("tried on the user's change", || {
+            starts_on(&setup, &[200]) == 2
+        });
+        nothing_scheduled(&setup, "and only once");
+    }
+
+    #[test]
+    fn a_duck_tap_is_tried_once_without_an_audio_thread() {
+        let (setup, ducking) = ducked_at_once("au-duck-no-thread");
+        setup.source.fail_taps(Some(TapError::NoAudioThread));
+        ducking.set(Some(0.2));
+        wait_until("tried", || starts_on(&setup, BROWSER) == 1);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(starts_on(&setup, BROWSER), 1);
+        assert_eq!(app_named(&setup, "com.example.Browser").tap_error, None);
+    }
+
+    #[test]
+    fn a_route_is_tried_once_without_an_audio_thread() {
+        let setup = with_devices("au-route-no-thread");
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        wait_until("the volume", || starts_on(&setup, &[200]) == 1);
+        drained(&setup);
+        setup.source.fail_taps(Some(TapError::NoAudioThread));
+        let _ = setup.handle.set_app_output(MUSIC, Some("desk"));
+        wait_until("the default tried too", || starts_on(&setup, &[200]) == 3);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(starts_on(&setup, &[200]), 3, "volume, desk, default");
+    }
+
+    #[test]
+    fn a_meter_is_tried_once_without_an_audio_thread() {
+        let mut setup = setup("au-meter-no-thread");
+        start(&mut setup);
+        setup.source.fail_taps(Some(TapError::NoAudioThread));
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.keep_metering();
+        drained(&setup);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(meter_tries(&setup), 2, "once for each playing app");
     }
 
     #[test]
@@ -6091,7 +6899,7 @@ pub(crate) mod tests {
         entered: std::sync::mpsc::Receiver<Vec<u32>>,
     }
 
-    type Outcome = std::thread::JoinHandle<Result<EqSetting, String>>;
+    type Outcome = std::thread::JoinHandle<Result<EqSetting, service::Refused>>;
 
     impl Overlap {
         /// Only `followers` follow the master; the others play their own flat.
@@ -8497,7 +9305,7 @@ pub(crate) mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct FakePlayers(Arc<Mutex<PlayersState>>);
+    pub(crate) struct FakePlayers(Arc<Mutex<PlayersState>>);
 
     impl service::Players for FakePlayers {
         fn list(&self) -> Result<Vec<service::PlayerFacts>, String> {
@@ -8519,6 +9327,11 @@ pub(crate) mod tests {
     }
 
     impl FakePlayers {
+        /// How many commands the players got.
+        pub(crate) fn commands(&self) -> usize {
+            self.0.lock().unwrap().commands.len()
+        }
+
         fn set_status(&self, id: &str, status: toolcrab_platform::PlaybackStatus) {
             for facts in &mut self.0.lock().unwrap().players {
                 if facts.player.id == id {
@@ -8548,7 +9361,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn with_players(name: &str) -> (Setup, FakePlayers) {
+    pub(crate) fn with_players(name: &str) -> (Setup, FakePlayers) {
         use toolcrab_platform::PlaybackStatus::*;
         let players = FakePlayers::default();
         players.0.lock().unwrap().players = vec![
@@ -9023,6 +9836,58 @@ pub(crate) mod tests {
         keep_panel_until(&setup, "the reason", || {
             setup.handle.level_error(AudioSide::Input) == Some(TapError::NoMicrophoneAccess)
         });
+    }
+
+    #[test]
+    fn a_failed_microphone_level_logs_its_own_error_once_whatever_the_screen_says() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        use toolcrab_platform::Permission;
+        capture_logs();
+        const LINE: &str = "no Input level on the default device: ";
+        const NO_ACCESS: &str = "Toolcrab is not allowed to use the microphone";
+        let failed = |step| TapError::Failed {
+            step,
+            status: 0x8889_000A_u32 as i32,
+        };
+        let blocked = Permission::Missing { can_request: false };
+        let in_use = failed("start the blocked test input");
+        let allowed = failed("start the allowed test input");
+        let fail = |name, error: &TapError, permission, told: &TapError| {
+            let setup = with_mic(name);
+            set_mic_access(&setup, Some(error.clone()));
+            setup.source.0.lock().unwrap().mic_permission = Some(permission);
+            setup.handle.set_mic_listening(true);
+            keep_panel_until(&setup, "the reason", || {
+                setup.handle.level_error(AudioSide::Input).as_ref() == Some(told)
+            });
+            drained(&setup);
+        };
+        let no_access = TapError::NoMicrophoneAccess;
+        fail("au-level-log-blocked", &in_use, blocked, &no_access);
+        fail(
+            "au-level-log-allowed",
+            &allowed,
+            Permission::Granted,
+            &allowed,
+        );
+        fail("au-level-log-denied", &no_access, blocked, &no_access);
+
+        let lines = logged();
+        for (step, line) in [
+            (
+                "start the blocked test input",
+                format!("{LINE}{NO_ACCESS}; {in_use}"),
+            ),
+            ("start the allowed test input", format!("{LINE}{allowed}")),
+        ] {
+            let ours: Vec<_> = lines.iter().filter(|line| line.contains(step)).collect();
+            assert_eq!(ours, [&line], "one line, with the code");
+        }
+        assert!(lines.contains(&format!("{LINE}{NO_ACCESS}")));
+        assert!(
+            !lines.contains(&format!("{LINE}{NO_ACCESS}; {NO_ACCESS}")),
+            "the source's own refusal is said once"
+        );
     }
 
     #[test]

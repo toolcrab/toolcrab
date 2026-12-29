@@ -7,6 +7,7 @@ use gpui::{App, Context, Entity, Subscription, Window, div, px};
 use gpui_component::{ActiveTheme, Disableable};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{Action, Run};
 use toolcrab_ui::{Lucide, QuickItem, QuickShape, ShowSection, host, tokens};
 
@@ -95,9 +96,10 @@ impl Render for QuickDictate {
             button == QuickButton::Stop,
             quick_tooltip(button, key.as_deref()),
         )
+        .debug_selector(|| "quick-dictation".into())
         .disabled(button == QuickButton::Transcribing);
         let (model, show_section) = (self.model.clone(), self.show_section.clone());
-        let toggle = toggle.on_click(move |_, window, cx| {
+        let toggle = toggle.on_first_click(move |_, window, cx| {
             if button == QuickButton::Setup {
                 if !show_section(ID, window, cx) {
                     host::show_tool(ID, cx);
@@ -138,8 +140,11 @@ mod tests {
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::{check_actions, quiet_host};
 
+    use super::super::sending::testing::{click_at, install, middle};
     use super::*;
+    use crate::service::testing::rig;
     use crate::ui::contract::DictationUi;
+    use crate::ui::panel::Phase;
 
     /// The commands sent, and how often the panels were closed.
     #[derive(Default)]
@@ -195,6 +200,56 @@ mod tests {
                 assert_eq!(told.get(), Some(accepted));
                 assert_eq!(model.read(cx).refusal.is_some(), !accepted);
             });
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_stops_a_dictation_or_opens_the_setup_once(cx: &mut TestAppContext) {
+        install(rig("ui-quick-row"), cx);
+        let shown = Rc::new(Cell::new(0));
+        let model = cx.update(|cx| {
+            cx.set_global(Seen::default());
+            cx.set_global(Host {
+                dispatch: |command, cx| {
+                    cx.global_mut::<Seen>().0.push(command.name);
+                    true
+                },
+                ..quiet_host()
+            });
+            let model = DictationModel::new(Default::default(), cx);
+            cx.set_global(DictationUi(model.clone()));
+            model
+        });
+        let show_section: ShowSection = Rc::new({
+            let shown = shown.clone();
+            move |id, _, _| {
+                assert_eq!(id, ID);
+                shown.set(shown.get() + 1);
+                true
+            }
+        });
+        let (_, cx) =
+            cx.add_window_view(|_, cx| QuickDictate::new(model.clone(), show_section, cx));
+        for (phase, button) in [
+            (Phase::Recording, QuickButton::Stop),
+            (Phase::Idle, QuickButton::Setup),
+        ] {
+            cx.update(|_, cx| {
+                model.update(cx, |model, _| model.phase = phase);
+                assert_eq!(quick_button(phase, &steps(cx)), button);
+            });
+            for (click_count, acts) in [(2, false), (3, false), (1, true), (2, false), (3, false)] {
+                click_at(middle("quick-dictation", cx), click_count, cx);
+                cx.run_until_parked();
+                let toggled = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Seen>().0));
+                let did = (toggled.len(), shown.take());
+                let expected = match (acts, button) {
+                    (false, _) => (0, 0),
+                    (true, QuickButton::Setup) => (0, 1),
+                    (true, _) => (1, 0),
+                };
+                assert_eq!(did, expected, "{button:?}: click {click_count}");
+            }
         }
     }
 

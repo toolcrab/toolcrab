@@ -19,6 +19,42 @@ use crate::feature::{Action, FeatureUi, OnChange, Run, SelectionAction, UiRegist
 use crate::host::Host;
 use crate::phrase::{Hearing, Offer, PhraseSource, Phrases};
 
+/// The click number `click_count` of a row of clicks, at `position`.
+#[cfg(test)]
+pub(crate) fn click_at(
+    position: gpui::Point<gpui::Pixels>,
+    click_count: usize,
+    window: &mut gpui::VisualTestContext,
+) {
+    let button = gpui::MouseButton::Left;
+    window.simulate_event(gpui::MouseDownEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.run_until_parked();
+}
+
+/// The key `name`, down and up.
+#[cfg(test)]
+pub(crate) fn press_key(name: &'static str, window: &mut gpui::VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse(name).unwrap();
+    window.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    window.simulate_event(gpui::KeyUpEvent { keystroke });
+    window.run_until_parked();
+}
+
 /// The settings the quiet host gives; set it as a global next to the host.
 pub struct TestSettings(pub Settings);
 

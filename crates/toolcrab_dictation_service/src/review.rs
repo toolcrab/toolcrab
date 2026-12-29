@@ -12,9 +12,9 @@ use toolcrab_speech::wav::{self, WavSink};
 
 use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, ENTER_FAILED, Error, Fault, Msg, NOT_PASTED_ACCESS,
-    NOT_PASTED_APP, NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS,
-    PASTE_FAILED, Refusal, SAVE_FAILED, SAVED, State,
+    COPIED, Controller, DELETE_FAILED, Dictation, ENTER_FAILED, Error, Fault, Msg,
+    NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE,
+    PASTE_DELAY_MS, PASTE_FAILED, Refusal, SAVE_FAILED, SAVED, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -264,7 +264,7 @@ impl Controller {
 
     /// Ends the continuation of `id`, whose recording just ended: its audio is cut back and
     /// its review, when open, takes the text as it was. Audio that cannot be cut back is
-    /// [`Error::Failed`]; the continuation has ended all the same.
+    /// [`Error::Logged`]; the continuation has ended all the same.
     pub(super) fn cancel_continuation(&mut self, id: &str, from: u32) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
             current.abort();
@@ -278,8 +278,8 @@ impl Controller {
         self.continued_done(id);
         cut.map(drop).map_err(|error| {
             let fault = Fault::of(error.context("the cancelled part stays in the audio"));
-            log::warn!("dictation {id}: {fault}");
-            Error::Failed(fault)
+            log::warn!("{DELETE_FAILED}: dictation {id}: {fault}");
+            Error::Logged(fault)
         })
     }
 

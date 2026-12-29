@@ -37,9 +37,10 @@ use ::windows::Win32::System::Threading::{
 use ::windows::Win32::System::Variant::VT_BLOB;
 use ::windows::core::{HRESULT, HSTRING, IUnknown, Interface, Ref, w};
 
+use super::audio::none_if_absent;
 use super::imaging::Com;
 use super::session_model::{self as model, ChangedApps};
-use crate::audio::{ChannelGains, TapError, TapMeter, peak_of};
+use crate::audio::{ChannelGains, TapError, TapMeter, output_there, peak_of};
 
 /// The format both streams use; Windows converts to and from the device's own.
 pub(super) const RATE: u32 = 48_000;
@@ -307,7 +308,7 @@ impl Link {
                 run(root, &meter, &received, &thread_stop, ready);
                 thread_alive.store(false, Ordering::Relaxed);
             })
-            .map_err(|_| failed("start the boost thread", HRESULT(0)))?;
+            .map_err(|error| not_spawned(&error))?;
         let mut link = Self {
             stop,
             alive,
@@ -343,7 +344,7 @@ impl Link {
         self.commands.send(Command::Quiet(done)).is_ok() && answer.recv_timeout(START_WAIT).is_ok()
     }
 
-    /// False once the thread ended by itself (the app or the device went).
+    /// False once the thread ended by itself; it logged why.
     pub(super) fn alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
@@ -363,6 +364,47 @@ fn failed(step: &'static str, error: HRESULT) -> TapError {
         step,
         status: error.0,
     }
+}
+
+/// The steps of a running link that can fail.
+const CAPTURE_ON: &str = "go on capturing the app's sound";
+const PLAY_ON: &str = "go on playing the app's sound";
+
+/// Why the link thread could not start, with the OS error code when `error` has one, else 0.
+fn not_spawned(error: &std::io::Error) -> TapError {
+    failed(
+        "start the boost thread",
+        HRESULT(error.raw_os_error().unwrap_or(0)),
+    )
+}
+
+/// Why the link thread could not be prepared, with the system's code in `error`.
+fn not_prepared(error: &anyhow::Error) -> TapError {
+    let code = error
+        .downcast_ref::<::windows::core::Error>()
+        .map_or(HRESULT(0), ::windows::core::Error::code);
+    failed("prepare the boost thread", code)
+}
+
+/// The log line of a link that runs without the "Pro Audio" priority, which Windows refused with
+/// `error`.
+fn no_priority_line(error: &::windows::core::Error) -> String {
+    let refused = failed("give the boost thread its audio priority", error.code());
+    format!("an app's capture goes on without the priority: {refused}")
+}
+
+/// The log line of a link that ends by itself, from what its last [`pump`] gave; `None` while it
+/// goes on.
+fn end_line(pumped: Result<(), TapError>) -> Option<String> {
+    let error = pumped.err()?;
+    Some(format!("an app's capture ended: {error}"))
+}
+
+/// The device to play on, from what the system `found`.
+fn output_device<T>(found: ::windows::core::Result<T>) -> Result<T, TapError> {
+    output_there(
+        none_if_absent(found).map_err(|error| failed("find the output device", error.code())),
+    )
 }
 
 /// A Win32 event handle, closed when dropped.
@@ -426,16 +468,16 @@ fn run(
 ) {
     let _com = match Com::init() {
         Ok(com) => com,
-        Err(_) => {
-            let _ = ready.send(Err(failed("prepare the boost thread", HRESULT(0))));
+        Err(error) => {
+            let _ = ready.send(Err(not_prepared(&error)));
             return;
         }
     };
     let mut index = 0u32;
     // SAFETY: a NUL-terminated task name; `index` receives the task index.
     let _pro_audio = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut index) }
-        .ok()
-        .map(ProAudio);
+        .map(ProAudio)
+        .inspect_err(|error| log::warn!("{}", no_priority_line(error)));
     let capture = match open_capture(root) {
         Ok(capture) => capture,
         Err(error) => {
@@ -463,7 +505,8 @@ fn run(
                 }
             }
         }
-        if packet && pump(&capture, render.as_mut(), meter, &mut input).is_err() {
+        if packet && let Some(line) = end_line(pump(&capture, render.as_mut(), meter, &mut input)) {
+            log::warn!("{line}");
             return;
         }
     }
@@ -517,10 +560,7 @@ fn open_render(output: &HSTRING, level: Arc<Level>) -> Result<Render, TapError> 
     let client: IAudioClient = unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .map_err(|error| failed("find the output device", error.code()))?;
-        let device = devices
-            .GetDevice(output)
-            .map_err(|_| TapError::NoOutputDevice)?;
-        device
+        output_device(devices.GetDevice(output))?
             .Activate(CLSCTX_ALL, None)
             .map_err(|error| failed("open the output device", error.code()))?
     };
@@ -573,7 +613,7 @@ fn frames_in(time: Duration) -> u32 {
 }
 
 /// Plays (or, without `render`, only keeps the samples of) every captured packet that is
-/// waiting. An error ends the link (the app or the device went).
+/// waiting. An error ends the link; it says whether the capture or the playback failed.
 ///
 /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
 fn pump(
@@ -581,10 +621,11 @@ fn pump(
     mut render: Option<&mut Render>,
     meter: &TapMeter,
     input: &mut [f32],
-) -> ::windows::core::Result<()> {
+) -> Result<(), TapError> {
+    let not_captured = |error: ::windows::core::Error| failed(CAPTURE_ON, error.code());
     loop {
         // SAFETY: a live capture client.
-        if unsafe { capture.client.GetNextPacketSize() }? == 0 {
+        if unsafe { capture.client.GetNextPacketSize() }.map_err(not_captured)? == 0 {
             return Ok(());
         }
         let mut data = std::ptr::null_mut();
@@ -598,7 +639,8 @@ fn pump(
                 None,
                 Some(&raw mut captured),
             )
-        }?;
+        }
+        .map_err(not_captured)?;
         if captured == 0 || flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
             captured = clock();
         }
@@ -611,9 +653,10 @@ fn pump(
             block.copy_from_slice(unsafe { std::slice::from_raw_parts(data as *const f32, count) });
         }
         // SAFETY: releases the packet `GetBuffer` gave.
-        unsafe { capture.client.ReleaseBuffer(frames) }?;
+        unsafe { capture.client.ReleaseBuffer(frames) }.map_err(not_captured)?;
         match render.as_deref_mut() {
-            Some(render) => play(render, meter, block, captured)?,
+            Some(render) => play(render, meter, block, captured)
+                .map_err(|error| failed(PLAY_ON, error.code()))?,
             None => meter.keep_samples(block, CHANNELS, 1.0, Instant::now()),
         }
     }
@@ -749,9 +792,17 @@ fn activate_loopback(root: u32) -> Result<IAudioClient, TapError> {
     result
         .ok()
         .map_err(|error| failed("capture the app's sound", error.code()))?;
-    client
-        .and_then(|client| client.cast().ok())
-        .ok_or_else(|| failed("capture the app's sound", HRESULT(0)))
+    loopback_client(client)
+}
+
+/// The audio client of a completed activation; the code is 0 when the system reported success
+/// but gave no object.
+fn loopback_client(activated: Option<IUnknown>) -> Result<IAudioClient, TapError> {
+    const STEP: &str = "capture the app's sound";
+    activated
+        .ok_or_else(|| failed(STEP, HRESULT(0)))?
+        .cast()
+        .map_err(|error| failed(STEP, error.code()))
 }
 
 #[cfg(test)]
@@ -767,6 +818,139 @@ mod tests {
             .collect();
         pids.sort_unstable();
         pids
+    }
+
+    #[test]
+    fn a_boost_has_no_output_device_only_when_windows_answers_with_none() {
+        use ::windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        assert_eq!(output_device(Ok(7)), Ok(7));
+        let answer = |code: HRESULT| output_device::<u32>(Err(code.into()));
+        assert_eq!(answer(NONE), Err(TapError::NoOutputDevice));
+        for code in [E_FAIL, E_ACCESSDENIED, E_INVALIDARG, SERVICE_NOT_RUNNING] {
+            assert_eq!(answer(code), Err(failed("find the output device", code)));
+        }
+    }
+
+    #[test]
+    fn a_link_thread_that_cannot_start_keeps_the_code_of_windows() {
+        use std::io::{Error, ErrorKind};
+        const NOT_ENOUGH_MEMORY: i32 = 8;
+        const NO_MORE_THREADS: i32 = 164;
+        let told = |error: Error| not_spawned(&error);
+        for code in [NOT_ENOUGH_MEMORY, NO_MORE_THREADS, 0, i32::MAX, -1] {
+            let error = told(Error::from_raw_os_error(code));
+            assert_eq!(error, failed("start the boost thread", HRESULT(code)));
+            assert_eq!(model::boost_retry(&error), model::BOOST_RETRY);
+        }
+        for without_code in [ErrorKind::OutOfMemory.into(), Error::other("no code")] {
+            assert_eq!(
+                told(without_code),
+                failed("start the boost thread", HRESULT(0))
+            );
+        }
+        assert_eq!(
+            told(Error::from_raw_os_error(NOT_ENOUGH_MEMORY)).to_string(),
+            "the audio system could not start the boost thread (error 0x00000008)"
+        );
+    }
+
+    #[test]
+    fn an_activation_without_an_audio_client_keeps_the_code_of_windows() {
+        use ::windows::Win32::Foundation::E_NOINTERFACE;
+        const STEP: &str = "capture the app's sound";
+        let (done, _completed) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
+        let other: IUnknown = handler.cast().unwrap();
+        let told = |activated| loopback_client(activated).err();
+        assert_eq!(told(Some(other)), Some(failed(STEP, E_NOINTERFACE)));
+        assert_eq!(told(None), Some(failed(STEP, HRESULT(0))), "no object");
+        assert_eq!(
+            model::boost_retry(&failed(STEP, E_NOINTERFACE)),
+            model::BOOST_RETRY
+        );
+    }
+
+    #[test]
+    fn a_link_thread_that_cannot_be_prepared_keeps_the_code_of_windows() {
+        use ::windows::Win32::Foundation::{E_OUTOFMEMORY, E_UNEXPECTED};
+        use anyhow::Context as _;
+        const STEP: &str = "prepare the boost thread";
+        for code in [E_OUTOFMEMORY, E_UNEXPECTED, HRESULT(0)] {
+            let answer: ::windows::core::Result<()> = Err(code.into());
+            let bare = anyhow::Error::from(::windows::core::Error::from(code));
+            let told = answer.context("initialising COM").unwrap_err();
+            assert_eq!(not_prepared(&bare), failed(STEP, code));
+            assert_eq!(not_prepared(&told), failed(STEP, code), "with a context");
+            assert_eq!(model::boost_retry(&not_prepared(&told)), model::BOOST_RETRY);
+        }
+        assert_eq!(
+            not_prepared(&anyhow::anyhow!("no code")),
+            failed(STEP, HRESULT(0))
+        );
+    }
+
+    #[test]
+    fn a_link_without_its_audio_priority_says_so_with_the_code_of_windows() {
+        const NO_SUCH_TASK: HRESULT = HRESULT(0x8007_060E_u32 as i32);
+        const ACCESS_DENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
+        for (code, shown) in [
+            (NO_SUCH_TASK, "0x8007060e"),
+            (ACCESS_DENIED, "0x80070005"),
+            (HRESULT(0), "0x00000000"),
+        ] {
+            assert_eq!(
+                no_priority_line(&code.into()),
+                format!(
+                    "an app's capture goes on without the priority: the audio system could not \
+                     give the boost thread its audio priority (error {shown})"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_that_ends_says_which_step_failed_and_the_code_of_windows() {
+        const INVALIDATED: HRESULT = HRESULT(0x8889_0004_u32 as i32);
+        assert_eq!(end_line(Ok(())), None, "it goes on");
+        let line = |step, code| end_line(Err(failed(step, code)));
+        assert_eq!(
+            line(CAPTURE_ON, INVALIDATED).as_deref(),
+            Some(
+                "an app's capture ended: the audio system could not go on capturing the app's \
+                 sound (error 0x88890004)"
+            )
+        );
+        assert_eq!(
+            line(PLAY_ON, INVALIDATED).as_deref(),
+            Some(
+                "an app's capture ended: the audio system could not go on playing the app's \
+                 sound (error 0x88890004)"
+            )
+        );
+        assert_eq!(
+            line(CAPTURE_ON, HRESULT(0)).as_deref(),
+            Some(
+                "an app's capture ended: the audio system could not go on capturing the app's \
+                 sound (error 0x00000000)"
+            ),
+            "an error without a code still ends it with a line"
+        );
+    }
+
+    #[test]
+    fn a_link_that_ended_is_tried_again_like_an_end_without_a_reason() {
+        for step in [CAPTURE_ON, PLAY_ON] {
+            for code in [HRESULT(0x8889_0004_u32 as i32), HRESULT(0)] {
+                let error = failed(step, code);
+                assert_eq!(model::boost_retry(&error), model::BOOST_RETRY);
+                assert_eq!(
+                    model::boost_problem(&error),
+                    Some(crate::audio::BoostProblem::CaptureFailed)
+                );
+            }
+        }
     }
 
     #[test]

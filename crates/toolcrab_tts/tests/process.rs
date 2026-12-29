@@ -527,6 +527,21 @@ fn a_missing_helper_is_named() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_helper_that_may_not_run_keeps_the_kind_of_the_refusal() {
+    let path = std::env::temp_dir().join(format!("toolcrab-tts-no-run-{}", std::process::id()));
+    std::fs::write(&path, "not a program").unwrap();
+    let refused = load(&ProcessEngine::new(path.clone()), "ok").unwrap_err();
+    std::fs::remove_file(&path).unwrap();
+    let Error::Io { kind, reason } = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(*kind, std::io::ErrorKind::PermissionDenied);
+    assert!(reason.contains(path.to_str().unwrap()), "{reason}");
+    assert!(refused.to_string().ends_with(reason), "{refused}");
+}
+
 #[test]
 fn a_helper_that_dies_while_idle_is_reaped_and_its_end_reported() {
     let engine = engine();

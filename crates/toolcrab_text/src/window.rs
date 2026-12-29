@@ -40,6 +40,7 @@ use toolcrab_text_service::service::TextService;
 use toolcrab_ui::action_row::{
     self, FieldShows, GroupClick, Line, Measured, Translate, action_group,
 };
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::feature::{Given, Origin, read_given, ready_action, run_if_ready};
 use toolcrab_ui::panel::{self, PopupWindow};
@@ -55,8 +56,9 @@ use crate::ui_contract::text_settings;
 
 /// The window's size in points.
 const SIZE: (f64, f64) = (420.0, 260.0);
-/// The least height, in points, it shrinks to where the display has less room by the selection.
-const FLOOR: f64 = 120.0;
+/// The least height, in points, it shrinks to where the display has less room by the selection: the
+/// longest failure is whole in every language, over the row and under a line of the text.
+const FLOOR: f64 = 150.0;
 /// The row's box, in points, from the window's bottom: a small button over the row's bottom
 /// padding (`pb_3`) and the surface's border.
 const ROW_BOX: f64 = action_row::ICON_BUTTON + 12.0 + 1.0;
@@ -885,7 +887,7 @@ impl Render for TextView {
                     "text-window-close-tip",
                     Some(close.clone().into()),
                     toolcrab_ui::panel_close_button("text-window-close", close)
-                        .on_click(|_, _, cx| on(Event::Button, cx)),
+                        .on_first_click(|_, _, cx| on(Event::Button, cx)),
                 ),
             );
         let body = div()
@@ -931,7 +933,6 @@ impl Render for TextView {
                     ("text-window-line-tip".into(), &|id, tip, element| {
                         tips.tipped_line(id, tip, element)
                     }),
-                    false,
                 )))
             }
             None => self
@@ -949,7 +950,7 @@ impl Render for TextView {
                 labelled_icon_button("text-window-read-aloud", read_given::ICON, title.clone())
                     .disabled(at_work)
                     .debug_selector(|| "text-window-read-aloud".into())
-                    .on_click(|_, _, cx| read_shown(cx));
+                    .on_first_click(|_, _, cx| read_shown(cx));
             right.push(tips.tipped("text-window-read-aloud-tip", Some(title), button));
         }
         if self.pastes {
@@ -957,7 +958,7 @@ impl Render for TextView {
             let button = labelled_icon_button("text-window-paste", copy::PASTE_ICON, label)
                 .disabled(at_work)
                 .debug_selector(|| "text-window-paste".into())
-                .on_click(|_, _, cx| paste_shown(cx));
+                .on_first_click(|_, _, cx| paste_shown(cx));
             let tip: SharedString = t!("text.window.paste").into();
             right.push(tips.tipped("text-window-paste-tip", Some(tip), button));
         }
@@ -965,7 +966,7 @@ impl Render for TextView {
         let button = labelled_icon_button("text-window-copy", copy::COPY_ICON, title.clone())
             .disabled(at_work)
             .debug_selector(|| "text-window-copy".into())
-            .on_click(|_, _, cx| copy_shown(cx));
+            .on_first_click(|_, _, cx| copy_shown(cx));
         right.push(tips.tipped("text-window-copy-tip", Some(title), button));
         let widths = vec![action_row::ICON_BUTTON; right.len()];
         let fit = measured.fit(action_row::left_room(SIZE.0, &widths, measured.translate()));
@@ -1035,6 +1036,7 @@ mod tests {
     };
     use toolcrab_text_service::actions;
     use toolcrab_text_service::testing::Gate;
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
     use toolcrab_ui::popup_tip::Tip;
     use toolcrab_ui::testing::{SharedBoard, TestSettings, quiet_host};
 
@@ -1864,6 +1866,67 @@ mod tests {
         assert!(window.debug_bounds("text-window-spinner").is_none());
         assert!(window.debug_bounds("text-window-line").is_some());
         assert!(window.debug_bounds("text-window-paragraph-0").is_some());
+    }
+
+    #[gpui::test]
+    fn a_failure_is_drawn_whole_beside_its_icon_and_the_text_gives_it_room(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        for (error, width, height, lines) in [
+            (RewriteError::TooLong, SIZE.0, SIZE.1, 1..=1),
+            (RewriteError::TooLong, SIZE.0, FLOOR, 1..=1),
+            (RewriteError::OutOfMemory, SIZE.0, FLOOR, 2..=3),
+            (RewriteError::OutOfMemory, 240.0, SIZE.1, 3..=9),
+        ] {
+            let at = format!("{error:?} at {width} x {height}");
+            let text = action_row::failure_text("en", &error).unwrap();
+            let work = Work::new("Selected\n".repeat(50), Some(actions::SUMMARIZE));
+            let (view, window) = cx.add_window_view(|_, _| TextView::new(work, true, languages()));
+            window.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+            view.update(window, |view, cx| {
+                view.take(vec![job::Event::End(Err(error))]);
+                cx.notify();
+            });
+            window.run_until_parked();
+            let line = window.debug_bounds(action_row::FAILED_LINE).expect(&at);
+            let measured =
+                window.update(|_, cx| failure_height(&text, f32::from(line.size.width), cx));
+            assert_eq!(f32::from(line.size.height), measured, "{at}");
+            let drawn = (measured / FAILURE_LINE_HEIGHT) as usize;
+            assert!(lines.contains(&drawn), "{at}: {drawn} lines");
+            let row = window.debug_bounds("text-window-row").expect("the row");
+            assert!(line.bottom() <= row.top(), "{at}: {line:?} {row:?}");
+            assert!(row.bottom() <= px(height as f32), "{at}: {row:?}");
+            assert!(line.right() <= px(width as f32 - 12.0), "{at}: {line:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_least_window_has_room_for_every_failure_in_every_language(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let width = SIZE.0 as f32 - 2.0 - 2.0 * 12.0;
+        let around = 1.0 + tokens::PANEL_TOP_ROW + 12.0 + ROW_BOX as f32;
+        for locale in toolcrab_ui::i18n::available() {
+            for key in [
+                action_row::ACTION_NO_MODEL,
+                action_row::ACTION_TOO_LONG,
+                action_row::ACTION_EMPTY_RESULT,
+                action_row::ACTION_CUT,
+                action_row::ACTION_NO_ROOM,
+                action_row::ACTION_OUT_OF_MEMORY,
+                action_row::ACTION_UNKNOWN,
+                action_row::ACTION_DROPPED,
+                action_row::ACTION_FAILED,
+            ] {
+                let sizes: [(&str, &dyn std::fmt::Display); 2] =
+                    [("needs", &12_345), ("busy", &12_345)];
+                let text = toolcrab_ui::i18n::text_in(locale, key, &sizes);
+                let line = cx.update(|cx| failure_height(&text, width, cx));
+                let left = FLOOR as f32 - around - line;
+                assert!(left >= FAILURE_LINE_HEIGHT, "{locale}: {left} left: {text}");
+            }
+        }
     }
 
     /// A click in the row of the window shown. Nothing runs after it: a fast run's end could
@@ -2701,6 +2764,74 @@ mod tests {
             "not ready as the window shows"
         );
         assert!(window.debug_bounds("text-window-copy").is_some());
+    }
+
+    /// The click number `click_count` of a row of clicks on `selector` drawn in `window`.
+    fn click_number(
+        click_count: usize,
+        selector: &'static str,
+        window: &mut VisualTestContext,
+        cx: &mut TestAppContext,
+    ) {
+        let position = window.debug_bounds(selector).expect(selector).center();
+        let button = gpui::MouseButton::Left;
+        window.simulate_event(gpui::MouseDownEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        window.simulate_event(gpui::MouseUpEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_read_aloud_reads_once(cx: &mut TestAppContext) {
+        installed_on(desk, cx);
+        let reads = register_reader(&Rc::new(Cell::new(true)), cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        until(&view(cx), "the run's end", ended, cx);
+        let window = hosted(frame, cx);
+        for row in [1, 2] {
+            for click_count in [1, 2, 3] {
+                click_number(click_count, "text-window-read-aloud", window, cx);
+                assert_eq!(reads.borrow().len(), row, "row {row}, click {click_count}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_later_clicks_of_a_row_begun_elsewhere_neither_close_the_window_nor_copy_nor_paste(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let board = board_holding_x();
+        FRONT.with(|front| *front.borrow_mut() = Some(AppId::bundle(NOTES)));
+        for (selector, writes) in [
+            ("text-window-close-tip", 0),
+            ("text-window-copy", 1),
+            ("text-window-paste", 2),
+        ] {
+            let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), Some(NOTES), cx);
+            until(&view(cx), "the run's end", ended, cx);
+            let before = board.0.writes().len();
+            let window = hosted(frame, cx);
+            for click_count in [2, 3] {
+                click_number(click_count, selector, window, cx);
+                after(PASTE_DELAY, cx);
+                assert!(shown(cx).is_some(), "{selector}, click {click_count}");
+                assert_eq!(board.0.writes().len(), before, "{selector}");
+            }
+            click_number(1, selector, window, cx);
+            after(PASTE_DELAY, cx);
+            assert_eq!(shown(cx), None, "{selector}: a click of its own");
+            assert_eq!(board.0.writes().len(), writes, "{selector}");
+        }
     }
 
     #[gpui::test]

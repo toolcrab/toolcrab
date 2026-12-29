@@ -16,7 +16,7 @@ use gpui::{
     Subscription, Window, canvas, div, fill, point, px, relative, size,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{Lucide, QuickItem, Section, t, tokens};
 
@@ -256,7 +256,7 @@ impl MonitorSection {
             )
             .tab_stop(true)
             .debug_selector(move || format!("monitor-wide-{}", id.name()))
-            .on_click(first_click(move |_, _, cx| toggle(id, !full, cx)))
+            .on_first_click(move |_, _, cx| toggle(id, !full, cx))
         });
         let header = h_flex()
             .h(px(CARD_HEADER))

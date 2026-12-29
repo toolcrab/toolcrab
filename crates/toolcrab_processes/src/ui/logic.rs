@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use toolcrab_ui::i18n::bytes as format_bytes;
-use toolcrab_ui::t;
+use toolcrab_core::fault::Cause;
+use toolcrab_ui::i18n::{bytes as format_bytes, text_in};
+use toolcrab_ui::{key, t};
 
 use crate::service::list::{Port, Row, Sort};
 use crate::service::stop::Reason;
@@ -82,17 +83,36 @@ pub fn empty_text(view: View) -> String {
 }
 
 /// Why a stop was refused or failed, for the row.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 pub fn reason_label(reason: &Reason) -> String {
+    reason_label_in(&toolcrab_ui::i18n::locale(), reason)
+}
+
+/// [`reason_label`] in the language `locale`.
+fn reason_label_in(locale: &str, reason: &Reason) -> String {
+    let text = |key| text_in(locale, key, &[]);
     match reason {
-        Reason::System(pid) => t!("processes.reason.system", pid = pid),
-        Reason::Ourselves => t!("processes.reason.ourselves"),
-        Reason::OurParent => t!("processes.reason.our_parent"),
-        Reason::NotYours => t!("processes.reason.not_yours"),
-        Reason::Protected(name) => t!("processes.reason.protected", name = name),
-        Reason::Ended => t!("processes.reason.ended"),
-        Reason::Failed(error) => t!("processes.reason.failed", error = error),
-        Reason::ForceNeeded => t!("processes.reason.force_needed"),
-        Reason::SurvivedForce => t!("processes.reason.survived_force"),
+        Reason::System(pid) => text_in(locale, key!("processes.reason.system"), &[("pid", pid)]),
+        Reason::Ourselves => text(key!("processes.reason.ourselves")),
+        Reason::OurParent => text(key!("processes.reason.our_parent")),
+        Reason::NotYours => text(key!("processes.reason.not_yours")),
+        Reason::Protected(name) => text_in(
+            locale,
+            key!("processes.reason.protected"),
+            &[("name", name)],
+        ),
+        Reason::Ended => text(key!("processes.reason.ended")),
+        Reason::Failed(fault) if fault.cause == Cause::NoPermission => {
+            text(key!("processes.reason.no_permission"))
+        }
+        Reason::Failed(_) => {
+            let why = toolcrab_ui::fault::reason_in(locale, Cause::Other);
+            text_in(locale, key!("processes.reason.failed"), &[("reason", &why)])
+        }
+        Reason::ParentsUnknown => text(key!("processes.reason.parents_unknown")),
+        Reason::ForceNeeded => text(key!("processes.reason.force_needed")),
+        Reason::SurvivedForce => text(key!("processes.reason.survived_force")),
     }
 }
 
@@ -249,6 +269,14 @@ pub fn hold<T: Clone, K: Eq + Hash>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::fault::Fault;
+
+    fn failed(cause: Cause) -> Reason {
+        Reason::Failed(Fault {
+            cause,
+            reason: "Operation not permitted (os error 1)".into(),
+        })
+    }
 
     fn port(cwd: Option<&str>) -> Port {
         Port {
@@ -343,8 +371,19 @@ mod tests {
             ),
             (Reason::Ended, "This process has ended."),
             (
-                Reason::Failed("no permission".into()),
-                "The process was not stopped: no permission",
+                failed(Cause::NoPermission),
+                "Toolcrab is not allowed to stop this process. It belongs to another user or to \
+                 the system, or it runs with higher rights.",
+            ),
+            (
+                failed(Cause::Other),
+                "The process was not stopped: something unexpected went wrong. Try again; the \
+                 log says why.",
+            ),
+            (
+                Reason::ParentsUnknown,
+                "Toolcrab could not check whether this process started it, so nothing was \
+                 stopped. Try again in a moment.",
             ),
             (
                 Reason::ForceNeeded,
@@ -363,6 +402,48 @@ mod tests {
             "this process has ended",
             "the CLI keeps its own English text"
         );
+    }
+
+    #[test]
+    fn a_failed_stop_says_its_cause_in_each_language_without_the_raw_error() {
+        let shown = [
+            failed(Cause::NoPermission),
+            failed(Cause::Other),
+            Reason::ParentsUnknown,
+            Reason::Ended,
+        ];
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let code = language.code;
+            let texts = shown.each_ref().map(|reason| reason_label_in(code, reason));
+            for (n, text) in texts.iter().enumerate() {
+                for raw in ["os error", "not permitted", "%{", "processes."] {
+                    assert!(!text.contains(raw), "{code}: {text}");
+                }
+                assert!(!texts[..n].contains(text), "{code}: {text} twice");
+                assert!(
+                    code == "en" || *text != reason_label_in("en", &shown[n]),
+                    "{text} untranslated in {code}"
+                );
+            }
+            let unexpected = toolcrab_ui::fault::reason_in(code, Cause::Other);
+            assert!(texts[1].ends_with(&unexpected), "{code}: {}", texts[1]);
+            for cause in [
+                Cause::DiskFull,
+                Cause::FileGone,
+                Cause::Busy,
+                Cause::TimedOut,
+            ] {
+                let text = reason_label_in(code, &failed(cause));
+                assert_eq!(text, texts[1], "{code}: no sentence about files");
+            }
+        }
+        for cause in Cause::ALL {
+            assert_eq!(
+                failed(cause).to_string(),
+                "the process was not stopped: Operation not permitted (os error 1)",
+                "agents and the CLI keep the detail"
+            );
+        }
     }
 
     #[test]

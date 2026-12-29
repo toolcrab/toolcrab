@@ -56,6 +56,57 @@ fn failed<T: std::fmt::Debug>(result: Result<T, Error>) -> Fault {
     }
 }
 
+/// The failure that the service says it has logged.
+fn failed_and_logged<T: std::fmt::Debug>(result: Result<T, Error>) -> Fault {
+    match result {
+        Err(Error::Logged(fault)) => fault,
+        other => panic!("expected a logged failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn each_prompt_that_cannot_be_deleted_is_logged_once_and_the_first_is_the_answer() {
+    toolcrab_core::testing::capture_logs();
+    let rig = rig("undeleted-prompts");
+    let store = rig.store();
+    let ids = [1, 2, 3].map(|n| {
+        let id = saved_done(&rig, n, &one(1));
+        as_prompt(&store, store.load(&id).unwrap().unwrap())
+    });
+    let handle = rig.start();
+    let listed = || -> Vec<String> {
+        let dictations = handle.snapshot().dictations;
+        dictations.iter().rev().map(|d| d.id.clone()).collect()
+    };
+    assert_eq!(listed(), ids, "oldest first");
+    let stay = [&ids[0], &ids[2]];
+    let kept = stay.map(|id| keep(&rig, id));
+
+    let fault = failed_and_logged(handle.delete_prompts());
+    let root = rig.root().display().to_string();
+    let lines = || {
+        let mut lines = toolcrab_core::testing::logged();
+        lines.retain(|line| line.contains(&root));
+        lines
+    };
+    let logged = lines();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    for (line, id) in logged.iter().zip(stay) {
+        assert!(
+            line.starts_with(&format!("cannot delete dictation {id}: cannot remove")),
+            "{line}"
+        );
+    }
+    assert!(logged[0].ends_with(&fault.reason), "{fault}");
+    assert!(told(&rig).is_empty(), "its list says it, no notice");
+    assert_eq!(listed(), stay.map(String::clone));
+
+    drop(kept);
+    assert_eq!(handle.delete_prompts(), Ok(2));
+    assert_eq!(lines().len(), 2, "a delete that works logs nothing");
+    handle.shutdown();
+}
+
 /// The notices so far, each [`DELETE_FAILED`] as an error, with the keys that say what to do.
 fn told(rig: &Rig) -> Vec<&'static str> {
     lock(&rig.glances.0)
@@ -77,14 +128,22 @@ fn told(rig: &Rig) -> Vec<&'static str> {
 
 #[test]
 fn a_discard_that_cannot_delete_lists_the_recording_at_once_and_says_why() {
+    toolcrab_core::testing::capture_logs();
     let rig = rig("undeleted-discard");
+    let stays = format!("cannot remove {}", rig.root().display());
+    let lines = || {
+        let mut lines = toolcrab_core::testing::logged();
+        lines.retain(|line| line.contains(&stays));
+        lines
+    };
     let handle = rig.start();
     let id = handle.start_recording().unwrap();
     rig.record(&id, &one(1), one(1).len());
     let kept = keep(&rig, &id);
 
-    let fault = failed(handle.discard());
-    assert!(fault.reason.contains("cannot remove"), "{fault}");
+    let fault = failed_and_logged(handle.discard());
+    assert!(fault.reason.starts_with(&stays), "{fault}");
+    assert_eq!(lines(), [format!("{DELETE_FAILED}: {fault}")]);
     #[cfg(unix)]
     assert_eq!(fault.cause, Cause::NoPermission);
     assert_eq!(told(&rig), [fault.cause.text()]);
@@ -107,6 +166,7 @@ fn a_discard_that_cannot_delete_lists_the_recording_at_once_and_says_why() {
     );
     handle.discard().unwrap();
     assert_eq!(told(&rig).len(), 1, "that one went");
+    assert_eq!(lines().len(), 1, "a discard that works logs nothing");
     handle.shutdown();
 
     let handle = rig.start();
@@ -132,7 +192,7 @@ fn a_failed_discard_during_a_live_job_ends_it_and_decodes_the_kept_recording_und
     let handle = rig.start();
     let id = rig.hold_live_job(&handle);
     let kept = keep(&rig, &id);
-    failed(handle.discard());
+    failed_and_logged(handle.discard());
     let shown = find(&handle, &id);
     assert_eq!((shown.state, shown.recovered), (State::Pending, true));
     assert!(shown.chunks.is_empty(), "nothing of the ended job");
@@ -155,7 +215,7 @@ fn a_failed_delete_of_what_records_or_is_decoded_leaves_neither_state_behind() {
     let id = handle.start_recording().unwrap();
     rig.record(&id, &one(1), one(1).len());
     let kept = keep(&rig, &id);
-    let fault = failed(handle.delete(&id));
+    let fault = failed_and_logged(handle.delete(&id));
     assert_eq!(
         told(&rig),
         [fault.cause.text()],
@@ -214,7 +274,7 @@ fn a_failed_delete_during_a_continuation_ends_its_review() {
     wait_state(&handle, &id, State::Done);
     handle.review_continue(&id, None, None).unwrap();
     let kept = keep(&rig, &id);
-    failed(handle.delete(&id));
+    failed_and_logged(handle.delete(&id));
     let snapshot = handle.snapshot();
     assert_eq!((snapshot.recording, snapshot.review), (None, None));
     assert_eq!(told(&rig).len(), 1);
@@ -225,6 +285,12 @@ fn a_failed_delete_during_a_continuation_ends_its_review() {
 
 #[test]
 fn a_cancelled_part_that_stays_in_the_audio_is_told_and_the_dictation_is_as_before() {
+    toolcrab_core::testing::capture_logs();
+    let lines = || {
+        let mut lines = toolcrab_core::testing::logged();
+        lines.retain(|line| line.contains("the cancelled part stays"));
+        lines
+    };
     let rig = rig("undeleted-part");
     rig.install();
     let handle = rig.start_with(DictationSettings {
@@ -241,8 +307,18 @@ fn a_cancelled_part_that_stays_in_the_audio_is_told_and_the_dictation_is_as_befo
     read_only.set_readonly(true);
     fs::set_permissions(&audio, read_only).unwrap();
 
-    let fault = failed(handle.discard());
-    assert!(fault.reason.contains("the cancelled part stays"), "{fault}");
+    let discarded = handle.discard();
+    let one_line = lines();
+    assert_eq!(one_line.len(), 1, "{one_line:?}");
+    let fault = failed_and_logged(discarded);
+    assert_eq!(
+        one_line,
+        [format!("{DELETE_FAILED}: dictation {id}: {fault}")]
+    );
+    let why = "the cancelled part stays in the audio: ";
+    assert!(fault.reason.starts_with(why), "{fault}");
+    #[cfg(unix)]
+    assert!(fault.reason.ends_with("(os error 13)"), "{fault}");
     assert_eq!(told(&rig), [fault.cause.text()]);
     let snapshot = handle.snapshot();
     assert_eq!(snapshot.recording, None);
@@ -258,6 +334,85 @@ fn a_cancelled_part_that_stays_in_the_audio_is_told_and_the_dictation_is_as_befo
         "the next continuation starts where the dictation ends: {samples}"
     );
     assert_eq!(told(&rig).len(), 1);
+    assert_eq!(lines().len(), 1, "a discard that works logs nothing");
+    handle.shutdown();
+}
+
+/// The lines so far of dictation `id` of `rig` that a save of it failed, each with its cause.
+#[cfg(unix)]
+fn unsaved(rig: &Rig, id: &str) -> Vec<String> {
+    let start = format!("cannot save dictation {id}: ");
+    let root = rig.root().display().to_string();
+    let mut lines = toolcrab_core::testing::logged();
+    lines.retain(|line| line.starts_with(&start) && line.contains(&root));
+    for line in &lines {
+        assert!(line.contains("(os error 13)"), "{line}");
+    }
+    lines
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_that_can_be_neither_deleted_nor_saved_logs_the_failed_save_once() {
+    toolcrab_core::testing::capture_logs();
+    let rig = rig("unsaved-waiting");
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    rig.record(&id, &one(1), one(1).len());
+    let kept = keep(&rig, &id);
+    failed_and_logged(handle.discard());
+    let shown = find(&handle, &id);
+    assert_eq!(shown.waiting, Some(Waiting::NoModel));
+    assert_eq!(unsaved(&rig, &id).len(), 1, "{:?}", unsaved(&rig, &id));
+    handle.shutdown();
+
+    let handle = rig.start();
+    assert_eq!(find(&handle, &id), shown);
+    assert_eq!(unsaved(&rig, &id).len(), 2, "one more at the next start");
+    handle.shutdown();
+
+    drop(kept);
+    let handle = rig.start();
+    assert_eq!(find(&handle, &id), shown);
+    assert_eq!(rig.store().load(&id).unwrap(), Some(shown));
+    assert_eq!(unsaved(&rig, &id).len(), 2, "a good save logs none");
+    handle.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dictation_decoded_while_it_cannot_be_saved_logs_that_once_until_a_save_works() {
+    toolcrab_core::testing::capture_logs();
+    let rig = rig("unsaved-decoded");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.hold) = Some(7);
+    let id = rig.dictate(&handle, &one(7));
+    wait_for("the decode", || {
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    assert!(unsaved(&rig, &id).is_empty());
+
+    let kept = keep(&rig, &id);
+    failed(handle.delete(&id));
+    rig.release_decode();
+    assert_eq!(wait_state(&handle, &id, State::Done).text, "w7.");
+    assert_eq!(unsaved(&rig, &id).len(), 1, "{:?}", unsaved(&rig, &id));
+
+    let edit = || handle.edit(&id, "Mine.");
+    failed(edit());
+    assert_eq!(unsaved(&rig, &id).len(), 1, "its caller logs it");
+    drop(kept);
+    edit().unwrap();
+    fs::remove_file(rig.store().audio_path(&id).unwrap()).unwrap();
+
+    let kept = keep(&rig, &id);
+    rig.clock.advance(400 * DAY_MS);
+    wait_for("the retention", || {
+        find(&handle, &id).audio == Audio::Expired
+    });
+    assert_eq!(unsaved(&rig, &id).len(), 2, "it was saved in between");
+    drop(kept);
     handle.shutdown();
 }
 

@@ -15,12 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, AnyView, App, Context, Entity, Focusable, FontFeatures, HighlightStyle,
-    MouseButton, SharedString, StyledText, Subscription, Task, Window, canvas, div, px,
+    MouseButton, Pixels, SharedString, StyledText, Subscription, Task, Window, canvas, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::popover::Popover;
 use gpui_component::progress::Progress;
 use gpui_component::spinner::Spinner;
@@ -31,6 +31,8 @@ use toolcrab_core::Command;
 use toolcrab_core::calendar;
 use toolcrab_platform::Capability;
 use toolcrab_ui::action_row::{GroupClick, Line, Measured, action_group, line_content};
+use toolcrab_ui::attention::Tone;
+use toolcrab_ui::failure_line::{failure_height, failure_line};
 use toolcrab_ui::feature::Done;
 use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::popup_tip::PopupTips;
@@ -44,9 +46,9 @@ use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
 use super::language_picker::{add_language, applied_codes};
 use super::logic::{
-    self, ChipId, LanguageHint, ListSource, Listing, MainButton, Narrow, Player, PromptAction,
-    RowActions, RowKey, RowKind, RowView, Save, Status, Step, blocker_text, day_text, main_button,
-    mic_problem_text, row_view, section_height, setup, status_text,
+    self, ChipId, Item, LanguageHint, ListSource, Listing, MainButton, Narrow, Player,
+    PromptAction, RowActions, RowKey, RowKind, RowView, Save, Status, Step, blocker_text, day_text,
+    main_button, mic_problem_text, row_view, section_height, setup, status_text,
 };
 use super::panel::{self, Levels, Phase, TICK, elapsed_text, level_meter, translate_to};
 use super::panel_actions::{
@@ -61,7 +63,7 @@ use crate::commands::{
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnEachPress, OnFirstClick, TriggerOnFirstClick};
 
 /// The language suggestion's sentence, with its tooltip.
 pub(super) const HINT_TIP: &str = "dictation-hint-tip";
@@ -70,6 +72,34 @@ const PLAY_TICK: Duration = Duration::from_millis(100);
 /// The editor grows with its text up to this many lines, then scrolls; it stays within
 /// [`logic::OPEN_TEXT_MAX_HEIGHT`].
 const EDITOR_ROWS: usize = 6;
+/// The padding of a row at its left and right end.
+const ROW_PADDING: f32 = 8.0;
+/// Between the parts of a row that stand under each other.
+const ROW_LINE_GAP: f32 = 2.0;
+/// A closed row that has no words: its buttons beside its time line, with padding.
+const WORDLESS_ROW_HEIGHT: f32 = 30.0;
+/// The [`failure_line`] of a row.
+const ROW_FAILURE: &str = "dictation-row-failure";
+/// The [`failure_line`] of a refused Delete, Copy or Retry, under its row.
+const ROW_REFUSED: &str = "dictation-row-refused";
+/// The [`failure_line`] of a refused Save, under the editor's buttons.
+const EDIT_REFUSED: &str = "dictation-edit-refused";
+/// The [`failure_line`] of a refused change in the open row.
+const CHANGE_REFUSED: &str = "dictation-change-refused";
+/// The [`failure_line`] of the speaker's problem in the open row.
+const SPEAKER_PROBLEM: &str = "dictation-speaker-problem";
+/// The [`failure_line`] of a refused new tag, at the end of the tag popover.
+const TAG_REFUSED: &str = "dictation-tag-refused";
+/// The [`failure_line`] of a refused Rename or Delete in the tags popover.
+const MANAGE_REFUSED: &str = "dictation-tags-manage-refused";
+/// The [`failure_line`] of what keeps the main button disabled.
+const START_BLOCKED: &str = "dictation-start-blocked";
+/// Between the lines under the main button.
+const TOP_LINE_GAP: f32 = 4.0;
+/// The [`failure_line`] of the microphone's problem.
+const MIC_PROBLEM: &str = "dictation-mic-problem";
+/// The [`failure_line`] of a start that did not happen.
+const START_REFUSAL: &str = "dictation-start-refusal";
 
 pub(super) fn has_hotkeys() -> bool {
     toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys))
@@ -115,13 +145,78 @@ fn paste_hint(step: &Step, cx: &App) -> Option<String> {
         .flatten()
 }
 
-/// The section's height now, from the model.
+/// What the failure sentences of `items` add to the height of the list in a section `width` points
+/// wide: those of the rows the list is sized for. In a row without words the sentence first takes
+/// the room of the words.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+fn failures_height(items: &[Item], width: f32, cx: &App) -> f32 {
+    let added = |item: &Item| {
+        let status = row_view(item, 0).status;
+        let text = status_text(&status).filter(|_| matches!(status, Status::Failed(_)))?;
+        let sentence = ROW_LINE_GAP + failure_height(&text, width - 2.0 * ROW_PADDING, cx);
+        let free = match item.preview.is_empty() {
+            true => logic::ROW_HEIGHT - WORDLESS_ROW_HEIGHT,
+            false => 0.0,
+        };
+        Some((sentence - free).max(0.0))
+    };
+    let sized_for = items.iter().take(logic::VISIBLE_ROWS);
+    sized_for.filter_map(added).sum()
+}
+
+/// What went wrong with the microphone and the last start: the id, the tone and the sentence of
+/// each [`failure_line`] under the main button, in their order.
+fn top_failures(model: &DictationModel) -> impl Iterator<Item = (&'static str, Tone, String)> {
+    let mic = model.mic.as_ref().map(mic_problem_text);
+    let refusal = model.refusal.clone();
+    let failures = [
+        mic.map(|text| (MIC_PROBLEM, Tone::Warning, text)),
+        refusal.map(|text| (START_REFUSAL, Tone::Error, text)),
+    ];
+    failures.into_iter().flatten()
+}
+
+/// What [`top_failures`] add to the height of a section `width` points wide.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+fn top_failures_height(model: &DictationModel, width: f32, cx: &App) -> f32 {
+    top_failures(model)
+        .map(|(_, _, text)| TOP_LINE_GAP + failure_height(&text, width, cx))
+        .sum()
+}
+
+/// The section's height before its view is drawn, from the model.
 pub fn wanted_height(cx: &App) -> f32 {
+    wanted_height_in(Drawn::FIRST, None, cx)
+}
+
+/// The sizes of a drawn section that its height follows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drawn {
+    width: f32,
+    /// The height of the row with the speech model's state.
+    model_state: f32,
+}
+
+impl Drawn {
+    /// Before the section is drawn.
+    const FIRST: Self = Self {
+        width: tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING,
+        model_state: logic::MODEL_STATE_HEIGHT,
+    };
+}
+
+/// The height now of a section last drawn as `drawn`, from the model and the reason under a row
+/// whose Delete, Copy or Retry was refused.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+fn wanted_height_in(drawn: Drawn, row_refused: Option<&str>, cx: &App) -> f32 {
     let Some(ui) = cx.try_global::<DictationUi>() else {
-        return section_height(&[], 0, 0, 0, false);
+        return section_height(&[], 0, 0, false);
     };
     let model = ui.0.read(cx);
-    let notes = usize::from(model.refusal.is_some()) + usize::from(model.mic.is_some());
+    let top_failures = top_failures_height(model, drawn.width, cx);
     let items = model.items.clone();
     let chips = logic::has_chips(&model.tags);
     let today = calendar::local_day(now_ms(), offset_at(now_ms()));
@@ -140,7 +235,17 @@ pub fn wanted_height(cx: &App) -> f32 {
     } else {
         0.0
     };
-    section_height(&steps, notes, items.len(), days, chips) + hint + paste_hint
+    let failures = failures_height(&items, drawn.width, cx);
+    let row_refused = row_refused.map_or(0.0, |reason| {
+        ROW_LINE_GAP + failure_height(reason, drawn.width - 2.0 * ROW_PADDING, cx)
+    });
+    let has_model_state = (steps.iter()).any(|step| matches!(step, Step::Model { done: false }));
+    let model_state = match has_model_state {
+        true => (drawn.model_state - logic::MODEL_STATE_HEIGHT).max(0.0),
+        false => 0.0,
+    };
+    let height = section_height(&steps, items.len(), days, chips);
+    height + top_failures + model_state + hint + paste_hint + failures + row_refused
 }
 
 /// The language suggestion now, from the model and the chosen languages.
@@ -165,16 +270,18 @@ pub(super) fn language_hint_view(
     let theme = cx.theme();
     let code = hint.code;
     let add = Button::new("dictation-hint-add")
+        .debug_selector(|| "dictation-hint-add".into())
         .info()
         .small()
         .label(hint.add.clone())
-        .on_click(move |_, _, cx| add_language(code, cx));
+        .on_first_click(move |_, _, cx| add_language(code, cx));
     let dismiss = icon_button(
         "dictation-hint-dismiss",
         Lucide::X,
         t!("dictation.language_hint.dismiss"),
     )
-    .on_click(|_, _, cx| {
+    .debug_selector(|| "dictation-hint-dismiss".into())
+    .on_first_click(|_, _, cx| {
         host::dispatch(logic::dismiss_hint(), cx);
     });
     if let Some(tips) = panel_tips {
@@ -194,11 +301,12 @@ pub(super) fn language_hint_view(
             .into_any_element();
     }
     let settings = Button::new("dictation-hint-settings")
+        .debug_selector(|| "dictation-hint-settings".into())
         .info()
         .outline()
         .small()
         .label(t!("dictation.language_hint.settings"))
-        .on_click(|_, _, cx| host::show_settings(ID, cx));
+        .on_first_click(|_, _, cx| host::show_settings(ID, cx));
     v_flex()
         .gap(px(6.0))
         .p_2()
@@ -239,12 +347,13 @@ pub fn section(
     cx: &mut App,
 ) -> Section {
     let view = cx.new(|cx| DictationSection::new(model, shared, presentation, cx));
+    let height_view = view.clone();
     Section {
         id: ID,
         title_key: toolcrab_ui::key!("dictation.section.title"),
         icon: Lucide::MicAudioLines.into(),
         view: AnyView::from(view),
-        height: Rc::new(wanted_height),
+        height: Rc::new(move |cx| height_view.read(cx).height(cx)),
         focus: Rc::new(|_, _| {}),
         preferred_width: None,
     }
@@ -406,9 +515,11 @@ pub struct DictationSection {
     refused: Option<(String, String)>,
     /// The Delete of a dictation under way; until it ends no other one is sent.
     deleting: Change,
-    /// The row whose Delete was refused, and why; until the next one or until the dictation is
-    /// gone.
-    delete_refused: Option<(String, String)>,
+    /// The Retry of a dictation under way; until it ends no other one is sent.
+    retrying: Change,
+    /// The row whose Delete, Copy or Retry was refused, and why; until the next of these or until
+    /// the dictation is gone.
+    row_refused: Option<(String, String)>,
     /// The change under way of either popover of tags: a new tag, a new name, a tag or the finished
     /// prompts deleted. Until it ends another one is ignored, both fields are read-only, neither
     /// popover opens, closes or shows something else, and the list is not narrowed.
@@ -426,6 +537,7 @@ pub struct DictationSection {
     /// The width of the open row's line of text actions, measured at paint, in window pixels:
     /// the buttons that fit it are fitted by it on the next draw.
     actions_width: Rc<Cell<f32>>,
+    drawn: Drawn,
     _model: Subscription,
 }
 
@@ -459,15 +571,47 @@ impl DictationSection {
             editor: None,
             refused: None,
             deleting: Change::default(),
-            delete_refused: None,
+            retrying: Change::default(),
+            row_refused: None,
             changing: Change::default(),
             acting: Change::default(),
             offer: None,
             shown_open: None,
             bar: toolcrab_ui::seek::SeekTrack::default(),
             actions_width: Rc::default(),
+            drawn: Drawn::FIRST,
             _model: observed,
         }
+    }
+
+    /// The height the section wants now.
+    fn height(&self, cx: &App) -> f32 {
+        let row_refused = self.row_refused.as_ref();
+        wanted_height_in(self.drawn, row_refused.map(|(_, why)| why.as_str()), cx)
+    }
+
+    /// Fills its parent, unseen, and has `keep` put the parent's drawn size in [`Self::drawn`].
+    fn measure(
+        keep: fn(&mut Drawn, gpui::Size<Pixels>),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let section = cx.weak_entity();
+        canvas(
+            move |bounds, window, cx| {
+                window.defer(cx, move |_, cx| {
+                    let _ = section.update(cx, |this, cx| {
+                        let before = this.drawn;
+                        keep(&mut this.drawn, bounds.size);
+                        if this.drawn != before {
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Makes the fields on the first draw and follows a change of language.
@@ -705,18 +849,31 @@ impl DictationSection {
         if self.deleting.under_way() {
             return;
         }
-        self.set_delete_refused(None);
+        self.deleting = self.send_for_row(DELETE, id, cx);
+    }
+
+    /// Retry of row `id`, which says why when it is refused.
+    fn retry_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.retrying.under_way() {
+            return;
+        }
+        self.retrying = self.send_for_row(RETRY, id, cx);
+    }
+
+    /// Sends command `name` for the dictation `id`; its row says why when it is refused.
+    fn send_for_row(&mut self, name: &'static str, id: &str, cx: &mut Context<Self>) -> Change {
+        self.set_row_refused(None);
         let id = id.to_string();
-        let command = Command::new(DELETE, json!({ "id": id }));
-        self.deleting = send_detached(command, cx, |view: &mut Self, reason, _| {
-            view.set_delete_refused(Some((id, reason)));
-        });
+        let command = Command::new(name, json!({ "id": id }));
+        send_detached(command, cx, |view: &mut Self, reason, _| {
+            view.set_row_refused(Some((id, reason)));
+        })
     }
 
     /// The rows it stood under and stands under now are measured again: they may be out of view.
-    fn set_delete_refused(&mut self, refused: Option<(String, String)>) {
-        let before = std::mem::replace(&mut self.delete_refused, refused);
-        for (id, _) in before.iter().chain(&self.delete_refused) {
+    fn set_row_refused(&mut self, refused: Option<(String, String)>) {
+        let before = std::mem::replace(&mut self.row_refused, refused);
+        for (id, _) in before.iter().chain(&self.row_refused) {
             if let Some(ix) = self.listing.as_ref().and_then(|l| l.item_of(id)) {
                 self.rows.remeasure(ix);
             }
@@ -978,6 +1135,7 @@ impl DictationSection {
         let model = self.model.read(cx);
         let state = main_button(model.phase, model.model.is_some(), steps);
         let button = Button::new("dictation-main")
+            .debug_selector(|| "dictation-main".into())
             .large()
             .h(px(logic::BUTTON_HEIGHT))
             .flex_1();
@@ -996,19 +1154,20 @@ impl DictationSection {
                 .label(t!("dictation.panel.transcribing"))
                 .disabled(true),
         }
-        .on_click(cx.listener(|view, _, _, cx| view.press(cx)));
+        .on_first_click(cx.listener(|view, _, _, cx| view.press(cx)));
         let paused = model.paused;
         let recording = state == MainButton::Stop;
         let pause = recording.then(|| {
             let (icon, tooltip, command) = panel::pause_control(paused);
             let from = self.presentation;
             Button::new("dictation-pause")
+                .debug_selector(|| "dictation-pause".into())
                 .large()
                 .h(px(logic::BUTTON_HEIGHT))
                 .w(px(logic::BUTTON_HEIGHT))
                 .icon(icon)
                 .tooltip(toolcrab_ui::tooltip::text(t!(tooltip)))
-                .on_click(move |_, _, cx| dispatch_with(from, command, json!({}), cx))
+                .on_first_click(move |_, _, cx| dispatch_with(from, command, json!({}), cx))
         });
         let row = h_flex()
             .gap(px(tokens::GAP))
@@ -1023,12 +1182,13 @@ impl DictationSection {
                 .text_color(color)
                 .child(text)
         };
-        let mut block = v_flex().gap_1().child(row);
+        let mut block = v_flex().gap(px(TOP_LINE_GAP)).child(row);
         if let MainButton::Dictate {
             blocked: Some(blocker),
         } = state
         {
-            block = block.child(small(blocker_text(blocker), theme.warning));
+            let text = blocker_text(blocker);
+            block = block.child(failure_line(START_BLOCKED, Tone::Warning, text, cx));
         } else if let Some(paused_for) = paused.then(|| self.shared.paused_for()).flatten() {
             block = block.child(small(panel::paused_text(paused_for), theme.warning));
         } else {
@@ -1045,13 +1205,8 @@ impl DictationSection {
                 theme.muted_foreground,
             ));
         }
-        if let Some(problem) = &model.mic {
-            block = block.child(small(mic_problem_text(problem), theme.warning));
-        }
-        if let Some(refusal) = &model.refusal {
-            block = block.child(small(refusal.clone(), theme.danger));
-        }
-        block
+        let failures = top_failures(model);
+        block.children(failures.map(|(id, tone, text)| failure_line(id, tone, text, cx)))
     }
 
     /// One setup step: its mark, title and line, and its control nearest the right edge.
@@ -1067,13 +1222,14 @@ impl DictationSection {
         let (title, line, control): (String, String, Option<AnyElement>) = match step {
             Step::Model { .. } => {
                 let change = Button::new("dictation-step-model-change")
+                    .debug_selector(|| "dictation-step-model-change".into())
                     .ghost()
                     .xsmall()
                     .label(t!("dictation.section.change"))
                     .tooltip(toolcrab_ui::tooltip::text(t!(
                         "dictation.section.change_tooltip"
                     )))
-                    .on_click(|_, _, cx| host::show_settings(ID, cx));
+                    .on_first_click(|_, _, cx| host::show_settings(ID, cx));
                 (
                     t!("dictation.section.step_model"),
                     model_label(dictation_settings(cx).model().id),
@@ -1095,7 +1251,7 @@ impl DictationSection {
                         .primary()
                         .small()
                         .label(t!("dictation.section.allow"))
-                        .on_click(|_, _, cx| allow_microphone(cx))
+                        .on_first_click(|_, _, cx| allow_microphone(cx))
                         .into_any_element(),
                 ),
             ),
@@ -1109,7 +1265,7 @@ impl DictationSection {
                         .tooltip(toolcrab_ui::tooltip::text(t!(
                             "audio.microphone_permission.open_tooltip"
                         )))
-                        .on_click(|_, _, cx| allow_microphone(cx))
+                        .on_first_click(|_, _, cx| allow_microphone(cx))
                         .into_any_element(),
                 ),
             ),
@@ -1129,7 +1285,9 @@ impl DictationSection {
                         .tooltip(toolcrab_ui::tooltip::text(t!(
                             "settings.clipboard.allow_accessibility_tooltip"
                         )))
-                        .on_click(|_, _, cx| permission::ask(permission::Asked::Accessibility, cx))
+                        .on_first_click(|_, _, cx| {
+                            permission::ask(permission::Asked::Accessibility, cx)
+                        })
                         .into_any_element(),
                 ),
             ),
@@ -1141,9 +1299,10 @@ impl DictationSection {
                 t!("dictation.section.hotkey_none"),
                 Some(
                     Button::new("dictation-step-hotkey-set")
+                        .debug_selector(|| "dictation-step-hotkey-set".into())
                         .small()
                         .label(t!("dictation.section.set_key"))
-                        .on_click(|_, _, cx| host::show_settings(ID, cx))
+                        .on_first_click(|_, _, cx| host::show_settings(ID, cx))
                         .into_any_element(),
                 ),
             ),
@@ -1176,12 +1335,16 @@ impl DictationSection {
             .children(control);
         let mut block = v_flex().child(header);
         if matches!(step, Step::Model { done: false }) {
-            block = block.child(model_state(
-                h_flex()
-                    .pl(px(16.0 + tokens::GAP))
-                    .min_h(px(logic::MODEL_STATE_HEIGHT)),
+            let row = h_flex()
+                .debug_selector(|| "dictation-step-model-state".into())
+                .relative()
+                .flex_none()
+                .pl(px(16.0 + tokens::GAP))
+                .min_h(px(logic::MODEL_STATE_HEIGHT));
+            block = block.child(model_state(row, cx).child(Self::measure(
+                |drawn, size| drawn.model_state = size.height.into(),
                 cx,
-            ));
+            )));
         }
         if let Some(hint) = paste_hint(step, cx) {
             block = block.child(
@@ -1224,7 +1387,8 @@ impl DictationSection {
 
     /// One row: its text (or the snippet around a search's match, the match marked), its time,
     /// status and tags; then Try again when it failed, "+" for its tags (shown on hover or while
-    /// open), More and Copy nearest the edge. A click on the text of a row with words
+    /// open), More and Copy nearest the edge. What it failed on stands whole under all of that,
+    /// across the row. A click on the text of a row with words
     /// (`expandable`) opens it: `text` is then its whole text ([`logic::full_text`]), wrapped and
     /// scrolling past [`logic::OPEN_TEXT_MAX_HEIGHT`], with a chevron before the time saying so,
     /// and `open` holds its editor (in place of the text, when editing) and its controls.
@@ -1244,7 +1408,6 @@ impl DictationSection {
         tags: Vec<Tag>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let from = self.presentation;
         let (editing, controls) = match open {
             Some((editing, controls)) => (editing, Some(controls)),
             None => (None, None),
@@ -1253,11 +1416,19 @@ impl DictationSection {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let status_id = SharedString::from(format!("dictation-status-{id}"));
-        let status = status_text(&row.status).map(|text| {
-            let color = match row.status {
-                Status::Failed(_) => theme.danger,
-                _ => muted,
-            };
+        let is_failed = matches!(row.status, Status::Failed(_));
+        let (failure, status) = match status_text(&row.status) {
+            Some(text) if is_failed => (Some(text), None),
+            status => (None, status),
+        };
+        let failure = failure.map(|text| {
+            let name = SharedString::from(format!("dictation-failure-{id}"));
+            v_flex()
+                .id(name.clone())
+                .debug_selector(|| name.to_string())
+                .child(failure_line(ROW_FAILURE, Tone::Error, text, cx))
+        });
+        let status = status.map(|text| {
             h_flex()
                 .gap_1()
                 .min_w_0()
@@ -1270,7 +1441,7 @@ impl DictationSection {
                         .debug_selector(|| "dictation-row-status".into())
                         .min_w_0()
                         .truncate()
-                        .text_color(color)
+                        .text_color(muted)
                         .child(text),
                 )
         });
@@ -1364,22 +1535,30 @@ impl DictationSection {
         };
         let body = v_flex()
             .id(element("body"))
+            .debug_selector(|| element("body").to_string())
             .flex_1()
             .min_w_0()
             .gap_0p5()
             .children(text)
             .children(meta_inside)
-            .when(expandable, |body| body.cursor_pointer().on_click(toggle()));
+            .when(expandable, |body| {
+                body.cursor_pointer().on_first_click(toggle())
+            });
         let meta_below = meta_below.map(|meta| {
             meta.id(element("meta"))
-                .when(expandable, |meta| meta.cursor_pointer().on_click(toggle()))
+                .debug_selector(|| element("meta").to_string())
+                .when(expandable, |meta| {
+                    meta.cursor_pointer().on_first_click(toggle())
+                })
         });
         let retry = row.can_retry.then(|| {
             let id = id.to_string();
             Button::new(element("retry"))
+                .debug_selector(|| element("retry").to_string())
                 .xsmall()
                 .label(t!("settings.model.retry"))
-                .on_click(move |_, _, cx| dispatch_on(from, RETRY, &id, cx))
+                .disabled(self.retrying.under_way())
+                .on_first_click(cx.listener(move |view, _, _, cx| view.retry_row(&id, cx)))
         });
         let menu_id = id.to_string();
         let view = cx.entity().downgrade();
@@ -1391,14 +1570,14 @@ impl DictationSection {
         )
         .debug_selector(move || more_selector)
         .disabled(self.deleting.under_way())
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .menu_on_first_click(Anchor::TopRight, move |menu, _, _| {
             let (id, view) = (menu_id.clone(), view.clone());
             menu.item(
                 PopupMenuItem::new(t!("dictation.section.delete"))
                     .icon(Lucide::Trash)
-                    .on_click(first_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         let _ = view.update(cx, |view, cx| view.delete_row(&id, cx));
-                    })),
+                    }),
             )
         });
         let copy_id = id.to_string();
@@ -1410,19 +1589,16 @@ impl DictationSection {
             .as_ref()
             .is_some_and(|r| r.id == id);
         let copy = icon_button(element("copy"), Lucide::Copy, t!("dictation.section.copy"))
+            .debug_selector(|| element("copy").to_string())
             .disabled(!row.can_copy || acting)
-            .on_click(move |_, _, cx| dispatch_on(from, COPY, &copy_id, cx));
+            .on_first_click(cx.listener(move |view, _, _, cx| {
+                view.send_for_row(COPY, &copy_id, cx);
+            }));
         let refused = self
-            .delete_refused
+            .row_refused
             .as_ref()
             .filter(|(refused, _)| refused == id)
-            .map(|(_, reason)| {
-                div()
-                    .debug_selector(|| "dictation-delete-refused".into())
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .text_color(theme.danger)
-                    .child(reason.clone())
-            });
+            .map(|(_, reason)| failure_line(ROW_REFUSED, Tone::Error, reason.clone(), cx));
         let group = element("row");
         let tagging = self.tagging.as_deref() == Some(id);
         let line = h_flex()
@@ -1454,6 +1630,7 @@ impl DictationSection {
             .child(line)
             .children(controls)
             .children(meta_below)
+            .children(failure)
             .children(refused)
             .into_any_element()
     }
@@ -1495,14 +1672,8 @@ impl DictationSection {
         );
         let row_actions = self.row_actions(d, &actions, typed.as_deref(), fit);
         let locked = row_actions.as_ref().is_some_and(|r| r.locked);
-        let small = |text: String, color| {
-            div()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(color)
-                .child(text)
-        };
         let keep_open = |block: gpui::Div| {
-            block.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            block.on_each_press(Some(MouseButton::Left), |_, _, cx| cx.stop_propagation())
         };
         let player_part = match player {
             Player::Gone => tooltip::tipped(div().id(element("audio-gone")), t!(AUDIO_GONE))
@@ -1527,7 +1698,8 @@ impl DictationSection {
                         Lucide::Square,
                         t!("dictation.section.play_stop"),
                     )
-                    .on_click(move |_, _, cx| dispatch_with(from, PLAY_STOP, json!({}), cx))
+                    .debug_selector(|| element("play-stop").to_string())
+                    .on_first_click(move |_, _, cx| dispatch_with(from, PLAY_STOP, json!({}), cx))
                 } else {
                     let tooltip = if can_play {
                         t!("dictation.section.play")
@@ -1536,8 +1708,9 @@ impl DictationSection {
                     };
                     let id = id.clone();
                     icon_button(element("play"), Lucide::Play, tooltip)
+                        .debug_selector(|| element("play").to_string())
                         .disabled(!can_play)
-                        .on_click(move |_, _, cx| dispatch_on(from, PLAY, &id, cx))
+                        .on_first_click(move |_, _, cx| dispatch_on(from, PLAY, &id, cx))
                 };
                 let track = self
                     .bar
@@ -1578,9 +1751,9 @@ impl DictationSection {
                 .ghost()
                 .label(t!("dictation.section.edit"))
                 .disabled(locked)
-                .on_click(first_click(cx.listener(move |view, _, window, cx| {
-                    view.start_edit(&id, window, cx)
-                })))
+                .on_first_click(
+                    cx.listener(move |view, _, window, cx| view.start_edit(&id, window, cx)),
+                )
         });
         let review_open = model.review.is_some();
         let go_on = (editor.is_none()
@@ -1588,10 +1761,11 @@ impl DictationSection {
         .then(|| {
             let id = d.id.clone();
             Button::new(element("continue"))
+                .debug_selector(|| element("continue").to_string())
                 .xsmall()
                 .ghost()
                 .label(t!("dictation.panel.continue"))
-                .on_click(move |_, _, cx| dispatch_on(from, REVIEW_CONTINUE, &id, cx))
+                .on_first_click(move |_, _, cx| dispatch_on(from, REVIEW_CONTINUE, &id, cx))
         });
         let buttons = (edit.is_some() || go_on.is_some()).then(|| {
             h_flex()
@@ -1645,7 +1819,6 @@ impl DictationSection {
                                 .when_some(tip, tooltip::tipped)
                                 .into_any_element()
                         }),
-                        false,
                     ))
             }));
             let (text, color) = match row_actions.shows {
@@ -1687,10 +1860,11 @@ impl DictationSection {
                     )
                     .child(
                         Button::new(element("replace-always"))
+                            .debug_selector(|| "dictation-replace-always".into())
                             .xsmall()
                             .info()
                             .label(t!("dictation.section.replace_always"))
-                            .on_click(cx.listener(|view, _, _, cx| view.take_offer(cx))),
+                            .on_first_click(cx.listener(|view, _, _, cx| view.take_offer(cx))),
                     )
                     .child(
                         icon_button(
@@ -1698,7 +1872,8 @@ impl DictationSection {
                             Lucide::X,
                             t!("dictation.section.replace_dismiss"),
                         )
-                        .on_click(cx.listener(|view, _, _, cx| view.dismiss_offer(cx))),
+                        .debug_selector(|| "dictation-replace-dismiss".into())
+                        .on_first_click(cx.listener(|view, _, _, cx| view.dismiss_offer(cx))),
                     ),
             );
         }
@@ -1730,11 +1905,11 @@ impl DictationSection {
                             .xsmall()
                             .outline()
                             .label(t!("dictation.section.learned_remove"))
-                            .on_click(first_click(cx.listener(move |view, _, _, cx| {
+                            .on_first_click(cx.listener(move |view, _, _, cx| {
                                 let args = json!({ "heard": heard });
                                 let command = Command::new(REPLACEMENT_REMOVE, args);
                                 view.send_from_row(&row, command, cx);
-                            }))),
+                            })),
                     ),
             );
         }
@@ -1749,26 +1924,29 @@ impl DictationSection {
                     .justify_end()
                     .child(
                         Button::new(element("edit-cancel"))
+                            .debug_selector(|| "dictation-edit-cancel".into())
                             .xsmall()
                             .ghost()
                             .label(t!("dictation.section.cancel"))
                             .disabled(saving)
-                            .on_click(cx.listener(|view, _, _, cx| view.cancel_edit(cx))),
+                            .on_first_click(cx.listener(|view, _, _, cx| view.cancel_edit(cx))),
                     )
                     .child(
                         Button::new(element("edit-save"))
+                            .debug_selector(|| "dictation-edit-save".into())
                             .xsmall()
                             .primary()
                             .label(t!("dictation.section.save"))
                             .loading(saving)
                             .disabled(locked || saving)
-                            .on_click(
+                            .on_first_click(
                                 cx.listener(|view, _, window, cx| view.save_edit(window, cx)),
                             ),
                     ),
             );
             if let Some(error) = &editor.error {
-                controls = controls.child(small(error.clone(), theme.danger));
+                let line = failure_line(EDIT_REFUSED, Tone::Error, error.clone(), cx);
+                controls = controls.child(line);
             }
             field = Some(
                 keep_open(div().max_h(px(logic::OPEN_TEXT_MAX_HEIGHT)))
@@ -1778,10 +1956,11 @@ impl DictationSection {
         }
         if let (Some(problem), Player::Controls { .. }) = (&model.speaker, &player) {
             let text = speaker_text(&toolcrab_ui::i18n::locale(), problem);
-            controls = controls.child(small(text, theme.warning));
+            controls = controls.child(failure_line(SPEAKER_PROBLEM, Tone::Warning, text, cx));
         }
         if let Some((_, reason)) = self.refused.as_ref().filter(|(id, _)| *id == d.id) {
-            controls = controls.child(small(reason.clone(), theme.danger));
+            let line = failure_line(CHANGE_REFUSED, Tone::Error, reason.clone(), cx);
+            controls = controls.child(line);
         }
         (answer.or(field), keep_open(controls).into_any_element())
     }
@@ -1864,7 +2043,7 @@ impl DictationSection {
             .map(|fields| fields.new_tag.focus_handle(cx));
         Popover::new(SharedString::from(format!("dictation-tags-{id}")))
             .anchor(Anchor::TopRight)
-            .trigger(
+            .trigger_on_first_click(
                 icon_button(
                     SharedString::from(format!("dictation-tag-{id}")),
                     Lucide::Plus,
@@ -1889,6 +2068,9 @@ impl DictationSection {
             .into_any_element()
     }
 
+    /// What the popover of row `id` shows.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     fn tag_menu(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let from = self.presentation;
         let model = self.model.read(cx);
@@ -1900,6 +2082,7 @@ impl DictationSection {
             .map(|(tag, on)| {
                 let row = id.to_string();
                 let name = logic::tag_name(&tag);
+                let selector = format!("dictation-tag-box-{}", tag.name);
                 let checkbox =
                     Checkbox::new(SharedString::from(format!("dictation-tag-{id}-{}", tag.id)));
                 let checkbox = if tag.is_system() {
@@ -1911,28 +2094,20 @@ impl DictationSection {
                 };
                 checkbox
                     .checked(on)
-                    .on_click(move |checked, _, cx| {
+                    .on_first_click(move |checked, _, cx| {
                         if *checked {
                             dispatch_with(from, TAG_ADD, json!({ "id": row, "tag": tag.name }), cx);
                         } else {
-                            dispatch_with(
-                                from,
-                                TAG_REMOVE,
-                                json!({ "id": row, "tag": tag.id }),
-                                cx,
-                            );
+                            let args = json!({ "id": row, "tag": tag.id });
+                            dispatch_with(from, TAG_REMOVE, args, cx);
                         }
                     })
+                    .debug_selector(move || selector)
                     .into_any_element()
             })
             .collect();
-        let theme = cx.theme();
-        let error = self.tag_error.clone().map(|error| {
-            div()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(theme.danger)
-                .child(error)
-        });
+        let error =
+            (self.tag_error.clone()).map(|error| failure_line(TAG_REFUSED, Tone::Error, error, cx));
         let changing = self.changing.under_way();
         let field = self.fields.as_ref().map(|fields| {
             h_flex()
@@ -1948,18 +2123,24 @@ impl DictationSection {
                         .xsmall()
                         .primary()
                         .label(t!("dictation.section.add_tag"))
+                        .debug_selector(|| "dictation-tag-add".into())
                         .loading(changing)
                         .disabled(changing)
-                        .on_click(cx.listener(|view, _, window, cx| view.add_new_tag(window, cx))),
+                        .on_first_click(
+                            cx.listener(|view, _, window, cx| view.add_new_tag(window, cx)),
+                        ),
                 )
         });
         let close = h_flex().justify_end().child(
             icon_button("dictation-tag-close", Lucide::X, t!("menus.window.close"))
                 .debug_selector(|| "dictation-tag-close".into())
                 .disabled(changing)
-                .on_click(cx.listener(|view, _, window, cx| view.set_tagging(None, window, cx))),
+                .on_first_click(
+                    cx.listener(|view, _, window, cx| view.set_tagging(None, window, cx)),
+                ),
         );
         v_flex()
+            .debug_selector(|| "dictation-tag-menu".into())
             .w(px(POPOVER_WIDTH))
             .gap(px(tokens::GAP))
             .child(close)
@@ -1988,7 +2169,7 @@ impl DictationSection {
             .map(|fields| fields.rename.focus_handle(cx));
         Popover::new("dictation-tags-manage")
             .anchor(Anchor::TopRight)
-            .trigger(
+            .trigger_on_first_click(
                 icon_button(
                     "dictation-tags-manage-open",
                     Lucide::Ellipsis,
@@ -2044,22 +2225,24 @@ impl DictationSection {
                                     .children(field)
                                     .child(
                                         Button::new(element("rename-cancel"))
+                                            .debug_selector(|| "dictation-tag-rename-cancel".into())
                                             .xsmall()
                                             .disabled(changing)
                                             .ghost()
                                             .label(t!("dictation.section.cancel"))
-                                            .on_click(cx.listener(|view, _, _, cx| {
+                                            .on_first_click(cx.listener(|view, _, _, cx| {
                                                 view.set_manage(Manage::List, cx)
                                             })),
                                     )
                                     .child(
                                         Button::new(element("rename-save"))
+                                            .debug_selector(|| "dictation-tag-rename-save".into())
                                             .xsmall()
                                             .loading(changing)
                                             .disabled(changing)
                                             .primary()
                                             .label(t!("dictation.section.save"))
-                                            .on_click(cx.listener(|view, _, window, cx| {
+                                            .on_first_click(cx.listener(|view, _, window, cx| {
                                                 view.save_rename(window, cx)
                                             })),
                                     ),
@@ -2087,7 +2270,7 @@ impl DictationSection {
                                             .label(t!("dictation.section.cancel"))
                                             .debug_selector(|| "dictation-tag-delete-cancel".into())
                                             .disabled(changing)
-                                            .on_click(cx.listener(|view, _, _, cx| {
+                                            .on_first_click(cx.listener(|view, _, _, cx| {
                                                 view.set_manage(Manage::List, cx)
                                             })),
                                     )
@@ -2099,13 +2282,13 @@ impl DictationSection {
                                             .label(t!("dictation.section.delete"))
                                             .loading(changing)
                                             .disabled(changing)
-                                            .on_click(first_click(cx.listener(
+                                            .on_first_click(cx.listener(
                                                 move |view, _, window, cx| {
                                                     let args = json!({ "tag": delete_id });
                                                     let command = Command::new(TAG_DELETE, args);
                                                     view.send_managed(command, window, cx);
                                                 },
-                                            ))),
+                                            )),
                                     ),
                             )
                             .children(self.manage_reason(cx))
@@ -2143,11 +2326,9 @@ impl DictationSection {
                                 )
                                 .debug_selector(move || pencil)
                                 .disabled(changing)
-                                .on_click(first_click(
-                                    cx.listener(move |view, _, window, cx| {
-                                        view.start_rename(&rename_id, &rename_name, window, cx)
-                                    }),
-                                )),
+                                .on_first_click(cx.listener(move |view, _, window, cx| {
+                                    view.start_rename(&rename_id, &rename_name, window, cx)
+                                })),
                             )
                             .child(
                                 icon_button(
@@ -2157,11 +2338,9 @@ impl DictationSection {
                                 )
                                 .debug_selector(move || trash)
                                 .disabled(changing)
-                                .on_click(first_click(
-                                    cx.listener(move |view, _, _, cx| {
-                                        view.set_manage(Manage::Delete(delete_id.clone()), cx)
-                                    }),
-                                )),
+                                .on_first_click(cx.listener(move |view, _, _, cx| {
+                                    view.set_manage(Manage::Delete(delete_id.clone()), cx)
+                                })),
                             )
                             .into_any_element()
                     }
@@ -2176,6 +2355,7 @@ impl DictationSection {
         let reason = gone.then(|| self.manage_reason(cx)).flatten();
         v_flex()
             .id("dictation-tags-manage-list")
+            .debug_selector(|| "dictation-tags-manage-list".into())
             .w(px(POPOVER_WIDTH))
             .max_h(px(LIST_MAX_HEIGHT))
             .overflow_y_chained()
@@ -2186,15 +2366,9 @@ impl DictationSection {
     }
 
     /// Why the last change made in the tags popover was refused.
-    fn manage_reason(&self, cx: &App) -> Option<gpui::Div> {
+    fn manage_reason(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let reason = self.manage_error.clone()?;
-        Some(
-            div()
-                .debug_selector(|| "dictation-tags-manage-refused".into())
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(cx.theme().danger)
-                .child(reason),
-        )
+        Some(failure_line(MANAGE_REFUSED, Tone::Error, reason, cx))
     }
 
     /// The built-in tag in the tags popover: its name and use, no Rename or Delete, and while
@@ -2247,7 +2421,7 @@ impl DictationSection {
                                     .label(t!("dictation.section.cancel"))
                                     .debug_selector(|| "dictation-prompts-delete-cancel".into())
                                     .disabled(changing)
-                                    .on_click(cx.listener(|view, _, _, cx| {
+                                    .on_first_click(cx.listener(|view, _, _, cx| {
                                         view.set_manage(Manage::List, cx)
                                     })),
                             )
@@ -2259,10 +2433,10 @@ impl DictationSection {
                                     .label(t!("dictation.section.delete"))
                                     .loading(changing)
                                     .disabled(changing)
-                                    .on_click(first_click(cx.listener(|view, _, window, cx| {
+                                    .on_first_click(cx.listener(|view, _, window, cx| {
                                         let command = Command::new(DELETE_PROMPTS, json!({}));
                                         view.send_managed(command, window, cx);
-                                    }))),
+                                    })),
                             ),
                     )
                     .children(self.manage_reason(cx))
@@ -2282,9 +2456,9 @@ impl DictationSection {
                             ))
                             .debug_selector(|| "dictation-prompts-delete".into())
                             .disabled(changing)
-                            .on_click(first_click(cx.listener(|view, _, _, cx| {
+                            .on_first_click(cx.listener(|view, _, _, cx| {
                                 view.set_manage(Manage::DeletePrompts, cx)
-                            }))),
+                            })),
                     )
                     .into_any_element(),
             ),
@@ -2337,7 +2511,7 @@ impl DictationSection {
                     })
                     .debug_selector(move || format!("dictation-chip-{at}"))
                     .disabled(changing)
-                    .on_click(cx.listener(move |view, _, _, cx| view.toggle_chip(&id, cx)))
+                    .on_first_click(cx.listener(move |view, _, _, cx| view.toggle_chip(&id, cx)))
                     .into_any_element()
             })
             .collect();
@@ -2402,11 +2576,12 @@ impl DictationSection {
                 ))
                 .child(
                     Button::new("dictation-prompts-show")
+                        .debug_selector(|| "dictation-prompts-show".into())
                         .xsmall()
                         .info()
                         .outline()
                         .label(t!("dictation.section.show_prompts"))
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .on_first_click(cx.listener(|view, _, _, cx| {
                             view.toggle_chip(&ChipId::Tag(PROMPT.to_string()), cx)
                         })),
                 )
@@ -2540,9 +2715,8 @@ impl Render for DictationSection {
         if (self.refused.as_ref()).is_some_and(|(id, _)| self.open.as_ref() != Some(id)) {
             self.refused = None;
         }
-        if (self.delete_refused.as_ref()).is_some_and(|(id, _)| listed.iter().all(|d| d.id != *id))
-        {
-            self.delete_refused = None;
+        if (self.row_refused.as_ref()).is_some_and(|(id, _)| listed.iter().all(|d| d.id != *id)) {
+            self.row_refused = None;
         }
         self.refresh_editor(&listed, window, cx);
         let changed = self.editor_changed(cx);
@@ -2624,8 +2798,13 @@ impl Render for DictationSection {
         let filters = has_rows.then(|| self.filters(cx)).flatten();
         let hint = language_hint(cx).map(|hint| language_hint_view(&hint, None, cx));
         v_flex()
+            .relative()
             .size_full()
             .gap(px(tokens::GAP))
+            .child(Self::measure(
+                |drawn, size| drawn.width = size.width.into(),
+                cx,
+            ))
             .children(hint)
             .children(setup)
             .child(top)
@@ -2636,7 +2815,7 @@ impl Render for DictationSection {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Pixels, Point, TestAppContext, VisualTestContext};
+    use gpui::{Point, TestAppContext, VisualTestContext};
     use toolcrab_core::{CommandError, ErrorCode};
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
@@ -2648,7 +2827,11 @@ mod tests {
     use super::*;
     use crate::commands::refusal_text;
     use crate::service::testing::{Rig, rig, saved, wait_for};
-    use crate::service::{Error, RewriterState, State};
+    use crate::service::{
+        ActionFailure, Cause, DownloadFailure, Error, Failure, FailureCause, Fault, MicProblem,
+        ModelState, RewriteError, RewriterState, SpeakerProblem, State,
+    };
+    use toolcrab_ui::failure_line::FAILURE_LINE_HEIGHT;
 
     const ROW: &str = "20261120T000000-0001";
 
@@ -3208,7 +3391,7 @@ mod tests {
     const CONFIRM: &str = "dictation-tag-delete-confirm-Work";
     const PROMPTS: &str = "dictation-prompts-delete";
     const CONFIRM_PROMPTS: &str = "dictation-prompts-delete-confirm";
-    const REASON: &str = "dictation-tags-manage-refused";
+    const REASON: &str = MANAGE_REFUSED;
 
     /// The section drawn over three dictations: [`ROW`] with the tag "Work", [`OTHER`] with none and
     /// a prompt, which the list hides.
@@ -3271,6 +3454,515 @@ mod tests {
 
     fn disk_full() -> Option<String> {
         Some(t!("dictation.refusal.failed"))
+    }
+
+    /// What was sent, in order: the commands, the changed settings, and the settings pages opened,
+    /// each as "settings" with its id.
+    #[derive(Default)]
+    struct Sent(Vec<(String, serde_json::Value)>);
+
+    impl gpui::Global for Sent {}
+
+    /// From now on a click only leaves its trace in [`Sent`].
+    fn record_sent(page: &mut Page) {
+        fn note(name: &str, args: serde_json::Value, cx: &mut App) {
+            cx.global_mut::<Sent>().0.push((name.to_string(), args));
+        }
+        page.cx.update(|_, cx| {
+            let works = cx.remove_global::<Host>();
+            cx.set_global(Sent::default());
+            cx.set_global(Host {
+                dispatch: |command, cx| {
+                    note(&command.name, command.args, cx);
+                    true
+                },
+                ask: |command, cx| {
+                    note(&command.name, command.args, cx);
+                    Ok(json!({}))
+                },
+                store: note,
+                show_settings: |id, cx| note("settings", json!(id), cx),
+                ..works
+            });
+        });
+    }
+
+    fn take_sent(page: &mut Page) -> Vec<(String, serde_json::Value)> {
+        (page.cx).update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0))
+    }
+
+    /// Whether the control `selector` sends one thing for the first click of a row, named `name`,
+    /// and nothing for the later ones, also of a row that began elsewhere.
+    fn sends_once(page: &mut Page, selector: &'static str, name: &str) {
+        let at = middle(selector, page.cx);
+        for (click_count, sends) in [(2, 0), (1, 1), (2, 0), (3, 0), (1, 1)] {
+            click_at(at, click_count, page.cx);
+            page.cx.run_until_parked();
+            let sent = take_sent(page);
+            let names: Vec<&str> = sent.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, vec![name; sends], "{selector}: click {click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_hint_or_a_setup_step_counts_once(cx: &mut TestAppContext) {
+        type Shows = fn(&mut DictationSection, &mut Context<DictationSection>) -> AnyElement;
+        const HINT: Shows = |_, cx| {
+            let hint = logic::language_hint(Some("fr"), &["en".into()]).expect("a suggestion");
+            language_hint_view(&hint, None, cx)
+        };
+        let mut page = Page::new("ui-once-hint", cx);
+        record_sent(&mut page);
+        let dismiss = logic::dismiss_hint().name.to_string();
+        let cases: [(&'static str, &str, Shows); 5] = [
+            ("dictation-hint-add", "dictation.languages", HINT),
+            ("dictation-hint-dismiss", &dismiss, HINT),
+            ("dictation-hint-settings", "settings", HINT),
+            ("dictation-step-model-change", "settings", |view, cx| {
+                view.step(&Step::Model { done: false }, cx)
+            }),
+            ("dictation-step-hotkey-set", "settings", |view, cx| {
+                view.step(&Step::Hotkey { key: None }, cx)
+            }),
+        ];
+        for (selector, name, shows) in cases {
+            page = drawn_over(page, shows);
+            sends_once(&mut page, selector, name);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_main_button_or_pause_counts_once(cx: &mut TestAppContext) {
+        let page = Page::new("ui-once-main", cx);
+        let mut page = drawn_over(page, |view, cx| view.top(&[], cx).into_any_element());
+        record_sent(&mut page);
+        let set = |page: &mut Page, phase: Phase, paused: bool| {
+            page.view.update(page.cx, |view, cx| {
+                view.model.update(cx, |model, _| {
+                    model.phase = phase;
+                    model.paused = paused;
+                })
+            });
+        };
+        set(&mut page, Phase::Idle, false);
+        sends_once(&mut page, "dictation-main", TOGGLE);
+        for paused in [false, true] {
+            set(&mut page, Phase::Recording, paused);
+            sends_once(&mut page, "dictation-main", TOGGLE);
+            let (_, _, command) = panel::pause_control(paused);
+            sends_once(&mut page, "dictation-pause", command);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_a_row_counts_once(cx: &mut TestAppContext) {
+        let rig = rig("ui-once-row");
+        saved(&rig.store(), ROW, State::Done, Some(&[0.0; 16_000]));
+        let page = Page::over(rig, cx);
+        let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+        record_sent(&mut page);
+        sends_once(&mut page, "dictation-copy-20261120T000000-0001", COPY);
+        sends_once(&mut page, "dictation-play-20261120T000000-0001", PLAY);
+        sends_once(
+            &mut page,
+            "dictation-continue-20261120T000000-0001",
+            REVIEW_CONTINUE,
+        );
+        page.view.update(page.cx, |view, cx| {
+            view.model.update(cx, |model, _| {
+                model.playing = Some(crate::service::Playing {
+                    id: ROW.into(),
+                    duration_ms: 1_000,
+                });
+            })
+        });
+        sends_once(
+            &mut page,
+            "dictation-play-stop-20261120T000000-0001",
+            PLAY_STOP,
+        );
+
+        let mut page = drawn_over(page, |view, cx| {
+            let row = RowView {
+                text: String::new(),
+                meta: "14:05".into(),
+                status: Status::WaitingForModel,
+                can_copy: false,
+                can_retry: true,
+                edited: false,
+            };
+            view.row(ROW, row, None, false, None, Vec::new(), cx)
+        });
+        sends_once(&mut page, "dictation-retry-20261120T000000-0001", RETRY);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_row_opens_or_closes_it_once(cx: &mut TestAppContext) {
+        const BODY: &str = "dictation-body-20261120T000000-0001";
+        const META: &str = "dictation-meta-20261120T000000-0001";
+        let page = drawn("ui-once-open", |_, cx| cx.entity().into_any_element(), cx);
+        for (closes, clicks) in [(META, 2), (BODY, 3)] {
+            for (selector, opens) in [(closes, false), (BODY, true)] {
+                let at = middle(selector, page.cx);
+                for click_count in 1..=clicks {
+                    click_at(at, click_count, page.cx);
+                    let open = page.view.read_with(page.cx, |view, _| view.open.is_some());
+                    assert_eq!(open, opens, "{selector}: click {click_count}");
+                }
+            }
+        }
+    }
+
+    /// Clicks where `selector` is, and expects `state` to go from `before` to `after` with the first
+    /// click of a row only: not with the later clicks of a row that began elsewhere, and no further
+    /// with those of its own row, whatever is there by then.
+    fn turns_once<T: PartialEq + std::fmt::Debug>(
+        page: &mut Page,
+        selector: &'static str,
+        state: impl Fn(&mut Page) -> T,
+        [before, after]: [T; 2],
+    ) {
+        page.cx.run_until_parked();
+        let at = middle(selector, page.cx);
+        for (click_count, expected) in [
+            (2, &before),
+            (3, &before),
+            (1, &after),
+            (2, &after),
+            (3, &after),
+        ] {
+            click_at(at, click_count, page.cx);
+            page.cx.run_until_parked();
+            assert_eq!(&state(page), expected, "{selector}: click {click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_offer_counts_once(cx: &mut TestAppContext) {
+        let mut page = drawn("ui-once-offer", |_, cx| cx.entity().into_any_element(), cx);
+        let state = |page: &mut Page| {
+            let pairs = page.shared.read_snapshot(|s| s.replacements.len());
+            (offered(page), pairs)
+        };
+        for (selector, pairs) in [
+            ("dictation-replace-dismiss", 0),
+            ("dictation-replace-always", 1),
+        ] {
+            page.run(|view, _, cx| {
+                let (heard, written) = pair().unwrap();
+                view.offer = Some(Offer {
+                    id: ROW.into(),
+                    heard,
+                    written,
+                });
+                cx.notify();
+            });
+            let turns = [(pair(), Some(0)), (None, Some(pairs))];
+            turns_once(&mut page, selector, state, turns);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_cancel_or_save_of_an_edit_counts_once(cx: &mut TestAppContext) {
+        let mut page = drawn("ui-once-edit", |_, cx| cx.entity().into_any_element(), cx);
+        let old = page.text();
+        let state = |page: &mut Page| {
+            let (editing, open) = page.view.read_with(page.cx, |view, _| {
+                (view.editor.is_some(), view.open.is_some())
+            });
+            (editing, open, page.text())
+        };
+        for (selector, text) in [
+            ("dictation-edit-cancel", old.clone()),
+            ("dictation-edit-save", Some("Mine.".to_string())),
+        ] {
+            page.run(|view, window, cx| {
+                view.start_edit(ROW, window, cx);
+                let field = view.editor.as_ref().unwrap().field.clone();
+                field.update(cx, |input, cx| input.set_value("Mine.", window, cx));
+            });
+            let turns = [(true, true, old.clone()), (false, true, text)];
+            turns_once(&mut page, selector, state, turns);
+        }
+    }
+
+    /// The tags below keep the later clicks inside the popover, which is lower without its question.
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_tags_popover_counts_once(cx: &mut TestAppContext) {
+        let mut page = tagged("ui-once-manage", cx);
+        for name in ["Zeta", "Zulu"] {
+            ask(TAG_ADD, json!({ "id": OTHER, "tag": name }), &mut page);
+        }
+        let shared = page.shared.clone();
+        wait_for("the tags", || has_tag(&shared, "Zulu"));
+        follow(&shared, page.cx);
+        let tag = tag_id(&mut page, "Work");
+        testing::click(MANAGE, page.cx);
+        let state = |page: &mut Page| (managed(page), has_tag(&page.shared, "Works"));
+        for (selector, asks, renamed) in [
+            (
+                "dictation-tag-delete-cancel",
+                Manage::Delete(tag.clone()),
+                false,
+            ),
+            (
+                "dictation-prompts-delete-cancel",
+                Manage::DeletePrompts,
+                false,
+            ),
+            (
+                "dictation-tag-rename-cancel",
+                Manage::Rename(tag.clone()),
+                false,
+            ),
+            ("dictation-tag-rename-save", Manage::Rename(tag), true),
+        ] {
+            page.run(|view, window, cx| {
+                view.set_manage(asks.clone(), cx);
+                let field = view.fields.as_ref().unwrap().rename.clone();
+                field.update(cx, |input, cx| input.set_value("Works", window, cx));
+            });
+            let turns = [
+                ((true, asks, None), false),
+                ((true, Manage::List, None), renamed),
+            ];
+            turns_once(&mut page, selector, state, turns);
+        }
+        assert_eq!(
+            page.shared.read_snapshot(|s| s.dictations.len()),
+            Some(3),
+            "nothing is deleted"
+        );
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_a_popover_opens_or_closes_it_once(cx: &mut TestAppContext) {
+        let mut page = tagged("ui-once-popover", cx);
+        let open = |page: &mut Page| {
+            page.view
+                .read_with(page.cx, |view, _| (view.tagging.clone(), view.managing))
+        };
+        let closed = (None, false);
+        for (selector, opened) in [
+            (PLUS, (Some(ROW.to_string()), false)),
+            (MANAGE, (None, true)),
+        ] {
+            turns_once(&mut page, selector, open, [closed.clone(), opened.clone()]);
+            turns_once(&mut page, selector, open, [opened, closed.clone()]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_more_of_a_row_leaves_its_menu_open(cx: &mut TestAppContext) {
+        let mut page = tagged("ui-once-more", cx);
+        refuse_all(&mut page);
+        let button = page.cx.debug_bounds(MORE).expect("drawn");
+        let line = gpui::point(button.right() - px(24.), button.bottom() + px(20.));
+        for (row, opens) in [
+            (&[2, 3][..], false),
+            (&[1, 2], true),
+            (&[1, 2, 3], true),
+            (&[1, 2, 1, 2], false),
+        ] {
+            page.run(|view, _, _| view.row_refused = None);
+            for &click_count in row {
+                click_at(button.center(), click_count, page.cx);
+            }
+            click_at(line, 1, page.cx);
+            page.cx.run_until_parked();
+            let deletes = row_refused(&mut page).map(|(id, _)| id);
+            let expected = opens.then(|| ROW.to_string());
+            assert_eq!(deletes, expected, "Delete after clicks {row:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_chip_or_show_prompts_counts_once(cx: &mut TestAppContext) {
+        let mut page = tagged("ui-once-chip", cx);
+        let narrow = |page: &mut Page| page.view.read_with(page.cx, |view, _| view.narrow.clone());
+        let chips = page.view.read_with(page.cx, |view, cx| {
+            let untagged = view.listing.as_ref().unwrap().untagged;
+            logic::chips(&view.model.read(cx).tags, untagged, &view.narrow)
+        });
+        let selectors = ["dictation-chip-0", "dictation-chip-1", "dictation-chip-2"];
+        assert_eq!(chips.len(), selectors.len());
+        for (selector, chip) in selectors.into_iter().zip(chips) {
+            let mut picked = Narrow::default();
+            picked.toggle(&chip.id);
+            let turns = [Narrow::default(), picked.clone()];
+            turns_once(&mut page, selector, narrow, turns);
+            let turns = [picked, Narrow::default()];
+            turns_once(&mut page, selector, narrow, turns);
+        }
+
+        for id in [ROW, OTHER] {
+            ask(DELETE, json!({ "id": id }), &mut page);
+        }
+        let shared = page.shared.clone();
+        wait_for("the deletes", || {
+            shared.read_snapshot(|s| s.dictations.len()) == Some(1)
+        });
+        follow(&shared, page.cx);
+        let mut prompts = Narrow::default();
+        prompts.toggle(&ChipId::Tag(PROMPT.to_string()));
+        let turns = [Narrow::default(), prompts];
+        turns_once(&mut page, "dictation-prompts-show", narrow, turns);
+    }
+
+    #[gpui::test]
+    fn a_tag_box_takes_the_first_click_of_a_row_and_each_key(cx: &mut TestAppContext) {
+        let page = tagged("ui-tag-box-row", cx);
+        let mut page = drawn_over(page, |view, cx| view.tag_menu(ROW, cx));
+        record_sent(&mut page);
+        let work = tag_id(&mut page, "Work");
+        draw(page.cx);
+        page.cx.update(|window, cx| window.focus_next(cx));
+        for (selector, sends) in [
+            (
+                "dictation-tag-box-Prompt",
+                (TAG_ADD.to_string(), json!({ "id": ROW, "tag": "Prompt" })),
+            ),
+            (
+                "dictation-tag-box-Work",
+                (TAG_REMOVE.to_string(), json!({ "id": ROW, "tag": work })),
+            ),
+        ] {
+            let sent = take_sent;
+            let at = middle(selector, page.cx);
+            for click_count in [2, 3] {
+                click_at(at, click_count, page.cx);
+                assert_eq!(sent(&mut page), [], "{selector}: elsewhere, {click_count}");
+            }
+            click_at(at, 1, page.cx);
+            assert_eq!(
+                sent(&mut page),
+                std::slice::from_ref(&sends),
+                "{selector}: a click"
+            );
+            for click_count in [2, 3] {
+                click_at(at, click_count, page.cx);
+                assert_eq!(sent(&mut page), [], "{selector}: its row, {click_count}");
+            }
+            draw(page.cx);
+            page.cx.update(|window, cx| window.focus_next(cx));
+            for key in ["space", "enter"] {
+                press(key, page.cx);
+                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                (page.cx).simulate_event(gpui::KeyUpEvent { keystroke });
+                assert_eq!(
+                    sent(&mut page),
+                    std::slice::from_ref(&sends),
+                    "{selector}: {key}"
+                );
+            }
+        }
+    }
+
+    fn tagging(page: &mut Page) -> Option<String> {
+        page.view.read_with(page.cx, |view, _| view.tagging.clone())
+    }
+
+    /// Focuses the field of a new tag, then the control `steps` stops before it, or the one after
+    /// it for `None`.
+    fn focus_from_field(steps: Option<usize>, page: &mut Page) {
+        let field =
+            (page.view).read_with(page.cx, |v, _| v.fields.as_ref().unwrap().new_tag.clone());
+        draw(page.cx);
+        page.cx.update(|window, cx| {
+            field.update(cx, |field, cx| field.focus(window, cx));
+            match steps {
+                Some(steps) => (0..steps).for_each(|_| window.focus_prev(cx)),
+                None => window.focus_next(cx),
+            }
+        });
+    }
+
+    /// Presses and lets go `key`, as a focused button needs.
+    fn strike(key: &'static str, page: &mut Page) {
+        press(key, page.cx);
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        (page.cx).simulate_event(gpui::KeyUpEvent { keystroke });
+        page.cx.run_until_parked();
+        draw(page.cx);
+    }
+
+    #[gpui::test]
+    fn the_add_of_a_tag_takes_the_first_click_of_a_row_and_each_key(cx: &mut TestAppContext) {
+        const ADD: &str = "dictation-tag-add";
+        let mut page = tagged("ui-tag-add-row", cx);
+        testing::click(PLUS, page.cx);
+        press("a", page.cx);
+        page.cx.update(|_, cx| {
+            cx.remove_global::<Host>();
+            cx.set_global(Sent::default());
+            cx.set_global(Host {
+                ask: |command, cx| {
+                    let sent = &mut cx.global_mut::<Sent>().0;
+                    sent.push((command.name.to_string(), command.args));
+                    Err(CommandError::new(ErrorCode::Failed, "disk full"))
+                },
+                ..quiet_host()
+            });
+        });
+        let sent = |page: &mut Page| {
+            page.cx.run_until_parked();
+            draw(page.cx);
+            (page.cx).update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0))
+        };
+        let once = [(TAG_ADD.to_string(), json!({ "id": ROW, "tag": "a" }))];
+        let click = |click_count, page: &mut Page| {
+            let at = middle(ADD, page.cx);
+            click_at(at, click_count, page.cx);
+            sent(page)
+        };
+        for click_count in [2, 3] {
+            assert_eq!(
+                click(click_count, &mut page),
+                [],
+                "elsewhere, {click_count}"
+            );
+        }
+        assert_eq!(click(1, &mut page), once, "a click");
+        for click_count in [2, 3] {
+            assert_eq!(click(click_count, &mut page), [], "its row, {click_count}");
+        }
+        for key in ["space", "enter"] {
+            focus_from_field(None, &mut page);
+            strike(key, &mut page);
+            assert_eq!(sent(&mut page), once, "{key}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_close_of_a_tag_popover_takes_the_first_click_of_a_row_and_each_key(
+        cx: &mut TestAppContext,
+    ) {
+        let mut page = tagged("ui-tag-close-row", cx);
+        let row = Some(ROW.to_string());
+        testing::click(PLUS, page.cx);
+        let at = middle(CLOSE, page.cx);
+        for click_count in [2, 3] {
+            click_at(at, click_count, page.cx);
+            assert_eq!(tagging(&mut page), row, "elsewhere, {click_count}");
+        }
+        for click_count in [1, 2, 3] {
+            click_at(at, click_count, page.cx);
+            page.cx.run_until_parked();
+            draw(page.cx);
+            assert_eq!(tagging(&mut page), None, "a triple click, {click_count}");
+        }
+        for key in ["space", "enter"] {
+            testing::click(PLUS, page.cx);
+            assert_eq!(tagging(&mut page), row);
+            let boxes = page.view.read_with(page.cx, |view, cx| {
+                let model = view.model.read(cx);
+                let dictation = model.listed.iter().find(|d| d.id == ROW).unwrap();
+                logic::checklist(&model.tags, dictation).len()
+            });
+            focus_from_field(Some(boxes + 1), &mut page);
+            strike(key, &mut page);
+            assert_eq!(tagging(&mut page), None, "{key}");
+        }
     }
 
     #[gpui::test]
@@ -3501,7 +4193,6 @@ mod tests {
 
     const MORE: &str = "dictation-more-20261120T000000-0001";
     const MORE_OTHER: &str = "dictation-more-20261121T000000-0002";
-    const DELETE_REFUSED: &str = "dictation-delete-refused";
 
     /// Where the menu of the row with the button `more` has its Delete, the menu being open.
     fn delete_item(more: &'static str, page: &mut Page) -> Point<Pixels> {
@@ -3515,9 +4206,9 @@ mod tests {
         click_at(at, 1, page.cx);
     }
 
-    fn delete_refused(page: &mut Page) -> Option<(String, String)> {
+    fn row_refused(page: &mut Page) -> Option<(String, String)> {
         page.view
-            .read_with(page.cx, |view, _| view.delete_refused.clone())
+            .read_with(page.cx, |view, _| view.row_refused.clone())
     }
 
     fn has_row(shared: &Shared, id: &str) -> bool {
@@ -3535,12 +4226,12 @@ mod tests {
             });
             let works = refuse_all(&mut page);
             click_delete(MORE, &mut page);
-            assert_eq!(delete_refused(&mut page), None, "no answer yet");
+            assert_eq!(row_refused(&mut page), None, "no answer yet");
             page.cx.run_until_parked();
             let refused = disk_full().map(|reason| (ROW.to_string(), reason));
-            assert_eq!(delete_refused(&mut page), refused, "open: {open:?}");
+            assert_eq!(row_refused(&mut page), refused, "open: {open:?}");
             draw(page.cx);
-            let reason = page.cx.debug_bounds(DELETE_REFUSED).expect("drawn");
+            let reason = page.cx.debug_bounds(ROW_REFUSED).expect("drawn");
             let more = page.cx.debug_bounds(MORE).expect("the row is still there");
             let other = page.cx.debug_bounds(MORE_OTHER).expect("drawn");
             assert!(reason.top() >= more.bottom(), "under its own row");
@@ -3554,14 +4245,754 @@ mod tests {
 
         let gate = hold(&shared);
         click_delete(MORE, &mut page);
-        assert_eq!(delete_refused(&mut page), None, "a retry clears the reason");
+        assert_eq!(row_refused(&mut page), None, "a retry clears the reason");
         drop(gate);
         page.cx.run_until_parked();
         draw(page.cx);
         assert!(!has_row(&shared, ROW), "deleted on a retry");
         assert!(page.cx.debug_bounds(MORE).is_none(), "its row is gone");
-        assert!(page.cx.debug_bounds(DELETE_REFUSED).is_none());
+        assert!(page.cx.debug_bounds(ROW_REFUSED).is_none());
         assert!(has_row(&shared, OTHER));
+    }
+
+    const COPY_ROW: &str = "dictation-copy-20261120T000000-0001";
+    const RETRY_ROW: &str = "dictation-retry-20261120T000000-0001";
+
+    /// Clicks `button` and waits for the answer; the reason under a row and the new log lines that
+    /// have `cause`, from every thread.
+    fn click_and_read(
+        button: &'static str,
+        cause: &str,
+        page: &mut Page,
+    ) -> (Option<(String, String)>, Vec<String>) {
+        let lines = || {
+            let mut lines = toolcrab_core::testing::logged();
+            lines.retain(|line| line.contains(cause));
+            lines
+        };
+        let before = lines().len();
+        testing::click(button, page.cx);
+        page.cx.run_until_parked();
+        let (ended, calls) = std::sync::mpsc::channel();
+        assert!(page.shared.run(move |_| ended.send(()).unwrap()));
+        calls.recv().unwrap();
+        draw(page.cx);
+        (row_refused(page), lines().split_off(before))
+    }
+
+    #[gpui::test]
+    fn a_failed_copy_says_why_under_its_row_and_is_logged_once(cx: &mut TestAppContext) {
+        const CAUSE: &str = "the fake outlet fails";
+        toolcrab_core::testing::capture_logs();
+        let rig = rig("ui-row-copy");
+        for id in [ROW, OTHER] {
+            saved(&rig.store(), id, State::Done, None);
+        }
+        let failing = rig.failing_outlet();
+        let page = Page::over(rig, cx);
+        let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+        let line = format!("a change was refused: {CAUSE}");
+        let shown = Some((ROW.to_string(), t!("dictation.refusal.failed")));
+        for open in [None, Some(ROW.to_string())] {
+            page.run(|view, _, cx| {
+                view.open = open.clone();
+                cx.notify();
+            });
+            *failing.lock().unwrap() = true;
+            for time in 1..=2 {
+                let (reason, lines) = click_and_read(COPY_ROW, CAUSE, &mut page);
+                assert_eq!(reason, shown, "{open:?}, failure {time}");
+                assert_eq!(lines, std::slice::from_ref(&line), "failure {time}");
+                let reason = page.cx.debug_bounds(ROW_REFUSED).expect("drawn");
+                let row = page.cx.debug_bounds(COPY_ROW).expect("drawn");
+                assert!(reason.top() >= row.bottom(), "under its own row");
+            }
+            *failing.lock().unwrap() = false;
+            let (reason, lines) = click_and_read(COPY_ROW, CAUSE, &mut page);
+            assert_eq!((reason, lines), (None, Vec::new()), "a copy that works");
+            assert!(page.cx.debug_bounds(ROW_REFUSED).is_none());
+        }
+
+        *failing.lock().unwrap() = true;
+        assert!(click_and_read(COPY_ROW, CAUSE, &mut page).0.is_some());
+        click_delete(MORE, &mut page);
+        page.cx.run_until_parked();
+        assert!(!has_row(&page.shared, ROW), "Delete still works");
+        assert!(has_row(&page.shared, OTHER));
+        assert_eq!(row_refused(&mut page), None);
+    }
+
+    /// The section over the dictation [`ROW`], whose recognition failed; its folder.
+    #[cfg(unix)]
+    fn to_retry<'a>(name: &str, cx: &'a mut TestAppContext) -> (Page<'a>, std::path::PathBuf) {
+        let rig = rig(name);
+        let mut d = saved(&rig.store(), ROW, State::Transcribing, Some(&[0.0; 16_000]));
+        d.append(crate::service::testing::chunk(0, 10, "Kept."))
+            .unwrap();
+        d.fail("raw".into(), Failure::Decoder).unwrap();
+        rig.store().save(&d).unwrap();
+        let dir = rig.store().session_dir(ROW).unwrap();
+        let page = Page::over(rig, cx);
+        let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+        page.run(|view, _, _| view.open = None);
+        (page, dir)
+    }
+
+    #[cfg(unix)]
+    fn state(page: &Page) -> Option<State> {
+        (page.shared)
+            .read_snapshot(|s| s.dictations.first().map(|d| d.state))
+            .flatten()
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_failed_retry_says_why_under_its_row_and_is_logged_once(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        toolcrab_core::testing::capture_logs();
+        let (mut page, dir) = to_retry("ui-row-retry", cx);
+        let set = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let cause = dir.display().to_string();
+        let shown = Some((ROW.to_string(), t!("dictation.refusal.no_permission")));
+        let start = format!("a change was refused: cannot save dictation {ROW}: ");
+        set(0o500);
+        for time in 1..=2 {
+            let (reason, lines) = click_and_read(RETRY_ROW, &cause, &mut page);
+            assert_eq!(reason, shown, "failure {time}");
+            assert_eq!(lines.len(), 1, "failure {time}: {lines:?}");
+            assert!(lines[0].starts_with(&start), "{lines:?}");
+            assert!(lines[0].ends_with("(os error 13)"), "{lines:?}");
+            assert!(page.cx.debug_bounds(ROW_REFUSED).is_some());
+            assert_eq!(state(&page), Some(State::Failed));
+        }
+        let (reason, lines) = click_and_read(COPY_ROW, &cause, &mut page);
+        assert_eq!((reason, lines), (None, Vec::new()), "Copy still works");
+        set(0o700);
+        let gate = hold(&page.shared);
+        testing::click(RETRY_ROW, page.cx);
+        testing::click(RETRY_ROW, page.cx);
+        page.view
+            .update(page.cx, |view, cx| view.retry_row(ROW, cx));
+        drop(gate);
+        page.cx.run_until_parked();
+        assert_eq!(row_refused(&mut page), None, "only the first one was sent");
+        let (reason, lines) = click_and_read(COPY_ROW, &cause, &mut page);
+        assert_eq!((reason, lines), (None, Vec::new()), "a retry that works");
+        assert_eq!(state(&page), Some(State::Pending));
+        assert!(page.cx.debug_bounds(RETRY_ROW).is_none());
+    }
+
+    /// The section over dictations that failed on `failures`, the oldest first, each with words
+    /// when so told, drawn `width` points wide and as tall as it wants to be; their ids.
+    fn failed<'a>(
+        name: &str,
+        failures: &[(Failure, bool)],
+        width: f32,
+        cx: &'a mut TestAppContext,
+    ) -> (Page<'a>, Vec<String>) {
+        let rig = rig(name);
+        let mut ids = Vec::new();
+        for (at, (failure, has_words)) in failures.iter().enumerate() {
+            let id = format!("20261120T00000{at}-0001");
+            let mut d = saved(&rig.store(), &id, State::Transcribing, None);
+            if *has_words {
+                d.append(crate::service::testing::chunk(0, 10, "Kept."))
+                    .unwrap();
+            }
+            d.fail("raw".into(), *failure).unwrap();
+            rig.store().save(&d).unwrap();
+            ids.push(id);
+        }
+        let page = Page::over(rig, cx);
+        let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+        page.run(|view, _, _| view.open = None);
+        fit(&mut page, width);
+        (page, ids)
+    }
+
+    /// Draws the section `width` points wide and as tall as it wants to be; that height.
+    fn fit(page: &mut Page, width: f32) -> f32 {
+        for _ in 0..3 {
+            let height = page.run(|view, _, cx| view.height(cx));
+            page.cx.simulate_resize(gpui::size(px(width), px(height)));
+            draw(page.cx);
+            page.cx.run_until_parked();
+        }
+        page.run(|view, _, cx| view.height(cx))
+    }
+
+    #[gpui::test]
+    fn the_section_grows_with_what_stopped_a_start_as_drawn(cx: &mut TestAppContext) {
+        let silent = || Some(MicProblem::Silent);
+        let short = || Some(t!("dictation.section.not_running"));
+        let long = || Some(t!("dictation.refusal.no_permission"));
+        let failures = [(Failure::Model, true)];
+        let mut wrapped = Vec::new();
+        for (name, width) in [("ui-top-narrow", NARROW), ("ui-top-wide", 1200.0)] {
+            let (mut page, ids) = failed(name, &failures, width, cx);
+            let plain = fit(&mut page, width);
+            let list = f32::from(failure_bounds(&ids[0], &mut page).top());
+            for (mic, refusal) in [
+                (None, short()),
+                (None, long()),
+                (silent(), None),
+                (silent(), long()),
+                (None, None),
+            ] {
+                let texts = [
+                    (MIC_PROBLEM, mic.as_ref().map(mic_problem_text)),
+                    (START_REFUSAL, refusal.clone()),
+                ];
+                page.run(|view, _, cx| {
+                    view.model.update(cx, |model, cx| {
+                        (model.mic, model.refusal) = (mic, refusal);
+                        cx.notify();
+                    })
+                });
+                let height = fit(&mut page, width);
+                let mut added = 0.0;
+                for (id, text) in texts {
+                    let line = page.cx.debug_bounds(id);
+                    assert_eq!(line.is_some(), text.is_some(), "{id}");
+                    let (Some(line), Some(text)) = (line, text) else {
+                        continue;
+                    };
+                    let whole = page.cx.update(|_, cx| failure_height(&text, width, cx));
+                    assert_eq!(line.size, gpui::size(px(width), px(whole)), "{text}");
+                    wrapped.push((width == NARROW, whole > FAILURE_LINE_HEIGHT));
+                    added += whole + TOP_LINE_GAP;
+                }
+                assert_eq!(height - plain, added, "{width}: counted as drawn");
+                let row = f32::from(failure_bounds(&ids[0], &mut page).top());
+                assert_eq!(row - list, added, "{width}: the list keeps its room");
+            }
+        }
+        assert!(wrapped.contains(&(true, true)), "{wrapped:?}");
+        assert!(wrapped.contains(&(true, false)), "{wrapped:?}");
+        assert!(!wrapped.contains(&(false, true)), "{wrapped:?}");
+    }
+
+    #[gpui::test]
+    fn a_failed_text_action_is_whole_in_the_open_row_which_grows_with_it(cx: &mut TestAppContext) {
+        use toolcrab_ui::action_row::{FAILED_LINE, failure_text};
+        const OLDER: &str = "20261119T000000-0001";
+        const NEXT: &str = "dictation-copy-20261119T000000-0001";
+        for (name, width, wraps) in [
+            ("ui-open-failed-narrow", NARROW, true),
+            ("ui-open-failed-wide", 1200.0, false),
+        ] {
+            let rig = rig(name);
+            for id in [OLDER, ROW] {
+                saved(&rig.store(), id, State::Done, None);
+            }
+            let page = Page::over(rig, cx);
+            let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+            let mut drawn = |failure: Option<RewriteError>| {
+                page.run(|view, _, cx| {
+                    view.model.update(cx, |model, cx| {
+                        model.text_actions.rewriter = RewriterState::Ready;
+                        model.text_actions.failure = failure.map(|error| ActionFailure {
+                            id: ROW.into(),
+                            action: "clean-up".into(),
+                            error,
+                        });
+                        cx.notify();
+                    })
+                });
+                page.cx.simulate_resize(gpui::size(px(width), px(700.0)));
+                draw(page.cx);
+                page.cx.run_until_parked();
+                draw(page.cx);
+                let line = page.cx.debug_bounds(FAILED_LINE).map(|line| line.size);
+                let next = page.cx.debug_bounds(NEXT).expect(NEXT);
+                (line, f32::from(next.top()))
+            };
+            let room = width - 2.0 * ROW_PADDING;
+            let (none, before) = drawn(None);
+            assert!(none.is_none());
+            let mut sizes = Vec::new();
+            for error in [RewriteError::Empty, RewriteError::OutOfMemory] {
+                let (line, after) = drawn(Some(error.clone()));
+                sizes.push((error, line.expect("the failure line"), after - before));
+            }
+            assert_eq!(drawn(None).1, before, "given back");
+            for (error, line, grown) in sizes {
+                let text = failure_text(&toolcrab_ui::i18n::locale(), &error).unwrap();
+                let whole = page.cx.update(|_, cx| failure_height(&text, room, cx));
+                assert_eq!(line, gpui::size(px(room), px(whole)), "{text}");
+                assert_eq!(grown, whole + ROW_LINE_GAP, "{text}");
+                let long = error == RewriteError::OutOfMemory;
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, long && wraps, "{text}");
+            }
+        }
+    }
+
+    /// The longest sentence of all languages for a change without the permission.
+    fn longest_refusal() -> String {
+        let error = Error::Failed(Fault {
+            cause: Cause::NoPermission,
+            reason: "raw".into(),
+        });
+        toolcrab_ui::i18n::available()
+            .into_iter()
+            .map(|locale| refusal_text(locale, &error))
+            .max_by_key(|text| text.chars().count())
+            .unwrap()
+    }
+
+    /// Draws a short reason, the longest one of all languages, and none again in the row [`ROW`],
+    /// which `opens` readies and `tell` gives its reason; `line` shows it. Each is whole at both
+    /// widths, and the next row moves by the line's height.
+    fn assert_reason_is_whole(
+        name: &str,
+        line: &'static str,
+        opens: fn(&mut DictationSection, &mut Window, &mut Context<DictationSection>),
+        tell: fn(&mut DictationSection, Option<String>),
+        cx: &mut TestAppContext,
+    ) {
+        const OLDER: &str = "20261119T000000-0001";
+        const NEXT: &str = "dictation-copy-20261119T000000-0001";
+        let longest = longest_refusal();
+        let words: &'static str = Box::leak(format!("{line}-text").into_boxed_str());
+        for (at, width) in [("narrow", NARROW), ("wide", 1200.0)] {
+            let rig = rig(&format!("{name}-{at}"));
+            for id in [OLDER, ROW] {
+                saved(&rig.store(), id, State::Done, None);
+            }
+            let page = Page::over(rig, cx);
+            let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+            page.run(opens);
+            let mut drawn = |reason: Option<&str>| {
+                let reason = reason.map(String::from);
+                page.run(|view, _, cx| {
+                    tell(view, reason);
+                    cx.notify();
+                });
+                page.cx.simulate_resize(gpui::size(px(width), px(700.0)));
+                for _ in 0..2 {
+                    draw(page.cx);
+                    page.cx.run_until_parked();
+                }
+                let sizes = [line, words].map(|id| page.cx.debug_bounds(id).map(|b| b.size));
+                let next = page.cx.debug_bounds(NEXT).expect(NEXT);
+                (sizes, f32::from(next.top()))
+            };
+            let (none, before) = drawn(None);
+            assert_eq!(none, [None, None]);
+            let room = width - 2.0 * ROW_PADDING;
+            let shown = ["Not done.", &longest].map(|text| (text, drawn(Some(text))));
+            assert_eq!(drawn(None), (none, before), "given back");
+            for (text, ([line, words], after)) in shown {
+                let whole = page.cx.update(|_, cx| failure_height(text, room, cx));
+                let line = line.expect("the failure line");
+                assert_eq!(line, gpui::size(px(room), px(whole)), "{text}");
+                assert_eq!(words.expect("its text").height, line.height, "{text}");
+                assert_eq!(after - before, whole + ROW_LINE_GAP, "{text}");
+                let wraps = text == longest && width == NARROW;
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{width}: {text}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn why_a_delete_was_refused_is_whole_under_its_closed_or_open_row(cx: &mut TestAppContext) {
+        let tell = |view: &mut DictationSection, reason: Option<String>| {
+            view.set_row_refused(reason.map(|reason| (ROW.into(), reason)));
+        };
+        let closed = |view: &mut DictationSection, _: &mut Window, _: &mut Context<_>| {
+            view.open = None;
+        };
+        assert_reason_is_whole("ui-delete-why-closed", ROW_REFUSED, closed, tell, cx);
+        assert_reason_is_whole("ui-delete-why-open", ROW_REFUSED, |_, _, _| (), tell, cx);
+    }
+
+    #[gpui::test]
+    fn the_section_has_room_for_why_a_delete_was_refused(cx: &mut TestAppContext) {
+        const ROW_END: f32 = 4.0;
+        let longest = longest_refusal();
+        let english = t!("dictation.refusal.no_permission");
+        for (name, width, rows) in [
+            ("ui-delete-room-one", NARROW, 1),
+            ("ui-delete-room-five", NARROW, logic::VISIBLE_ROWS),
+            ("ui-delete-room-wide", 1200.0, 1),
+        ] {
+            let rig = rig(name);
+            let ids: Vec<String> = (0..rows)
+                .map(|at| format!("20261120T00000{at}-0001"))
+                .collect();
+            for id in &ids {
+                saved(&rig.store(), id, State::Done, None);
+            }
+            let page = Page::over(rig, cx);
+            let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+            page.run(|view, _, _| view.open = None);
+            let plain = fit(&mut page, width);
+            for reason in ["Not done.", &english, &longest] {
+                let refused = Some((ids[0].clone(), reason.to_string()));
+                page.run(|view, _, cx| {
+                    view.set_row_refused(refused);
+                    cx.notify();
+                });
+                let height = fit(&mut page, width);
+                let line = page.cx.debug_bounds(ROW_REFUSED).expect("the reason");
+                let room = width - 2.0 * ROW_PADDING;
+                let whole = page.cx.update(|_, cx| failure_height(reason, room, cx));
+                assert_eq!(line.size.height, px(whole), "{name}: {reason}");
+                assert_eq!(height - plain, whole + ROW_LINE_GAP, "{name}: {reason}");
+                let bottom = line.bottom() + px(ROW_END);
+                assert!(bottom <= px(height), "{name}: {bottom:?} of {height}");
+                let wraps = width == NARROW && reason != "Not done.";
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{name}: {reason}");
+            }
+            page.run(|view, _, cx| {
+                view.set_row_refused(None);
+                cx.notify();
+            });
+            assert_eq!(fit(&mut page, width), plain, "{name}: given back");
+        }
+    }
+
+    #[gpui::test]
+    fn why_a_save_was_refused_is_whole_under_the_editor(cx: &mut TestAppContext) {
+        assert_reason_is_whole(
+            "ui-edit-why",
+            EDIT_REFUSED,
+            |view, window, cx| view.start_edit(ROW, window, cx),
+            |view, reason| view.editor.as_mut().expect("the editor").error = reason,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn why_a_change_was_refused_is_whole_in_the_open_row(cx: &mut TestAppContext) {
+        assert_reason_is_whole(
+            "ui-change-why",
+            CHANGE_REFUSED,
+            |_, _, _| (),
+            |view, reason| view.refused = reason.map(|reason| (ROW.into(), reason)),
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn the_speakers_problem_is_whole_in_the_open_row_which_grows_with_it(cx: &mut TestAppContext) {
+        const OLDER: &str = "20261119T000000-0001";
+        const NEXT: &str = "dictation-copy-20261119T000000-0001";
+        const WORDS: &str = "dictation-speaker-problem-text";
+        for (name, width, lines) in [
+            ("ui-speaker-tight", 180.0, 4..=12),
+            ("ui-speaker-narrow", NARROW, 2..=4),
+            ("ui-speaker-wide", 1200.0, 1..=1),
+        ] {
+            let rig = rig(name);
+            for id in [OLDER, ROW] {
+                saved(&rig.store(), id, State::Done, Some(&[0.0; 16_000]));
+            }
+            let page = Page::over(rig, cx);
+            let mut page = drawn_over(page, |_, cx| cx.entity().into_any_element());
+            let mut drawn = |problem: Option<SpeakerProblem>| {
+                page.run(|view, _, cx| {
+                    view.model.update(cx, |model, cx| {
+                        model.speaker = problem;
+                        cx.notify();
+                    })
+                });
+                page.cx.simulate_resize(gpui::size(px(width), px(700.0)));
+                for _ in 0..2 {
+                    draw(page.cx);
+                    page.cx.run_until_parked();
+                }
+                let sizes = [SPEAKER_PROBLEM, WORDS]
+                    .map(|id| page.cx.debug_bounds(id).map(|bounds| bounds.size));
+                let next = page.cx.debug_bounds(NEXT).expect(NEXT);
+                (sizes, f32::from(next.top()))
+            };
+            let (none, before) = drawn(None);
+            assert_eq!(none, [None, None]);
+            let problems = [
+                SpeakerProblem::NoDevice,
+                SpeakerProblem::Failed("raw".into()),
+            ];
+            let shown = problems.map(|problem| (problem.clone(), drawn(Some(problem))));
+            assert_eq!(drawn(None), (none, before), "given back");
+            let room = width - 2.0 * ROW_PADDING;
+            for (problem, ([line, words], after)) in shown {
+                let text = speaker_text(&toolcrab_ui::i18n::locale(), &problem);
+                let whole = page.cx.update(|_, cx| failure_height(&text, room, cx));
+                let line = line.expect("the failure line");
+                assert_eq!(line, gpui::size(px(room), px(whole)), "{width}: {text}");
+                assert_eq!(words.expect(WORDS).height, line.height, "{width}: {text}");
+                assert_eq!(after - before, whole + ROW_LINE_GAP, "{width}: {text}");
+                let count = (whole / FAILURE_LINE_HEIGHT) as usize;
+                assert!(lines.contains(&count), "{width}: {count} lines, {text}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn why_a_tag_was_refused_is_whole_in_its_popover_which_grows_with_it(cx: &mut TestAppContext) {
+        const MENU: &str = "dictation-tag-menu";
+        const WORDS: &str = "dictation-tag-refused-text";
+        let longest = longest_refusal();
+        let mut page = tagged("ui-tag-why", cx);
+        page.cx.simulate_resize(gpui::size(px(NARROW), px(700.0)));
+        testing::click(PLUS, page.cx);
+        let mut drawn = |reason: Option<&str>| {
+            let reason = reason.map(String::from);
+            page.run(|view, _, cx| {
+                view.tag_error = reason;
+                cx.notify();
+            });
+            for _ in 0..2 {
+                draw(page.cx);
+                page.cx.run_until_parked();
+            }
+            let menu = page.cx.debug_bounds(MENU).expect("the popover");
+            let found = [TAG_REFUSED, WORDS].map(|id| page.cx.debug_bounds(id));
+            (menu, found)
+        };
+        let (before, none) = drawn(None);
+        assert_eq!(none, [None, None]);
+        let shown = ["Not done.", &longest].map(|text| (text, drawn(Some(text))));
+        assert_eq!(drawn(None), (before, none), "given back");
+        for (text, (menu, [line, words])) in shown {
+            let line = line.expect("the failure line");
+            let whole = page
+                .cx
+                .update(|_, cx| failure_height(text, POPOVER_WIDTH, cx));
+            let size = gpui::size(px(POPOVER_WIDTH), px(whole));
+            assert_eq!(line.size, size, "{text}");
+            assert_eq!(words.expect(WORDS).size.height, line.size.height, "{text}");
+            assert_eq!(menu.size.width, before.size.width, "{text}");
+            let grown = f32::from(menu.size.height - before.size.height);
+            assert_eq!(grown, whole + tokens::GAP, "{text}");
+            assert_eq!(menu.bottom(), line.bottom(), "{text}: the popover holds it");
+            assert!(menu.left() >= px(0.0), "{text}");
+            assert!(menu.right() <= px(NARROW), "{text}");
+            assert!(menu.bottom() <= px(700.0), "{text}");
+            assert_eq!(whole > FAILURE_LINE_HEIGHT, text == longest, "{text}");
+        }
+    }
+
+    #[gpui::test]
+    fn why_a_change_of_the_tags_was_refused_is_whole_in_their_popover(cx: &mut TestAppContext) {
+        const LIST: &str = "dictation-tags-manage-list";
+        const WORDS: &str = "dictation-tags-manage-refused-text";
+        const GAP: f32 = 4.0;
+        let longest = longest_refusal();
+        let mut page = tagged("ui-manage-why", cx);
+        let tag = tag_id(&mut page, "Work");
+        page.cx.simulate_resize(gpui::size(px(NARROW), px(700.0)));
+        testing::click(MANAGE, page.cx);
+        for manage in [
+            Manage::Rename(tag.clone()),
+            Manage::Delete(tag),
+            Manage::DeletePrompts,
+            Manage::Rename("gone".into()),
+        ] {
+            let mut drawn = |reason: Option<&str>| {
+                let (manage, reason) = (manage.clone(), reason.map(String::from));
+                page.run(|view, _, cx| {
+                    (view.manage, view.manage_error) = (manage, reason);
+                    cx.notify();
+                });
+                for _ in 0..2 {
+                    draw(page.cx);
+                    page.cx.run_until_parked();
+                }
+                let list = page.cx.debug_bounds(LIST).expect("the popover").size;
+                let found = [REASON, WORDS].map(|id| page.cx.debug_bounds(id).map(|b| b.size));
+                (list, found)
+            };
+            let (before, none) = drawn(None);
+            assert_eq!(none, [None, None], "{manage:?}");
+            let shown = ["Not done.", &longest].map(|text| (text, drawn(Some(text))));
+            assert_eq!(drawn(None), (before, none), "{manage:?}: given back");
+            for (text, (list, [line, words])) in shown {
+                let at = format!("{manage:?}: {text}");
+                let whole = page
+                    .cx
+                    .update(|_, cx| failure_height(text, POPOVER_WIDTH, cx));
+                let line = line.expect("the failure line");
+                assert_eq!(line, gpui::size(px(POPOVER_WIDTH), px(whole)), "{at}");
+                assert_eq!(words.expect(WORDS).height, line.height, "{at}");
+                let grown = (f32::from(before.height) + whole + GAP).min(LIST_MAX_HEIGHT);
+                assert_eq!(list, gpui::size(before.width, px(grown)), "{at}");
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, text == longest, "{at}");
+            }
+        }
+    }
+
+    /// [`logic::section_height`] keeps two lines under the button.
+    #[gpui::test]
+    fn what_blocks_a_start_fits_the_room_kept_for_it_in_each_language(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        for locale in toolcrab_ui::i18n::available() {
+            for key in ["needs_model", "needs_microphone", "not_running"] {
+                let key = format!("dictation.section.{key}");
+                let text = toolcrab_ui::i18n::text_in(locale, &key, &[]);
+                assert_ne!(text, key, "{locale}");
+                let whole = cx.update(|cx| failure_height(&text, Drawn::FIRST.width, cx));
+                assert!(whole <= 2.0 * logic::LINE_HEIGHT, "{locale}: {text}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn what_blocks_a_start_is_whole_under_the_button_and_the_top_grows(cx: &mut TestAppContext) {
+        use logic::Blocker;
+        const TOP: &str = "top";
+        const WORDS: &str = "dictation-start-blocked-text";
+        const TOO_NARROW: f32 = 100.0;
+        let button = logic::BUTTON_HEIGHT + TOP_LINE_GAP;
+        let model = Step::Model { done: false };
+        let microphone = Step::Microphone {
+            done: false,
+            can_request: true,
+        };
+        let mut page = drawn("ui-blocked", |_, _| div().into_any_element(), cx);
+        for (step, running, blocker) in [
+            (model.clone(), true, Blocker::Model),
+            (microphone, true, Blocker::Microphone),
+            (model, false, Blocker::NotRunning),
+        ] {
+            let text = blocker_text(blocker);
+            page.run(|view, _, cx| {
+                view.model.update(cx, |model, _| {
+                    model.model = running.then(Default::default);
+                })
+            });
+            for width in [TOO_NARROW, NARROW, 1200.0] {
+                let (view, step) = (page.view.clone(), step.clone());
+                page.cx.update(|window, cx| {
+                    window.replace_root(cx, |_, _| {
+                        testing::Page::new(move |_, cx| {
+                            let steps = std::slice::from_ref(&step);
+                            let top = view.update(cx, |view, cx| view.top(steps, cx));
+                            let top = top.w_full().debug_selector(|| TOP.into());
+                            div().size_full().child(top).into_any_element()
+                        })
+                    });
+                });
+                page.cx.simulate_resize(gpui::size(px(width), px(700.0)));
+                draw(page.cx);
+                let [line, words, top] =
+                    [START_BLOCKED, WORDS, TOP].map(|id| page.cx.debug_bounds(id).expect(id).size);
+                let whole = page.cx.update(|_, cx| failure_height(&text, width, cx));
+                let at = format!("{text} at {width}");
+                assert_eq!(line, gpui::size(px(width), px(whole)), "{at}");
+                assert_eq!(words.height, line.height, "{at}");
+                assert_eq!(top.height, px(button + whole), "{at}");
+                let wraps = width == TOO_NARROW;
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{at}");
+            }
+        }
+    }
+
+    fn failure_bounds(id: &str, page: &mut Page) -> gpui::Bounds<Pixels> {
+        let selector: &'static str = Box::leak(format!("dictation-failure-{id}").into_boxed_str());
+        page.cx.debug_bounds(selector).expect(selector)
+    }
+
+    const NARROW: f32 = 276.0;
+
+    #[gpui::test]
+    fn what_a_dictation_failed_on_is_whole_across_its_row(cx: &mut TestAppContext) {
+        let failures = [
+            (Failure::Audio, false),
+            (Failure::Model, false),
+            (Failure::Model, true),
+        ];
+        for (name, width, wraps) in [
+            ("ui-row-failed-narrow", NARROW, true),
+            ("ui-row-failed-wide", 900.0, false),
+        ] {
+            let (mut page, ids) = failed(name, &failures, width, cx);
+            for (id, (failure, _)) in ids.iter().zip(failures) {
+                let line = failure_bounds(id, &mut page);
+                let text = t!(failure.text());
+                let room = width - 2.0 * ROW_PADDING;
+                let whole = page.cx.update(|_, cx| failure_height(&text, room, cx));
+                assert_eq!(line.size, gpui::size(px(room), px(whole)), "{text}");
+                if failure == Failure::Model {
+                    assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{width}");
+                }
+            }
+            assert!(page.cx.debug_bounds("dictation-row-status").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn the_section_has_room_for_what_five_dictations_failed_on(cx: &mut TestAppContext) {
+        for (name, has_words) in [("ui-rows-wordless", false), ("ui-rows-words", true)] {
+            let failures = [(Failure::Model, has_words); logic::VISIBLE_ROWS + 1];
+            let (mut page, ids) = failed(name, &failures, NARROW, cx);
+            let bottom = page.cx.update(|window, _| window.viewport_size().height);
+            let newest = failure_bounds(&ids[ids.len() - 1], &mut page);
+            let next = failure_bounds(&ids[ids.len() - 2], &mut page);
+            let fifth = failure_bounds(&ids[1], &mut page);
+            let padding = px(4.0);
+            assert!(fifth.bottom() + padding <= bottom, "{fifth:?} {bottom:?}");
+            if !has_words {
+                let row = WORDLESS_ROW_HEIGHT + ROW_LINE_GAP + tokens::ROW_GAP;
+                let pitch = next.bottom() - newest.bottom();
+                assert_eq!(pitch, px(row) + newest.size.height);
+            }
+
+            let items = page.run(|view, _, cx| view.model.read(cx).items.clone());
+            let mut added =
+                |count| (page.cx).update(|_, cx| failures_height(&items[..count], NARROW, cx));
+            let one = added(1);
+            assert!(one > 0.0);
+            assert_eq!(added(0), 0.0);
+            assert_eq!(added(5), 5.0 * one);
+            assert_eq!(added(6), added(5), "more rows scroll");
+        }
+    }
+
+    #[gpui::test]
+    fn the_section_counts_the_speech_models_state_as_drawn(cx: &mut TestAppContext) {
+        const STATE: &str = "dictation-step-model-state";
+        let (mut page, _) = failed("ui-model-state", &[], NARROW, cx);
+        let mut drawn = |state: ModelState| {
+            page.run(|view, _, cx| {
+                view.model.update(cx, |model, cx| {
+                    model.model = Some(state);
+                    cx.notify();
+                })
+            });
+            draw(page.cx);
+            page.cx.run_until_parked();
+            let row = page.cx.debug_bounds(STATE).map(|row| row.size.height);
+            let height = page.run(|view, _, cx| view.height(cx));
+            (row.map_or(0.0, f32::from), height)
+        };
+        let (plain, before) = drawn(ModelState::Missing);
+        assert!(plain > 0.0 && plain <= logic::MODEL_STATE_HEIGHT, "{plain}");
+        let (tall, grown) = drawn(ModelState::Failed(DownloadFailure {
+            cause: FailureCause::DiskFull,
+            detail: "raw".into(),
+        }));
+        assert!(tall > 2.0 * FAILURE_LINE_HEIGHT, "{tall}: it wraps");
+        let counted = grown - before + logic::MODEL_STATE_HEIGHT;
+        assert_eq!(counted, tall, "counted as drawn");
+        assert_eq!(drawn(ModelState::Missing), (plain, before), "given back");
+        drawn(ModelState::Failed(DownloadFailure {
+            cause: FailureCause::DiskFull,
+            detail: "raw".into(),
+        }));
+        let (_, ready) = drawn(ModelState::Ready);
+        assert!(ready < before, "the row went, and its room with it");
+    }
+
+    #[gpui::test]
+    fn a_short_failure_without_words_needs_no_more_room(cx: &mut TestAppContext) {
+        let (mut page, _) = failed("ui-row-short", &[(Failure::Audio, false)], 900.0, cx);
+        let items = page.run(|view, _, cx| view.model.read(cx).items.clone());
+        let added = page.cx.update(|_, cx| failures_height(&items, 900.0, cx));
+        assert_eq!(added, 0.0);
     }
 
     #[gpui::test]
@@ -3594,7 +5025,7 @@ mod tests {
         assert!(!deleting(&mut page));
         assert!(!has_row(&shared, ROW));
         assert!(has_row(&shared, OTHER), "only the first one was sent");
-        assert_eq!(delete_refused(&mut page), None);
+        assert_eq!(row_refused(&mut page), None);
         click_at(at, 1, page.cx);
         page.cx.run_until_parked();
         assert!(has_row(&shared, OTHER), "no menu opened meanwhile");
@@ -3610,13 +5041,13 @@ mod tests {
         let works = refuse_all(&mut page);
         click_delete(MORE, &mut page);
         page.cx.run_until_parked();
-        assert!(delete_refused(&mut page).is_some());
+        assert!(row_refused(&mut page).is_some());
         page.cx.update(|_, cx| cx.set_global(works));
         ask(DELETE, json!({ "id": ROW }), &mut page);
         wait_for("the delete", || !has_row(&shared, ROW));
         follow(&shared, page.cx);
         draw(page.cx);
-        assert_eq!(delete_refused(&mut page), None);
+        assert_eq!(row_refused(&mut page), None);
     }
 
     #[gpui::test]

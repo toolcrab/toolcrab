@@ -11,7 +11,7 @@ use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::{Lucide, host, i18n, icon_button, key, t, tn};
 
 use super::card::{is_undecided, name, turn_on};
@@ -303,7 +303,7 @@ fn line(
                     let button = refused::access_button(("launcher-folder-access", i), cx)
                         .debug_selector(|| selector)
                         .small()
-                        .on_click(|_, _, cx| super::contract::open_folder_access(cx));
+                        .on_first_click(|_, _, cx| super::contract::open_folder_access(cx));
                     text.child(h_flex().pt_1().child(button))
                 }),
         )
@@ -314,7 +314,7 @@ fn line(
                     .small()
                     .flex_none()
                     .label(t!("settings.launcher.stop"))
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         if let Some(ui) = cx.try_global::<LauncherUi>() {
                             ui.0.read(cx).stop_reading(&stopped);
                         }
@@ -325,7 +325,7 @@ fn line(
             icon_button(remove_id, Lucide::X, t!("settings.launcher.remove_folder"))
                 .debug_selector(move || format!("launcher-folder-remove-{i}"))
                 .flex_none()
-                .on_click(first_click(move |_, _, cx| remove(&path, cx))),
+                .on_first_click(move |_, _, cx| remove(&path, cx)),
         )
         .into_any_element()
 }
@@ -369,7 +369,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
                         .debug_selector(|| "launcher-folders-add".into())
                         .small()
                         .label(t!("settings.launcher.add_folder"))
-                        .on_click(|_, _, cx| pick(cx)),
+                        .on_first_click(|_, _, cx| pick(cx)),
                 )
                 .when(!is_empty, |buttons| {
                     buttons.child(
@@ -378,7 +378,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
                             .small()
                             .label(t!("settings.launcher.refresh"))
                             .disabled(!is_searched)
-                            .on_click(|_, _, cx| {
+                            .on_first_click(|_, _, cx| {
                                 if let Some(ui) = cx.try_global::<LauncherUi>() {
                                     ui.0.clone().update(cx, |model, _| model.refresh_folders());
                                 }
@@ -424,7 +424,8 @@ pub(super) mod tests {
     use crate::service::files::search::FileSearch;
     use crate::service::files::service::Files;
     use crate::service::files::service::tests::FakeDisk;
-    use crate::service::launcher::tests::PATIENCE;
+    use crate::service::launcher::Launcher;
+    use crate::service::launcher::tests::{FakeSystem, PATIENCE, wait_for};
     use crate::ui::LauncherModel;
 
     /// How often `storing_host` stored.
@@ -548,6 +549,7 @@ pub(super) mod tests {
     }
 
     struct Rig {
+        system: FakeSystem,
         disk: FakeDisk,
         files: Arc<Files>,
         dir: TempDir,
@@ -573,6 +575,8 @@ pub(super) mod tests {
         ) -> (Self, &'a mut VisualTestContext) {
             cx.executor().allow_parking();
             let (disk, dir) = (FakeDisk::default(), TempDir::new(name));
+            let system = FakeSystem::default();
+            let launcher = Arc::new(Launcher::new(Box::new(system.clone())));
             let files = Arc::new(Files::new(Box::new(disk.clone())));
             files.start();
             let mut paths: Vec<String> = Vec::new();
@@ -590,7 +594,6 @@ pub(super) mod tests {
                 settings.set_key(ID, "folders", paths);
                 cx.set_global(TestSettings(settings));
                 cx.set_global(storing_host());
-                let launcher = LauncherFeature::default().launcher_handle();
                 let search = FileSearch::new(launcher.clone(), files.clone());
                 let model =
                     LauncherModel::with_files(launcher, files.clone(), Arc::new(search), cx);
@@ -601,6 +604,7 @@ pub(super) mod tests {
             });
             let (_, window) = cx.add_window_view(|_, _| Page);
             let rig = Self {
+                system,
                 disk,
                 files,
                 dir,
@@ -653,6 +657,25 @@ pub(super) mod tests {
         assert!(shows(selector, cx), "{selector}");
         let bounds = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(bounds.center(), Modifiers::default());
+    }
+
+    /// The click `click_count` of a row.
+    #[track_caller]
+    fn click_number(selector: &'static str, click_count: usize, cx: &mut VisualTestContext) {
+        assert!(shows(selector, cx), "{selector}");
+        let position = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
     }
 
     use FolderState::{NoRights, NotConnected, PrivacyRefused, Reading, Ready, Stopped};
@@ -935,6 +958,62 @@ pub(super) mod tests {
         }
         click("launcher-folder-remove-0", cx);
         assert!(cx.update(|_, cx| chosen(cx)).is_empty());
+    }
+
+    #[gpui::test]
+    fn stop_and_refresh_take_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        const STOP: &str = "launcher-folder-stop-0";
+        const REFRESH: &str = "launcher-folders-refresh";
+        let (rig, cx) = Rig::open("folders-row", &["docs"], &[], cx);
+        rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+        turn(true, cx);
+        wait_states(&[Reading], cx);
+        for click_count in [2, 3] {
+            click_number(STOP, click_count, cx);
+            assert_eq!(rig.files.folders()[0].state, Reading, "{click_count}");
+        }
+        click_number(STOP, 1, cx);
+        wait_states(&[Stopped], cx);
+        for click_count in [2, 3] {
+            click_number(REFRESH, click_count, cx);
+            assert_eq!(rig.files.folders()[0].state, Stopped, "{click_count}");
+        }
+        rig.disk.set(|world| world.stuck_walks.clear());
+        click_number(REFRESH, 1, cx);
+        wait_states(&[Ready], cx);
+        let walks = rig.walks();
+        click_number(REFRESH, 2, cx);
+        assert_eq!(rig.files.folders()[0].state, Ready);
+        assert_eq!(rig.walks(), walks);
+    }
+
+    #[gpui::test]
+    fn the_way_to_the_access_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        let (rig, cx) = Rig::open("folders-access-row", &["docs"], &[], cx);
+        rig.disk
+            .set(|world| world.unusable = [("docs", PrivacyRefused)].into());
+        turn(true, cx);
+        wait_states(&[PrivacyRefused], cx);
+        let opened = || rig.system.get(|world| world.folder_access_opened);
+        for click_count in [2, 3, 1, 2, 3] {
+            click_number("launcher-folder-access-0", click_count, cx);
+        }
+        wait_for("the first click", || opened() > 0);
+        assert_eq!(opened(), 1);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_add_asks_for_one_folder_window(cx: &mut TestAppContext) {
+        let (_rig, cx) = Rig::open("folders-add-row", &[], &[], cx);
+        for click_count in [2, 3] {
+            click_number(ADD, click_count, cx);
+            assert!(!cx.did_prompt_for_paths(), "{click_count}");
+        }
+        click_number(ADD, 1, cx);
+        click_number(ADD, 2, cx);
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths(), "a second one");
     }
 
     #[gpui::test]

@@ -15,7 +15,7 @@ use gpui::{
     Subscription, SystemNotification, Window, div, px,
 };
 use gpui_component::button::Button;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::setting::RenderOptions;
 use gpui_component::{Disableable, Sizable, h_flex};
 use serde_json::json;
@@ -23,6 +23,7 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_fetch::set::ModelState;
 use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
 use toolcrab_ui::feature::{
     Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SelectionAction, read_given,
 };
@@ -322,7 +323,9 @@ fn model_group(status: Option<&Status>) -> Group {
 /// What the voice model row shows for `status` and whether its buttons work: only while the
 /// service runs and has looked at the files; until then the row says it is checking, with no
 /// mark. The size is in the row's description, so a missing model just says so; a failed
-/// deletion says so with its error in the tooltip.
+/// deletion says why ([`model_block::delete_failed`]).
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     let runs = status.is_some_and(|status| status.state != State::Unready(Reason::Starting));
     let state = status
@@ -340,25 +343,23 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
         view.text = t!("settings.read_aloud.model_missing");
     }
     if let Some(why) = status.and_then(|status| status.delete_failure.as_ref()) {
-        view.text = t!("settings.read_aloud.delete_failed");
+        view.text = model_block::delete_failed(why.cause);
         view.alert = Some(Tone::Error);
-        view.shortens = true;
-        view.detail = Some(why.detail.clone());
     }
     (view, runs)
 }
 
 /// The helper's line, shown as a failed download is, when it is missing (its path in the
-/// tooltip) or did not start (the error in the tooltip); `None` for another state.
+/// tooltip) or did not start; `None` for another state.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 fn helper_view(status: &Status) -> Option<ModelView> {
     let (text, detail) = match &status.state {
         State::Unready(Reason::HelperMissing(path)) => (
             t!("settings.read_aloud.helper_missing"),
-            path.display().to_string(),
+            Some(path.display().to_string()),
         ),
-        State::Unready(Reason::EngineFailed(why)) => {
-            (t!("settings.read_aloud.helper_failed"), why.clone())
-        }
+        State::Unready(Reason::EngineFailed(_)) => (t!("settings.read_aloud.helper_failed"), None),
         _ => return None,
     };
     Some(ModelView {
@@ -366,8 +367,8 @@ fn helper_view(status: &Status) -> Option<ModelView> {
         fraction: None,
         button: None,
         alert: Some(Tone::Error),
-        shortens: true,
-        detail: Some(detail),
+        shortens: false,
+        detail,
     })
 }
 
@@ -571,7 +572,7 @@ fn voice_row(
         .tooltip(toolcrab_ui::tooltip::text(t!(button.tooltip)))
         .with_size(render.size())
         .disabled(button.disabled)
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             host::dispatch(command.clone(), cx);
         });
     voice_columns(dropdown, play)
@@ -609,13 +610,13 @@ fn dropdown(
         .outline()
         .with_size(render.size())
         .w(px(width))
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .menu_on_first_click(Anchor::TopRight, move |menu, _, _| {
             options.iter().fold(menu, |menu, (value, label)| {
                 let value = value.clone();
                 menu.item(
                     PopupMenuItem::new(label.clone())
                         .checked(value == current)
-                        .on_click(move |_, _, cx| {
+                        .on_first_click(move |_, _, cx| {
                             host::store(setting, json!(value), cx);
                         }),
                 )
@@ -792,10 +793,12 @@ fn shown_language(current: &ReadAloudSettings) -> &'static str {
 mod tests {
     use std::path::PathBuf;
 
+    use toolcrab_core::fault::Fault;
     use toolcrab_fetch::set::{DownloadFailure, FailureCause};
     use toolcrab_tts::models::Q8;
 
-    use crate::service::DeleteFailure;
+    use crate::service::{DeleteFailure, Failure};
+    use crate::tests::click_at;
 
     use super::*;
 
@@ -834,10 +837,14 @@ mod tests {
 
     fn delete_failure() -> DeleteFailure {
         DeleteFailure {
+            cause: FailureCause::Disk,
             kind: std::io::ErrorKind::PermissionDenied,
-            detail: "/m/voice/codec.gguf: permission denied".into(),
         }
     }
+
+    /// The model row after [`delete_failure`].
+    const UNDELETED: &str = "Could not delete the files: the models folder cannot be read or \
+                             written. Check its permissions, then try again.";
 
     /// Each row: its setting, else its custom control's kind.
     fn rows(group: &Group) -> Vec<String> {
@@ -937,7 +944,7 @@ mod tests {
                 ModelState::Downloading { done: 1, total: 2 },
             )),
             Some(unready(
-                Reason::EngineFailed("no pipe".into()),
+                Reason::EngineFailed(Fault::other("no pipe")),
                 ModelState::Ready,
             )),
         ];
@@ -1323,7 +1330,7 @@ mod tests {
             ),
             (
                 Some(unready(
-                    Reason::EngineFailed("no threads".into()),
+                    Reason::EngineFailed(Fault::other("no threads")),
                     ModelState::Failed(failure()),
                 )),
                 "Download failed: no internet connection, or it broke. Check the connection, then try again.",
@@ -1335,13 +1342,13 @@ mod tests {
                     State::Unready(Reason::NoModel),
                     ModelState::Missing,
                 )),
-                "Could not delete the files",
+                UNDELETED,
                 Some(("Download", MODEL_DOWNLOAD)),
                 true,
             ),
             (
                 Some(undeleted(State::Ready, ModelState::Ready)),
-                "Could not delete the files",
+                UNDELETED,
                 None,
                 true,
             ),
@@ -1369,12 +1376,9 @@ mod tests {
         ] {
             let (view, _) = voice_model_view(Some(&undeleted(state, model)));
             assert_eq!(
-                (view.alert, view.detail.as_deref()),
-                (
-                    Some(Tone::Error),
-                    Some("/m/voice/codec.gguf: permission denied")
-                ),
-                "the error with its path only in the tooltip"
+                (view.alert, view.shortens, view.detail),
+                (Some(Tone::Error), false, None),
+                "whole, and no raw error"
             );
         }
         let (missing, _) = voice_model_view(Some(&unready(Reason::NoModel, ModelState::Missing)));
@@ -1391,24 +1395,22 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_or_failed_helper_adds_its_line_with_the_path_or_error_apart() {
+    fn only_a_missing_or_failed_helper_adds_its_line_and_no_raw_error() {
         let path = PathBuf::from("/Applications/Toolcrab.app/Contents/MacOS/toolcrab-tts");
         let missing = unready(Reason::HelperMissing(path.clone()), ModelState::Ready);
         let failed = unready(
-            Reason::EngineFailed("the voice model's holder did not start: no threads".into()),
+            Reason::EngineFailed(Fault::other(
+                "the voice model's holder did not start: no threads",
+            )),
             ModelState::Missing,
         );
         for (status, text, detail) in [
             (
                 &missing,
                 "Not found: install the app again",
-                path.display().to_string(),
+                Some(path.display().to_string()),
             ),
-            (
-                &failed,
-                "Could not start: open the app again",
-                "the voice model's holder did not start: no threads".to_string(),
-            ),
+            (&failed, "Could not start: open the app again", None),
         ] {
             let group = model_group_of(Some(status));
             assert_eq!(
@@ -1423,11 +1425,8 @@ mod tests {
             let view = helper_view(status).unwrap();
             assert_eq!(view.text, text);
             assert_eq!(view.alert, Some(Tone::Error));
-            assert_eq!(view.detail, Some(detail.clone()));
-            assert!(
-                !view.text.contains(&detail),
-                "the detail only in the tooltip"
-            );
+            assert!(!view.shortens, "the text is whole");
+            assert_eq!(view.detail, detail);
         }
         for other in [
             None,
@@ -1446,6 +1445,56 @@ mod tests {
         ] {
             let shown = rows(&model_group_of(other.as_ref()));
             assert!(!shown.contains(&"read_aloud_helper".into()), "{other:?}");
+        }
+    }
+
+    /// The controls of the model's and the helper's rows for this status, each this wide.
+    struct ModelRows(Status, f32);
+
+    impl gpui::Render for ModelRows {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let group = model_group_of(Some(&self.0));
+            let mut list = div().w(px(self.1));
+            for row in &group.rows[..2] {
+                let Control::Custom { draw, .. } = &row.control else {
+                    panic!("a custom row");
+                };
+                list = list.child(draw(&RenderOptions::new(), window, cx));
+            }
+            list
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_deletion_and_a_missing_helper_are_drawn_whole(cx: &mut gpui::TestAppContext) {
+        use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
+        cx.update(gpui_component::init);
+        let missing = State::Unready(Reason::HelperMissing("/Applications/a".into()));
+        let status = undeleted(missing, ModelState::Ready);
+        let deletion = voice_model_view(Some(&status)).0.text;
+        let helper = helper_view(&status).unwrap().text;
+        for (width, one_line) in [(500.0, true), (120.0, false)] {
+            let status = status.clone();
+            let (_, cx) = cx.add_window_view(|_, _| ModelRows(status, width));
+            cx.run_until_parked();
+            for (id, text) in [
+                ("read-aloud-model", &deletion),
+                ("read-aloud-helper", &helper),
+            ] {
+                let line = cx.debug_bounds(id).unwrap();
+                let measured = cx.update(|_, cx| failure_height(text, line.size.width.into(), cx));
+                assert_eq!(f32::from(line.size.height), measured, "{text} at {width}");
+                assert!(line.right() <= px(width), "{text} at {width}: {line:?}");
+                if id == "read-aloud-helper" {
+                    assert_eq!(measured == FAILURE_LINE_HEIGHT, one_line, "{width}");
+                } else {
+                    assert!(measured > FAILURE_LINE_HEIGHT, "{width}");
+                }
+            }
         }
     }
 
@@ -1572,7 +1621,6 @@ mod tests {
             "settings.read_aloud.model_missing",
             "settings.read_aloud.model_checking",
             "settings.read_aloud.model_delete",
-            "settings.read_aloud.delete_failed",
             "settings.read_aloud.helper",
             "settings.read_aloud.helper_missing",
             "settings.read_aloud.helper_failed",
@@ -1685,7 +1733,8 @@ mod tests {
     #[test]
     fn the_notification_says_the_reason_in_the_apps_language_and_never_the_text() {
         for language in toolcrab_ui::i18n::LANGUAGES {
-            let error = ReadError::Failed("the speech engine stopped: crash".into());
+            let raw = "the speech engine stopped: crash";
+            let error = ReadError::Failed(Failure::EngineStopped(Fault::other(raw)));
             let shown = refusal_notification(language.code, &error);
             assert_eq!(shown.tag.as_ref(), REFUSED_TAG);
             assert_eq!(
@@ -1694,8 +1743,117 @@ mod tests {
                 "{}",
                 language.code
             );
+            assert!(!shown.body.contains("crash"), "{}", shown.body);
             assert!(!shown.title.is_empty() && !shown.title.starts_with("settings."));
         }
+    }
+
+    thread_local! {
+        static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn logged() -> Vec<String> {
+        LOG.with(|log| log.borrow().clone())
+    }
+
+    /// The row of the English voice; `sampled` once its sample plays.
+    struct VoiceRow {
+        sampled: Option<Sampled>,
+    }
+
+    impl gpui::Render for VoiceRow {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let options =
+                [("auto", "Automatic"), ("one", "One")].map(|(a, b)| (a.into(), b.into()));
+            let render = RenderOptions::new();
+            div().w(px(400.0)).h(px(300.0)).child(voice_row(
+                "en",
+                &options,
+                200.0,
+                true,
+                self.sampled,
+                &render,
+                cx,
+            ))
+        }
+    }
+
+    fn voice_row_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<VoiceRow>, &mut gpui::VisualTestContext) {
+        LOG.with(|log| log.borrow_mut().clear());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(host::Host {
+                store: |name, value, _| {
+                    LOG.with(|log| log.borrow_mut().push(format!("{name}={value}")));
+                },
+                dispatch: |command, _| {
+                    LOG.with(|log| log.borrow_mut().push(command.name));
+                    true
+                },
+                ..toolcrab_ui::testing::quiet_host()
+            });
+            cx.set_global(toolcrab_ui::testing::TestSettings(Settings::default()));
+        });
+        let (view, window) = cx.add_window_view(|_, _| VoiceRow { sampled: None });
+        window.run_until_parked();
+        (view, window)
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_sample_button_plays_it_and_does_not_stop_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, window) = voice_row_window(cx);
+        let at = gpui::point(px(390.0), px(10.0));
+        click_at(at, 2, window);
+        assert!(logged().is_empty(), "a row begun elsewhere");
+        click_at(at, 1, window);
+        view.update(window, |view, cx| {
+            view.sampled = Some(Sampled {
+                reading: 7,
+                language: Language::En,
+                voice: voice_of("en", AUTO).map(|voice| voice.id),
+            });
+            cx.notify();
+        });
+        window.run_until_parked();
+        for click_count in [2, 3] {
+            click_at(at, click_count, window);
+            assert_eq!(logged(), [PLAY_SAMPLE], "click {click_count}");
+        }
+        click_at(at, 1, window);
+        assert_eq!(logged(), [PLAY_SAMPLE, STOP], "a new click stops it");
+    }
+
+    #[gpui::test]
+    fn a_later_click_of_the_row_that_opened_the_voices_chooses_none(cx: &mut gpui::TestAppContext) {
+        let (_, window) = voice_row_window(cx);
+        let dropdown = gpui::point(px(300.0), px(10.0));
+        let item = gpui::point(px(300.0), px(50.0));
+        click_at(dropdown, 1, window);
+        click_at(item, 2, window);
+        assert!(logged().is_empty(), "{:?}", logged());
+        click_at(dropdown, 1, window);
+        click_at(item, 1, window);
+        let stored = logged();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert!(
+            stored[0].starts_with(voice_setting("en").name),
+            "{stored:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_voice_leaves_its_list_open(cx: &mut gpui::TestAppContext) {
+        let (_, window) = voice_row_window(cx);
+        for click_count in [1, 2] {
+            click_at(gpui::point(px(300.0), px(10.0)), click_count, window);
+        }
+        assert!(logged().is_empty(), "{:?}", logged());
+        click_at(gpui::point(px(300.0), px(50.0)), 1, window);
+        assert_eq!(logged().len(), 1, "the list was open: {:?}", logged());
     }
 
     /// Read aloud's actions on a selection over `shared`.
@@ -1726,7 +1884,7 @@ mod tests {
             Reason::NoModel,
             Reason::Downloading { done: 1, total: 2 },
             Reason::DownloadFailed(failure()),
-            Reason::EngineFailed("no Metal device".into()),
+            Reason::EngineFailed(Fault::other("no Metal device")),
         ] {
             shared.publish(Some(unready(reason.clone(), ModelState::Missing)));
             assert!(!ready(), "{reason:?}");

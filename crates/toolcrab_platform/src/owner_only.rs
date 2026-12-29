@@ -2,6 +2,7 @@
 //! which can include passwords. On Unix a folder is 0700 and a file 0600. On Windows they are
 //! created plainly: the app's folders live under the user profile, private by its inherited ACL.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -46,9 +47,100 @@ pub fn create_file(path: &Path) -> io::Result<File> {
     });
 }
 
-/// Writes `bytes` to `path`, creating the parent directory. The data goes through `<path>.tmp`,
-/// so neither a crash nor a power loss leaves a half-written or empty file at `path`. The file
-/// and the folders made are the owner's only.
+/// The end of the name of every temp file made here.
+///
+/// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+pub const TEMP_SUFFIX: &str = ".toolcrab-tmp";
+
+/// The end that [`write_atomically`] gave its temp file up to release 0.5.0.
+pub const OLD_TEMP_SUFFIX: &str = ".tmp";
+
+/// The name of a temp file for the file `name`: `<name>.toolcrab-tmp`, or
+/// `<name>.<pid>-<n>.toolcrab-tmp` for the `unique` pair of a process id and a number.
+fn temp_name(name: &OsStr, unique: Option<(u32, u64)>) -> OsString {
+    let mut temp = name.to_owned();
+    if let Some((pid, n)) = unique {
+        temp.push(format!(".{pid}-{n}"));
+    }
+    temp.push(TEMP_SUFFIX);
+    temp
+}
+
+/// The temp file through which [`write_atomically`] writes `path`.
+pub fn temp_path(path: &Path) -> PathBuf {
+    temp_name(path.as_os_str(), None).into()
+}
+
+/// Whether `temp` is a name that a write here gives its temp file for the file `name`.
+pub fn is_temp_of(name: &OsStr, temp: &OsStr) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let rest = temp
+        .as_encoded_bytes()
+        .strip_prefix(name.as_encoded_bytes());
+    match rest.and_then(|rest| rest.strip_suffix(TEMP_SUFFIX.as_bytes())) {
+        Some([]) => true,
+        Some([b'.', unique @ ..]) => std::str::from_utf8(unique)
+            .ok()
+            .and_then(|unique| unique.split_once('-'))
+            .is_some_and(|(pid, n)| number(pid) && number(n)),
+        _ => false,
+    }
+}
+
+/// The temp files that writes of `path` left beside it, and beside its target when it is a link;
+/// sorted in each folder. Also one that a write uses right now. Fails when a folder cannot be
+/// listed; a folder that is not there has none.
+pub fn left_temps(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = temps_beside(path)?;
+    match target_of(path) {
+        Ok(target) if target != path => found.extend(temps_beside(&target)?),
+        Ok(_) => {}
+        Err(error) if is_missing(&error) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(found)
+}
+
+fn temps_beside(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if is_missing(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if is_temp_of(name, &entry.file_name()) && !entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The file that a write of `path` replaces: `path`, or its target when it is a link.
+fn target_of(path: &Path) -> io::Result<PathBuf> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        fs::canonicalize(path)
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
+
+/// Writes `bytes` to `path`, creating the parent directory. The data goes through [`temp_path`],
+/// so neither a crash nor a power loss leaves a half-written or empty file at `path`. A temp file
+/// that an earlier write left is removed, also `<path>.tmp` of a release up to 0.5.0: `path` must
+/// be a file of Toolcrab's own. The file and the folders made are the owner's only.
 ///
 /// Decision record: `docs/adr/0003-atomic-owner-only-files.md`.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -56,11 +148,13 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 
     let dir = path.parent().context("path has no parent directory")?;
     create_dirs(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    if fs::symlink_metadata(&temp).is_ok_and(|meta| !meta.is_dir()) {
-        let _ = fs::remove_file(&temp);
+    let temp = temp_path(path);
+    let mut old_temp = path.as_os_str().to_owned();
+    old_temp.push(OLD_TEMP_SUFFIX);
+    for left in [&temp, Path::new(&old_temp)] {
+        if fs::symlink_metadata(left).is_ok_and(|meta| !meta.is_dir()) {
+            let _ = fs::remove_file(left);
+        }
     }
     let shown = temp.display().to_string();
     Temp::write(temp, bytes)
@@ -80,11 +174,7 @@ pub fn replace_if_unchanged(
     bytes: &[u8],
     expected: Option<&[u8]>,
 ) -> io::Result<bool> {
-    let target = if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
-        fs::canonicalize(path)?
-    } else {
-        path.to_path_buf()
-    };
+    let target = target_of(path)?;
     let old = match fs::metadata(&target) {
         Ok(meta) => Some(meta.permissions()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -121,14 +211,13 @@ const TEMP_TRIES: usize = 8;
 /// Unique to this process and call: two writers never share a temp file.
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// A new temp `<name>.<pid>-<n>.tmp` in `dir` holding `bytes`, taking the next `n` while a name
-/// is taken.
-fn unique_temp(dir: &Path, name: &std::ffi::OsStr, bytes: &[u8]) -> io::Result<Temp> {
+/// A new temp `<name>.<pid>-<n>.toolcrab-tmp` in `dir` holding `bytes`, taking the next `n` while
+/// a name is taken.
+fn unique_temp(dir: &Path, name: &OsStr, bytes: &[u8]) -> io::Result<Temp> {
     let mut tries = 1;
     loop {
-        let mut temp = name.to_owned();
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        temp.push(format!(".{}-{n}.tmp", std::process::id()));
+        let temp = temp_name(name, Some((std::process::id(), n)));
         match Temp::write(dir.join(temp), bytes) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => {
                 tries += 1;
@@ -385,20 +474,144 @@ mod tests {
     }
 
     #[test]
+    fn a_temp_name_tells_toolcrab_and_the_file_it_is_for() {
+        for name in [
+            "config.json",
+            ".claude.json",
+            "a.b.c",
+            "plain",
+            "x.toolcrab-tmp",
+        ] {
+            let of = |unique| temp_name(name.as_ref(), unique);
+            assert_eq!(of(None), format!("{name}.toolcrab-tmp").as_str());
+            assert_eq!(
+                of(Some((7, 0))),
+                format!("{name}.7-0.toolcrab-tmp").as_str()
+            );
+            assert_eq!(
+                temp_path(&Path::new("/a.b").join(name)),
+                Path::new("/a.b").join(of(None))
+            );
+            for unique in [None, Some((7, 0)), Some((u32::MAX, u64::MAX))] {
+                assert!(is_temp_of(name.as_ref(), &of(unique)), "{name} {unique:?}");
+                assert!(!is_temp_of("other".as_ref(), &of(unique)));
+                assert!(!is_temp_of("conf".as_ref(), &of(unique)));
+            }
+            assert!(!is_temp_of(name.as_ref(), name.as_ref()), "{name}");
+        }
+        for other in [
+            "config.json.tmp",
+            "config.json.7-0.tmp",
+            "config.json.toolcrab-backup",
+            "config.json.toolcrab-backup.toolcrab-tmp",
+            "config.json.7.toolcrab-tmp",
+            "config.json.7-.toolcrab-tmp",
+            "config.json.-0.toolcrab-tmp",
+            "config.json.7-0-1.toolcrab-tmp",
+            "config.json.+7-0.toolcrab-tmp",
+            "config.json7-0.toolcrab-tmp",
+            "config.json..toolcrab-tmp",
+            "config.json.toolcrab-tmp.1",
+            "my-config.json.toolcrab-tmp",
+        ] {
+            assert!(
+                !is_temp_of("config.json".as_ref(), other.as_ref()),
+                "{other}"
+            );
+        }
+        assert!(!is_temp_of(
+            "x".as_ref(),
+            &temp_name("x.toolcrab-tmp".as_ref(), None)
+        ));
+    }
+
+    #[test]
+    fn the_temps_left_are_the_ones_both_writers_make() {
+        let dir = test_dir("left-temps");
+        let path = dir.join("config.json");
+        assert_eq!(left_temps(&path).unwrap(), Vec::<PathBuf>::new());
+        let unique = unique_temp(&dir, "config.json".as_ref(), b"x").unwrap();
+        let fixed = Temp::write(temp_path(&path), b"x").unwrap();
+        for other in ["config.json", "config.json.tmp", "other.json.toolcrab-tmp"] {
+            fs::write(dir.join(other), b"x").unwrap();
+        }
+        fs::create_dir(dir.join("config.json.1-1.toolcrab-tmp")).unwrap();
+        let mut expected = vec![unique.0.clone(), fixed.0.clone()];
+        expected.sort();
+        assert_eq!(left_temps(&path).unwrap(), expected);
+        assert_eq!(
+            left_temps(&dir.join("gone").join("config.json")).unwrap(),
+            Vec::<PathBuf>::new(),
+            "no folder"
+        );
+        assert_eq!(
+            left_temps(&path.join("config.json")).unwrap(),
+            Vec::<PathBuf>::new(),
+            "a file where the folder should be"
+        );
+    }
+
+    #[test]
+    fn the_temps_beside_the_target_of_a_link_are_found_too() {
+        let dir = test_dir("left-temps-link");
+        let kept = fs::canonicalize(&*dir).unwrap().join("dotfiles");
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("real.json"), b"x").unwrap();
+        let link = dir.join("config.json");
+        symlink(kept.join("real.json"), &link).unwrap();
+        let temps = [
+            temp_path(&link),
+            kept.join(temp_name("real.json".as_ref(), Some((1, 2)))),
+        ];
+        for temp in &temps {
+            fs::write(temp, b"x").unwrap();
+        }
+        fs::write(kept.join("config.json.toolcrab-tmp"), b"x").unwrap();
+        assert_eq!(left_temps(&link).unwrap(), temps);
+        fs::remove_file(kept.join("real.json")).unwrap();
+        assert_eq!(left_temps(&link).unwrap(), temps[..1], "a dangling link");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_an_error() {
+        let dir = test_dir("left-temps-locked");
+        let locked = dir.join("locked");
+        fs::create_dir(&locked).unwrap();
+        set_mode(&locked, 0o300);
+        let left = left_temps(&locked.join("config.json"));
+        set_mode(&locked, 0o700);
+        assert_eq!(left.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_write_removes_the_temp_that_a_crash_left_under_the_new_and_the_old_name() {
+        let dir = test_dir("write-old-temp");
+        let path = dir.join("history.json");
+        let old = dir.join("history.json.tmp");
+        fs::write(&old, b"left").unwrap();
+        fs::write(temp_path(&path), b"left").unwrap();
+        fs::write(dir.join("other.tmp"), b"x").unwrap();
+        write_atomically(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!old.exists() && !temp_path(&path).exists());
+        assert!(dir.join("other.tmp").exists());
+        fs::create_dir(&old).unwrap();
+        write_atomically(&path, b"newer").unwrap();
+        assert!(old.is_dir(), "a folder is no leftover");
+    }
+
+    #[test]
     fn a_renamed_temp_leaves_the_next_writers_temp_at_its_name_alone() {
         let dir = test_dir("renamed-temp");
-        let name = dir.join("config.toml.tmp");
+        let name = temp_path(&dir.join("config.toml"));
         let mut temp = Temp::write(name.clone(), b"one").unwrap();
         temp.rename_over(&dir.join("config.toml")).unwrap();
         fs::write(&name, b"the next writer's").unwrap();
         drop(temp);
         assert_eq!(fs::read(&name).unwrap(), b"the next writer's");
-        let unused = Temp::write(dir.join("unused.tmp"), b"x").unwrap();
-        drop(unused);
-        assert!(
-            !dir.join("unused.tmp").exists(),
-            "a temp never renamed goes"
-        );
+        let unused = temp_path(&dir.join("unused"));
+        drop(Temp::write(unused.clone(), b"x").unwrap());
+        assert!(!unused.exists(), "a temp never renamed goes");
     }
 
     #[test]
@@ -407,11 +620,8 @@ mod tests {
         let path = dir.join("config.json");
         let next = NEXT.load(Ordering::Relaxed);
         for n in next..next + 3 {
-            fs::write(
-                dir.join(format!("config.json.{}-{n}.tmp", std::process::id())),
-                b"left",
-            )
-            .unwrap();
+            let taken = temp_name("config.json".as_ref(), Some((std::process::id(), n)));
+            fs::write(dir.join(taken), b"left").unwrap();
         }
         assert!(replace_if_unchanged(&path, b"new", None).unwrap());
         assert_eq!(fs::read(&path).unwrap(), b"new");

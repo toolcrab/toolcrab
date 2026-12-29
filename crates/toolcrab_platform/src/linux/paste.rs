@@ -13,8 +13,8 @@ use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, Select
 use ashpd::desktop::{PersistMode, Session};
 use ashpd::enumflags2::BitFlags;
 
-use super::remote_desktop::{self as rules, Outcome, PasteKeys, TokenStore};
-use crate::{Capability, KeysDone, Permission};
+use super::remote_desktop::{self as rules, JobQueue, Outcome, PasteKeys, TokenStore, Unqueued};
+use crate::{Capability, KeysDone, Permission, Unsupported};
 
 /// The pause between two key events, as a hand would leave.
 const KEY_GAP: Duration = Duration::from_millis(10);
@@ -31,8 +31,14 @@ enum Job {
     },
 }
 
-/// The queue of the paste thread, once started.
-static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+/// What the paste thread starts with.
+struct Prepared {
+    app_id: String,
+    on_change: Box<dyn Fn() + Send>,
+}
+
+/// The queue of the paste thread.
+static JOBS: JobQueue<Prepared, Job> = JobQueue::new();
 /// Whether a token is stored.
 static GRANTED: OnceLock<AtomicBool> = OnceLock::new();
 /// Whether a grant is queued or running, so a second click shows no second dialog.
@@ -65,14 +71,17 @@ pub(crate) fn permission() -> Permission {
     rules::permission(offered(), granted().load(Ordering::Relaxed))
 }
 
-/// Starts the paste thread where pasting is offered; `on_change` runs (on that thread) after
-/// the permission changed. Later calls do nothing.
+/// Keeps what the paste thread needs; the first job sent while pasting is offered starts it.
+/// `on_change` runs (on that thread) after the permission changed. Later calls do nothing.
 pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
-    if !offered() || JOBS.get().is_some() {
-        return;
-    }
-    let (jobs, queued) = mpsc::channel();
-    let app_id = app_id.to_string();
+    JOBS.prepare(Prepared {
+        app_id: app_id.to_string(),
+        on_change,
+    });
+}
+
+fn start(with: Prepared, queued: mpsc::Receiver<Job>) {
+    let Prepared { app_id, on_change } = with;
     let spawned = std::thread::Builder::new()
         .name("toolcrab-paste".into())
         .spawn(move || {
@@ -86,11 +95,8 @@ pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
                 );
             }
         });
-    match spawned {
-        Ok(_) => {
-            let _ = JOBS.set(jobs);
-        }
-        Err(error) => log::error!("cannot start the paste thread: {error}"),
+    if let Err(error) = spawned {
+        log::error!("cannot start the paste thread: {error}");
     }
 }
 
@@ -134,24 +140,24 @@ fn keys(enter: bool, done: Option<KeysDone>) -> anyhow::Result<()> {
         enter,
         done,
     };
-    let Err(job) = queue(job) else {
+    let Err((job, why)) = queue(job) else {
         return Ok(());
     };
-    let stopped = || anyhow::anyhow!("the paste thread is not running");
+    let error = || match why {
+        Unqueued::Absent => Unsupported("pasting").into(),
+        Unqueued::Stopped => anyhow::anyhow!("the paste thread is not running"),
+    };
     if let Job::Keys {
         done: Some(done), ..
     } = job
     {
-        done(Err(stopped()));
+        done(Err(error()));
     }
-    Err(stopped())
+    Err(error())
 }
 
-fn queue(job: Job) -> Result<(), Job> {
-    match JOBS.get() {
-        Some(jobs) => jobs.send(job).map_err(|unsent| unsent.0),
-        None => Err(job),
-    }
+fn queue(job: Job) -> Result<(), (Job, Unqueued)> {
+    JOBS.send(job, offered(), start)
 }
 
 fn send(job: Job) -> bool {

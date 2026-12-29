@@ -3,7 +3,8 @@
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec, Effect, LogArgs};
+use toolcrab_core::{Command, CommandSpec, Effect, LogArgs, Logged};
+use toolcrab_platform::AudioSide;
 use toolcrab_platform::equalizer::{BANDS, EqBand, MAX_HZ, MIN_HZ};
 use toolcrab_ui::i18n;
 
@@ -11,7 +12,7 @@ use crate::service::points::{band_of_json, band_of_text, kind_ids};
 use crate::service::{
     Apply, AudioApp, Change, EqChoice, EqPoint, EqPoints, EqSetting, EqualizerBlock, Level,
     MAX_BALANCE, MAX_NAME_CHARS, MAX_PRESETS, MAX_VOLUME, PRESET_GONE, Preset, PresetChangeError,
-    PresetError, PresetSource, SavedCurve, Setting, Shared, band_db,
+    PresetError, PresetSource, Refused, SavedCurve, Setting, Shared, band_db,
 };
 
 pub const LIST: &str = "audio.list";
@@ -314,7 +315,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: STATUS.into(),
             description: "Show the output mute, microphone mute, output balance and master equalizer. `output_muted` = the output device is muted, `input_muted` = \
-                          the microphone is muted (null when the device has no mute control), \
+                          the microphone is muted (null when the device has no mute control, or when it could not \
+                          be read: then `output_mute_error` or `input_mute_error` says why), \
                           `output_balance` = the output device's balance, -100 to 100, as last read (null \
                           when it has none), `master_equalizer`, `master_equalizer_bands` and \
                           `master_equalizer_points` = the master equalizer as saved, with that choice's curve and points, \
@@ -329,7 +331,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         CommandSpec::without_params(
             OUTPUTS,
             "List the audio output devices and which one is the default. Each has `id` (stable), \
-             `name` and `transport`.",
+             `name` and `transport`. `default` is false for every device when the system has no \
+             default one, and null when the default could not be read: then `default_error` says \
+             why.",
             Effect::ReadOnly,
         ),
         CommandSpec {
@@ -389,6 +393,10 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result<Value> {
     let app = command.args["app"].as_str().unwrap_or_default();
     let fail = |message: String| anyhow::anyhow!(message);
+    let refused = |refused| match refused {
+        Refused::Logged(why) => Logged::mark(fail(why)),
+        Refused::Unlogged(why) => fail(why),
+    };
     match command.name.as_str() {
         LIST => {
             let only_playing = command.args["playing"].as_bool().unwrap_or(false);
@@ -412,7 +420,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     |setting| *setting = setting.changed(change),
                     Apply::Wait,
                 )
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(row_json(shared, &changed, None))
         }
         BALANCE => {
@@ -423,7 +431,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     |setting| *setting = setting.with_balance(balance),
                     Apply::Wait,
                 )
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(row_json(shared, &changed, None))
         }
         EQUALIZER => {
@@ -434,7 +442,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     |setting| *setting = change.of_app(*setting),
                     Apply::Wait,
                 )
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(row_json(shared, &changed, None))
         }
         MASTER_EQUALIZER => {
@@ -442,7 +450,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
             let change = equalizer_change(shared, &command.args, false).map_err(fail)?;
             let master = shared
                 .set_master_equalizer(|master| change.of_master(master), Apply::Wait)
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(master_json(shared, Some(master)))
         }
         PRESETS => {
@@ -481,12 +489,12 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                     |setting| *setting = setting.changed(change),
                     Apply::Wait,
                 )
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(row_json(shared, &changed, None))
         }
         MUTE_ALL => {
             let muted = command.args["muted"].as_bool();
-            let muted = shared.mute_all(muted, Apply::Wait).map_err(fail)?;
+            let muted = shared.mute_all(muted, Apply::Wait).map_err(refused)?;
             Ok(json!({ "output_muted": muted }))
         }
         STATUS => {
@@ -498,8 +506,16 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
                 .map(|()| shared.master_equalizer());
             let mut status = master_json(shared, master);
             status["master_equalizer_on"] = json!(master.map(|_| shared.master_on()));
-            status["output_muted"] = json!(shared.output_muted());
-            status["input_muted"] = json!(shared.input_muted());
+            for (side, muted, error) in [
+                (AudioSide::Output, "output_muted", "output_mute_error"),
+                (AudioSide::Input, "input_muted", "input_mute_error"),
+            ] {
+                let mute = shared.answered_mute(side);
+                status[muted] = json!(mute.value());
+                if let Some(why) = mute.failure() {
+                    status[error] = json!(why.to_string());
+                }
+            }
             status["output_balance"] = json!(shared.output_balance());
             Ok(status)
         }
@@ -511,7 +527,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
         }
         MIC_MUTE => {
             let muted = command.args["muted"].as_bool();
-            let muted = shared.mic_mute(muted, Apply::Wait).map_err(fail)?;
+            let muted = shared.mic_mute(muted, Apply::Wait).map_err(refused)?;
             Ok(json!({ "input_muted": muted }))
         }
         OUTPUTS => {
@@ -524,7 +540,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
             let wanted = command.args["device"].as_str().unwrap_or_default();
             let device = shared
                 .set_default_output(wanted, Apply::Wait)
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(json!({ "default": device.uid, "name": device.name }))
         }
         APP_OUTPUT => {
@@ -532,7 +548,7 @@ pub(crate) fn handle(shared: &Shared, running: bool, command: Command) -> Result
             let device = (!wanted.trim().eq_ignore_ascii_case("default")).then_some(wanted);
             let (bundle, route) = shared
                 .set_app_output(app, device, Apply::Wait)
-                .map_err(fail)?;
+                .map_err(refused)?;
             Ok(json!({
                 "app": bundle,
                 "device": route.as_ref().map(|route| route.uid.clone()),
@@ -582,18 +598,23 @@ pub fn transport_name(transport: toolcrab_platform::Transport) -> &'static str {
 }
 
 fn outputs(shared: &Shared) -> Value {
-    let default = shared.default_output();
+    let default = shared.answered_default(AudioSide::Output);
     Value::Array(
         shared
             .outputs()
             .iter()
             .map(|device| {
-                json!({
+                let mut row = json!({
                     "id": device.uid,
                     "name": device.name,
                     "transport": transport_name(device.transport),
-                    "default": default.as_deref() == Some(device.uid.as_str()),
-                })
+                    "default": default.uid() == Some(device.uid.as_str()),
+                });
+                if let Some(why) = default.failure() {
+                    row["default"] = Value::Null;
+                    row["default_error"] = json!(why.to_string());
+                }
+                row
             })
             .collect(),
     )
@@ -1550,6 +1571,19 @@ mod tests {
         let unplug = |setup: &Setup| setup.source.emit(crate::tests::scene(), None);
         let why = "there is no audio output device";
         stored_but_not_playing("cmd-presets-no-output", unplug, why, true);
+    }
+
+    #[test]
+    fn an_output_device_that_cannot_be_read_is_answered_with_the_systems_error() {
+        let unread = |setup: &Setup| {
+            let step = "find the default output device";
+            let failed = TapError::Failed { step, status: -50 };
+            let side = toolcrab_platform::AudioSide::Output;
+            setup.source.fail_lookup(side, Some(failed));
+            setup.source.emit(crate::tests::scene(), Some("speakers"));
+        };
+        let why = "the audio system could not find the default output device (error 0xffffffce)";
+        stored_but_not_playing("cmd-presets-unread-output", unread, why, true);
     }
 
     #[test]

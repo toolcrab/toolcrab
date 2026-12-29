@@ -8,6 +8,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, ElementId, SharedString, Window, WindowTextSystem, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, v_flex};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::{i18n, key, tokens};
 
 use super::card::{self, BORDER, PADDING, TEXT_LINE};
@@ -185,7 +186,7 @@ impl LauncherSection {
             .outline()
             .w_full()
             .h(px(BUTTON_HEIGHT))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_first_click(cx.listener(|this, _, _, cx| {
                 // The panel may close as soon as the settings come to the front.
                 this.keep_search(cx);
                 this.model.read(cx).open_folder_access();
@@ -201,7 +202,7 @@ impl LauncherSection {
                 .ghost()
                 .w_full()
                 .h(px(BUTTON_HEIGHT))
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     let refused = model.read(cx).refused_themselves.clone();
                     remove_all(&refused, cx);
                 })

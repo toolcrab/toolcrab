@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, Role, SharedString, Subscription, Window, px};
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::{Selectable, Sizable, h_flex};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::t;
 
 use super::eq_mode::{self, EqMode, EqStep, EqView};
@@ -239,7 +240,7 @@ impl MixerSection {
                 .label(to.label())
                 .selected(on)
                 .toggled(on)
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| this.switch_eq_mode(&target, to, cx))
                 });
             if on {
@@ -283,6 +284,7 @@ mod tests {
         started, wait_until,
     };
     use crate::ui::FOCUS_GUARD;
+    use crate::ui::click_tests::click_at;
     use crate::ui::graph::{self, GRAPH_BODY_HEIGHT, Plot};
     use crate::ui::logic::{AppExtra, ExtraRow, app_eq_cells, master_eq_cells};
     use crate::ui::processing::LINE_HEIGHT;
@@ -930,14 +932,8 @@ mod tests {
 
         fn double_click(&mut self, (x, y): (f32, f32)) {
             for click_count in [1, 2] {
-                self.cx.simulate_event(gpui::MouseDownEvent {
-                    position: point(px(x), px(y)),
-                    button: MouseButton::Left,
-                    modifiers: Modifiers::none(),
-                    click_count,
-                    first_mouse: false,
-                });
-                self.up((x, y));
+                click_at(point(px(x), px(y)), click_count, self.cx);
+                self.draw();
             }
         }
 
@@ -1663,7 +1659,10 @@ mod tests {
             "what the master is set to"
         );
         let reason = logic::reason_label(&music(&shown.setup)).expect("the app's row says why");
-        assert!(reason.contains("create the tap"), "{reason}");
+        assert!(
+            reason.starts_with("macOS refused the audio tap;"),
+            "{reason}"
+        );
         assert!(shown.drawn(TO_SLIDERS), "the row stays");
     }
 
@@ -3413,6 +3412,25 @@ mod tests {
             }
 
             #[gpui::test]
+            fn a_row_of_clicks_on_save_preset_opens_or_closes_its_form_once(
+                cx: &mut TestAppContext,
+            ) {
+                let (mut shown, _) = Shown::with_curve("au-eq-save-row", PLACES[0], cx);
+                let at = shown.cx.debug_bounds(CELL).expect(CELL).center();
+                for (row, clicks, open) in [
+                    ("begun elsewhere", &[2, 3][..], false),
+                    ("the first", &[1, 2, 3], true),
+                    ("the next", &[1, 2, 3], false),
+                ] {
+                    for click_count in clicks {
+                        crate::ui::click_tests::click_at(at, *click_count, shown.cx);
+                        shown.draw();
+                        assert_eq!(shown.drawn(FORM), open, "{row}, click {click_count}");
+                    }
+                }
+            }
+
+            #[gpui::test]
             fn enter_saves_a_new_name_and_the_target_plays_it(cx: &mut TestAppContext) {
                 for place in PLACES {
                     let (mut shown, of) = Shown::with_curve("au-eq-save-new", place, cx);
@@ -4660,7 +4678,7 @@ mod tests {
             /// The heights of the main window at its smallest and of the smallest tray popover.
             const SMALL_WINDOWS: [f32; 2] = [tokens::WINDOW_MIN_HEIGHT, tokens::MIN_PANEL_HEIGHT];
             /// The popover's padding and the least space around it, above and below the list.
-            const AROUND_LIST: f32 = 32.0;
+            const AROUND_LIST: f32 = 40.0;
 
             impl Shown<'_> {
                 /// The open list with `count` presets in a window of `height`.
@@ -4721,6 +4739,28 @@ mod tests {
                 }
                 let line = (natural[1] - natural[0]) / 2.0;
                 assert!(line >= BALANCE_ROW_HEIGHT, "{natural:?}");
+            }
+
+            #[gpui::test]
+            fn a_full_list_keeps_the_component_s_margin_to_both_edges_of_the_window(
+                cx: &mut TestAppContext,
+            ) {
+                let (padding, margin) = (12.0, 8.0);
+                let height = tokens::MIN_PANEL_HEIGHT;
+                let mut shown = Shown::list_of("au-eq-list-margin", MAX_PRESETS, height, cx);
+                let list = shown.cx.debug_bounds(LIST).expect("the list");
+                assert_eq!(f32::from(list.top()) - padding, margin, "{list:?}");
+                let below = height - (f32::from(list.bottom()) + padding);
+                assert_eq!(below, margin, "{list:?}");
+                shown.cx.simulate_event(gpui::ScrollEvent {
+                    position: list.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-5_000.0))),
+                    ..Default::default()
+                });
+                shown.draw();
+                let last = shown.cx.debug_bounds("eq-edit-line-12").expect("a line");
+                let off = f32::from(last.bottom() - list.bottom()).abs();
+                assert!(off <= 0.5, "{last:?}, {list:?}");
             }
 
             #[gpui::test]
@@ -4984,6 +5024,32 @@ mod tests {
                 assert_eq!(shown.names(), ["Night", "Desk"]);
                 shown.click_again(CONFIRM_DELETE, 1);
                 assert_eq!(shown.names(), ["Desk"]);
+            }
+
+            #[gpui::test]
+            fn both_cancels_and_save_take_no_later_click_of_a_row(cx: &mut TestAppContext) {
+                let (mut shown, ..) = Shown::with_two("au-eq-cancel-twice", "app", cx);
+                shown.click(CELL);
+                for (open, cancel, asks) in [
+                    (DELETE_NIGHT, KEEP, QUESTION),
+                    (RENAME_NIGHT, CANCEL, FIELD),
+                ] {
+                    shown.click(open);
+                    for click_count in [2, 3] {
+                        shown.click_again(cancel, click_count);
+                        assert!(shown.drawn(asks), "{cancel}: {click_count}");
+                    }
+                    shown.click_again(cancel, 1);
+                    assert!(!shown.drawn(asks), "{cancel}: a click of its own");
+                }
+                shown.click(RENAME_NIGHT);
+                shown.type_name("Dusk");
+                for click_count in [2, 3] {
+                    shown.click_again(CONFIRM, click_count);
+                    assert_eq!(shown.names(), ["Night", "Desk"], "{click_count}");
+                }
+                shown.click_again(CONFIRM, 1);
+                assert!(shown.names().iter().all(|name| name != "Night"));
             }
 
             #[gpui::test]

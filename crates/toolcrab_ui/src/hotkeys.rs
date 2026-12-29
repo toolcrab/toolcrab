@@ -7,10 +7,12 @@
 use std::collections::BTreeMap;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Div, Global, Keystroke, SharedString, Subscription, Window, div};
+use gpui::{
+    Anchor, AnyElement, App, Div, Global, Keystroke, SharedString, Subscription, Window, div,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::kbd::Kbd;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use serde_json::Value;
 use toolcrab_core::setting::SettingSpec;
@@ -19,6 +21,7 @@ use toolcrab_platform::{
     KeySide, ModifierKey, Modifiers, OsWords,
 };
 
+use crate::clicks::{MenuOnFirstClick, OnFirstClick};
 use crate::host;
 use crate::settings_page::{Control, Text};
 use crate::t;
@@ -305,7 +308,7 @@ fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
                     .label(t!("settings.hotkeys.set_up"))
                     .small()
                     .tooltip(t!("settings.hotkeys.set_up_tooltip"))
-                    .on_click(|_, _, cx| install(cx)),
+                    .on_first_click(|_, _, cx| install(cx)),
             )
         })
         .when(shown.ask, |row| {
@@ -313,7 +316,7 @@ fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
                 Button::new(SharedString::from(format!("hotkeys-ask-{owner}")))
                     .label(t!("settings.hotkeys.assign"))
                     .small()
-                    .on_click(|_, _, cx| ask_again(cx)),
+                    .on_first_click(|_, _, cx| ask_again(cx)),
             )
         })
         .when(can_configure(cx), |row| {
@@ -322,7 +325,7 @@ fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
                     .label(t!("settings.hotkeys.change"))
                     .small()
                     .tooltip(t!("settings.hotkeys.change_tooltip"))
-                    .on_click(|_, _, cx| configure(cx)),
+                    .on_first_click(|_, _, cx| configure(cx)),
             )
         })
         .into_any_element()
@@ -369,7 +372,7 @@ fn recorder(
         .id(id("value"))
         .cursor_pointer()
         .child(value)
-        .on_click(move |_, window, cx| {
+        .on_first_click(move |_, window, cx| {
             if !is_listening(cx, owner) {
                 listen(owner, setting, window, cx);
             }
@@ -378,7 +381,7 @@ fn recorder(
         .label(t!("settings.hotkeys.record"))
         .small()
         .selected(listening)
-        .on_click(move |_, window, cx| {
+        .on_first_click(move |_, window, cx| {
             if is_listening(cx, owner) {
                 stop(cx);
             } else {
@@ -397,7 +400,7 @@ fn recorder(
                     .label(t!("settings.hotkeys.clear"))
                     .small()
                     .ghost()
-                    .on_click(move |_, _, cx| host::store(setting, Value::from(""), cx)),
+                    .on_first_click(move |_, _, cx| host::store(setting, Value::from(""), cx)),
             );
         }
     }
@@ -433,7 +436,7 @@ fn suggestions_button(
         .label(t!("settings.hotkeys.suggestions"))
         .small()
         .ghost()
-        .dropdown_menu(move |menu, _, _| {
+        .menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
             let words = crate::i18n::words();
             offered.iter().fold(menu, |menu, hotkey| {
                 let text = hotkey.text(&words);
@@ -448,11 +451,9 @@ fn suggestions_button(
                     }),
                     None => PopupMenuItem::new(label),
                 };
-                menu.item(
-                    item.on_click(move |_, _, cx| {
-                        host::store(setting, Value::from(text.as_str()), cx)
-                    }),
-                )
+                menu.item(item.on_first_click(move |_, _, cx| {
+                    host::store(setting, Value::from(text.as_str()), cx)
+                }))
             })
         })
 }

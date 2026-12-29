@@ -136,17 +136,21 @@ fn only_yes_as_a_flag_or_an_answer_agrees() {
 
 #[test]
 fn the_question_names_the_quit_only_when_the_app_is_quit() {
-    let question = |scope| {
+    let agents = "Take Toolcrab out of every agent on this computer";
+    let windows = "quit it and remove its entries from the system";
+    let linux = "quit it, remove its entries from the system and, if it is an AppImage, delete it";
+    let mac = "quit it, remove its entries from the system, reset its macOS permissions and move \
+               the app to the Trash";
+    for (os, all) in [(Os::Linux, linux), (Os::Windows, windows), (Os::Mac, mac)] {
+        assert_eq!(question(Scope::Integrations, os), format!("{agents}?"));
+        assert_eq!(question(Scope::Everything, os), format!("{agents}, {all}?"));
+    }
+    for scope in [Scope::Integrations, Scope::Everything] {
         let mut prompt = Vec::new();
         consent(scope, false, true, &mut "y".as_bytes(), &mut prompt).unwrap();
-        String::from_utf8(prompt).unwrap()
-    };
-    let agents = "Take Toolcrab out of every agent on this computer";
-    let only = question(Scope::Integrations);
-    assert_eq!(only, format!("{agents}? [y/N] "));
-    let all = question(Scope::Everything);
-    let rest = "quit it and remove its entries from the system";
-    assert_eq!(all, format!("{agents}, {rest}? [y/N] "));
+        let asked = format!("{} [y/N] ", question(scope, Os::CURRENT));
+        assert_eq!(String::from_utf8(prompt).unwrap(), asked);
+    }
 }
 
 struct BrokenInput;
@@ -371,12 +375,61 @@ fn without_its_cli_claude_codes_entry_is_taken_out_of_the_file() {
 }
 
 #[test]
-fn without_its_cli_an_entry_in_a_format_not_edited_is_a_failure_that_names_the_file() {
-    for (id, by_hand) in [
-        (AgentId::Codex, "[mcp_servers.toolcrab]"),
-        (AgentId::Hermes, "mcp_servers"),
+fn without_its_cli_codexs_entry_is_taken_out_of_the_file() {
+    let (path, text) = config(AgentId::Codex, CLI);
+    let text = format!("{text}\n# notes\n[mcp_servers.b]\ncommand  =  'b'\n");
+    let codex = [detection(AgentId::Codex, None)];
+    for program in [CLI, "/gone/toolcrab"] {
+        let system = unix_home().file(path, &text.replace(CLI, program));
+        let (exit, out, err) = run(&system, &codex);
+        assert_eq!((exit, err.as_str()), (EXIT_OK, ""));
+        assert_eq!(server_line(&out, AgentId::Codex), "removed");
+        assert_eq!(
+            system.text(Path::new(path)).as_deref(),
+            Some("model = \"m\"\n\n\n# notes\n[mcp_servers.b]\ncommand  =  'b'\n")
+        );
+        assert_eq!(system.text(&backup(path)), None);
+        assert!(system.runs.borrow().is_empty());
+        let files = system.files.borrow().clone();
+        let (exit, out, _) = run(&system, &codex);
+        assert_eq!(exit, EXIT_OK);
+        assert_eq!(server_line(&out, AgentId::Codex), "nothing there");
+        assert_eq!(*system.files.borrow(), files);
+    }
+}
+
+#[test]
+fn without_its_cli_a_broken_codex_config_is_not_edited() {
+    let (path, text) = config(AgentId::Codex, CLI);
+    let codex = [detection(AgentId::Codex, None)];
+    let twice = format!("{text}command = \"{CLI}\"\n");
+    let mut read_only = unix_home().file(path, &text);
+    read_only.read_only.insert(path.into());
+    for (system, text) in [(unix_home().file(path, &twice), twice), (read_only, text)] {
+        let (exit, _, err) = run(&system, &codex);
+        assert_eq!(exit, EXIT_COMMAND_ERROR);
+        let line = server_line(&err, AgentId::Codex);
+        assert!(
+            line.starts_with("failed: ") && line.contains(path),
+            "{line}"
+        );
+        assert_eq!(system.text(Path::new(path)), Some(text));
+        assert_eq!(system.files.borrow().len(), 1, "no backup");
+    }
+}
+
+#[test]
+fn without_its_cli_an_entry_that_cannot_be_told_is_a_failure_that_names_the_file() {
+    let untold = "[mcp_servers.toolcrab]\nurl = \"x\"\n";
+    let hermes = config(AgentId::Hermes, CLI);
+    for (id, (path, text), by_hand) in [
+        (
+            AgentId::Codex,
+            (CODEX_TOML, untold.into()),
+            "[mcp_servers.toolcrab]",
+        ),
+        (AgentId::Hermes, hermes, "mcp_servers"),
     ] {
-        let (path, text) = config(id, CLI);
         let system = unix_home().file(path, &text);
         let (exit, out, err) = run(&system, &[detection(id, None)]);
         assert_eq!(exit, EXIT_COMMAND_ERROR, "{id:?}");
@@ -420,6 +473,36 @@ fn without_its_cli_another_copys_entry_is_kept_and_named_where_the_format_can_be
             "kept, it runs another copy of Toolcrab"
         );
         assert_eq!(system.text(Path::new(path)), Some(text));
+    }
+}
+
+#[test]
+fn another_copys_entry_beside_our_removed_one_is_kept_and_named() {
+    let entry = |program: &str| {
+        format!("{{\"mcp\": {{\"toolcrab\": {{\"command\": [\"{program}\", \"mcp\"]}}}}}}")
+    };
+    let kept = "removed; the MCP server of another copy of Toolcrab is kept";
+    for (json, jsonc, line) in [
+        (CLI, OTHER, kept),
+        (OTHER, CLI, kept),
+        (CLI, CLI, "removed"),
+        (OTHER, OTHER, "kept, it runs another copy of Toolcrab"),
+    ] {
+        let system = unix_home()
+            .program(OTHER)
+            .file(OPENCODE_JSON, &entry(json))
+            .file(OPENCODE_JSONC, &entry(jsonc));
+        let (exit, out, err) = run(&system, &[detection(AgentId::OpenCode, None)]);
+        assert_eq!((exit, err.as_str()), (EXIT_OK, ""), "{json} {jsonc}");
+        assert_eq!(server_line(&out, AgentId::OpenCode), line, "{json} {jsonc}");
+        for (path, program) in [(OPENCODE_JSON, json), (OPENCODE_JSONC, jsonc)] {
+            let left = if program == OTHER {
+                entry(OTHER)
+            } else {
+                "{\"mcp\": {}}".into()
+            };
+            assert_eq!(system.text(Path::new(path)), Some(left), "{json} {jsonc}");
+        }
     }
 }
 
@@ -495,6 +578,94 @@ fn both_opencode_files_and_their_backups_are_cleaned() {
 }
 
 #[test]
+fn a_failed_entry_names_the_config_files_that_exist_else_the_usual_one() {
+    let codex = Some("/bin/codex");
+    let failing = |system: FakeSystem| {
+        system.replies.borrow_mut().push_back(Ok(Ran {
+            code: Some(3),
+            stdout: String::new(),
+            stderr: "boom".into(),
+        }));
+        system
+    };
+    let moved = "/cfg/opencode/opencode.jsonc";
+    let entry = format!("{{\"mcp\": {{\"toolcrab\": {{\"command\": [\"{CLI}\", \"mcp\"]}}}}}}");
+    let mut gone_meanwhile = unix_home()
+        .file(OPENCODE_JSON, &entry)
+        .file(OPENCODE_JSONC, "{}");
+    gone_meanwhile
+        .meanwhile
+        .insert(OPENCODE_JSON.into(), "{}".into());
+    for (id, program, system, named) in [
+        (
+            AgentId::Codex,
+            codex,
+            failing(unix_home()),
+            CODEX_TOML.to_string(),
+        ),
+        (
+            AgentId::Codex,
+            codex,
+            failing(unix_home().env("CODEX_HOME", "/cfg")),
+            "/cfg/config.toml".into(),
+        ),
+        (
+            AgentId::OpenCode,
+            None,
+            unix_home().file(OPENCODE_JSONC, "{"),
+            OPENCODE_JSONC.into(),
+        ),
+        (
+            AgentId::OpenCode,
+            None,
+            unix_home()
+                .file(OPENCODE_JSON, "{")
+                .file(OPENCODE_JSONC, "{}"),
+            OPENCODE_JSON.into(),
+        ),
+        (
+            AgentId::OpenCode,
+            None,
+            gone_meanwhile,
+            format!("{OPENCODE_JSON} and {OPENCODE_JSONC}"),
+        ),
+        (
+            AgentId::OpenCode,
+            None,
+            unix_home()
+                .env("XDG_CONFIG_HOME", "/cfg")
+                .file(OPENCODE_JSON, "{")
+                .file(moved, "{"),
+            moved.into(),
+        ),
+        (
+            AgentId::ClaudeDesktop,
+            None,
+            FakeSystem::default(),
+            "Claude Desktop's config file".into(),
+        ),
+        (
+            AgentId::OpenCode,
+            None,
+            FakeSystem::default(),
+            "OpenCode's config file".into(),
+        ),
+        (
+            AgentId::Codex,
+            codex,
+            FakeSystem::default(),
+            "Codex's config file".into(),
+        ),
+    ] {
+        let (exit, _, err) = run(&system, &[detection(id, program)]);
+        assert_eq!(exit, EXIT_COMMAND_ERROR, "{named}");
+        let by_hand = format!(" To finish by hand, delete the `toolcrab` server in {named}.");
+        let line = server_line(&err, id);
+        assert!(line.ends_with(&by_hand), "{named}: {line}");
+    }
+}
+
+#[test]
 fn old_backups_go_also_half_written_and_of_a_config_that_is_gone() {
     let half = PathBuf::from(format!("{DESKTOP}.toolcrab-backup.tmp"));
     let foreign = PathBuf::from(format!("{DESKTOP}.123-0.tmp"));
@@ -510,6 +681,51 @@ fn old_backups_go_also_half_written_and_of_a_config_that_is_gone() {
     let mut left: Vec<PathBuf> = system.files.borrow().keys().cloned().collect();
     left.sort();
     assert_eq!(left, [PathBuf::from(DESKTOP), foreign]);
+}
+
+#[test]
+fn a_crash_leftover_that_cannot_be_removed_or_searched_is_a_failure_that_says_what_to_do() {
+    let left = PathBuf::from(format!("{DESKTOP}.5-1.toolcrab-tmp"));
+    let mut system = unix_home().file(DESKTOP, "{}").file(&left, "{");
+    system.unremovable.insert(left.clone());
+    system.unlisted.insert("/home/me/.codex".into());
+    let (exit, out, err) = run(&system, &[]);
+    assert_eq!(exit, EXIT_COMMAND_ERROR);
+    assert_eq!(out, err);
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        out,
+        format!(
+            "Unfinished copy /home/me/.codex: not removed: {denied}. Look in this folder for files \
+             whose names end in `.toolcrab-tmp` and delete them: they are copies of the program's \
+             settings.\n\
+             Unfinished copy {}: not removed: {denied}. Delete it by hand: it is a copy of the \
+             program's settings.\n",
+            left.display()
+        )
+    );
+}
+
+/// The real writers' leftovers, in a temp folder.
+#[test]
+fn the_temp_files_of_the_real_writers_are_the_ones_found() {
+    use crate::agents::{RealSystem, System};
+    use toolcrab_platform::owner_only::temp_path;
+    let dir = toolcrab_core::testing::TempDir::new("uninstall-left-temps");
+    let config = dir.join("config.toml");
+    let kept = crate::agents::config_file::backup_path(&config);
+    std::fs::create_dir(temp_path(&kept)).unwrap();
+    assert!(RealSystem.write_backup(&kept, b"x").is_err(), "its temp");
+    std::fs::remove_dir(temp_path(&kept)).unwrap();
+    for name in ["config.toml.9-3.toolcrab-tmp", "config.toml.tmp"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    std::fs::write(temp_path(&kept), "x").unwrap();
+    let left = |path: &Path| RealSystem.left_temps(path).unwrap();
+    assert_eq!(left(&config), [dir.join("config.toml.9-3.toolcrab-tmp")]);
+    assert_eq!(left(&kept), [temp_path(&kept)]);
+    RealSystem.write_backup(&kept, b"x").unwrap();
+    assert_eq!(left(&kept), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -543,12 +759,31 @@ fn a_plain_disconnect_tells_an_entry_left_and_keeps_its_backup() {
         Err(Error::NotInstalled),
         "nothing is there any more"
     );
-    for (id, error) in [
-        (AgentId::Codex, Error::EntryLeft(CODEX_TOML.into())),
-        (AgentId::Hermes, Error::MayBeLeft(HERMES_YAML.into())),
+    for program in [CLI, OTHER] {
+        let (path, text) = config(AgentId::Codex, program);
+        let system = unix_home().program(OTHER).file(path, &text);
+        let codex = missing(AgentId::Codex);
+        assert_eq!(connect::disconnect(Os::Linux, &system, &codex, cli), Ok(()));
+        assert_eq!(
+            system.text(Path::new(path)).as_deref(),
+            Some("model = \"m\"\n\n")
+        );
+        assert_eq!(system.text(&backup(path)), Some(text));
+    }
+    let untold = "[mcp_servers.toolcrab]\nurl = \"x\"\n";
+    for (id, text, error) in [
+        (
+            AgentId::Codex,
+            untold.into(),
+            Error::EntryLeft(CODEX_TOML.into()),
+        ),
+        (
+            AgentId::Hermes,
+            config(AgentId::Hermes, CLI).1,
+            Error::MayBeLeft(HERMES_YAML.into()),
+        ),
     ] {
-        let (path, text) = config(id, CLI);
-        let system = unix_home().file(path, &text);
+        let system = unix_home().file(config(id, CLI).0, &text);
         assert_eq!(all(&system, id), Err(error.clone()));
         let button = connect::disconnect(Os::Linux, &system, &missing(id), cli);
         assert_eq!(button, Err(error));

@@ -15,7 +15,9 @@ use gpui_component::popover::Popover;
 use gpui_component::{Sizable, v_flex};
 use toolcrab_clipboard::ui::contract::AGENT_DELETE_ITEM;
 use toolcrab_core::Caller;
+use toolcrab_ui::clicks::TriggerOnFirstClick;
 use toolcrab_ui::feature::UiRegistry;
+use toolcrab_ui::scroll::{ChainScroll, POPOVER_PADDING, popover_room};
 use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::agents::{once, permission};
@@ -685,7 +687,8 @@ pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The icon of the highest tone with the count in its colour, `height` points tall and `width` wide
 /// (`None`: as needed), nothing without items; a click lists the items as rows
 /// ([`toolcrab_ui::attention::row`]), redrawn while open so a dismissed one leaves; an action, or
-/// dismissing the last row, closes the list (`done` runs after an action).
+/// dismissing the last row, closes the list (`done` runs after an action). Rows that do not fit in
+/// the window scroll.
 ///
 /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn button(
@@ -709,8 +712,8 @@ pub fn button(
         .tooltip(toolcrab_ui::tooltip::text(tooltip(count)));
     let list = Popover::new(SharedString::from(format!("{id}-list")))
         .anchor(Anchor::TopRight)
-        .trigger(trigger)
-        .content(move |_, _, cx| {
+        .trigger_on_first_click(trigger)
+        .content(move |_, window, cx| {
             let list = cx.entity();
             let attention = shown(cx);
             let last = attention.count() == 1;
@@ -733,9 +736,16 @@ pub fn button(
                 toolcrab_ui::attention::row(id, index, item, on, cx)
             });
             v_flex()
-                .w(px(LIST_WIDTH))
+                .id("rows")
+                .debug_selector(move || format!("{id}-rows"))
+                .w(px(LIST_WIDTH + POPOVER_PADDING))
+                .mr(px(-POPOVER_PADDING))
+                .pr(px(POPOVER_PADDING))
+                .max_h(px(popover_room(window)))
                 .gap(px(tokens::ROW_GAP))
                 .children(rows)
+                .overflow_y_chained()
+                .scrollbar()
         });
     Some(list)
 }
@@ -781,8 +791,10 @@ impl Render for QuickButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_window::agents_page::tests::click;
     use toolcrab_clipboard::ui::contract::clipboard_items;
     use toolcrab_homebrew::ui::contract::homebrew_items;
+    use toolcrab_ui::scroll::POPOVER_MARGIN;
 
     #[test]
     fn a_config_copy_item_goes_only_once_the_copy_was_shown() {
@@ -993,6 +1005,117 @@ mod tests {
             action: None,
             dismissible: false,
             version: None,
+        }
+    }
+
+    /// A feature with these items.
+    struct Gives(Vec<Item>);
+
+    impl toolcrab_ui::feature::FeatureUi for Gives {
+        fn id(&self) -> &'static str {
+            HOMEBREW
+        }
+
+        fn attention(&self, _: &App) -> Vec<Item> {
+            self.0.clone()
+        }
+    }
+
+    struct Header;
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let done: Done = Rc::new(|_, _| {});
+            let list = button("header", &shown(cx), (ROW_HEIGHT, None), done, cx);
+            gpui::div().flex().items_start().justify_end().child(
+                gpui::div()
+                    .debug_selector(|| "header".into())
+                    .children(list),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_count_leaves_its_list_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, toolcrab_core::Settings::default());
+            let items = vec![item(HOMEBREW, "one", Tone::Info)];
+            cx.set_global(UiRegistry(vec![Rc::new(Gives(items))]));
+        });
+        let (_, window) = cx.add_window_view(|_, _| Header);
+        window.run_until_parked();
+        let at = window.debug_bounds("header").unwrap().center();
+        for (row, open) in [(1, true), (2, false), (3, true)] {
+            for click_count in [1, 2] {
+                click(window, at, click_count);
+                assert_eq!(
+                    window.debug_bounds("header-row-0").is_some(),
+                    open,
+                    "row {row}, click {click_count}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn long_failures_scroll_inside_the_smallest_popover_and_a_short_one_needs_no_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, toolcrab_core::Settings::default());
+        });
+        let long = t!(
+            "attention.clipboard.history_reset",
+            file = "/Users/me/Library/Application Support/toolcrab/history.broken"
+        );
+        let height = tokens::MIN_PANEL_HEIGHT;
+        for (text, count, scrolls) in [("Disk full", 1, false), (&long, 3, true)] {
+            let items: Vec<Item> = ["1", "2", "3"][..count]
+                .iter()
+                .map(|id| Item {
+                    id,
+                    ..item(HOMEBREW, text, Tone::Error)
+                })
+                .collect();
+            cx.update(|cx| cx.set_global(UiRegistry(vec![Rc::new(Gives(items.clone()))])));
+            let (_, window) = cx.add_window_view(|_, _| Header);
+            window.simulate_resize(gpui::size(px(tokens::PANEL_WIDTH), px(height)));
+            window.run_until_parked();
+            let at = window.debug_bounds("header").unwrap().center();
+            click(window, at, 1);
+
+            let rows = ["header-row-0", "header-row-1", "header-row-2"];
+            let last = rows[items.len() - 1];
+            let measured = window.update(|_, cx| {
+                let heights = items
+                    .iter()
+                    .map(|item| toolcrab_ui::attention::row_height(item, LIST_WIDTH, cx));
+                heights.sum::<f32>() + (items.len() - 1) as f32 * tokens::ROW_GAP
+            });
+            let area = window.debug_bounds("header-rows").unwrap();
+            let first = window.debug_bounds(rows[0]).unwrap();
+            let end = window.debug_bounds(last).unwrap();
+            assert_eq!(f32::from(first.size.width), LIST_WIDTH);
+            assert_eq!(f32::from(end.bottom() - first.top()), measured);
+            let around = POPOVER_MARGIN + POPOVER_PADDING;
+            assert!(area.top() >= px(around), "{area:?}");
+            let lowest = px(height - around);
+            assert!(area.bottom() <= lowest, "{area:?}");
+            assert_eq!(end.bottom() > area.bottom(), scrolls, "{end:?} {area:?}");
+            if !scrolls {
+                assert_eq!(f32::from(area.size.height), measured);
+            }
+
+            window.simulate_event(gpui::ScrollEvent {
+                position: area.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-5_000.0))),
+                ..Default::default()
+            });
+            window.run_until_parked();
+            let end = window.debug_bounds(last).unwrap();
+            assert_eq!(end.bottom(), area.bottom(), "the end can be reached");
         }
     }
 

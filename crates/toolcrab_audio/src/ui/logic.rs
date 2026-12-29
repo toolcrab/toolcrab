@@ -9,7 +9,9 @@ use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 use super::eq_mode::EqMode;
 use super::processing::LINE_HEIGHT;
 use crate::service::{EqChoice, EqPoints, EqSetting, Presets};
-use toolcrab_platform::{AudioSide, BoostProblem, TapError};
+use toolcrab_platform::{
+    AudioSide, BoostProblem, ControlState, DefaultDevice, OutputDevice, TapError,
+};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 
@@ -192,6 +194,23 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
     }
 }
 
+/// The locale key of the sentence for `error`; the step and the number are only in the log.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn tap_error_key(error: &TapError) -> &'static str {
+    match error {
+        TapError::ProcessesGone => toolcrab_ui::key!("audio.reason.processes_gone"),
+        TapError::NoOutputDevice => toolcrab_ui::key!("audio.reason.no_output_device"),
+        TapError::NoMicrophoneAccess | TapError::MicrophoneAccessPending => {
+            toolcrab_ui::key!("audio.reason.no_microphone_access")
+        }
+        TapError::Refused { .. } => toolcrab_ui::key!("audio.reason.refused"),
+        TapError::Failed { .. } | TapError::NoAudioThread => {
+            toolcrab_ui::key!("audio.reason.failed")
+        }
+    }
+}
+
 /// Why `app` cannot be controlled, why its tap failed, or why its equalizer or its volume above
 /// 100 % is not heard, in the user's language (the commands return the English
 /// [`AudioApp::reason`]).
@@ -208,22 +227,8 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
             Denial::ProAudio => t!("audio.reason.pro_audio"),
         });
     }
-    let tap = app.tap_error.as_ref().map(|error| match error {
-        TapError::ProcessesGone => t!("audio.reason.processes_gone"),
-        TapError::NoOutputDevice => t!("audio.reason.no_output_device"),
-        TapError::NoMicrophoneAccess | TapError::MicrophoneAccessPending => {
-            t!("audio.reason.no_microphone_access")
-        }
-        TapError::Refused { step, status } => {
-            t!("audio.reason.refused", step = step, status = status)
-        }
-        TapError::Failed { step, status } => t!(
-            "audio.reason.failed",
-            step = step,
-            status = format!("0x{:08x}", *status as u32)
-        ),
-    });
-    tap.or_else(|| {
+    let tap = app.tap_error.as_ref().map(tap_error_key);
+    tap.map(|key| t!(key)).or_else(|| {
         let percent = percent_text(100);
         let ReplayProblem { lost, why } = app.boost_problem?;
         Some(match (lost, why) {
@@ -259,32 +264,65 @@ pub fn problem_label(app: &AudioApp) -> Option<String> {
     app.controllable.then(|| reason_label(app)).flatten()
 }
 
-/// The output picker's tooltip for the current device's `name` (`None`: no output); without
-/// `choosable` (the system's default device cannot be chosen here) it only names the device.
-pub fn output_tooltip(name: Option<&str>, choosable: bool) -> String {
-    if !choosable {
-        return t!("audio.output.plain_tooltip", name = output_name(name));
+/// The default device of one side as the pickers and the widget show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurrentDevice {
+    Listed(OutputDevice),
+    /// There is none, or it is not in the list.
+    None,
+    /// The system did not say whether there is one.
+    Unread,
+}
+
+impl CurrentDevice {
+    pub fn of(default: &DefaultDevice, devices: &[OutputDevice]) -> Self {
+        let uid = match default {
+            DefaultDevice::Present(uid) => uid,
+            DefaultDevice::Missing => return CurrentDevice::None,
+            DefaultDevice::Failed(_) => return CurrentDevice::Unread,
+        };
+        let listed = devices.iter().find(|device| device.uid == *uid);
+        listed
+            .cloned()
+            .map_or(CurrentDevice::None, CurrentDevice::Listed)
     }
-    match name {
-        Some(name) => t!("audio.output.tooltip", name = name),
-        None => t!("audio.output.none_tooltip"),
+
+    pub fn output_icon(&self) -> Lucide {
+        match self {
+            CurrentDevice::Listed(device) => transport_icon(device.transport),
+            CurrentDevice::None | CurrentDevice::Unread => Lucide::Speaker,
+        }
     }
 }
 
-/// The output widget's label for the current device's `name` (`None`: no output).
-pub fn output_name(name: Option<&str>) -> String {
-    name.map_or_else(|| t!("audio.output.none"), str::to_string)
+/// The output picker's tooltip; without `choosable` (the system's default device cannot be
+/// chosen here) it only names the device.
+pub fn output_tooltip(current: &CurrentDevice, choosable: bool) -> String {
+    match current {
+        CurrentDevice::Unread => t!("audio.output.unread_tooltip"),
+        _ if !choosable => t!("audio.output.plain_tooltip", name = output_name(current)),
+        CurrentDevice::Listed(device) => t!("audio.output.tooltip", name = device.name),
+        CurrentDevice::None => t!("audio.output.none_tooltip"),
+    }
 }
 
-/// The output widget's tooltip for the current device's `name` (`None`: no output); without
-/// `choosable` it only names the device.
-pub fn output_widget_tooltip(name: Option<&str>, choosable: bool) -> String {
-    if !choosable {
-        return output_tooltip(name, false);
+/// The label of the output picker and the output widget.
+pub fn output_name(current: &CurrentDevice) -> String {
+    match current {
+        CurrentDevice::Listed(device) => device.name.clone(),
+        CurrentDevice::None => t!("audio.output.none"),
+        CurrentDevice::Unread => t!("audio.output.unread"),
     }
-    match name {
-        Some(name) => t!("audio.output.widget_tooltip", name = name),
-        None => t!("audio.output.widget_none_tooltip"),
+}
+
+/// The output widget's tooltip; without `choosable` it only names the device.
+pub fn output_widget_tooltip(current: &CurrentDevice, choosable: bool) -> String {
+    match current {
+        CurrentDevice::Listed(device) if choosable => {
+            t!("audio.output.widget_tooltip", name = device.name)
+        }
+        CurrentDevice::None if choosable => t!("audio.output.widget_none_tooltip"),
+        _ => output_tooltip(current, choosable),
     }
 }
 
@@ -382,22 +420,24 @@ pub const AUDIBLE_HOLD: Duration = Duration::from_secs(5);
 pub const REGROUP_EVERY: Duration = Duration::from_secs(1);
 
 /// How the mute-all button looks for an output mute state: (tooltip, muted look, disabled).
-/// `None` = the device has no mute control: a disabled button that says so.
-pub fn mute_all_button(output_muted: Option<bool>) -> (String, bool, bool) {
-    match output_muted {
-        Some(true) => (t!("audio.quick.unmute_all"), true, false),
-        Some(false) => (t!("audio.quick.mute_all"), false, false),
-        None => (t!("audio.quick.no_mute_control"), false, true),
+/// A device without a mute control, or with one that could not be read, gets a disabled button
+/// that says which of the two it is.
+pub fn mute_all_button(output_mute: &ControlState<bool>) -> (String, bool, bool) {
+    match output_mute {
+        ControlState::Present(true) => (t!("audio.quick.unmute_all"), true, false),
+        ControlState::Present(false) => (t!("audio.quick.mute_all"), false, false),
+        ControlState::Absent => (t!("audio.quick.no_mute_control"), false, true),
+        ControlState::Failed(_) => (t!("audio.quick.unread_mute_control"), false, true),
     }
 }
 
-/// How the microphone button looks: (tooltip, muted look, disabled). `None` = the input device
-/// has no mute control.
-pub fn mic_button(input_muted: Option<bool>) -> (String, bool, bool) {
-    match input_muted {
-        Some(true) => (t!("audio.quick.mic_unmute"), true, false),
-        Some(false) => (t!("audio.quick.mic_mute_tooltip"), false, false),
-        None => (t!("audio.quick.no_mic_control"), false, true),
+/// Like [`mute_all_button`], for the microphone.
+pub fn mic_button(input_mute: &ControlState<bool>) -> (String, bool, bool) {
+    match input_mute {
+        ControlState::Present(true) => (t!("audio.quick.mic_unmute"), true, false),
+        ControlState::Present(false) => (t!("audio.quick.mic_mute_tooltip"), false, false),
+        ControlState::Absent => (t!("audio.quick.no_mic_control"), false, true),
+        ControlState::Failed(_) => (t!("audio.quick.unread_mic_control"), false, true),
     }
 }
 
@@ -1405,17 +1445,21 @@ pub fn listen_tooltip(on: bool) -> String {
     }
 }
 
-/// The input picker's tooltip for the current device's `name` (`None`: no default input).
-pub fn input_tooltip(name: Option<&str>) -> String {
-    match name {
-        Some(name) => t!("audio.input.tooltip", name = name),
-        None => t!("audio.input.none_tooltip"),
+pub fn input_tooltip(current: &CurrentDevice) -> String {
+    match current {
+        CurrentDevice::Listed(device) => t!("audio.input.tooltip", name = device.name),
+        CurrentDevice::None => t!("audio.input.none_tooltip"),
+        CurrentDevice::Unread => t!("audio.input.unread_tooltip"),
     }
 }
 
-/// The input picker's label for the current device's `name`.
-pub fn input_name(name: Option<&str>) -> String {
-    name.map_or_else(|| t!("audio.input.none"), str::to_string)
+/// The input picker's label.
+pub fn input_name(current: &CurrentDevice) -> String {
+    match current {
+        CurrentDevice::Listed(device) => device.name.clone(),
+        CurrentDevice::None => t!("audio.input.none"),
+        CurrentDevice::Unread => t!("audio.input.unread"),
+    }
 }
 
 /// The layout a mixer shown in `presentation` uses when `chosen` is set: the popover is too
@@ -2427,19 +2471,64 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn mute_all_button_for_on_off_and_no_mute_control() {
+    fn mute_all_button_for_on_off_no_control_and_one_that_was_not_read() {
         assert_eq!(
-            mute_all_button(Some(false)),
+            mute_all_button(&ControlState::Present(false)),
             ("Mute all sound".to_string(), false, false)
         );
         assert_eq!(
-            mute_all_button(Some(true)),
+            mute_all_button(&ControlState::Present(true)),
             ("Unmute all sound".to_string(), true, false)
         );
         assert_eq!(
-            mute_all_button(None),
+            mute_all_button(&ControlState::Absent),
             (
                 "This output device has no mute control".to_string(),
+                false,
+                true
+            )
+        );
+        assert_eq!(
+            mute_all_button(&unread_mute()),
+            (
+                "Toolcrab could not read the mute control of this output device. The log says why."
+                    .to_string(),
+                false,
+                true
+            )
+        );
+    }
+
+    fn unread_mute() -> ControlState<bool> {
+        ControlState::Failed(TapError::Failed {
+            step: "look up the device's mute control",
+            status: -50,
+        })
+    }
+
+    #[test]
+    fn mic_button_for_on_off_no_control_and_one_that_was_not_read() {
+        assert_eq!(
+            mic_button(&ControlState::Present(false)),
+            ("Mute the microphone".to_string(), false, false)
+        );
+        assert_eq!(
+            mic_button(&ControlState::Present(true)),
+            ("Unmute the microphone".to_string(), true, false)
+        );
+        assert_eq!(
+            mic_button(&ControlState::Absent),
+            (
+                "This input device has no mute control".to_string(),
+                false,
+                true
+            )
+        );
+        assert_eq!(
+            mic_button(&unread_mute()),
+            (
+                "Toolcrab could not read the mute control of this input device. The log says why."
+                    .to_string(),
                 false,
                 true
             )
@@ -2447,23 +2536,29 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn mic_button_for_on_off_and_no_mute_control() {
-        assert_eq!(
-            mic_button(Some(false)),
-            ("Mute the microphone".to_string(), false, false)
-        );
-        assert_eq!(
-            mic_button(Some(true)),
-            ("Unmute the microphone".to_string(), true, false)
-        );
-        assert_eq!(
-            mic_button(None),
-            (
-                "This input device has no mute control".to_string(),
-                false,
-                true
-            )
-        );
+    fn an_unread_mute_control_has_its_own_sentence_in_each_language() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        for (unread, absent) in [
+            ("unread_mute_control", "no_mute_control"),
+            ("unread_mic_control", "no_mic_control"),
+        ] {
+            for locale in locales.iter().copied() {
+                for os in [MACOS, LINUX, WINDOWS] {
+                    let text = |locale, key: &str| {
+                        i18n::text_for(locale, &os, &format!("audio.quick.{key}"), &[])
+                    };
+                    let sentence = text(locale, unread);
+                    let at = format!("{locale} {unread}: {sentence}");
+                    assert!(sentence.contains("Toolcrab"), "{at}");
+                    assert!(!sentence.contains(&text(locale, absent)), "{at}");
+                    assert!(!sentence.contains("%{"), "{at}");
+                    assert!(!sentence.contains(|c: char| c.is_numeric()), "{at}");
+                    assert_eq!(sentence == text("en", unread), locale == "en", "{at}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -4036,31 +4131,92 @@ pub(super) mod tests {
 
     #[test]
     fn the_output_picker_and_widget_name_the_device_or_no_output() {
-        assert_eq!(output_name(Some("Desk")), "Desk");
-        assert_eq!(output_name(None), "No output");
+        let desk = CurrentDevice::Listed(output_device("desk", "Desk"));
+        let none = CurrentDevice::None;
+        assert_eq!(output_name(&desk), "Desk");
+        assert_eq!(output_name(&none), "No output");
         assert_eq!(
-            output_tooltip(Some("Desk"), true),
+            output_tooltip(&desk, true),
             "Output: Desk — click to switch"
         );
         assert_eq!(
-            output_tooltip(None, true),
+            output_tooltip(&none, true),
             "Output: No output — click to switch"
         );
         assert_eq!(
-            output_widget_tooltip(Some("Desk"), true),
+            output_widget_tooltip(&desk, true),
             "Output: Desk — open the mixer to switch"
         );
         assert_eq!(
-            output_widget_tooltip(None, true),
+            output_widget_tooltip(&none, true),
             "Output: No output — open the mixer to switch"
         );
         for tooltip in [output_tooltip, output_widget_tooltip] {
-            assert_eq!(
-                tooltip(Some("Desk"), false),
-                "Output: Desk",
-                "nothing to switch"
-            );
-            assert_eq!(tooltip(None, false), "Output: No output");
+            assert_eq!(tooltip(&desk, false), "Output: Desk", "nothing to switch");
+            assert_eq!(tooltip(&none, false), "Output: No output");
+            let unread = i18n::text_in("en", "audio.output.unread_tooltip", &[]);
+            for choosable in [true, false] {
+                assert_eq!(tooltip(&CurrentDevice::Unread, choosable), unread);
+            }
+        }
+    }
+
+    fn output_device(uid: &str, name: &str) -> OutputDevice {
+        OutputDevice {
+            uid: uid.into(),
+            name: name.into(),
+            transport: toolcrab_platform::Transport::Headphones,
+        }
+    }
+
+    #[test]
+    fn the_current_device_is_listed_none_or_unread() {
+        let devices = [
+            output_device("speakers", "Speakers"),
+            output_device("desk", "Desk"),
+        ];
+        let present = |uid: &str| DefaultDevice::Present(uid.into());
+        let failed = DefaultDevice::Failed(TapError::NoAudioThread);
+        let [_, desk] = devices.clone();
+        let listed = CurrentDevice::Listed(desk);
+        for (default, devices, current) in [
+            (present("desk"), &devices[..], listed.clone()),
+            (present("gone"), &devices[..], CurrentDevice::None),
+            (present("desk"), &[], CurrentDevice::None),
+            (DefaultDevice::Missing, &devices[..], CurrentDevice::None),
+            (failed.clone(), &devices[..], CurrentDevice::Unread),
+            (failed, &[], CurrentDevice::Unread),
+        ] {
+            assert_eq!(CurrentDevice::of(&default, devices), current, "{default:?}");
+        }
+        assert_eq!(listed.output_icon(), Lucide::Headphones);
+        for current in [CurrentDevice::None, CurrentDevice::Unread] {
+            assert_eq!(current.output_icon(), Lucide::Speaker);
+        }
+    }
+
+    #[test]
+    fn an_unread_device_is_neither_none_nor_a_code_in_each_language() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        for side in ["output", "input"] {
+            for locale in locales.iter().copied() {
+                for os in [MACOS, LINUX, WINDOWS] {
+                    let none = i18n::text_for(locale, &os, &format!("audio.{side}.none"), &[]);
+                    for part in ["unread", "unread_tooltip"] {
+                        let key = format!("audio.{side}.{part}");
+                        let text = i18n::text_for(locale, &os, &key, &[]);
+                        let at = format!("{locale} {key}: {text}");
+                        assert_ne!(text, key, "{at}");
+                        assert!(!text.contains(&none), "{at}");
+                        assert!(!text.contains("%{"), "{at}");
+                        assert!(!text.contains(|c: char| c.is_numeric()), "{at}");
+                        let english = i18n::text_for("en", &os, &key, &[]);
+                        assert_eq!(text == english, locale == "en", "{at}");
+                    }
+                }
+            }
         }
     }
 
@@ -4228,7 +4384,7 @@ pub(super) mod tests {
         }))
         .unwrap();
         assert!(
-            refused.starts_with("macOS refused the audio tap (create the tap, error -50);"),
+            refused.starts_with("macOS refused the audio tap; the audio capture permission"),
             "{refused}"
         );
         assert!(
@@ -4242,7 +4398,8 @@ pub(super) mod tests {
         .unwrap();
         assert_eq!(
             failed_step,
-            "The sound system failed a step (capture the app's sound, error 0x88890004)."
+            "Toolcrab could not control this app's sound. Set its volume again; if that does not \
+             help, restart Toolcrab. The log says why."
         );
         let mut windows = failed(TapError::Failed {
             step: "x",
@@ -4250,6 +4407,47 @@ pub(super) mod tests {
         });
         windows.reason = None;
         assert!(!permission_refused(&[windows]), "no permission notice");
+    }
+
+    #[test]
+    fn a_failed_tap_shows_no_step_and_no_number_in_each_language() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        let step = "create the tap";
+        let mut errors = vec![
+            TapError::ProcessesGone,
+            TapError::NoOutputDevice,
+            TapError::NoMicrophoneAccess,
+            TapError::MicrophoneAccessPending,
+            TapError::NoAudioThread,
+        ];
+        for status in [0, 1, -50, i32::MIN, i32::MAX, 0x8889_0004_u32 as i32] {
+            errors.push(TapError::Refused { step, status });
+            errors.push(TapError::Failed { step, status });
+        }
+        for error in &errors {
+            let app = AudioApp {
+                reason: Some(error.to_string()),
+                tap_error: Some(error.clone()),
+                ..app("Music", Some("com.apple.Music"))
+            };
+            let key = tap_error_key(error);
+            let english = i18n::text_in("en", key, &[]);
+            assert_eq!(reason_label(&app).unwrap(), english, "{error:?}");
+            for locale in locales.iter().copied() {
+                for os in [MACOS, LINUX, WINDOWS] {
+                    let text = i18n::text_for(locale, &os, key, &[]);
+                    let at = format!("{locale} {error:?}: {text}");
+                    assert_ne!(text, key, "{at}");
+                    assert!(!text.contains(step), "{at}");
+                    assert!(!text.contains("%{"), "{at}");
+                    assert!(!text.contains(|c: char| c.is_numeric()), "{at}");
+                    let source = i18n::text_for("en", &os, key, &[]);
+                    assert_eq!(text == source, locale == "en", "{at}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -4532,10 +4730,12 @@ pub(super) mod tests {
                 .all(|l| !l.checked)
         );
         assert!(default_device_menu(&[], Some("mic")).is_empty());
-        assert_eq!(input_name(Some("USB")), "USB");
-        assert_eq!(input_name(None), "No input");
-        assert_eq!(input_tooltip(Some("USB")), "Input: USB — click to switch");
-        assert_eq!(input_tooltip(None), "Input: No input — click to switch");
+        let usb = CurrentDevice::Listed(device("usb"));
+        let none = CurrentDevice::None;
+        assert_eq!(input_name(&usb), "USB");
+        assert_eq!(input_name(&none), "No input");
+        assert_eq!(input_tooltip(&usb), "Input: USB — click to switch");
+        assert_eq!(input_tooltip(&none), "Input: No input — click to switch");
         assert_eq!(listen_tooltip(false), "Listen to the microphone level");
         assert_eq!(listen_tooltip(true), "Stop listening");
     }

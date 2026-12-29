@@ -30,26 +30,126 @@ pub struct AudioProcess {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioSnapshot {
     pub processes: Vec<AudioProcess>,
-    /// Unique id of the default output device, if there is one.
-    pub default_output: Option<String>,
-    /// The system output mute of that device: `None` when there is no device or it has no
-    /// mute control.
-    pub output_muted: Option<bool>,
-    /// The mute of the default input device (the microphone): `None` when there is none or it
-    /// has no mute control.
-    pub input_muted: Option<bool>,
-    /// The system output volume of the default output device, 0 to 1: `None` when there is
-    /// no device or it has no volume control.
-    pub output_volume: Option<f32>,
+    pub default_output: DefaultDevice,
+    /// The system output mute of that device.
+    pub output_muted: ControlState<bool>,
+    /// The mute of the default input device (the microphone).
+    pub input_muted: ControlState<bool>,
+    /// The system output volume of the default output device, 0 to 1.
+    pub output_volume: ControlState<f32>,
     /// The devices that can play sound (without Toolcrab's own tap devices).
     pub outputs: Vec<OutputDevice>,
-    /// Unique id of the default input device (a microphone, never the monitor of an output).
-    pub default_input: Option<String>,
-    /// The volume of that device, 0 to 1: `None` without a device or a volume control.
-    pub input_volume: Option<f32>,
+    /// A microphone, never the monitor of an output.
+    pub default_input: DefaultDevice,
+    /// The volume of that device, 0 to 1.
+    pub input_volume: ControlState<f32>,
     /// The devices that can record sound (no monitors of outputs); empty where the backend
     /// cannot choose the default input.
     pub inputs: Vec<OutputDevice>,
+}
+
+/// What the audio system answered when asked for the default device of one side.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DefaultDevice {
+    /// The unique id of the device.
+    Present(String),
+    /// The system answered that there is none.
+    #[default]
+    Missing,
+    /// The lookup failed: whether there is a device is not known.
+    Failed(TapError),
+}
+
+impl DefaultDevice {
+    /// The unique id of the device; `None` when there is none or the lookup failed.
+    pub fn uid(&self) -> Option<&str> {
+        match self {
+            DefaultDevice::Present(uid) => Some(uid),
+            DefaultDevice::Missing | DefaultDevice::Failed(_) => None,
+        }
+    }
+
+    /// Why the lookup failed; `None` when the system answered.
+    pub fn failure(&self) -> Option<&TapError> {
+        match self {
+            DefaultDevice::Failed(error) => Some(error),
+            DefaultDevice::Present(_) | DefaultDevice::Missing => None,
+        }
+    }
+}
+
+impl From<Option<String>> for DefaultDevice {
+    fn from(uid: Option<String>) -> Self {
+        uid.map_or(DefaultDevice::Missing, DefaultDevice::Present)
+    }
+}
+
+impl From<Result<Option<String>, TapError>> for DefaultDevice {
+    fn from(answered: Result<Option<String>, TapError>) -> Self {
+        answered.map_or_else(DefaultDevice::Failed, DefaultDevice::from)
+    }
+}
+
+/// The mute or the volume of the default device of one side, as the audio system answered.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ControlState<T> {
+    /// The value of the control.
+    Present(T),
+    /// The system answered that there is no device or that it has no such control.
+    #[default]
+    Absent,
+    /// The lookup of the device or of its control failed: whether there is one is not known.
+    Failed(TapError),
+}
+
+impl<T: Copy> ControlState<T> {
+    /// The value; `None` when there is no control or the lookup failed.
+    pub fn value(&self) -> Option<T> {
+        match self {
+            ControlState::Present(value) => Some(*value),
+            ControlState::Absent | ControlState::Failed(_) => None,
+        }
+    }
+}
+
+impl<T> ControlState<T> {
+    /// Why the lookup failed; `None` when the system answered.
+    pub fn failure(&self) -> Option<&TapError> {
+        match self {
+            ControlState::Failed(error) => Some(error),
+            ControlState::Present(_) | ControlState::Absent => None,
+        }
+    }
+}
+
+impl<T> From<Option<T>> for ControlState<T> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(ControlState::Absent, ControlState::Present)
+    }
+}
+
+impl<T> From<Result<Option<T>, TapError>> for ControlState<T> {
+    fn from(answered: Result<Option<T>, TapError>) -> Self {
+        answered.map_or_else(ControlState::Failed, ControlState::from)
+    }
+}
+
+/// The state of a control of the default device that was `found`, as `read` answers for that
+/// device.
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) fn control_of<D, T>(
+    found: &Result<Option<D>, TapError>,
+    read: impl FnOnce(&D) -> Result<Option<T>, TapError>,
+) -> ControlState<T> {
+    match found {
+        Ok(Some(device)) => read(device).into(),
+        Ok(None) => ControlState::Absent,
+        Err(error) => ControlState::Failed(error.clone()),
+    }
 }
 
 /// The default output (the speakers) or the default input (the microphone).
@@ -57,6 +157,15 @@ pub struct AudioSnapshot {
 pub enum AudioSide {
     Output,
     Input,
+}
+
+/// The step of a [`TapError`] that looks up the default device of `side`.
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) fn find_step(side: AudioSide) -> &'static str {
+    match side {
+        AudioSide::Output => "find the default output device",
+        AudioSide::Input => "find the default input device",
+    }
 }
 
 /// How an output device is connected.
@@ -292,6 +401,9 @@ pub enum TapError {
     /// The audio system failed a step for a reason that is not a permission (`status` is its
     /// error code).
     Failed { step: &'static str, status: i32 },
+    /// Toolcrab's own audio thread could not start or has ended; no later start can succeed until
+    /// Toolcrab is restarted.
+    NoAudioThread,
 }
 
 impl std::fmt::Display for TapError {
@@ -318,11 +430,87 @@ impl std::fmt::Display for TapError {
                 "the audio system could not {step} (error 0x{:08x})",
                 *status as u32
             ),
+            TapError::NoAudioThread => {
+                f.write_str("Toolcrab's audio thread is not running; restart Toolcrab")
+            }
         }
     }
 }
 
 impl std::error::Error for TapError {}
+
+/// The default output the audio system `answered` with; [`TapError::NoOutputDevice`] only when it
+/// answered that there is none.
+pub(crate) fn output_there<T, E: From<TapError>>(answered: Result<Option<T>, E>) -> Result<T, E> {
+    answered?.ok_or_else(|| TapError::NoOutputDevice.into())
+}
+
+/// The default device of `side` for a change that needs one, from what the audio system
+/// `answered`; "there is no device" only when it answered that.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+pub(crate) fn device_there<T>(side: AudioSide, answered: Result<Option<T>, TapError>) -> Result<T> {
+    match side {
+        AudioSide::Output => Ok(output_there(answered)?),
+        AudioSide::Input => {
+            answered?.ok_or_else(|| anyhow::anyhow!("there is no audio input device"))
+        }
+    }
+}
+
+/// A control that a default device may lack.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeviceControl {
+    Mute,
+    Volume,
+    Balance,
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+impl DeviceControl {
+    fn name(self) -> &'static str {
+        match self {
+            DeviceControl::Mute => "mute",
+            DeviceControl::Volume => "volume",
+            DeviceControl::Balance => "balance",
+        }
+    }
+
+    /// The control from what the audio system `answered` about it, an error as its code. `None`
+    /// only when it answered that there is none: without an error, or with `absent`, its code for
+    /// that. Any other code stays.
+    ///
+    /// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+    pub(crate) fn found<T>(
+        self,
+        absent: i32,
+        answered: Result<Option<T>, i32>,
+    ) -> Result<Option<T>, TapError> {
+        match answered {
+            Err(status) if status == absent => Ok(None),
+            answered => answered.map_err(|status| self.failed(status)),
+        }
+    }
+
+    /// The error of a lookup of this control that failed with `status` (0: without a code).
+    pub(crate) fn failed(self, status: i32) -> TapError {
+        let step = match self {
+            DeviceControl::Mute => "look up the device's mute control",
+            DeviceControl::Volume => "look up the device's volume control",
+            DeviceControl::Balance => "look up the device's balance control",
+        };
+        TapError::Failed { step, status }
+    }
+
+    /// The control that was `found` on the default device of `side`, for a change that needs it.
+    pub(crate) fn there<T>(self, side: AudioSide, found: Result<Option<T>, TapError>) -> Result<T> {
+        let side = match side {
+            AudioSide::Output => "output",
+            AudioSide::Input => "input",
+        };
+        found?.ok_or_else(|| anyhow::anyhow!("this {side} device has no {} control", self.name()))
+    }
+}
 
 /// Why the copy of an app's sound that plays a volume above 100 % or an equalizer does not run:
 /// the app plays at most at 100 % and without its equalizer meanwhile. As text: the volume's
@@ -2748,6 +2936,163 @@ mod tests {
     }
 
     #[test]
+    fn only_an_answer_without_a_device_says_there_is_no_output_device() {
+        let failed = |status| TapError::Failed {
+            step: "read the output level",
+            status,
+        };
+        assert_eq!(output_there(Ok::<_, TapError>(Some(7))), Ok(7));
+        let none = output_there(Ok::<Option<u32>, TapError>(None));
+        assert_eq!(none, Err(TapError::NoOutputDevice));
+        for status in [0, 111, 0x8889_0010_u32 as i32] {
+            let answered: Result<Option<u32>, _> = Err(failed(status));
+            assert_eq!(output_there(answered), Err(failed(status)));
+        }
+    }
+
+    #[test]
+    fn a_default_device_is_present_missing_or_not_known() {
+        let failed = |status| TapError::Failed {
+            step: "find the default output device",
+            status,
+        };
+        let present = DefaultDevice::from(Ok(Some("speakers".to_string())));
+        assert_eq!(present, DefaultDevice::Present("speakers".into()));
+        assert_eq!(present.uid(), Some("speakers"));
+        assert_eq!(present.failure(), None);
+
+        let missing = DefaultDevice::from(Ok(None));
+        assert_eq!(missing, DefaultDevice::Missing);
+        assert_eq!((missing.uid(), missing.failure()), (None, None));
+
+        for status in [0, 111, -1, 0x8889_0010_u32 as i32] {
+            let unknown = DefaultDevice::from(Err(failed(status)));
+            assert_ne!(unknown, DefaultDevice::Missing);
+            assert_eq!(unknown.uid(), None);
+            assert_eq!(unknown.failure(), Some(&failed(status)));
+        }
+        assert_eq!(DefaultDevice::from(None), DefaultDevice::Missing);
+        assert_eq!(AudioSnapshot::default().default_output.failure(), None);
+    }
+
+    #[test]
+    fn a_control_of_a_snapshot_is_present_absent_or_not_known() {
+        const ABSENT: i32 = 0x8000_4002_u32 as i32;
+        let state = |control: DeviceControl, answered| {
+            ControlState::from(control.found::<f32>(ABSENT, answered))
+        };
+        for control in [DeviceControl::Mute, DeviceControl::Volume] {
+            for value in [0.0, 0.5, 1.0] {
+                let present = state(control, Ok(Some(value)));
+                assert_eq!(present, ControlState::Present(value));
+                assert_eq!(present.value(), Some(value));
+                assert_eq!(present.failure(), None);
+            }
+            for answered in [Ok(None), Err(ABSENT)] {
+                let absent = state(control, answered);
+                assert_eq!(absent, ControlState::Absent);
+                assert_eq!((absent.value(), absent.failure()), (None, None));
+            }
+            for status in [0, 111, -1, ABSENT - 1, ABSENT + 1] {
+                let unknown = state(control, Err(status));
+                assert_ne!(unknown, ControlState::Absent);
+                assert_eq!(unknown.value(), None);
+                assert_eq!(unknown.failure(), Some(&control.failed(status)));
+            }
+        }
+        assert_eq!(ControlState::from(Some(false)).value(), Some(false));
+        assert_eq!(ControlState::<bool>::from(None), ControlState::Absent);
+        assert_eq!(
+            AudioSnapshot::default().output_muted,
+            ControlState::Absent,
+            "no device"
+        );
+    }
+
+    #[test]
+    fn a_control_is_asked_for_only_on_a_device_that_was_found() {
+        let failed = |step, status| TapError::Failed { step, status };
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let read = |answered: Result<Option<bool>, TapError>| {
+                control_of(&Ok(Some("device")), |&device| {
+                    assert_eq!(device, "device");
+                    answered
+                })
+            };
+            assert_eq!(read(Ok(Some(true))), ControlState::Present(true));
+            assert_eq!(read(Ok(None)), ControlState::Absent);
+            let unread = DeviceControl::Mute.failed(5);
+            assert_eq!(read(Err(unread.clone())), ControlState::Failed(unread));
+
+            let unasked = |_: &u32| -> Result<Option<bool>, TapError> { panic!("no device") };
+            assert_eq!(control_of(&Ok(None), unasked), ControlState::Absent);
+            for status in [0, 111, -1] {
+                let lookup = failed(find_step(side), status);
+                let found = Err(lookup.clone());
+                assert_eq!(control_of(&found, unasked), ControlState::Failed(lookup));
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_says_there_is_no_device_only_when_the_system_answered_that() {
+        for (side, word) in [(AudioSide::Output, "output"), (AudioSide::Input, "input")] {
+            assert_eq!(device_there(side, Ok(Some(7))).unwrap(), 7);
+            assert_eq!(
+                device_there::<u32>(side, Ok(None)).unwrap_err().to_string(),
+                format!("there is no audio {word} device")
+            );
+            for status in [0, 111, -1] {
+                let failed = TapError::Failed {
+                    step: "find the default device",
+                    status,
+                };
+                let told = device_there::<u32>(side, Err(failed.clone())).unwrap_err();
+                assert_eq!(told.downcast::<TapError>().unwrap(), failed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_lacks_a_control_only_when_the_system_answered_that() {
+        const ABSENT: i32 = 0x8000_4002_u32 as i32;
+        for (control, name) in [
+            (DeviceControl::Mute, "mute"),
+            (DeviceControl::Volume, "volume"),
+            (DeviceControl::Balance, "balance"),
+        ] {
+            assert_eq!(control.found(ABSENT, Ok(Some(7))), Ok(Some(7)));
+            assert_eq!(control.found::<u32>(ABSENT, Ok(None)), Ok(None));
+            assert_eq!(control.found::<u32>(ABSENT, Err(ABSENT)), Ok(None));
+            for (side, word) in [(AudioSide::Output, "output"), (AudioSide::Input, "input")] {
+                assert_eq!(control.there(side, Ok(Some(7))).unwrap(), 7);
+                assert_eq!(
+                    control
+                        .there::<u32>(side, Ok(None))
+                        .unwrap_err()
+                        .to_string(),
+                    format!("this {word} device has no {name} control")
+                );
+                for status in [0, 111, -1, ABSENT - 1, ABSENT + 1] {
+                    let found = control.found::<u32>(ABSENT, Err(status));
+                    let told = control.there(side, found).unwrap_err();
+                    assert_eq!(
+                        told.to_string(),
+                        format!(
+                            "the audio system could not look up the device's {name} control \
+                             (error 0x{status:08x})"
+                        )
+                    );
+                    assert!(matches!(
+                        told.downcast::<TapError>().unwrap(),
+                        TapError::Failed { status: kept, .. } if kept == status
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tap_error_messages() {
         assert_eq!(
             TapError::ProcessesGone.to_string(),
@@ -2768,6 +3113,10 @@ mod tests {
             }
             .to_string(),
             "the audio system could not read the app's sound (error 0x88890004)"
+        );
+        assert_eq!(
+            TapError::NoAudioThread.to_string(),
+            "Toolcrab's audio thread is not running; restart Toolcrab"
         );
         let refused = TapError::Refused {
             step: "create the tap",

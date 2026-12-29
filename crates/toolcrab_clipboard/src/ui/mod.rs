@@ -39,7 +39,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::paste::{effective_paste, paste_after_close};
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{
@@ -572,7 +572,7 @@ fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
                 Button::new("clipboard-undo-never")
                     .label(banner.button())
                     .xsmall()
-                    .on_click(row_click(move |cx| {
+                    .on_first_click(row_click(move |cx| {
                         model.update(cx, |model, cx| match banner {
                             Banner::AgentDelete { .. } => model.undo_agent_delete(cx),
                             _ => model.undo_never_save(cx),
@@ -605,7 +605,7 @@ fn rule_button(
     Some(
         icon_button(id, icon, label)
             .debug_selector(move || selector)
-            .on_click(row_click(move |cx| {
+            .on_first_click(row_click(move |cx| {
                 model.update(cx, |model, cx| model.start_rule(&entry, rule, cx));
             })),
     )
@@ -629,7 +629,7 @@ fn likely_buttons(
     buttons.push(
         icon_button(id("keep"), IconName::Check, t!("clipboard.password.keep"))
             .debug_selector(move || selector)
-            .on_click(row_click(move |cx| {
+            .on_first_click(row_click(move |cx| {
                 keep_model.update(cx, |model, _| model.keep(&kept));
             })),
     );
@@ -653,20 +653,20 @@ fn likely_buttons(
                     .read(cx)
                     .deletion_text(t!("clipboard.password.delete")),
             ))
-            .on_click(delete_click(dispatch.clone(), entry.id.clone())),
+            .on_first_click(delete_click(dispatch.clone(), entry.id.clone())),
     );
     buttons
 }
 
-/// `run` on the first of a row of clicks; every click of it is kept from the handler of the entry
-/// the button lies on.
+/// `run` for a button on an entry, attached with [`OnFirstClick`]: the click is kept from the
+/// handler of the entry. The later clicks of a row reach the entry, which takes only a first one
+/// too.
 ///
 /// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn row_click(run: impl Fn(&mut App) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
-    let run = first_click(move |_, _, cx| run(cx));
-    move |click, window, cx| {
+    move |_, _, cx| {
         cx.stop_propagation();
-        run(click, window, cx);
+        run(cx);
     }
 }
 
@@ -677,18 +677,21 @@ fn delete_click(dispatch: Dispatch, id: String) -> impl Fn(&ClickEvent, &mut Win
     })
 }
 
-/// The eye of a likely password; `on_click` flips what this window shows.
+/// The eye of a likely password; `flip` changes what this window shows, once for a row of clicks.
 fn reveal_button(
     id: SharedString,
     revealed: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    flip: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
     let (icon, tooltip) = if revealed {
         (IconName::EyeOff, t!("clipboard.password.hide"))
     } else {
         (IconName::Eye, t!("clipboard.password.reveal"))
     };
-    icon_button(id, icon, tooltip).on_click(on_click)
+    let selector = id.to_string();
+    icon_button(id, icon, tooltip)
+        .debug_selector(move || selector)
+        .on_first_click(flip)
 }
 
 /// "Looks like a password", in the warning colour, where a likely password's app chip sits.
@@ -876,7 +879,8 @@ impl Render for ClearButton {
                         .w_full()
                         .tooltip(toolcrab_ui::tooltip::text(tooltip))
                         .disabled(!enabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.click(cx))),
+                        .debug_selector(|| "clipboard-clear".into())
+                        .on_first_click(cx.listener(|this, _, _, cx| this.click(cx))),
                 ),
             )
     }
@@ -894,7 +898,8 @@ fn privacy_button(model: &Entity<ClipboardModel>, id: &'static str, cx: &App) ->
     let model = model.clone();
     icon_button(id, icon, tooltip)
         .selected(on)
-        .on_click(move |_, _, cx| {
+        .debug_selector(move || id.into())
+        .on_first_click(move |_, _, cx| {
             cx.stop_propagation();
             toggle_privacy(&model, cx);
         })
@@ -962,7 +967,8 @@ impl Render for PrivacyQuickButton {
             false,
             privacy_quick_tooltip(on),
         )
-        .on_click(move |_, _, cx| toggle_privacy(&model, cx))
+        .debug_selector(|| "quick-clipboard-privacy".into())
+        .on_first_click(move |_, _, cx| toggle_privacy(&model, cx))
     }
 }
 
@@ -1684,10 +1690,10 @@ impl ClipboardSection {
                     cx.notify();
                 }
             }))
-            .on_click(first_click(move |event, _, cx| {
+            .on_first_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&model, &copy, closes, choice, cx);
-            }))
+            })
             .child(info);
         if let Some(mut buttons) = likely_buttons {
             let delete = buttons.pop();
@@ -1712,7 +1718,11 @@ impl ClipboardSection {
                         Lucide::RemoveFormatting,
                         plain_tooltip(paste),
                     )
-                    .on_click(row_click(move |cx| {
+                    .debug_selector({
+                        let selector = format!("plain-{plain_id}");
+                        move || selector
+                    })
+                    .on_first_click(row_click(move |cx| {
                         let choice = Choice::new(&plain_id, true);
                         choose(&model, &copy, closes, choice, cx);
                     }))
@@ -1727,7 +1737,8 @@ impl ClipboardSection {
                     open_tooltip(missing),
                 )
                 .disabled(missing)
-                .on_click(move |_, window, cx| {
+                .debug_selector(move || format!("open-{open_id}"))
+                .on_first_click(move |_, window, cx| {
                     cx.stop_propagation();
                     open_entry(&target);
                     open_close(window, cx);
@@ -1748,7 +1759,7 @@ impl ClipboardSection {
                     let selector = format!("pin-{pin_id}");
                     move || selector
                 })
-                .on_click(row_click(move |cx| {
+                .on_first_click(row_click(move |cx| {
                     pin(command(pin_command, &pin_id), cx);
                 })),
             ),
@@ -1764,7 +1775,7 @@ impl ClipboardSection {
                     let selector = format!("delete-{delete_id}");
                     move || selector
                 })
-                .on_click(delete_click(delete, delete_id)),
+                .on_first_click(delete_click(delete, delete_id)),
             ),
         )
     }
@@ -1999,7 +2010,11 @@ mod tests {
         assert_eq!(t!("clipboard.entry.delete"), "Delete (⌘⌫)");
     }
 
-    fn text_entry(id: &str, text: &str, secret: Option<crate::service::SecretMark>) -> Entry {
+    pub(super) fn text_entry(
+        id: &str,
+        text: &str,
+        secret: Option<crate::service::SecretMark>,
+    ) -> Entry {
         Entry {
             id: id.into(),
             kind: crate::service::EntryKind::Text { text: text.into() },
@@ -2170,6 +2185,8 @@ mod tests {
             ("card-pin-", Presentation::Island, crate::PIN),
             ("info-", Presentation::Window, crate::COPY),
             ("card-info-", Presentation::Island, crate::COPY),
+            ("plain-", Presentation::Window, crate::COPY),
+            ("card-plain-", Presentation::Island, crate::COPY),
         ] {
             let sent: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
             let model = cx.update(|cx| {
@@ -2177,7 +2194,15 @@ mod tests {
                 let handle = crate::ClipboardFeature::default().clipboard_handle();
                 let model = ClipboardModel::new(handle, cx);
                 model.update(cx, |model, _| {
-                    model.entries = ["a", "b", "c"].map(|id| text_entry(id, id, None)).into();
+                    model.entries = ["a", "b", "c"]
+                        .map(|id| Entry {
+                            rich: button.contains("plain").then(|| crate::service::RichFiles {
+                                rtf: Some(format!("{id}.rtf")),
+                                html: None,
+                            }),
+                            ..text_entry(id, id, None)
+                        })
+                        .into();
                 });
                 model
             });
@@ -2219,6 +2244,148 @@ mod tests {
     fn a_double_click_on_delete_deletes_one_card_and_chooses_none(cx: &mut TestAppContext) {
         double_click_deletes_one(Presentation::Island, false, "card-delete-", cx);
         double_click_deletes_one(Presentation::Island, true, "card-delete-", cx);
+    }
+
+    /// A section in a window of its own.
+    pub(super) struct Opened {
+        pub model: Entity<ClipboardModel>,
+        pub view: gpui::AnyView,
+        /// The names of the commands it sent.
+        pub sent: Rc<RefCell<Vec<String>>>,
+        /// How often it asked its window to close.
+        closed: Rc<RefCell<usize>>,
+    }
+
+    /// The section of `presentation` with `entries`.
+    pub(super) fn opened(
+        presentation: Presentation,
+        entries: Vec<Entry>,
+        cx: &mut TestAppContext,
+    ) -> (Opened, &mut VisualTestContext) {
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            let handle = crate::ClipboardFeature::default().clipboard_handle();
+            let model = ClipboardModel::new(handle, cx);
+            model.update(cx, |model, _| model.entries = entries);
+            model
+        });
+        let (sent, closed): (Rc<RefCell<Vec<String>>>, Rc<RefCell<usize>>) = Default::default();
+        let (log, closes, history) = (sent.clone(), closed.clone(), model.clone());
+        let (shown, cx) = cx.add_window_view(|window, cx| {
+            let dispatch: Dispatch = Rc::new(move |command, _| {
+                log.borrow_mut().push(command.name);
+                false
+            });
+            let close: CloseSection = Rc::new(move |_, _| *closes.borrow_mut() += 1);
+            Shown(section(history, dispatch, close, presentation, None, window, cx).view)
+        });
+        cx.run_until_parked();
+        let view = shown.read_with(cx, |shown, _| shown.0.clone());
+        let opened = Opened {
+            model,
+            view,
+            sent,
+            closed,
+        };
+        (opened, cx)
+    }
+
+    /// The middle of the element with the debug selector `selector`.
+    pub(super) fn middle(selector: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+        cx.debug_bounds(selector).expect(selector).center()
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_eye_of_a_row_shows_the_password(cx: &mut TestAppContext) {
+        let likely = Some(crate::service::SecretMark::Likely);
+        let entries = vec![text_entry("a", "a", likely), text_entry("b", "b", likely)];
+        let (opened, cx) = opened(Presentation::Window, entries, cx);
+        let list = opened.view.clone().downcast::<ClipboardSection>().unwrap();
+        let eye = middle("reveal-a", cx);
+        for (click_count, shows) in [(2, false), (1, true), (2, true), (3, true), (1, false)] {
+            click_at(eye, click_count, cx);
+            let revealed = list.read_with(cx, |list, _| list.revealed.contains("a"));
+            assert_eq!(revealed, shows, "click {click_count}");
+        }
+        assert!(opened.sent.borrow().is_empty(), "the row is not chosen");
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_privacy_mode_switches_it_once(cx: &mut TestAppContext) {
+        for (presentation, button) in [
+            (Presentation::Window, "clipboard-privacy"),
+            (Presentation::Island, "clipboard-cards-privacy"),
+        ] {
+            let (opened, cx) = opened(presentation, vec![text_entry("a", "a", None)], cx);
+            privacy_changes_once_in_a_row(&opened.model, button, cx);
+        }
+        let (opened, cx) = opened(Presentation::Window, Vec::new(), cx);
+        let model = opened.model.clone();
+        let (_, cx) = cx.add_window_view(|_, cx| PrivacyQuickButton::new(model, cx));
+        cx.run_until_parked();
+        privacy_changes_once_in_a_row(&opened.model, "quick-clipboard-privacy", cx);
+    }
+
+    fn privacy_changes_once_in_a_row(
+        model: &Entity<ClipboardModel>,
+        button: &'static str,
+        cx: &mut VisualTestContext,
+    ) {
+        let at = middle(button, cx);
+        let was = model.read_with(cx, |model, _| model.privacy());
+        for (click_count, changed) in [(2, false), (1, true), (2, true), (3, true), (1, false)] {
+            click_at(at, click_count, cx);
+            let now = model.read_with(cx, |model, _| model.privacy());
+            assert_eq!(now != was, changed, "{button}, click {click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_slow_double_click_on_clear_all_does_not_clear(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Window, Presentation::Island] {
+            let (opened, cx) = opened(presentation, vec![text_entry("a", "a", None)], cx);
+            let clear = middle("clipboard-clear", cx);
+            click_at(clear, 1, cx);
+            std::thread::sleep(clear_logic::DOUBLE_CLICK_GUARD);
+            for click_count in [2, 3] {
+                click_at(clear, click_count, cx);
+                assert!(opened.sent.borrow().is_empty(), "click {click_count}");
+            }
+            click_at(clear, 1, cx);
+            assert_eq!(*opened.sent.borrow(), [crate::CLEAR], "a click of its own");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_open_opens_once_and_chooses_nothing(cx: &mut TestAppContext) {
+        if !toolcrab_platform::REVEALS_FILES {
+            return;
+        }
+        let dir = crate::test_dir("clipboard-open-clicks");
+        for (presentation, button) in [
+            (Presentation::Window, "open-a"),
+            (Presentation::Island, "card-open-a"),
+        ] {
+            let file = dir.join(button);
+            std::fs::write(&file, "x").unwrap();
+            let entry = Entry {
+                kind: crate::service::EntryKind::Files {
+                    paths: vec![file.clone()],
+                },
+                ..text_entry("a", "a", None)
+            };
+            let (opened, cx) = opened(presentation, vec![entry], cx);
+            let looked = futures::executor::block_on(file_look::look(file.clone()));
+            assert!(looked.unwrap().is_some(), "the button knows the file");
+            cx.run_until_parked();
+            let open = middle(button, cx);
+            std::fs::remove_file(&file).unwrap();
+            for (click_count, closed) in [(2, 0), (1, 1), (2, 1), (3, 1)] {
+                click_at(open, click_count, cx);
+                assert_eq!(*opened.closed.borrow(), closed, "{button} {click_count}");
+            }
+            assert!(opened.sent.borrow().is_empty(), "{button}");
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use toolcrab_core::fault::Fault;
 use toolcrab_core::lease::{Lease, SamplerThread, Warmup, stale};
 use toolcrab_platform::{AppGroup, ForceNeeded, ListeningPort, Pid, ProcessSample, StopMode};
 
@@ -24,9 +25,6 @@ pub const LEASE: Duration = Duration::from_secs(6);
 const ONE_OFF_GAP: Duration = Duration::from_millis(100);
 /// At most this many parents are followed for [`Me::ancestors`].
 const MAX_ANCESTORS: usize = 32;
-/// Why nothing is stopped while [`Me::ancestors`] cannot be read.
-const PARENTS_UNKNOWN: &str =
-    "the system did not tell whether it started Toolcrab; try again in a moment";
 
 /// Where the processes come from (the system, or a fake in tests).
 pub trait Source: Send + Sync {
@@ -445,7 +443,8 @@ impl Stopper for Shared {
             &me,
         )?;
         if me.ancestors.is_none() {
-            return Err(Reason::Failed(PARENTS_UNKNOWN.into()));
+            log::warn!("process {pid}: {}", Reason::ParentsUnknown);
+            return Err(Reason::ParentsUnknown);
         }
         let mode = if force {
             StopMode::Force
@@ -455,7 +454,12 @@ impl Stopper for Shared {
         self.source.stop(process.pid, mode).map_err(|error| {
             match error.downcast_ref::<ForceNeeded>() {
                 Some(_) => Reason::ForceNeeded,
-                None => Reason::Failed(format!("{error:#}")),
+                None if !self.alive(pid, process.started_us) => Reason::Ended,
+                None => {
+                    let failed = Reason::Failed(Fault::of(&error));
+                    log::warn!("process {pid} ({mode:?}): {failed}");
+                    failed
+                }
             }
         })?;
         Ok(process.name)
@@ -877,7 +881,7 @@ pub(crate) mod tests {
         *lock(&source.polite_error) = Some(|| anyhow::anyhow!("Access is denied."));
         assert_eq!(
             shared.stop(11, Some(1_011), false),
-            Err(Reason::Failed("Access is denied.".into()))
+            Err(Reason::Failed(Fault::other("Access is denied.")))
         );
         assert!(lock(&source.signals).is_empty());
         assert_eq!(shared.stop(11, Some(1_011), true), Ok("node".into()));
@@ -886,6 +890,88 @@ pub(crate) mod tests {
             Reason::ForceNeeded.to_string(),
             "the process was not stopped: it has no window to close; stop it with force"
         );
+    }
+
+    /// The lines this thread logs about the process `pid` while `act` runs.
+    fn logged_about(pid: i32, act: impl FnOnce()) -> Vec<String> {
+        use toolcrab_core::testing::{capture_logs, logged_here};
+        capture_logs();
+        let before = logged_here().len();
+        act();
+        logged_here()
+            .into_iter()
+            .skip(before)
+            .filter(|line| line.contains(&format!("process {pid}")))
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_stop_keeps_its_cause_and_its_raw_detail_goes_to_agents_and_the_log() {
+        use toolcrab_core::fault::Cause;
+        let (shared, source) = shared();
+        *lock(&source.polite_error) = Some(|| {
+            let error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+            anyhow::Error::from(error).context("kill")
+        });
+        let lines = logged_about(11, || {
+            let refused = shared.stop(11, Some(1_011), false).unwrap_err();
+            let Reason::Failed(fault) = &refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(fault.cause, Cause::NoPermission);
+            assert_eq!(
+                refused.to_string(),
+                "the process was not stopped: kill: denied"
+            );
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("kill: denied"), "{lines:?}");
+    }
+
+    #[test]
+    fn unknown_parents_are_logged_once_per_stop_and_an_ordinary_refusal_is_not() {
+        let (shared, source) = shared();
+        let own = lock(&source.processes).remove(0);
+        let lines = logged_about(11, || {
+            assert_eq!(shared.stop(11, None, false), Err(Reason::ParentsUnknown));
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lock(&source.processes).push(own);
+        let lines = logged_about(400, || {
+            assert_eq!(shared.stop(400, None, false), Err(Reason::OurParent));
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn a_process_that_ends_before_the_stop_reaches_it_has_ended() {
+        let (shared, source) = shared();
+        shared.me();
+        let running = sample(11, 1, "node", 0);
+        let next_run = ProcessSample {
+            started_us: running.started_us + 1,
+            ..running.clone()
+        };
+        let no_such_process: fn() -> anyhow::Error = || std::io::Error::from_raw_os_error(3).into();
+        let denied: fn() -> anyhow::Error =
+            || std::io::Error::from(std::io::ErrorKind::PermissionDenied).into();
+        for error in [no_such_process, denied] {
+            *lock(&source.polite_error) = Some(error);
+            for now in [None, Some(next_run.clone())] {
+                *lock(&source.next_reads) = [Some(running.clone()), now].into();
+                let lines = logged_about(11, || {
+                    assert_eq!(shared.stop(11, Some(1_011), false), Err(Reason::Ended));
+                });
+                assert!(lines.is_empty(), "no failure: {lines:?}");
+                assert!(lock(&source.next_reads).is_empty());
+            }
+            let still_there = shared.stop(11, Some(1_011), false);
+            assert!(
+                matches!(still_there, Err(Reason::Failed(_))),
+                "{still_there:?}"
+            );
+        }
+        assert!(lock(&source.signals).is_empty());
     }
 
     #[test]
@@ -1152,10 +1238,7 @@ pub(crate) mod tests {
     fn a_failed_first_read_of_the_parents_is_read_again() {
         let (shared, source) = with_a_grandparent();
         let own = lock(&source.processes).remove(0);
-        assert!(matches!(
-            shared.stop(400, None, true),
-            Err(Reason::Failed(_))
-        ));
+        assert_eq!(shared.stop(400, None, true), Err(Reason::ParentsUnknown));
         lock(&source.processes).push(own);
         for pid in [400, 300] {
             assert_eq!(shared.stop(pid, None, true), Err(Reason::OurParent));

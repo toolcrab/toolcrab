@@ -1088,8 +1088,8 @@ mod tests {
         assert_eq!(capabilities().input_choice, Support::Absent);
         let error = crate::system_audio_source().err().unwrap();
         assert!(is_unsupported(&error), "{error:#}");
-        assert_eq!(crate::output_mute(), None);
-        assert_eq!(crate::input_mute(), None);
+        assert_eq!(crate::output_mute(), crate::ControlState::Absent);
+        assert_eq!(crate::input_mute(), crate::ControlState::Absent);
         assert_eq!(crate::owning_app(crate::Pid(std::process::id())), None);
     }
 
@@ -1126,6 +1126,9 @@ mod tests {
     fn a_test_build_never_reads_or_removes_the_menu_entry() {
         assert!(is_unsupported(
             &crate::menu_entry_program(crate::APP_ID).unwrap_err()
+        ));
+        assert!(is_unsupported(
+            &crate::menu_icon_there(crate::APP_ID).unwrap_err()
         ));
         match crate::remove_menu_entry(crate::APP_ID, std::path::Path::new("/usr/bin/toolcrab")) {
             crate::EntryRemoval::Failed(error) => assert!(is_unsupported(&error), "{error:#}"),

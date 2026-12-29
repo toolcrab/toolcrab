@@ -24,16 +24,18 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding, MouseButton,
-    ObjectFit, ScrollHandle, SharedString, Subscription, Task, Window, actions, canvas, div, img,
-    px, relative,
+    Anchor, AnyView, App, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding,
+    MouseButton, ObjectFit, ScrollHandle, SharedString, Subscription, Task, Window, actions,
+    canvas, div, img, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
+use toolcrab_ui::failure_line::{failure_height, failure_line};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{
@@ -174,9 +176,9 @@ pub struct AudioModel {
     icons: HashMap<String, Option<Arc<Image>>>,
     /// `[audio] sort`, kept here by the app.
     sort: SortMode,
-    /// The system output mute (`None`: the device has no mute control).
+    /// The system output mute (`None`: the device has no mute control, or it could not be read).
     output_muted: Option<bool>,
-    /// The microphone mute (`None`: the input device has no mute control).
+    /// The microphone mute (`None`: the input device has no mute control, or it could not be read).
     input_muted: Option<bool>,
     /// The output balance, -100 to 100 (`None`: the device has none).
     output_balance: Option<i32>,
@@ -737,6 +739,8 @@ impl KeyGuard {
 }
 
 /// The section view, as rows or strips.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 pub struct MixerSection {
     model: Entity<AudioModel>,
     /// Where the section is shown; the popover never shows strips.
@@ -1347,10 +1351,34 @@ impl MixerSection {
         self.model.update(cx, |model, cx| model.refresh(cx));
     }
 
+    /// [`Self::equalizer_block`] as the page shows it. In the panel of a strip it is in an area as
+    /// high as itself, one for each strip: a failure line that stands in a panel just opened does
+    /// not move the page.
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+    pub(super) fn render_equalizer(
+        &self,
+        target: &EqTarget,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let block = self.equalizer_block(target, width, cx)?;
+        if !self.strips(cx) {
+            return Some(block.into_any_element());
+        }
+        let area = div()
+            .id(SharedString::from(format!("{}-area", equalizer_id(target))))
+            .flex_none()
+            .w_full()
+            .overflow_y_revealing()
+            .child(block);
+        Some(area.into_any_element())
+    }
+
     /// The equalizer block of `target` (its switch, its chips, "Reset" and the
     /// band sliders or the graph, see [`equalizer_row`], then its state line) for a mixer `width`
     /// points wide; `None` where it has none.
-    pub(super) fn render_equalizer(
+    fn equalizer_block(
         &self,
         target: &EqTarget,
         width: f32,
@@ -1365,13 +1393,9 @@ impl MixerSection {
         );
         let (pick, reset) = (cx.entity(), cx.entity());
         let (pick_target, reset_target) = (target.clone(), target.clone());
-        let id = match target {
-            EqTarget::Master => "master-equalizer-row".to_string(),
-            EqTarget::App(key) => format!("equalizer-row-{key}"),
-        };
         Some(tracking_press(
             equalizer_row(
-                (id, model.equalizer_name(target)?),
+                (equalizer_id(target), model.equalizer_name(target)?),
                 (&shown, mode, &model.presets),
                 (
                     self.render_eq_switch(target, mode, cx),
@@ -1390,7 +1414,7 @@ impl MixerSection {
             )
             // Last, so the chips and the sliders stay in place when it comes and goes.
             .children(match model.problem(target) {
-                Some(text) => Some(render_problem(text, width, cx).into_any_element()),
+                Some(text) => Some(render_problem(text, cx).into_any_element()),
                 None => model
                     .processing_line(target)
                     .map(|line| self.render_processing_line(line, cx).into_any_element()),
@@ -1415,14 +1439,14 @@ impl MixerSection {
         };
         let open = match line {
             Line::FollowsMaster => Some(
-                button("eq-open-master", t!("audio.processing.open_master")).on_click(
+                button("eq-open-master", t!("audio.processing.open_master")).on_first_click(
                     move |_, _, cx| {
                         section.update(cx, |this, cx| this.open_master(cx));
                     },
                 ),
             ),
             Line::MasterOff => Some(
-                button("eq-open-settings", t!("audio.processing.open_settings")).on_click(
+                button("eq-open-settings", t!("audio.processing.open_settings")).on_first_click(
                     |_, _, cx| {
                         // The click may come from the main window, which is about to change page.
                         cx.defer(|cx| toolcrab_ui::host::show_settings(contract::ID, cx));
@@ -1518,7 +1542,7 @@ impl MixerSection {
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let problem = logic::problem_label(app)?;
-        use toolcrab_ui::attention::{self, Tone};
+        use toolcrab_ui::attention;
         let id = format!("problem-{key}");
         let problem = SharedString::from(problem);
         Some(
@@ -1921,10 +1945,10 @@ impl Render for MixerSection {
                 .flex()
                 .flex_col()
                 .gap(px(tokens::GAP))
-                .overflow_y_scroll()
                 .restrict_scroll_to_axis()
-                .track_scroll(&self.page_scroll)
                 .on_scroll(cx.listener(|this, _, _, _| this.panel_scroll = None))
+                .overflow_y_revealing()
+                .track_scroll(&self.page_scroll)
                 .child(v_flex().flex_none().gap(px(tokens::GAP)).children(content))
                 .children(strip_panel),
         )
@@ -1963,8 +1987,9 @@ impl MixerSection {
             let open = self.model.read(cx).handle.device_controls_open();
             let (icon, tooltip) = logic::device_controls_toggle(open);
             icon_button("mixer-device-controls", icon, tooltip)
+                .debug_selector(|| "mixer-device-controls".into())
                 .flex_none()
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     controls_model.update(cx, |model, cx| {
                         model.set_device_controls_open(!open, cx);
                     });
@@ -1984,7 +2009,7 @@ impl MixerSection {
                 );
                 let button = changing_button("mixer-balance".into(), balance_icon(), tooltip);
                 let button =
-                    lit_while_open(button, "mixer-balance", lit).on_click(move |_, _, cx| {
+                    lit_while_open(button, "mixer-balance", lit).on_first_click(move |_, _, cx| {
                         balance_model.update(cx, |model, cx| {
                             model.toggle_extra(ExtraRow::DeviceBalance, cx);
                         });
@@ -2037,9 +2062,10 @@ impl MixerSection {
             Lucide::ArrowDownWideNarrow,
             sort_tooltip(mode),
         )
+        .debug_selector(|| "mixer-sort".into())
         .flex_none()
         .selected(mode == SortMode::ActiveFirst)
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             let mode = match mode {
                 SortMode::Fixed => SortMode::ActiveFirst,
                 SortMode::ActiveFirst => SortMode::Fixed,
@@ -2092,6 +2118,7 @@ fn balance_row(
         )
         .child(
             Button::new(SharedString::from(format!("{id}-reset")))
+                .debug_selector(|| format!("{id}-reset"))
                 .label(t!("audio.balance.reset"))
                 .ghost()
                 .xsmall()
@@ -2100,7 +2127,7 @@ fn balance_row(
                 .tooltip(toolcrab_ui::tooltip::text(t!(
                     "audio.balance.reset_tooltip"
                 )))
-                .on_click(move |_, _, cx| on_reset(cx)),
+                .on_first_click(move |_, _, cx| on_reset(cx)),
         )
 }
 
@@ -2166,7 +2193,7 @@ fn equalizer_row(
                     Tooltip::new(toolcrab_ui::tooltip::text(&name)).build(window, cx)
                 })
             });
-        cell.child(eq_chip(chip, on, presets).on_click(move |_, _, cx| on_pick(chip, cx)))
+        cell.child(eq_chip(chip, on, presets).on_first_click(move |_, _, cx| on_pick(chip, cx)))
             .into_any_element()
     });
     let reset = chip_cell().child(
@@ -2182,7 +2209,7 @@ fn equalizer_row(
                 EqMode::Sliders => t!("audio.equalizer.reset_tooltip"),
                 EqMode::Points => t!("audio.equalizer.reset_points_tooltip"),
             }))
-            .on_click(move |_, window, cx| on_reset(window, cx)),
+            .on_first_click(move |_, window, cx| on_reset(window, cx)),
     );
     let mut cells = chips
         .chain(preset_cells)
@@ -2214,6 +2241,14 @@ fn equalizer_row(
         .child(body)
 }
 
+/// The element id of `target`'s equalizer block.
+fn equalizer_id(target: &EqTarget) -> String {
+    match target {
+        EqTarget::Master => "master-equalizer-row".to_string(),
+        EqTarget::App(key) => format!("equalizer-row-{key}"),
+    }
+}
+
 /// The words of a state line, read by a screen reader apart from the mark and the button beside
 /// them.
 fn processing_note(line: processing::Line) -> gpui::Stateful<gpui::Div> {
@@ -2229,46 +2264,17 @@ fn processing_note(line: processing::Line) -> gpui::Stateful<gpui::Div> {
         .child(text)
 }
 
-/// [`processing::problem_height`] in the font the problem is drawn in.
+/// The height of [`render_problem`] in an equalizer row `width` points wide.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
 fn problem_height(text: &str, width: f32, cx: &App) -> f32 {
-    let font = gpui::font(cx.theme().font_family.clone());
-    let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
-    processing::problem_height(text, font, width, &text_system)
+    failure_height(text, width - 2.0 * logic::ROW_PADDING, cx)
 }
 
-/// The line that says why a part of an app's setting is not heard, whole, at the end of its
-/// equalizer row `width` points wide.
-fn render_problem(text: String, width: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
-    use toolcrab_ui::attention::{self, Tone};
-    let theme = cx.theme();
-    let height = problem_height(&text, width, cx);
-    let text = SharedString::from(text);
-    h_flex()
-        .debug_selector(|| "eq-problem".into())
-        .id("eq-problem")
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .h(px(height))
-        .flex_none()
-        .gap_1()
-        .items_start()
-        .font_family(theme.font_family.clone())
-        .text_size(px(tokens::TEXT_SMALL))
-        .line_height(px(processing::LINE_TEXT_HEIGHT))
-        .text_color(theme.foreground)
-        .child(
-            gpui_component::Icon::from(attention::icon(Tone::Warning))
-                .size(px(processing::PROBLEM_ICON))
-                .flex_none()
-                .text_color(attention::colour(Tone::Warning, cx)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "eq-problem-text".into())
-                .flex_1()
-                .min_w_0()
-                .child(text),
-        )
+/// The line that says why a part of an app's setting is not heard, at the end of its equalizer
+/// row.
+fn render_problem(text: String, cx: &App) -> gpui::Stateful<gpui::Div> {
+    failure_line("eq-problem", Tone::Warning, text, cx)
 }
 
 /// `element` as the group of `owner`'s controls: a screen reader says the name when it enters
@@ -2292,9 +2298,9 @@ fn pressable_owner_group(
     tests::PRESSES.with_borrow_mut(|presses| {
         presses.insert(owner.clone(), on_press.clone());
     });
-    let on_click = on_press.clone();
+    let clicked = on_press.clone();
     owner_group(element, owner)
-        .on_click(move |_, window, cx| on_click(window, cx))
+        .on_first_click(move |_, window, cx| clicked(window, cx))
         .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
             on_press(window, cx)
         })
@@ -2474,7 +2480,7 @@ fn device_menu(menu: PopupMenu, lines: Vec<logic::MenuLine>, on_pick: OnPick) ->
             PopupMenuItem::new(line.label)
                 .checked(line.checked)
                 .disabled(!line.enabled)
-                .on_click(move |_, _, cx| on_pick(uid.clone(), cx)),
+                .on_first_click(move |_, _, cx| on_pick(uid.clone(), cx)),
         )
     })
 }
@@ -2555,28 +2561,29 @@ struct OutputWidget {
 
 impl Render for OutputWidget {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (devices, default) = self.model.read(cx).handle.outputs();
-        let current = devices
-            .iter()
-            .find(|device| Some(&device.uid) == default.as_ref());
-        let icon = current.map_or(Lucide::Speaker, |device| {
-            logic::transport_icon(device.transport)
-        });
-        let name = current.map(|device| device.name.as_str());
+        let handle = &self.model.read(cx).handle;
+        let default = handle.default_device(AudioSide::Output);
+        let current = logic::CurrentDevice::of(&default, &handle.outputs().0);
+        let icon = current.output_icon();
         let choosable = toolcrab_platform::capabilities()
             .offers(Some(toolcrab_platform::Capability::OutputChoice));
-        let tooltip = logic::output_widget_tooltip(name, choosable);
-        let name = logic::output_name(name);
+        let tooltip = logic::output_widget_tooltip(&current, choosable);
+        let name = logic::output_name(&current);
+        #[cfg(test)]
+        tests::DEVICE_TEXTS.with_borrow_mut(|texts| {
+            texts.insert("widget-output-device", (name.clone(), tooltip.clone()));
+        });
         let show_section = self.show_section.clone();
         h_flex().size_full().min_w_0().child(
             Button::new("widget-output-device")
+                .debug_selector(|| "widget-output-device".into())
                 .icon(icon)
                 .label(name)
                 .ghost()
                 .small()
                 .tab_stop(true)
                 .tooltip(toolcrab_ui::tooltip::text(tooltip))
-                .on_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     show_section("audio", window, cx);
                 }),
         )
@@ -2634,26 +2641,29 @@ impl QuickMuteButton {
 
 impl Render for QuickMuteButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.read(cx);
-        let (id, icon_on, icon_off, (tooltip, muted, no_control)) = match self.side {
+        let mute = self.model.read(cx).handle.device_mute(self.side);
+        let (id, icon_on, icon_off, (tooltip, muted, disabled)) = match self.side {
             AudioSide::Output => (
                 "quick-output-mute",
                 Lucide::VolumeX,
                 Lucide::Volume2,
-                logic::mute_all_button(model.output_muted),
+                logic::mute_all_button(&mute),
             ),
             AudioSide::Input => (
                 "quick-mic-mute",
                 Lucide::MicOff,
                 Lucide::Mic,
-                logic::mic_button(model.input_muted),
+                logic::mic_button(&mute),
             ),
         };
+        #[cfg(test)]
+        tests::MUTE_TOOLTIPS.with_borrow_mut(|texts| texts.insert(id.to_string(), tooltip.clone()));
         let icon = if muted { icon_on } else { icon_off };
         let (model, side) = (self.model.clone(), self.side);
         toolcrab_ui::quick_toggle(id, icon, false, muted, tooltip)
-            .disabled(no_control)
-            .on_click(move |_, _, cx| {
+            .debug_selector(move || id.into())
+            .disabled(disabled)
+            .on_first_click(move |_, _, cx| {
                 master::toggle_device_mute(&model, side, cx);
             })
     }
@@ -2777,11 +2787,12 @@ fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
         .child(notice.text)
         .child(
             Button::new(notice.id)
+                .debug_selector(move || notice.id.into())
                 .icon(Lucide::ExternalLink)
                 .label(notice.open)
                 .xsmall()
                 .tooltip(toolcrab_ui::tooltip::text(notice.open_tooltip))
-                .on_click(move |_, _, cx| ask(cx)),
+                .on_first_click(move |_, _, cx| ask(cx)),
         )
 }
 
@@ -2806,7 +2817,7 @@ impl MixerSection {
         let button = changing_button(format!("mute-{key}"), icon, tooltip)
             .when(app.muted, |this| this.danger())
             .disabled(!app.controllable)
-            .on_click(move |_, _, cx| {
+            .on_first_click(move |_, _, cx| {
                 entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
             });
         with_changed_bar(button, format!("changed-volume-{key}"), changed, cx)
@@ -2841,7 +2852,7 @@ impl MixerSection {
         tests::LIT_BUTTONS.with_borrow_mut(|buttons| {
             buttons.insert(format!("device-{key}"), button.is_selected())
         });
-        let button = button.dropdown_menu(move |menu, _, _| {
+        let button = button.menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
             let (devices, _) = handle.outputs();
             let lines = logic::app_device_menu(&devices, chosen.as_ref());
             let handle = handle.clone();
@@ -2876,8 +2887,9 @@ impl MixerSection {
                 icon,
                 tooltip,
             )
+            .debug_selector(|| format!("play-{}", row_key(app)))
             .flex_none()
-            .on_click(move |_, _, cx| {
+            .on_first_click(move |_, _, cx| {
                 play_entity.update(cx, |this, cx| this.toggle_playback(&play_app, cx));
             }),
         )
@@ -3006,7 +3018,8 @@ impl MixerSection {
                 Lucide::RotateCcw,
                 t!("audio.row.reset"),
             )
-            .on_click(move |_, _, cx| {
+            .debug_selector(|| format!("reset-{key}"))
+            .on_first_click(move |_, _, cx| {
                 reset_entity.update(cx, |this, cx| this.reset(&reset_app, cx));
             })
             .into_any_element()
@@ -3020,11 +3033,11 @@ impl MixerSection {
         let toggle = |extra: AppExtra| {
             let model = self.model.clone();
             let open_key = key.clone();
-            first_click(move |_, _, cx| {
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                 model.update(cx, |model, cx| {
                     model.toggle_extra(ExtraRow::App(open_key.clone(), extra), cx);
                 });
-            })
+            }
         };
         let empty_slot = || {
             div()
@@ -3037,7 +3050,7 @@ impl MixerSection {
             let id = format!("balance-{key}");
             let tooltip = logic::row_balance_tooltip(app.balance);
             let button = changing_button(id.clone(), balance_icon(), tooltip);
-            let button = lit_while_open(button, &id, lit).on_click(toggle(AppExtra::Balance));
+            let button = lit_while_open(button, &id, lit).on_first_click(toggle(AppExtra::Balance));
             let changed = logic::balance_heard(app);
             with_changed_bar(button, format!("changed-balance-{key}"), changed, cx)
                 .into_any_element()
@@ -3054,7 +3067,8 @@ impl MixerSection {
                     logic::row_equalizer_tooltip(app, &self.model.read(cx).presets),
                     processed,
                 );
-                let button = lit_while_open(button, &id, lit).on_click(toggle(AppExtra::Equalizer));
+                let button =
+                    lit_while_open(button, &id, lit).on_first_click(toggle(AppExtra::Equalizer));
                 with_processed_bar(button, &key, processed, cx).into_any_element()
             })
         });
@@ -3074,6 +3088,7 @@ impl MixerSection {
             app.name.clone(),
             h_flex()
                 .id(SharedString::from(format!("handle-{key}")))
+                .debug_selector(|| format!("handle-{key}"))
                 .flex_none()
                 .gap_1()
                 .items_center()
@@ -3161,6 +3176,11 @@ impl MixerSection {
 }
 
 #[cfg(test)]
+mod click_tests;
+#[cfg(test)]
+mod reveal_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Action, KeyContext, Keymap, Keystroke};
@@ -3237,13 +3257,13 @@ mod tests {
         assert!(found.is_empty(), "M types in the clipboard search");
     }
 
-    const MUSIC: &str = "com.apple.Music";
+    pub(super) const MUSIC: &str = "com.apple.Music";
 
     /// The model of a running service whose volumes file is `file`, with the master equalizer
     /// switched to `master_on` and the device controls to `controls`. It hears no change by
     /// itself (`refresh` it): the service's threads must not wake gpui's test scheduler, so the
     /// callback goes before they start.
-    fn running_model(
+    pub(super) fn running_model(
         name: &str,
         file: &str,
         master_on: bool,
@@ -3256,7 +3276,7 @@ mod tests {
     }
 
     /// [`running_model`] of `setup`, which was not started yet.
-    fn running_model_of(
+    pub(super) fn running_model_of(
         mut setup: crate::tests::Setup,
         master_on: bool,
         controls: bool,
@@ -3575,6 +3595,15 @@ mod tests {
         pub(super) static PRESSED_CHIPS: std::cell::RefCell<Vec<(EqChip, bool)>> = const {
             std::cell::RefCell::new(Vec::new())
         };
+        /// The label and the tooltip of each device picker and of the output widget drawn last, by
+        /// its id.
+        pub(super) static DEVICE_TEXTS: std::cell::RefCell<
+            BTreeMap<&'static str, (String, String)>,
+        > = const { std::cell::RefCell::new(BTreeMap::new()) };
+        /// The tooltip of each device mute button drawn last, by its id.
+        pub(super) static MUTE_TOOLTIPS: std::cell::RefCell<BTreeMap<String, String>> = const {
+            std::cell::RefCell::new(BTreeMap::new())
+        };
         /// The owners `owner_group` was called with.
         pub(super) static OWNERS: std::cell::RefCell<Vec<String>> = const {
             std::cell::RefCell::new(Vec::new())
@@ -3823,7 +3852,7 @@ mod tests {
         });
         let mut name = |target: EqTarget| {
             section.update(cx, |section, cx| {
-                let block = section.render_equalizer(&target, 800.0, cx)?;
+                let block = section.equalizer_block(&target, 800.0, cx)?;
                 let node = node_of(&block);
                 assert_eq!(node.role(), Role::Group);
                 node.label().map(str::to_string)
@@ -3847,7 +3876,7 @@ mod tests {
         });
         let mut name = |target: EqTarget| {
             section.update(cx, |section, cx| {
-                let block = section.render_equalizer(&target, 800.0, cx)?;
+                let block = section.equalizer_block(&target, 800.0, cx)?;
                 node_of(&block).label().map(str::to_string)
             })
         };
@@ -4101,7 +4130,7 @@ mod tests {
             let reason = logic::reason_label(&app).expect("a reason");
             let text = logic::problem_label(&app).expect("a visible line");
             assert_eq!(text, reason);
-            let node = cx.update(|cx| node_of(&render_problem(text, 332.0, cx)));
+            let node = cx.update(|cx| node_of(&render_problem(text, cx)));
             assert_eq!(node.role(), Role::Status);
             assert_eq!(node.label(), Some(reason.as_str()));
             names.insert(reason);
@@ -4116,7 +4145,7 @@ mod tests {
             div()
                 .w(px(self.1))
                 .px_1()
-                .child(render_problem(self.0.clone(), self.1, cx))
+                .child(render_problem(self.0.clone(), cx))
         }
     }
 
@@ -4130,25 +4159,25 @@ mod tests {
         let lost = ["boost", "equalizer"]
             .iter()
             .flat_map(|lost| kinds.map(|kind| format!("audio.reason.{lost}.{kind}")));
-        let keys: Vec<String> = lost.chain(["audio.reason.refused".into()]).collect();
+        let tap = ["refused", "failed"].map(|kind| format!("audio.reason.{kind}"));
+        let keys: Vec<String> = lost.chain(tap).collect();
         for width in [308.0, 332.0, 408.0] {
             let mut most = 0.0_f32;
             for (language, key) in LANGUAGES
                 .iter()
                 .flat_map(|language| keys.iter().map(move |key| (language, key)))
             {
-                let args: [(&str, &dyn std::fmt::Display); 3] = [
-                    ("percent", &"100 %"),
-                    ("step", &"create the tap"),
-                    ("status", &1),
-                ];
-                let line = ProblemLine(text_in(language.code, key, &args), width);
+                let args: [(&str, &dyn std::fmt::Display); 1] = [("percent", &"100 %")];
+                let words = text_in(language.code, key, &args);
+                let line = ProblemLine(words.clone(), width);
                 let (_, cx) = cx.add_window_view(|_, _| line);
                 cx.update(|window, cx| window.draw(cx).clear(cx));
+                let measured = cx.update(|_, cx| problem_height(&words, width, cx));
                 let line = cx.debug_bounds("eq-problem").unwrap();
                 let text = cx.debug_bounds("eq-problem-text").unwrap();
                 let at = format!("{} {key} at {width}", language.code);
                 assert_eq!(line.size.height, text.size.height, "{at}");
+                assert_eq!(f32::from(line.size.height), measured, "{at}");
                 most = most.max(line.size.height.into());
                 cx.update(|window, _| window.remove_window());
             }
@@ -4438,6 +4467,10 @@ mod tests {
             assert!(asked(cx).is_empty(), "the text is not a button");
             cx.simulate_click(button.center(), gpui::Modifiers::none());
             assert_eq!(asked(cx), [contract::ID], "a click");
+            for click_count in [2, 3] {
+                click_tests::click_at(button.center(), click_count, cx);
+                assert!(asked(cx).is_empty(), "{click_count}");
+            }
             for key in ["enter", "space"] {
                 let stop = stops(cx).pop().unwrap();
                 assert!(!others.contains(&stop), "{key}: no Tab stop");

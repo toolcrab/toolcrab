@@ -37,6 +37,13 @@ The check is `python3 scripts/comments/comment_ratchet.py`. CI runs it, and a ho
 `.claude/settings.json` runs it on the edited file after each edit of a Rust file. To clean up old
 comments, use the `/delete-comment` skill.
 
+## Clicks
+
+Attach every click handler through `toolcrab_ui::clicks`: `on_first_click` (the default, toggles
+included: a double click counts once) or `on_each_click` (steppers, "+1", "next"). Clippy refuses the
+raw `on_click` (`clippy.toml`); never `#[allow]` or `#[expect]` it at a handler. A control of a new
+kind is added to `clicks.rs`. Why: `docs/adr/0141-every-click-handler-says-first-or-each.md`.
+
 ## Decisions
 
 Before you call work done, ask: did this session decide something, with the owner, by research, by

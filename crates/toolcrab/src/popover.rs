@@ -9,12 +9,17 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{App, Context, FocusHandle, Global, KeyBinding, Subscription, Window, actions, div, px};
+use gpui::{
+    App, Context, ElementId, FocusHandle, Global, KeyBinding, Subscription, Window, actions, div,
+    px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_platform::ScreenRect;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::host::read_section;
+use toolcrab_ui::scroll::ChainScroll;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
@@ -39,7 +44,7 @@ const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 mod layout;
 mod sections;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use layout::cycle;
 use layout::{Request, pick_section, place, request, sections_popover_height};
@@ -532,6 +537,9 @@ impl Render for Popover {
             clipboard_visible(section.map(|section| section.id)),
             window,
         );
+        let body_id = section.map_or(ElementId::from("popover-body"), |section| {
+            ("popover-body", section.view.entity_id()).into()
+        });
         let body = match section {
             Some(section) => section.view.clone().into_any_element(),
             None => div()
@@ -552,7 +560,7 @@ impl Render for Popover {
                 toolcrab_ui::t!("popover.footer.open_in_window"),
             )
             .size(px(tokens::FOOTER_BUTTON_HEIGHT))
-            .on_click(move |_, window, cx| {
+            .on_first_click(move |_, window, cx| {
                 main_window::show_tool(id, cx);
                 window.remove_window();
             })
@@ -594,10 +602,11 @@ impl Render for Popover {
             .children(tabs)
             .child(
                 div()
-                    .id("popover-body")
+                    .id(body_id)
+                    .debug_selector(|| "popover-body".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_revealing()
                     .child(body),
             )
             .child(
@@ -620,7 +629,7 @@ impl Render for Popover {
                                 .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
                                     "popover.footer.settings_tooltip"
                                 )))
-                                .on_click(move |_, window, cx| {
+                                .on_first_click(move |_, window, cx| {
                                     main_window::show_settings(settings_page, cx);
                                     window.remove_window();
                                 }),
@@ -638,7 +647,7 @@ impl Render for Popover {
                                 .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
                                     "popover.footer.quit_tooltip"
                                 )))
-                                .on_click(|_, _, cx| cx.quit()),
+                                .on_first_click(|_, _, cx| cx.quit()),
                         ),
                     )
                     .children(open_in_window),

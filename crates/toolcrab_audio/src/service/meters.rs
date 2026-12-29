@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::{AudioSide, Permission, TapError};
 
-use super::volume::TapTarget;
+use super::volume::{Remedy, TapTarget, remedy};
 
 /// Meters run while the UI renewed its request within this time, so they stop well within a
 /// second after it is hidden.
@@ -27,7 +27,18 @@ pub struct FailedStart {
     pub target: TapTarget,
     /// Failed starts in a row on this target (at least 1).
     pub attempts: u32,
-    pub retry_at: Instant,
+    /// `None`: no retry can help ([`Remedy::Nothing`]).
+    pub retry_at: Option<Instant>,
+}
+
+impl FailedStart {
+    /// What the log says about the next try.
+    pub fn next_try(&self) -> String {
+        match self.retry_at {
+            Some(_) => format!("trying again in {:?}", retry_delay(self.attempts)),
+            None => "not trying again".into(),
+        }
+    }
 }
 
 /// The wait before the next try after `attempts` failures in a row.
@@ -36,11 +47,12 @@ pub fn retry_delay(attempts: u32) -> Duration {
     (RETRY_FIRST * 2u32.pow(doublings)).min(RETRY_MAX)
 }
 
-/// The record after a failed start on `target` at `now`: the count goes on for the same
-/// target and starts over for a new one.
+/// The record after a start on `target` that failed with `error` at `now`: the count goes on for
+/// the same target and starts over for a new one.
 pub fn record_failure(
     previous: Option<&FailedStart>,
     target: TapTarget,
+    error: &TapError,
     now: Instant,
 ) -> FailedStart {
     let attempts = match previous {
@@ -48,7 +60,7 @@ pub fn record_failure(
         _ => 1,
     };
     FailedStart {
-        retry_at: now + retry_delay(attempts),
+        retry_at: (remedy(error) != Remedy::Nothing).then(|| now + retry_delay(attempts)),
         target,
         attempts,
     }
@@ -61,7 +73,7 @@ pub fn waiting_targets(
 ) -> BTreeMap<String, TapTarget> {
     failed
         .iter()
-        .filter(|(_, failed)| now < failed.retry_at)
+        .filter(|(_, failed)| failed.retry_at.is_none_or(|at| now < at))
         .map(|(app, failed)| (app.clone(), failed.target.clone()))
         .collect()
 }
@@ -76,14 +88,14 @@ pub fn keep_wanted<'a>(
 }
 
 /// How long until the first of `failed` may be tried again (zero when one is due already);
-/// `None` without any.
+/// `None` without one to try again.
 pub fn next_retry<'a>(
     failed: impl IntoIterator<Item = &'a FailedStart>,
     now: Instant,
 ) -> Option<Duration> {
     failed
         .into_iter()
-        .map(|failed| failed.retry_at.saturating_duration_since(now))
+        .filter_map(|failed| Some(failed.retry_at?.saturating_duration_since(now)))
         .min()
 }
 
@@ -261,7 +273,7 @@ pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool 
 pub fn level_reason(side: AudioSide, error: TapError, microphone: Permission) -> TapError {
     let blocked = microphone == Permission::Missing { can_request: false };
     match error {
-        TapError::Failed { .. } | TapError::Refused { .. }
+        TapError::Failed { .. } | TapError::Refused { .. } | TapError::NoAudioThread
             if side == AudioSide::Input && blocked =>
         {
             TapError::NoMicrophoneAccess
@@ -690,21 +702,57 @@ mod tests {
     #[test]
     fn failures_count_on_for_one_target_and_start_over_for_a_new_one() {
         let now = Instant::now();
-        let first = record_failure(None, target(&[1]), now);
-        assert_eq!((first.attempts, first.retry_at), (1, now + RETRY_FIRST));
-        let second = record_failure(Some(&first), target(&[1]), now);
+        let first = gone(None, &[1], now);
+        assert_eq!(
+            (first.attempts, first.retry_at),
+            (1, Some(now + RETRY_FIRST))
+        );
+        let second = gone(Some(&first), &[1], now);
         assert_eq!(
             (second.attempts, second.retry_at),
-            (2, now + Duration::from_secs(2))
+            (2, Some(now + Duration::from_secs(2)))
         );
-        let moved = record_failure(Some(&second), target(&[1, 2]), now);
+        assert_eq!(second.next_try(), "trying again in 2s");
+        let moved = gone(Some(&second), &[1, 2], now);
         assert_eq!(moved.attempts, 1, "a helper joined: start over");
+    }
+
+    /// The record of a start on `pids` whose processes were gone.
+    fn gone(previous: Option<&FailedStart>, pids: &[u32], now: Instant) -> FailedStart {
+        record_failure(previous, target(pids), &TapError::ProcessesGone, now)
+    }
+
+    #[test]
+    fn only_a_failure_no_retry_can_help_waits_for_a_new_target() {
+        let now = Instant::now();
+        let much_later = now + RETRY_MAX * 1000;
+        let (step, status) = ("create the tap", 1);
+        for (error, retried) in [
+            (TapError::ProcessesGone, true),
+            (TapError::NoOutputDevice, true),
+            (TapError::Failed { step, status }, true),
+            (TapError::Refused { step, status }, true),
+            (TapError::NoAudioThread, false),
+        ] {
+            let failure = record_failure(None, target(&[1]), &error, now);
+            assert_eq!(failure.retry_at.is_some(), retried, "{error:?}");
+            let wake = next_retry([&failure], much_later);
+            assert_eq!(wake, retried.then_some(Duration::ZERO), "{error:?}");
+            let failed = BTreeMap::from([("a".to_string(), failure)]);
+            let waits = !waiting_targets(&failed, much_later).is_empty();
+            assert_eq!(waits, !retried, "{error:?}");
+        }
+        let lost = record_failure(None, target(&[1]), &TapError::NoAudioThread, now);
+        assert_eq!(lost.next_try(), "not trying again");
+        let healing = gone(None, &[2], now);
+        let next = next_retry([&lost, &healing], now);
+        assert_eq!(next, Some(RETRY_FIRST), "the other one still wakes");
     }
 
     #[test]
     fn a_failed_meter_waits_until_its_retry_time_then_is_tried_again() {
         let now = Instant::now();
-        let failed = BTreeMap::from([("a".to_string(), record_failure(None, target(&[1]), now))]);
+        let failed = BTreeMap::from([("a".to_string(), gone(None, &[1], now))]);
         let apps = playing(&[("a", &[1])]);
         let none = BTreeMap::new();
         let early = waiting_targets(&failed, now + Duration::from_millis(999));
@@ -726,7 +774,7 @@ mod tests {
         now: Instant,
     ) -> BTreeMap<String, FailedStart> {
         let mut failed = ["a", "b"]
-            .map(|app| (app.to_string(), record_failure(None, target(&[1]), now)))
+            .map(|app| (app.to_string(), gone(None, &[1], now)))
             .into();
         let wanted = wanted_meters(playing, volume_taps, metering, Some("speakers"));
         keep_wanted(&mut failed, |app| wanted.get(app));
@@ -777,12 +825,8 @@ mod tests {
     fn the_next_retry_is_the_earliest_and_zero_once_due() {
         let now = Instant::now();
         assert_eq!(next_retry([], now), None, "nothing to retry: no wake-up");
-        let first = record_failure(None, target(&[1]), now);
-        let third = record_failure(
-            Some(&record_failure(Some(&first), target(&[1]), now)),
-            target(&[1]),
-            now,
-        );
+        let first = gone(None, &[1], now);
+        let third = gone(Some(&gone(Some(&first), &[1], now)), &[1], now);
         assert_eq!(next_retry([&third], now), Some(Duration::from_secs(4)));
         assert_eq!(next_retry([&third, &first], now), Some(RETRY_FIRST));
         let almost = now + RETRY_FIRST - Duration::from_millis(1);
@@ -896,6 +940,10 @@ mod tests {
         };
         assert_eq!(
             level_reason(Input, failed.clone(), BLOCKED),
+            TapError::NoMicrophoneAccess
+        );
+        assert_eq!(
+            level_reason(Input, TapError::NoAudioThread, BLOCKED),
             TapError::NoMicrophoneAccess
         );
         for allowed in [

@@ -5,14 +5,21 @@
 //! them with gpui's [`list`]. Inside another scroll area the wheel moves the list while it can
 //! move and the area around it after that, as [`crate::scroll::ChainScroll`] does for a div.
 
-use crate::scroll::{WheelArea, hand_off_wheel};
+use crate::scroll::{RevealingRows, WheelArea, hand_off_wheel};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FocusHandle, FollowMode, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset,
     ListState, ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
 };
 use gpui_component::scroll::ScrollableElement;
-use std::{cell::Cell, mem, ops::RangeInclusive, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    mem,
+    ops::RangeInclusive,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Built beyond each end of the view, so rows do not pop in while scrolling.
 const OVERDRAW: Pixels = px(200.);
@@ -61,6 +68,39 @@ impl WheelArea for CountedWheel {
     }
 }
 
+/// Numbers for the rows of a list, by index: no other row of the app has the same one, and it
+/// stays with its row when the index changes. Holds the rows built in the last two frames.
+#[derive(Default)]
+struct RowNumbers {
+    now: HashMap<usize, u64>,
+    before: HashMap<usize, u64>,
+}
+
+impl RowNumbers {
+    /// The number of row `ix`, a new one if it was not built in the frame before.
+    fn get(&mut self, ix: usize) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let before = self.before.get(&ix).copied();
+        let number = || before.unwrap_or_else(|| NEXT.fetch_add(1, Ordering::Relaxed));
+        *self.now.entry(ix).or_insert_with(number)
+    }
+
+    /// Begins a frame.
+    fn next_frame(&mut self) {
+        self.before = mem::take(&mut self.now);
+    }
+
+    /// Takes over a change of the rows: `moved` gives the new index of a row, `None` if it is gone.
+    fn follow(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        for numbers in [&mut self.now, &mut self.before] {
+            let old = mem::take(numbers).into_iter();
+            *numbers = old
+                .filter_map(|(ix, number)| Some((moved(ix)?, number)))
+                .collect();
+        }
+    }
+}
+
 /// The state of a virtual list, kept on the view across frames.
 ///
 /// `K` identifies a row (an entity id, a path): [`Rows::sync`] compares keys to tell which rows
@@ -75,6 +115,10 @@ pub struct Rows<K> {
     /// The row kept built while it holds the focus ([`Rows::keep_focused`]).
     focused: Option<(usize, FocusHandle)>,
     wheel_moves: Rc<Cell<usize>>,
+    numbers: Rc<RefCell<RowNumbers>>,
+    /// Where the list stood before it scrolled to a new failure line, until the work deferred by
+    /// that draw is done.
+    before_line: Rc<Cell<Option<ListOffset>>>,
 }
 
 impl<K: PartialEq> Rows<K> {
@@ -88,6 +132,8 @@ impl<K: PartialEq> Rows<K> {
             hinted_width: Rc::default(),
             focused: None,
             wheel_moves: Rc::default(),
+            numbers: Rc::default(),
+            before_line: Rc::default(),
         }
     }
 
@@ -151,18 +197,23 @@ impl<K: PartialEq> Rows<K> {
             self.state.splice(replaced.clone(), added);
             (replaced, added)
         };
-        if let Some((ix, handle)) = self.focused.take() {
-            self.focused = if replaced.contains(&ix) {
-                let found = keys.iter().position(|key| *key == self.keys[ix]);
-                found.map(|ix| {
-                    self.set_focus_handle(ix, Some(handle.clone()));
-                    (ix, handle)
-                })
+        let old_keys = &self.keys;
+        let moved = |ix: usize| {
+            if replaced.contains(&ix) {
+                keys.iter().position(|key| *key == old_keys[ix])
             } else if ix >= replaced.end {
-                Some((ix - replaced.len() + added, handle))
+                Some(ix - replaced.len() + added)
             } else {
-                Some((ix, handle))
-            };
+                Some(ix)
+            }
+        };
+        self.numbers.borrow_mut().follow(moved);
+        if let Some((old, handle)) = self.focused.take() {
+            let ix = moved(old);
+            if let Some(ix) = ix.filter(|_| replaced.contains(&old)) {
+                self.set_focus_handle(ix, Some(handle.clone()));
+            }
+            self.focused = ix.map(|ix| (ix, handle));
         }
         self.state.clone().with_uniform_item_height(self.row_height);
         if at_top {
@@ -218,8 +269,15 @@ impl<K: PartialEq> Rows<K> {
         }
     }
 
-    /// Scrolls just enough to show row `ix` whole. Redraw the view after it.
+    /// Scrolls just enough to show row `ix` whole. Redraw the view after it. Called in work that
+    /// a row deferred while it was drawn, it takes the place of the scroll to a new failure line
+    /// in that draw.
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
     pub fn reveal(&self, ix: usize) {
+        if let Some(top) = self.before_line.take() {
+            self.state.scroll_to(top);
+        }
         self.state.scroll_to_reveal_item(ix);
     }
 
@@ -265,16 +323,26 @@ impl<K: PartialEq> Rows<K> {
 
     /// The list element; `render_row` builds row `ix` and is called only for rows in or near the
     /// view. Give the element a height (`flex_1().min_h_0()`, `h(..)`): it has none of its own.
-    /// Padding on it goes around the scrolling rows; space between rows belongs to the rows.
+    /// Padding on it goes around the scrolling rows; space between rows belongs to the rows. The
+    /// list scrolls to a failure line that appears in a row, as [`RevealingRows`] says.
     pub fn list(
         &self,
-        render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> RowList {
+        let revealing = RevealingRows::default();
+        let (rows, numbers) = (revealing.clone(), self.numbers.clone());
+        let render_row = move |ix: usize, window: &mut Window, cx: &mut App| {
+            let id = ("row", numbers.borrow_mut().get(ix));
+            rows.row(id, render_row(ix, window, cx)).into_any_element()
+        };
         RowList {
             state: self.state.clone(),
             row_height: self.row_height,
             hinted_width: self.hinted_width.clone(),
             wheel_moves: self.wheel_moves.clone(),
+            numbers: self.numbers.clone(),
+            before_line: self.before_line.clone(),
+            revealing,
             list: Some(list(self.state.clone(), render_row)),
             style: StyleRefinement::default(),
             scrollbar: false,
@@ -288,6 +356,9 @@ pub struct RowList {
     row_height: Pixels,
     hinted_width: Rc<Cell<Option<Pixels>>>,
     wheel_moves: Rc<Cell<usize>>,
+    numbers: Rc<RefCell<RowNumbers>>,
+    before_line: Rc<Cell<Option<ListOffset>>>,
+    revealing: RevealingRows,
     list: Option<List>,
     style: StyleRefinement,
     scrollbar: bool,
@@ -360,7 +431,16 @@ impl Element for RowList {
         cx: &mut App,
     ) -> Hitbox {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        child.prepaint(window, cx);
+        self.numbers.borrow_mut().next_frame();
+        let top = self.state.logical_scroll_top();
+        let prepaint = |window: &mut Window| {
+            child.prepaint(window, cx);
+        };
+        if self.revealing.prepaint_list(&self.state, window, prepaint) {
+            self.before_line.set(Some(top));
+            let before_line = self.before_line.clone();
+            window.defer(cx, move |_, _| before_line.set(None));
+        }
         let width = self.state.viewport_bounds().size.width;
         if self.hinted_width.get() != Some(width) {
             self.state.clone().with_uniform_item_height(self.row_height);

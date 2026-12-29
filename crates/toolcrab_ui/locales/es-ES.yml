@@ -52,6 +52,13 @@ ui:
     with_drag_hint: "%{tooltip} (arrastrar para reordenar)"
   tabs:
     tooltip: "%{title} (%{ctrl}⇥ siguiente; arrastrar para reordenar, o %{alt}%{shift}← / %{alt}%{shift}→)"
+  failure:
+    no_permission: "Toolcrab no tiene permiso para hacerlo. Revisa los permisos y vuelve a intentarlo."
+    disk_full: "el disco está lleno. Libera espacio y vuelve a intentarlo."
+    file_gone: "no se ha encontrado un archivo o una carpeta. Comprueba que siga en su sitio y vuelve a intentarlo."
+    busy: "otro programa está usando un archivo. Cierra ese programa y vuelve a intentarlo."
+    timed_out: "ha tardado demasiado. Inténtalo de nuevo."
+    unexpected: "se ha producido un error inesperado. Inténtalo de nuevo; el registro indica por qué."
 
 features:
   agent_hub:
@@ -491,7 +498,10 @@ settings:
       off_in_startup_apps: "Desactivado en el Administrador de tareas → Aplicaciones de arranque. Activa Toolcrab ahí para que vuelva a abrirse al iniciar sesión."
       off_in_desktop_tool: "Desactivado en los ajustes de aplicaciones de inicio del escritorio. Activa Toolcrab ahí para que vuelva a abrirse al iniciar sesión."
       off_in_login_items: "Desactivado en Ajustes del Sistema → General → Ítems de inicio. Actívalo ahí para que Toolcrab vuelva a abrirse al iniciar sesión."
-      failed: "Abre Toolcrab en segundo plano al iniciar sesión. No se ha podido hacer el cambio: %{error}"
+      failed: "Abre Toolcrab en segundo plano al iniciar sesión. No se ha podido hacer el cambio: %{reason}"
+      not_working: "Abre Toolcrab en segundo plano al iniciar sesión. Ahora mismo no funciona: %{reason}"
+      moved: "Toolcrab se ha movido o reemplazado mientras estaba abierto. Sal de Toolcrab y vuelve a abrirlo."
+      temporary_copy: "Toolcrab se ejecuta desde una copia temporal. Muévelo a la carpeta Aplicaciones y ábrelo desde ahí."
     language:
       description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de %{os} que Toolcrab tenga."
       system: "Sistema"
@@ -633,10 +643,8 @@ settings:
     failure:
       network: "no hay conexión a internet, o se ha cortado. Revisa la conexión y vuelve a intentarlo."
       server: "el servidor ha respondido con el error %{status}. Inténtalo más tarde."
-      disk_full: "el disco está lleno. Libera espacio y vuelve a intentarlo."
       disk: "no se puede leer ni escribir la carpeta de modelos. Revisa sus permisos y vuelve a intentarlo."
       corrupt: "el archivo descargado estaba dañado y se ha eliminado. Inténtalo de nuevo."
-      unexpected: "se ha producido un error inesperado. Inténtalo de nuevo; el registro indica por qué."
     download: "Descargar"
     cancel: "Cancelar"
     retry: "Reintentar"
@@ -650,7 +658,6 @@ settings:
     model_checking: "Comprobando…"
     licence: "Solo para uso no comercial (CC BY-NC 4.0)"
     model_delete: "Elimina los archivos para liberar espacio en disco. Se pueden volver a descargar"
-    delete_failed: "No se pudieron eliminar los archivos"
     helper: "Proceso de voz auxiliar"
     helper_missing: "No se encontró: reinstala la app"
     helper_failed: "No se pudo iniciar: vuelve a abrir la app"
@@ -987,24 +994,30 @@ settings:
       removes_then_command: "Toolcrab primero quita su entrada antigua de %{path}; después el comando escribe allí la nueva."
       turns_on: "Toolcrab vuelve a activar su entrada en %{path}; el resto de la entrada se queda como está."
       error:
-        not_installed: "No se encontró el programa del agente."
+        not_installed: "No se encontró el programa de %{name}."
         cli_unknown: "Para conectar hace falta la app instalada."
-        blocked: "El propio agente mantiene Toolcrab desactivado: %{reason}"
-        not_confirmed: "El agente no confirmó la conexión; vuelve a intentarlo o conecta a mano."
-        still_off: "Toolcrab está registrado, pero el agente lo mantiene desactivado. Puede deberse a otro archivo de configuración del agente, como el de un administrador."
-        not_removed: "El agente todavía tiene registrado Toolcrab después de quitarlo; vuelve a intentarlo o quítalo a mano."
-        entry_left: "No se encontró el programa del agente, y sin él Toolcrab no puede modificar %{path}. Borra allí a mano la tabla [mcp_servers.toolcrab] y todas las tablas cuyo nombre empiece por mcp_servers.toolcrab."
-        may_be_left: "No se encontró el programa del agente, y Toolcrab no puede leer el formato de %{path}, que menciona a Toolcrab. Si el servidor toolcrab sigue allí en mcp_servers, bórralo a mano."
-        not_run: "%{program} no se ejecutó: %{reason}."
+        blocked: "El propio %{name} mantiene Toolcrab desactivado."
+        said: "Mensaje de %{program}: “%{said}”"
+        not_confirmed: "%{name} no confirmó la conexión; vuelve a intentarlo o conecta a mano."
+        still_off: "Toolcrab está registrado, pero %{name} lo mantiene desactivado. Puede deberse a otro archivo de configuración de %{name}, como el de un administrador."
+        not_removed: "%{name} todavía tiene registrado Toolcrab después de quitarlo; vuelve a intentarlo o quítalo a mano."
+        entry_left: "No se encontró el programa de %{name}, y el servidor toolcrab en %{path} no indica qué programa inicia, por eso Toolcrab lo ha dejado ahí. Borra allí a mano la tabla [mcp_servers.toolcrab] y todas las tablas cuyo nombre empiece por mcp_servers.toolcrab."
+        may_be_left: "No se encontró el programa de %{name}, y Toolcrab no puede leer el formato de %{path}, que menciona a Toolcrab. Si el servidor toolcrab sigue allí en mcp_servers, bórralo a mano."
+        not_run: "%{program} no se ejecutó: %{reason}"
+        no_home: "la carpeta de inicio es desconocida. Cierra tu sesión en el ordenador, ábrela de nuevo y vuelve a intentarlo."
+        program_gone: "no se ha encontrado el programa o algo que necesita. Vuelve a instalar %{program} e inténtalo de nuevo."
+        program_busy: "el programa está en uso o se está actualizando. Espera un momento y vuelve a intentarlo."
+        timed_out: "%{program} no ha respondido a tiempo. Inténtalo de nuevo."
         not_understood: "No se entendió la respuesta de %{program}; puede ser una versión más nueva."
         too_old: "Esta versión de %{program} es demasiado antigua; actualízala a la %{version} o una más nueva."
         failed: "%{program} falló con el código de salida %{code}."
         signal: "Una señal terminó %{program}."
       file:
         no_path: "No se encuentra el archivo de configuración: la carpeta de inicio es desconocida."
-        no_folder: "%{path} no existe; abre el agente una vez y vuelve a intentarlo."
-        unreadable: "No se puede leer %{path}: %{reason}. Revisa sus permisos."
-        unwritable: "No se puede escribir %{path}: %{reason}. Revisa sus permisos."
+        no_folder: "%{path} no existe; abre %{name} una vez y vuelve a intentarlo."
+        unreadable: "No se puede leer %{path}: %{reason}"
+        unwritable: "No se puede escribir %{path}: %{reason}"
+        read_only: "el archivo es de solo lectura. Permite que se modifique y vuelve a intentarlo."
         not_utf8: "%{path} no es texto UTF-8."
         syntax: "%{path} tiene un error de sintaxis en la línea %{line}, columna %{column}."
         top_not_object: "El nivel superior de %{path} no es un objeto."
@@ -1014,8 +1027,10 @@ settings:
         unsafe: "Toolcrab no pudo planear un cambio seguro de %{path}; no se cambió nada."
         changed: "%{path} cambió mientras Toolcrab lo editaba; no se escribió nada, vuelve a intentarlo."
         connect_by_hand: "Corrígelo o conecta a mano."
-        remove_by_hand: "Corrígelo y vuelve a intentarlo, o borra a mano el servidor toolcrab del archivo de configuración del agente."
+        remove_by_hand: "Corrígelo y vuelve a intentarlo, o borra a mano el servidor toolcrab del archivo de configuración de %{name}."
         bridge_by_hand: "Corrígelo y vuelve a intentarlo, o borra a mano la línea de estado y los hooks de Toolcrab del settings.json de Claude Code."
+        or_remove_by_hand: "O borra a mano el servidor toolcrab del archivo de configuración de %{name}."
+        or_bridge_by_hand: "O borra a mano la línea de estado y los hooks de Toolcrab del settings.json de Claude Code."
     # Claude Code's status line and hooks bridge, with Remove.
     bridge:
       title: "Uso y sesiones de Claude Code"
@@ -1169,6 +1184,7 @@ main_window:
   error:
     ok: "Aceptar"
     feature_start: "No se ha podido iniciar la función"
+    feature_stays_off: "Sigue desactivada: %{reason}"
 
 move_app:
   title: "¿Mover Toolcrab a Aplicaciones?"
@@ -1184,6 +1200,60 @@ move_app:
   copy_failed: "No se ha podido copiar Toolcrab a %{folder}. Esta copia sigue abierta."
   stranded: "No se ha podido colocar la copia en %{folder} ni devolver a su sitio la app que estaba ahí. Esa app sigue en %{folder}, con el nombre oculto %{name}. Esta copia sigue abierta. Reinténtalo en Ajustes → Acerca de, o cambia el nombre de la app oculta a Toolcrab.app en el Finder (Cmd+Mayús+. muestra los archivos ocultos)."
   start_failed: "Toolcrab se ha copiado a %{folder}, pero no ha podido abrirse ahí. Ábrelo desde ahí."
+removal_question:
+  title: "¿Quitar lo que ha dejado Toolcrab?"
+  in_trash: "Toolcrab está en la Papelera."
+  gone: "Toolcrab se ha eliminado de este ordenador."
+  left: "Es posible que aún quede parte de su configuración: las entradas del servidor MCP en tus agentes de IA, la línea de estado y los hooks en Claude Code, y la apertura al iniciar sesión."
+  choices: "«%{remove}» quita todo esto. «%{keep}» no cambia nada, y esta pregunta no vuelve a aparecer."
+  remove: "Quitar los restos"
+  keep: "Conservar todo"
+
+removal_result:
+  in_progress: "Quitando lo que ha dejado Toolcrab. Puede tardar unos minutos. Esta ventana seguirá abierta hasta que termine la limpieza."
+  done: "La limpieza ha terminado."
+  some_left: "Algunas cosas siguen ahí. La lista indica qué puedes hacer a mano. Esta ventana no vuelve a aparecer."
+  nothing_tried: "No se ha quitado nada, porque Toolcrab no ha encontrado sus propias carpetas. A mano puedes borrar el servidor toolcrab de los archivos de configuración de tus agentes, la línea de estado y los hooks de Toolcrab del settings.json de Claude Code, y el archivo %{path}, que abre Toolcrab al iniciar sesión."
+  close: "Cerrar"
+  bridge_removed: "Se han quitado la línea de estado y los hooks de %{agent}."
+  entry_removed: "Se ha quitado el servidor MCP de %{agent}."
+  login_removed: "Se ha quitado la apertura al iniciar sesión."
+  bridge_nothing: "No había línea de estado ni hooks de Toolcrab en %{agent}."
+  entry_nothing: "No había ningún servidor MCP de Toolcrab en %{agent}."
+  login_nothing: "No había apertura al iniciar sesión."
+  bridge_kept: "La línea de estado y los hooks de %{agent} se conservan, porque son de otra copia de Toolcrab."
+  entry_kept: "El servidor MCP de %{agent} se conserva, porque es de otra copia de Toolcrab."
+  login_other_program: "La apertura al iniciar sesión se conserva, porque abre otro programa: %{path}"
+  login_not_understood: "La apertura al iniciar sesión se conserva, porque Toolcrab no puede saber qué programa abre. Si es de Toolcrab, borra a mano el archivo %{path}."
+  line_back: "Se ha restaurado tu propia línea de estado."
+  line_lost: "No se ha restaurado tu propia línea de estado."
+  line_lost_by_hand: "Lo que se guardó de ella está en %{kept}. Puedes ponerla a mano en %{settings}."
+  other_copy_stays: "Lo que ha añadido otra copia de Toolcrab se conserva."
+  bridge_failed: "No se han podido quitar la línea de estado y los hooks de %{agent}."
+  entry_failed: "No se ha podido quitar el servidor MCP de %{agent}."
+  login_failed: "No se ha podido quitar la apertura al iniciar sesión."
+  bridge_by_hand: "Borra a mano la línea de estado y los hooks de Toolcrab del settings.json de %{agent}."
+  entry_by_hand: "Borra a mano el servidor toolcrab del archivo de configuración de %{agent}."
+  bridge_by_hand_in: "Borra a mano de %{path} la línea de estado y los hooks de Toolcrab."
+  entry_by_hand_in: "Borra a mano el servidor toolcrab de %{path}."
+  login_by_hand: "Borra a mano el archivo %{path}."
+  not_run: "%{program} no se ha ejecutado."
+  too_slow: "%{program} no ha terminado a tiempo."
+  too_old: "Esta versión de %{program} es demasiado antigua para Toolcrab."
+  still_listed: "%{agent} todavía tiene registrado Toolcrab después de quitarlo."
+  unreadable: "No se puede leer %{path}."
+  unwritable: "No se puede escribir %{path}."
+  read_only: "El archivo es de solo lectura."
+  no_folder: "%{path} no existe."
+  changed: "%{path} ha cambiado mientras Toolcrab lo editaba; no se ha escrito nada."
+  no_permission: "Toolcrab no tiene permiso para hacerlo."
+  disk_full: "El disco está lleno."
+  file_gone: "No se ha encontrado un archivo o una carpeta."
+  busy: "Otro programa está usando un archivo."
+  timed_out: "Ha tardado demasiado."
+  unexpected: "Se ha producido un error inesperado."
+  unexpected_in_log: "Se ha producido un error inesperado. El motivo está en el registro %{path}."
+
 home:
   title: "Inicio"
   version: "Toolcrab %{version}"
@@ -1289,6 +1359,9 @@ attention:
       one: "%{count} dictado no se ha podido copiar ni pegar"
       many: "%{count} dictados no se han podido copiar ni pegar"
       other: "%{count} dictados no se han podido copiar ni pegar"
+  awake:
+    failed: "No se ha activado «Mantener activo»"
+    ended: "«Mantener activo» se ha desactivado por su cuenta"
   launcher:
     open_failed: "No se ha podido abrir %{file}"
     file_failed: "No se ha podido abrir un archivo"
@@ -1481,6 +1554,8 @@ audio:
     widget_tooltip: "Salida: %{name}; abrir el mezclador para cambiar"
     widget_none_tooltip: "Salida: sin salida; abrir el mezclador para cambiar"
     plain_tooltip: "Salida: %{name}"
+    unread: "Salida desconocida"
+    unread_tooltip: "Toolcrab no ha podido leer la salida de sonido: el sistema ha dado un error. Elige un dispositivo de salida en los ajustes de sonido del sistema; si no funciona, reinicia Toolcrab. El registro indica por qué."
   device_controls:
     show: "Mostrar controles del dispositivo"
     hide: "Ocultar controles del dispositivo"
@@ -1500,6 +1575,8 @@ audio:
     none: "Sin entrada"
     tooltip: "Entrada: %{name}; clic para cambiar"
     none_tooltip: "Entrada: sin entrada; clic para cambiar"
+    unread: "Entrada desconocida"
+    unread_tooltip: "Toolcrab no ha podido leer la entrada de sonido: el sistema ha dado un error. Elige un dispositivo de entrada en los ajustes de sonido del sistema; si no funciona, reinicia Toolcrab. El registro indica por qué."
   reason:
     no_bundle: "No tiene ID de paquete, así que no se ha podido recordar su volumen."
     toolcrab: "Es el propio Toolcrab."
@@ -1517,11 +1594,11 @@ audio:
       devices: "El ecualizador no puede funcionar con esta app: suena en varios dispositivos a la vez y el ecualizador necesita uno solo."
       toolcrab: "El ecualizador no puede funcionar con esta app: Toolcrab se ha abierto desde ella, así que también se captaría el sonido del propio Toolcrab."
       capture: "De momento el ecualizador no puede funcionar con esta app: el sistema ha detenido la copia de su sonido. Toolcrab lo vuelve a intentar cada pocos segundos."
-    failed: "El sistema de sonido no pudo completar un paso (%{step}, error %{status})."
+    failed: "Toolcrab no ha podido controlar el sonido de esta app. Vuelve a ajustar el volumen; si no funciona, reinicia Toolcrab. El registro indica por qué."
     no_microphone_access: "Toolcrab no tiene permiso para usar el micrófono."
     refused:
-      macos: "macOS ha rechazado la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
-      others: "%{os} ha rechazado la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en %{settings_app}."
+      macos: "macOS ha rechazado la captura de audio; probablemente falta el permiso de captura de audio: permite Toolcrab en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
+      others: "%{os} ha rechazado la captura de audio; probablemente falta el permiso de captura de audio: permite Toolcrab en %{settings_app}."
   permission:
     text:
       macos: "Toolcrab no puede cambiar el volumen de las apps. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
@@ -1557,6 +1634,8 @@ audio:
     mic_mute_tooltip: "Silenciar el micrófono"
     mic_unmute: "Activar el micrófono"
     no_mic_control: "Este dispositivo de entrada no tiene control de silencio"
+    unread_mute_control: "Toolcrab no ha podido leer el control de silencio de este dispositivo de salida. El registro indica por qué."
+    unread_mic_control: "Toolcrab no ha podido leer el control de silencio de este dispositivo de entrada. El registro indica por qué."
 
 awake:
   quick:
@@ -1565,6 +1644,11 @@ awake:
       others: "Mantener activo el %{computer}"
     "on": "Mantener activo: sí"
     "off": "Mantener activo: no"
+  failure:
+    text: "No se ha activado «Mantener activo»: %{reason}"
+    no_way: "este sistema no ofrece una forma de hacerlo. Cambia el tiempo de reposo en los ajustes del sistema."
+    refused: "el sistema lo ha rechazado o no ha podido hacerlo. Inténtalo de nuevo."
+    ended: "«Mantener activo» se ha desactivado por su cuenta: el sistema ha puesto fin a esta función. Vuelve a activarla."
 
 clipboard:
   saving_off: "un reinicio puede deshacerlo: el guardado está desactivado"
@@ -1706,6 +1790,8 @@ color:
     pick: "Capturar color"
     pick_tooltip: "Capturar un color de cualquier parte de la pantalla (Esc cancela)"
     pick_failed: "No se ha capturado el color: %{reason}"
+    pick_no_picker: "este escritorio no ofrece un selector de color. Introduce o pega el color."
+    pick_refused: "el escritorio lo ha rechazado o no ha podido hacerlo. Inténtalo de nuevo."
     no_colour: "Aún no hay color"
     input_placeholder: "Introducir o pegar un color, p. ej., #1e90ff"
   format:
@@ -2036,19 +2122,18 @@ homebrew:
       macos: "%{name} está fijado. Primero hay que liberarlo en Terminal."
       others: "%{name} está fijado. Primero hay que liberarlo en %{terminal}."
   failure:
-    not_found: "No se ha encontrado brew."
-    spawn: "No se ha podido ejecutar brew: %{error}"
+    not_found: "No se ha encontrado Homebrew. Instálalo desde brew.sh y vuelve a intentarlo."
+    spawn: "No se ha podido ejecutar brew: %{reason}"
   check_error:
-    run: "No se ha podido ejecutar brew: %{error}"
     timed_out:
       one: "“brew %{command}” ha tardado más de %{count} segundo."
       many: "“brew %{command}” ha tardado más de %{count} segundos."
       other: "“brew %{command}” ha tardado más de %{count} segundos."
     failed_exit: "“brew %{command}” ha fallado con el código de salida %{code}."
-    failed_exit_detail: "“brew %{command}” ha fallado con el código de salida %{code}: %{detail}"
+    failed_exit_detail: "“brew %{command}” ha fallado con el código de salida %{code}. Mensaje de Homebrew: “%{detail}”"
     failed_signal: "“brew %{command}” se ha detenido por una señal."
-    failed_signal_detail: "“brew %{command}” se ha detenido por una señal: %{detail}"
-    unreadable: "No se ha podido leer la respuesta de Homebrew: %{detail}"
+    failed_signal_detail: "“brew %{command}” se ha detenido por una señal. Mensaje de Homebrew: “%{detail}”"
+    unreadable: "No se ha podido leer la respuesta de Homebrew. Actualiza Homebrew y vuelve a intentarlo; el registro indica por qué."
 
 island:
   panel:
@@ -2203,7 +2288,9 @@ processes:
     not_yours: "Ese proceso pertenece a otro usuario."
     protected: "%{os} necesita %{name}; nunca se detiene desde aquí."
     ended: "Este proceso ha terminado."
-    failed: "No se ha detenido el proceso: %{error}"
+    failed: "No se ha detenido el proceso: %{reason}"
+    no_permission: "Toolcrab no tiene permiso para detener este proceso. Pertenece a otro usuario o al sistema, o se ejecuta con privilegios más altos."
+    parents_unknown: "Toolcrab no ha podido comprobar si este proceso lo inició, así que no se ha detenido nada. Vuelve a intentarlo en un momento."
     force_needed: "No se le puede pedir que se cierre; solo forzar la detención lo detiene."
     survived_force: "Sigue en ejecución después de forzar la detención."
 
@@ -2245,7 +2332,7 @@ read_aloud:
   read:
     starting: "Leer en voz alta se está iniciando; vuelve a intentarlo en un momento."
     helper_missing: "Falta el programa auxiliar de voz; vuelve a instalar Toolcrab."
-    engine_failed: "El motor de voz no se ha iniciado: %{reason}"
+    engine_failed: "El motor de voz no se ha iniciado. Sal de Toolcrab y vuelve a abrirlo; el registro indica por qué."
     no_model: "El modelo de voz no está descargado; descárgalo en Ajustes → Leer en voz alta."
     downloading: "El modelo de voz todavía se está descargando; vuelve a intentarlo cuando termine."
     download_failed: "Ha fallado la descarga del modelo de voz; vuelve a descargarlo en Ajustes → Leer en voz alta."
@@ -2256,6 +2343,18 @@ read_aloud:
     recording: "No se lee nada en voz alta mientras un dictado graba."
     focus_stayed: "Toolcrab ha conservado el foco, así que no se ha leído la selección. Haz clic en la app con el texto y luego usa Leer selección."
     failed: "Ha fallado la lectura en voz alta: %{reason}"
+    why:
+      not_running: "Leer en voz alta está desactivado. Actívalo en Ajustes → Módulos y vuelve a intentarlo."
+      clipboard: "no se ha podido leer el portapapeles. Copia el texto otra vez y vuelve a intentarlo."
+      selection: "no se ha podido leer el texto seleccionado. Cópialo y luego usa Leer portapapeles."
+      needs_accessibility: "Toolcrab no tiene permiso para leer el texto seleccionado. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad y vuelve a intentarlo."
+      no_output: "no hay salida de audio. Conecta altavoces o auriculares, o elige un dispositivo de salida en los ajustes de sonido."
+      output: "ha fallado la salida de audio. Revisa el dispositivo de salida en los ajustes de sonido del sistema."
+      helper_not_allowed: "el sistema no ha permitido ejecutar el programa auxiliar de voz. Vuelve a instalar Toolcrab e inténtalo de nuevo."
+      helper_not_started: "el programa auxiliar de voz no se ha iniciado. Sal de Toolcrab y vuelve a abrirlo; el registro indica por qué."
+      model_not_loaded: "no se ha podido cargar el modelo de voz. Inténtalo de nuevo. Si vuelve a fallar, elimina el modelo en Ajustes → Leer en voz alta y descárgalo otra vez."
+      engine_stopped: "el motor de voz se ha detenido. Inténtalo de nuevo; el registro indica por qué."
+      text_refused: "el motor de voz no ha podido leer una parte del texto. Prueba con otra parte del texto."
 
 text:
   selection:

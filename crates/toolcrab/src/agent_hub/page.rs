@@ -519,7 +519,8 @@ mod tests {
         assert!(page.cards.is_empty(), "it starts no server");
         let codex = &page.rows[0];
         assert_eq!(codex.status.as_deref(), Some("Turned off in Codex"));
-        assert!(codex.note.as_deref().unwrap().ends_with(": a rule"));
+        let note = codex.note.as_deref().unwrap();
+        assert!(note.ends_with(". Codex said: “a rule”"), "{note}");
         assert_eq!(codex.button, Some((Action::Disconnect, true)));
         assert_eq!(codex.disconnect, None);
         assert_eq!(connected(&all), Some(false));

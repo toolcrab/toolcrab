@@ -377,6 +377,30 @@ fn the_second_button_takes_the_refused_folders_out_of_the_setting(cx: &mut TestA
 }
 
 #[gpui::test]
+fn both_buttons_take_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let (mut rig, dir) = FileRig::choose_own("launcher-refused-row", &["Desktop"], cx);
+    let opened = |rig: &FileRig| rig.rig.system.get(|world| world.folder_access_opened);
+    let [open, skip] = [OPEN, SKIP].map(|id| rig.bounds(id).expect(id).center());
+    let click = |rig: &mut FileRig, at: Point<Pixels>, click_count| {
+        rig.rig.click_number(click_count, at.x.into(), at.y.into());
+    };
+    for click_count in [2, 3, 1, 2, 3] {
+        click(&mut rig, open, click_count);
+    }
+    wait_for("the first click", || opened(&rig) > 0);
+    for click_count in [2, 3] {
+        click(&mut rig, skip, click_count);
+        assert_eq!(rig.stored_folders().0, 1, "{click_count}");
+    }
+    let left = (2, paths(&dir, &["Documents", "Downloads"]));
+    for click_count in [1, 2] {
+        click(&mut rig, skip, click_count);
+        assert_eq!(rig.stored_folders(), left, "{click_count}");
+    }
+    assert_eq!(opened(&rig), 1);
+}
+
+#[gpui::test]
 fn a_list_that_the_second_button_empties_is_not_filled_again(cx: &mut TestAppContext) {
     let (mut rig, dir) = FileRig::choose_own("launcher-refused-skip-all", &card::NAMES, cx);
     rig.click_on(SKIP);

@@ -21,6 +21,7 @@ use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, MAX_DUCK_PERCENT, duck_level};
+use toolcrab_core::fault::Cause;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_engine_kit::Keep;
@@ -31,9 +32,9 @@ use toolcrab_tts::voices::{self, Voice as TtsVoice};
 use toolcrab_ui::key;
 
 use service::{
-    AsSet, Chosen, Control, ControlError, Hooks, MAX_READ_CHARS, Model, Moved, Outcome, Publish,
-    ReadAloudService, ReadError, ReadPlace, Reading, Reason, Source, State, Status, Stopped, Tell,
-    code_of, language_of, sample, this_tier,
+    AsSet, Chosen, Control, ControlError, Failure, Hooks, MAX_READ_CHARS, Model, Moved, Outcome,
+    Publish, ReadAloudService, ReadError, ReadPlace, Reading, Reason, Source, State, Status,
+    Stopped, Tell, code_of, language_of, sample, this_tier,
 };
 use toolcrab_read_aloud_service as service;
 pub use toolcrab_read_aloud_service::LANGUAGES;
@@ -529,7 +530,9 @@ impl ReadAloudFeature {
     }
 }
 
-/// The text of `error` in `locale`, for the user.
+/// The text of `error` in `locale`, for the user, without any raw reason.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 pub fn read_error_text(locale: &str, error: &ReadError) -> String {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
         toolcrab_ui::i18n::text_in(locale, key, args)
@@ -538,9 +541,7 @@ pub fn read_error_text(locale: &str, error: &ReadError) -> String {
         ReadError::Unready(reason) => match reason {
             Reason::Starting => text(key!("read_aloud.read.starting"), &[]),
             Reason::HelperMissing(_) => text(key!("read_aloud.read.helper_missing"), &[]),
-            Reason::EngineFailed(why) => {
-                text(key!("read_aloud.read.engine_failed"), &[("reason", why)])
-            }
+            Reason::EngineFailed(_) => text(key!("read_aloud.read.engine_failed"), &[]),
             Reason::NoModel => text(key!("read_aloud.read.no_model"), &[]),
             Reason::Downloading { .. } => text(key!("read_aloud.read.downloading"), &[]),
             Reason::DownloadFailed(_) => text(key!("read_aloud.read.download_failed"), &[]),
@@ -554,7 +555,45 @@ pub fn read_error_text(locale: &str, error: &ReadError) -> String {
         ReadError::CopyFirst => text(key!("read_aloud.read.copy_first"), &[]),
         ReadError::Recording => text(key!("read_aloud.read.recording"), &[]),
         ReadError::FocusStayed => text(key!("read_aloud.read.focus_stayed"), &[]),
-        ReadError::Failed(why) => text(key!("read_aloud.read.failed"), &[("reason", why)]),
+        ReadError::Failed(why) => text(
+            key!("read_aloud.read.failed"),
+            &[("reason", &failure_text(locale, why))],
+        ),
+    }
+}
+
+/// Why a reading failed and what to do, in `locale`, to follow "Reading aloud failed:".
+fn failure_text(locale: &str, why: &Failure) -> String {
+    let key = match why {
+        Failure::NotRunning => key!("read_aloud.read.why.not_running"),
+        Failure::Clipboard(_) => key!("read_aloud.read.why.clipboard"),
+        Failure::Selection(_) => key!("read_aloud.read.why.selection"),
+        Failure::NeedsAccessibility => key!("read_aloud.read.why.needs_accessibility"),
+        Failure::NoOutput => key!("read_aloud.read.why.no_output"),
+        Failure::Output(_) => key!("read_aloud.read.why.output"),
+        Failure::EngineNotStarted(fault) if fault.cause == Cause::NoPermission => {
+            key!("read_aloud.read.why.helper_not_allowed")
+        }
+        Failure::EngineNotStarted(_) => key!("read_aloud.read.why.helper_not_started"),
+        Failure::ModelNotLoaded(_) => key!("read_aloud.read.why.model_not_loaded"),
+        Failure::EngineStopped(_) => key!("read_aloud.read.why.engine_stopped"),
+        Failure::Refused => key!("read_aloud.read.why.text_refused"),
+        Failure::VoiceFile(fault) | Failure::Internal(fault) => {
+            return toolcrab_ui::fault::reason_in(locale, fault.cause);
+        }
+    };
+    toolcrab_ui::i18n::text_in(locale, key, &[])
+}
+
+/// The text of `error` for the CLI and MCP: English, with the raw reason of an engine that did not
+/// start and of a reading that failed.
+fn read_error_answer(error: &ReadError) -> String {
+    match error {
+        ReadError::Unready(Reason::EngineFailed(why)) => {
+            format!("The speech engine did not start: {}", why.reason)
+        }
+        ReadError::Failed(why) => format!("Reading aloud failed: {}", why.detail()),
+        _ => read_error_text("en", error),
     }
 }
 
@@ -572,7 +611,7 @@ fn outcome_json(id: u64, outcome: Outcome) -> Result<Value> {
         Outcome::Finished { cut } => json!({ "reading": id, "state": "finished", "cut": cut }),
         Outcome::Stopped => ended("stopped"),
         Outcome::Replaced => ended("replaced"),
-        Outcome::Failed(error) => bail!(read_error_text("en", &error)),
+        Outcome::Failed(error) => bail!(read_error_answer(&error)),
     })
 }
 
@@ -580,7 +619,7 @@ fn outcome_json(id: u64, outcome: Outcome) -> Result<Value> {
 fn read(model: &dyn Model, reading: Reading) -> Result<Value> {
     let id = model
         .read(reading)
-        .map_err(|error| anyhow!(read_error_text("en", &error)))?;
+        .map_err(|error| anyhow!(read_error_answer(&error)))?;
     outcome_json(id, model.outcome(id).unwrap_or(Outcome::Preparing))
 }
 
@@ -595,7 +634,7 @@ fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -
                 Some("helper_missing"),
                 Some("the speech helper is not beside the app; install the app again".into()),
             ),
-            Reason::EngineFailed(why) => (Some("engine_failed"), Some(why.clone())),
+            Reason::EngineFailed(why) => (Some("engine_failed"), Some(why.reason.clone())),
             Reason::NoModel => (Some("no_model"), None),
             Reason::Downloading { .. } => (Some("downloading"), None),
             Reason::DownloadFailed(why) => (Some("download_failed"), Some(why.detail.clone())),

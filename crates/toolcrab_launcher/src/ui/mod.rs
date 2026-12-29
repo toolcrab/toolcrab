@@ -30,17 +30,17 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
-    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription,
-    WeakEntity, Window, WindowTextSystem, actions, canvas, div, img, px,
+    AnyElement, App, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle, Focusable,
+    FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowTextSystem, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::{AppId, utc_offset};
-use toolcrab_ui::clicks::is_first;
+use toolcrab_ui::clicks::{OnEachPress, OnFirstClick};
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::phrase::{self, Mic, Phrase, SetupButton};
 use toolcrab_ui::rows::Rows;
@@ -1179,6 +1179,7 @@ impl LauncherSection {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     fn render_tile(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let tile = self.tiles[index].clone();
         let image = match tile.kind {
@@ -1258,24 +1259,10 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click(&tile, FileUse::Open, event, window, cx);
+            .on_first_click(cx.listener(move |this, _, window, cx| {
+                this.open(tile.clone(), FileUse::Open, window, cx);
             }))
             .into_any_element()
-    }
-
-    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
-    fn click(
-        &mut self,
-        tile: &Tile,
-        file_use: FileUse,
-        event: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if is_first(event.click_count()) {
-            self.open(tile.clone(), file_use, window, cx);
-        }
     }
 
     /// The chips, each as wide as `widths` tells and never wider than the section; those that do
@@ -1303,7 +1290,9 @@ impl LauncherSection {
                 .px(px(CHIP_PADDING))
                 .toggled(chosen)
                 .tab_stop(true)
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(filter, window, cx)));
+                .on_first_click(
+                    cx.listener(move |this, _, window, cx| this.choose(filter, window, cx)),
+                );
             match chosen {
                 true => chip.primary(),
                 false => chip.outline(),
@@ -1336,7 +1325,7 @@ impl LauncherSection {
             .tooltip(toolcrab_ui::tooltip::text(label))
             .tab_stop(true)
             .loading(is_reading)
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            .on_first_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         Self::keeping_keyboard(button, cx)
     }
 
@@ -1395,7 +1384,7 @@ impl LauncherSection {
                 this.child(
                     Button::new("launcher-try-again")
                         .label(t!("launcher.section.try_again"))
-                        .on_click(move |_, _, _| launcher.refresh()),
+                        .on_first_click(move |_, _, _| launcher.refresh()),
                 )
             })
             .into_any_element()
@@ -1667,8 +1656,8 @@ impl Render for LauncherSection {
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
+            .on_each_press(
+                Some(MouseButton::Left),
                 cx.listener(|this, _, window, cx| {
                     this.focus_field(window, cx);
                     window.prevent_default();
@@ -1707,6 +1696,7 @@ mod tests {
     use gpui_component::Root;
     use serde_json::json;
     use toolcrab_core::{Command, Settings};
+    use toolcrab_ui::clicks::OnEachClick;
     use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
     use toolcrab_ui::host::Host;
     use toolcrab_ui::phrase::{Hearing, Offer, Setup};
@@ -1832,7 +1822,7 @@ mod tests {
                 .id(("surface", self.place))
                 .size_full()
                 .track_focus(&self.focus)
-                .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+                .on_each_click(cx.listener(|this, _, _, _| this.clicks += 1))
                 .children(self.shown.then(|| self.section.clone()))
                 .when(self.has_other_drag, |this| {
                     let other = div()
@@ -3426,6 +3416,40 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_chip_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-row", Presentation::Window, cx);
+        let center = rig.chip(Filter::Apps).center();
+        let (x, y) = (center.x.into(), center.y.into());
+        for (click_count, filter) in [
+            (2, Filter::All),
+            (3, Filter::All),
+            (1, Filter::Apps),
+            (2, Filter::Apps),
+        ] {
+            rig.click_number(click_count, x, y);
+            assert_eq!(rig.filter(), filter, "{click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn try_again_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        let system = FakeSystem::default();
+        let mut rig = Rig::open("launcher-ui-again-row", system, Presentation::Window, cx);
+        rig.work();
+        rig.click_chip(Filter::Apps);
+        assert_eq!(rig.line(), Some(StateLine::Failed));
+        rig.system.set(|world| world.apps = Some(APPS.to_vec()));
+        let state = rig.window.debug_bounds("launcher-state").expect("drawn");
+        let y = f32::from(state.top()) + 0.7 * tokens::EMPTY_STATE_HEIGHT;
+        for click_count in [2, 3] {
+            rig.click_number(click_count, 154.0, y);
+            assert_eq!(rig.line(), Some(StateLine::Failed), "{click_count}");
+        }
+        rig.click_number(1, 154.0, y);
+        assert_eq!(rig.line(), None);
+    }
+
     /// A ready section with a source of phrases.
     fn with_phrases(name: &str, cx: &mut TestAppContext) -> (Rig, Rc<FakePhrases>) {
         let fake = cx.update(FakePhrases::install);
@@ -3476,6 +3500,25 @@ mod tests {
     }
 
     const LISTENING: &str = "Listening… Click to stop";
+
+    #[gpui::test]
+    fn a_double_click_on_the_microphone_starts_and_does_not_stop(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-row", cx);
+        let center = rig.window.debug_bounds("launcher-mic").unwrap().center();
+        let (x, y) = (center.x.into(), center.y.into());
+        for (click_count, calls, mic) in [
+            (2, &[][..], Mic::Idle),
+            (1, &["start 1"], Mic::Listening),
+            (2, &[], Mic::Listening),
+            (3, &[], Mic::Listening),
+            (1, &["stop 1"], Mic::Listening),
+        ] {
+            rig.click_number(click_count, x, y);
+            assert_eq!(fake.calls(), calls, "{click_count}");
+            rig.tell(&fake);
+            assert_eq!(rig.mic(), mic, "{click_count}");
+        }
+    }
 
     #[gpui::test]
     fn the_microphone_stands_at_the_edge_and_only_while_phrases_are_offered(
@@ -3787,16 +3830,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_reason_takes_two_lines_and_a_longer_one_no_more(cx: &mut TestAppContext) {
+    fn a_reason_takes_the_height_of_all_its_lines_until_the_next_key(cx: &mut TestAppContext) {
+        use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
         let (mut rig, fake) = with_phrases("launcher-ui-mic-wrap", cx);
         let height = |rig: &mut Rig| rig.window.read(|cx| rig.view.read(cx).height());
         let before = (rig.chip(Filter::All).top(), height(&mut rig));
         let long = "Nothing heard. Say the phrase again, a little closer.".to_string();
-        for (why, lines) in [("busy", 1), (&long, 2), (&long.repeat(9), 2), ("busy", 1)] {
+        for (why, least) in [("busy", 1), (&long, 1), (&long.repeat(9), 5), ("busy", 1)] {
             rig.click_mic();
             rig.hears(&fake, not_heard(why));
             let line = rig.window.debug_bounds("launcher-phrase-line").unwrap();
-            let text = logic::phrase_height(PhraseSize::new(lines, false));
+            let text = (rig.window).update(|_, cx| failure_height(why, line.size.width.into(), cx));
+            assert!(text >= least as f32 * FAILURE_LINE_HEIGHT, "{why}");
             assert_eq!(line.size.height, px(text), "{why}");
             let more = text + tokens::GAP;
             let after = (rig.chip(Filter::All).top(), height(&mut rig));

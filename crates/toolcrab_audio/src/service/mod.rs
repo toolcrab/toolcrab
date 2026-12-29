@@ -44,9 +44,9 @@ pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
     Action, Change, Denial, EqChoice, EqSetting, LINGER_HOLD, Level, Lost, MAX_VOLUME,
-    NEVER_CONTROLLED, ReplayProblem, Route, Setting, TapTarget, Wanted, active_routes, band_db,
-    bundle_denial, can_heal, denial, device_percent, gain_of_percent, max_volume, mute_at_zero,
-    plan, resolve, resolve_device, wanted_taps,
+    NEVER_CONTROLLED, Remedy, ReplayProblem, Route, Setting, TapTarget, Wanted, active_routes,
+    band_db, bundle_denial, can_heal, denial, device_percent, gain_of_percent, max_volume,
+    mute_at_zero, plan, remedy, resolve, resolve_device, wanted_taps,
 };
 use volume::{linger, linger_end, plays_elsewhere, route_connected, track_quiet};
 
@@ -63,7 +63,8 @@ use toolcrab_core::notice::Notifier;
 use toolcrab_platform::equalizer::BANDS;
 use toolcrab_platform::{
     AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, Capabilities, Capability,
-    OutputDevice, Pid, TapCounters, TapError, TapGain, TapLevels, TapMeter, Transport, VolumeTap,
+    ControlState, DefaultDevice, OutputDevice, Pid, TapCounters, TapError, TapGain, TapLevels,
+    TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -242,10 +243,7 @@ pub fn default_change_line(
     if previous.is_none() || previous == now {
         return None;
     }
-    let side = match side {
-        AudioSide::Output => "output",
-        AudioSide::Input => "input",
-    };
+    let side = side_name(side);
     let kind = match now {
         None => "none".to_string(),
         Some(uid) => devices
@@ -256,6 +254,126 @@ pub fn default_change_line(
             }),
     };
     Some(format!("default {side} device changed ({kind})"))
+}
+
+/// The log line for a `failure` to find the default device of `side` (`None`: the system
+/// answered); once while the same failure goes on. `last` keeps the failure of each side.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+fn lookup_failure_line(
+    last: &mut BTreeMap<AudioSide, TapError>,
+    side: AudioSide,
+    failure: Option<&TapError>,
+) -> Option<String> {
+    let Some(error) = failure else {
+        last.remove(&side);
+        return None;
+    };
+    let logged = last.insert(side, error.clone());
+    (logged.as_ref() != Some(error)).then(|| error.to_string())
+}
+
+/// How often a default device whose lookup failed is looked up again before the service waits for
+/// the system to report a change.
+const LOOKUP_TRIES: u32 = 8;
+
+/// When the default device of each side is looked up again, for the sides whose last lookup failed.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+#[derive(Debug, Default)]
+struct LookupRetries(BTreeMap<AudioSide, LookupRetry>);
+
+#[derive(Debug, Default)]
+struct LookupRetry {
+    /// The tries since the system last answered (at most [`LOOKUP_TRIES`]).
+    tries: u32,
+    /// `None`: no further try.
+    at: Option<Instant>,
+}
+
+impl LookupRetries {
+    /// Takes what a snapshot at `now` says of `side`: the `failure` of its lookup, or `None` when
+    /// the system answered. The tries go on when the failure becomes another one.
+    fn saw(&mut self, side: AudioSide, failure: Option<&TapError>, now: Instant) {
+        let Some(error) = failure else {
+            self.0.remove(&side);
+            return;
+        };
+        let retry = self.0.entry(side).or_default();
+        if !can_heal(error) {
+            retry.at = None;
+        } else if retry.at.is_none() {
+            retry.plan(now);
+        }
+    }
+
+    /// How long until the next try (zero when it is due); `None` without one.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.0
+            .values()
+            .filter_map(|retry| Some(retry.at?.saturating_duration_since(now)))
+            .min()
+    }
+
+    /// True when a try is due at `now`; it then counts as made.
+    fn take_due(&mut self, now: Instant) -> bool {
+        let mut due = false;
+        for retry in self.0.values_mut() {
+            if retry.at.is_some_and(|at| at <= now) {
+                due = true;
+                retry.tries += 1;
+                retry.plan(now);
+            }
+        }
+        due
+    }
+}
+
+impl LookupRetry {
+    fn plan(&mut self, now: Instant) {
+        self.at = (self.tries < LOOKUP_TRIES).then(|| now + retry_delay(self.tries + 1));
+    }
+}
+
+/// The names of the two controls in [`unread_control`].
+const MUTE_CONTROL: &str = "mute";
+const VOLUME_CONTROL: &str = "volume";
+
+/// By side and control: the default device (`None`: not known) and why its control was not read.
+type FailedControls = BTreeMap<(AudioSide, &'static str), (Option<String>, TapError)>;
+
+/// The log line for a `failure` to read a control of `device`, the default one of its side
+/// (`None`: the system answered); once while the same device fails in the same way. `None` too
+/// when the control only repeats the failure of the device, which [`lookup_failure_line`] logs.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+fn control_failure_line(
+    last: &mut FailedControls,
+    key: (AudioSide, &'static str),
+    device: &DefaultDevice,
+    failure: Option<&TapError>,
+) -> Option<String> {
+    let Some(error) = failure.filter(|error| device.failure() != Some(*error)) else {
+        last.remove(&key);
+        return None;
+    };
+    let failed = (device.uid().map(str::to_string), error.clone());
+    let logged = last.insert(key, failed.clone());
+    (logged != Some(failed)).then(|| unread_control(key.0, key.1, error))
+}
+
+/// In English, for the log and for agents: `control` of the default device of `side` could not
+/// be read.
+fn unread_control(side: AudioSide, control: &str, error: &TapError) -> String {
+    format!("cannot read the {} {control}: {error}", side_name(side))
+}
+
+/// `side` in the English texts of the log and of the commands.
+fn side_name(side: AudioSide) -> &'static str {
+    match side {
+        AudioSide::Output => "output",
+        AudioSide::Input => "input",
+    }
 }
 
 /// `setting` at 100 %, unmuted and centred, with its equalizer kept.
@@ -405,6 +523,165 @@ mod default_change_tests {
         assert_eq!(input, "default input device changed (BuiltInSpeakers)");
         assert!(!input.contains("Alice"));
     }
+
+    #[test]
+    fn a_failed_device_lookup_is_logged_once_until_it_changes() {
+        use AudioSide::{Input, Output};
+        let failed = |status| TapError::Failed {
+            step: "find the default output device",
+            status,
+        };
+        let (first, other) = (failed(-1), failed(2));
+        let mut last = BTreeMap::new();
+        let mut line = |side, failure| lookup_failure_line(&mut last, side, failure);
+        assert_eq!(line(Output, None), None, "the system answered");
+        assert_eq!(
+            line(Output, Some(&first)).as_deref(),
+            Some("the audio system could not find the default output device (error 0xffffffff)")
+        );
+        assert_eq!(line(Output, Some(&first)), None, "the same failure");
+        assert_eq!(line(Input, None), None);
+        assert_eq!(line(Output, Some(&first)), None, "the other side answered");
+        assert!(line(Input, Some(&first)).is_some(), "each side has its own");
+        assert!(line(Output, Some(&other)).is_some(), "another code");
+        assert_eq!(line(Output, None), None);
+        assert!(line(Output, Some(&other)).is_some(), "it failed again");
+    }
+
+    /// The failure of a lookup that can go away by itself.
+    fn unanswered(status: i32) -> TapError {
+        let step = "find the default output device";
+        TapError::Failed { step, status }
+    }
+
+    #[test]
+    fn a_failed_lookup_is_tried_again_after_growing_waits_and_only_so_often() {
+        use AudioSide::Output;
+        let millis = Duration::from_millis;
+        let failed = unanswered(-50);
+        let mut now = Instant::now();
+        let mut retries = LookupRetries::default();
+        assert_eq!(retries.wait(now), None);
+        assert!(!retries.take_due(now), "nothing failed");
+        retries.saw(Output, Some(&failed), now);
+        let mut waits = Vec::new();
+        while let Some(wait) = retries.wait(now) {
+            assert!(waits.len() < 100, "the tries never end");
+            waits.push(wait.as_secs());
+            assert!(!retries.take_due(now + wait - millis(1)), "too early");
+            now += wait;
+            assert_eq!(retries.wait(now), Some(Duration::ZERO));
+            assert!(retries.take_due(now));
+            assert!(!retries.take_due(now), "one try each time");
+            let next = retries.wait(now);
+            retries.saw(Output, Some(&failed), now + millis(5));
+            assert_eq!(retries.wait(now), next, "an answer moves no planned try");
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(waits.len(), LOOKUP_TRIES as usize);
+
+        retries.saw(Output, Some(&unanswered(7)), now);
+        assert_eq!(retries.wait(now), None, "another failure starts no new run");
+        retries.saw(Output, None, now);
+        assert_eq!(retries.wait(now), None, "the system answered");
+        retries.saw(Output, Some(&failed), now);
+        assert_eq!(retries.wait(now), Some(millis(1000)), "it failed again");
+    }
+
+    #[test]
+    fn only_a_lookup_that_waiting_can_cure_is_tried_again() {
+        use AudioSide::Output;
+        let now = Instant::now();
+        let step = "find the default output device";
+        for (error, again) in [
+            (unanswered(-50), true),
+            (TapError::NoOutputDevice, true),
+            (TapError::NoAudioThread, false),
+            (TapError::NoMicrophoneAccess, false),
+            (TapError::Refused { step, status: 1 }, false),
+        ] {
+            let mut retries = LookupRetries::default();
+            retries.saw(Output, Some(&error), now);
+            assert_eq!(retries.wait(now).is_some(), again, "{error:?}");
+            let much_later = now + Duration::from_secs(3600);
+            assert_eq!(retries.take_due(much_later), again, "{error:?}");
+        }
+        let mut retries = LookupRetries::default();
+        retries.saw(Output, Some(&unanswered(-50)), now);
+        retries.saw(Output, Some(&TapError::NoAudioThread), now);
+        assert_eq!(retries.wait(now), None, "it became one that stays");
+        retries.saw(Output, Some(&unanswered(-50)), now);
+        assert!(retries.wait(now).is_some(), "it can heal again");
+    }
+
+    #[test]
+    fn each_side_has_its_own_tries() {
+        use AudioSide::{Input, Output};
+        let failed = unanswered(-50);
+        let secs = Duration::from_secs;
+        let start = Instant::now();
+        let mut retries = LookupRetries::default();
+        retries.saw(Output, Some(&failed), start);
+        assert!(retries.take_due(start + secs(1)));
+        retries.saw(Input, Some(&failed), start + secs(1));
+        assert_eq!(retries.wait(start + secs(1)), Some(secs(1)), "the input");
+        assert!(retries.take_due(start + secs(2)));
+        assert_eq!(retries.wait(start + secs(2)), Some(secs(1)), "the output");
+        retries.saw(Output, None, start + secs(2));
+        assert_eq!(retries.wait(start + secs(2)), Some(secs(2)), "the input");
+        retries.saw(Input, None, start + secs(2));
+        assert_eq!(retries.wait(start + secs(2)), None);
+    }
+
+    #[test]
+    fn a_failed_control_lookup_is_logged_once_per_device_and_side() {
+        use AudioSide::{Input, Output};
+        let failed = |status| TapError::Failed {
+            step: "look up the device's mute control",
+            status,
+        };
+        let (first, other) = (failed(-1), failed(2));
+        let on = |uid: &str| DefaultDevice::Present(uid.into());
+        let (desk, speakers) = (on("desk"), on("speakers"));
+        let mut last = BTreeMap::new();
+        let mut line = |side, control, device: &DefaultDevice, failure| {
+            control_failure_line(&mut last, (side, control), device, failure)
+        };
+        assert_eq!(line(Output, MUTE_CONTROL, &desk, None), None);
+        assert_eq!(
+            line(Output, MUTE_CONTROL, &desk, Some(&first)).as_deref(),
+            Some(
+                "cannot read the output mute: the audio system could not look up the device's \
+                 mute control (error 0xffffffff)"
+            )
+        );
+        assert_eq!(line(Output, MUTE_CONTROL, &desk, Some(&first)), None);
+        let volume = line(Output, VOLUME_CONTROL, &desk, Some(&first)).unwrap();
+        assert!(volume.starts_with("cannot read the output volume: "));
+        let input = line(Input, MUTE_CONTROL, &desk, Some(&first)).unwrap();
+        assert!(input.starts_with("cannot read the input mute: "));
+        assert_eq!(line(Input, MUTE_CONTROL, &desk, None), None);
+        assert_eq!(
+            line(Output, MUTE_CONTROL, &desk, Some(&first)),
+            None,
+            "the other side answered"
+        );
+        let mut fails = |device: &DefaultDevice, failure| {
+            line(Output, MUTE_CONTROL, device, Some(failure)).is_some()
+        };
+        assert!(fails(&desk, &other), "another code");
+        assert!(fails(&speakers, &other), "another device");
+        assert!(!fails(&speakers, &other));
+        let lost = DefaultDevice::Failed(first.clone());
+        assert!(!fails(&lost, &first), "the line of the device says it");
+        assert!(fails(&lost, &other), "an error of its own");
+        assert!(fails(&speakers, &other), "the device is known again");
+        assert_eq!(line(Output, MUTE_CONTROL, &speakers, None), None);
+        assert!(
+            line(Output, MUTE_CONTROL, &speakers, Some(&other)).is_some(),
+            "it failed again"
+        );
+    }
 }
 
 /// The `[island]` switch that gates the volume and output notices.
@@ -427,13 +704,13 @@ enum Message {
     ReadBalance,
     /// Set the output balance (-100..=100); the [`OutputBalance::asked`] count of this set.
     SetBalance(i32, u64),
-    /// Set the system output mute, already shown; `reply` gets the outcome.
+    /// Set the system output mute, already shown; `reply` gets the outcome, a failure once logged.
     SetMute {
         /// The microphone (default input) instead of the output.
         input: bool,
         muted: bool,
         /// Shown again when the change fails.
-        previous: Option<bool>,
+        previous: ControlState<bool>,
         /// The volume to bring back first (unmuting at 0); when it cannot be set, the mute stays.
         restore: Option<Restore>,
         reply: Option<mpsc::Sender<Result<(), String>>>,
@@ -469,17 +746,53 @@ struct StartError {
 
 /// Why a re-plan did not give an app its tap.
 enum NotPlanned {
-    /// The tap could not start.
+    /// The tap could not start; the log already says so.
     Tap(TapError),
     /// No tap was tried, or its answer did not come.
-    Other(String),
+    Other(Refused),
 }
 
-impl From<NotPlanned> for String {
+impl From<NotPlanned> for Refused {
     fn from(why: NotPlanned) -> Self {
         match why {
-            NotPlanned::Tap(error) => error.to_string(),
+            NotPlanned::Tap(error) => Refused::Logged(error.to_string()),
             NotPlanned::Other(why) => why,
+        }
+    }
+}
+
+/// Why a change of the sound was refused, and whether the log has it. A plain text becomes
+/// [`Refused::Unlogged`].
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The system refused it, or its state could not be read; the log already says so.
+    Logged(String),
+    /// The system was not asked, or its answer did not come; nothing is logged.
+    Unlogged(String),
+}
+
+impl Refused {
+    /// The same refusal with its text changed by `text`.
+    fn reworded(self, text: impl FnOnce(String) -> String) -> Self {
+        match self {
+            Refused::Logged(why) => Refused::Logged(text(why)),
+            Refused::Unlogged(why) => Refused::Unlogged(text(why)),
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Refused::Unlogged(why)
+    }
+}
+
+impl From<Refused> for String {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Logged(why) | Refused::Unlogged(why) => why,
         }
     }
 }
@@ -661,7 +974,7 @@ pub struct Shared {
     /// Why a wanted device level is not running (cleared when it starts or is no longer wanted).
     device_errors: Mutex<BTreeMap<AudioSide, TapError>>,
     /// The default devices' volumes (0..=1) from the last snapshot or the last change.
-    volumes: Mutex<BTreeMap<AudioSide, f32>>,
+    volumes: Mutex<BTreeMap<AudioSide, ControlState<f32>>>,
     /// The default devices' volumes in dB from the last snapshot or the last change (only sides
     /// that have one).
     volume_dbs: Mutex<BTreeMap<AudioSide, f32>>,
@@ -672,12 +985,10 @@ pub struct Shared {
     /// The input devices and the default one, from the last snapshot.
     inputs: Mutex<Vec<OutputDevice>>,
     default_input: Mutex<Option<String>>,
-    /// The system output mute from the last snapshot or the last change (`None`: no mute control or
-    /// not running).
-    output_muted: Mutex<Option<bool>>,
-    /// The microphone mute from the last snapshot or the last change (`None`: no mute control or
-    /// not running).
-    input_muted: Mutex<Option<bool>>,
+    /// The system output mute from the last snapshot or the last change (`Absent` while stopped).
+    output_muted: Mutex<ControlState<bool>>,
+    /// The microphone mute from the last snapshot or the last change (`Absent` while stopped).
+    input_muted: Mutex<ControlState<bool>>,
     output_balance: Mutex<OutputBalance>,
     /// The last shown level of each metered app and when it was computed.
     levels: Mutex<BTreeMap<String, (f32, Instant)>>,
@@ -708,6 +1019,8 @@ pub struct Shared {
     /// The output devices and the default one, from the last snapshot.
     devices: Mutex<Vec<OutputDevice>>,
     default_output: Mutex<Option<String>>,
+    /// What the last snapshot says of each side's default device (empty while stopped).
+    default_devices: Mutex<BTreeMap<AudioSide, DefaultDevice>>,
     control: Mutex<Option<mpsc::Sender<Message>>>,
     on_change: Mutex<Option<OnChange>>,
     /// Where the volume notice goes.
@@ -902,13 +1215,20 @@ impl Shared {
         lock(&self.default_output).clone()
     }
 
+    /// The default device of `side` as the system last answered (`Missing` while stopped).
+    pub fn answered_default(&self, side: AudioSide) -> DefaultDevice {
+        let devices = lock(&self.default_devices);
+        devices.get(&side).cloned().unwrap_or_default()
+    }
+
     /// Makes `device` (a UID or a unique name) the default output; the new state arrives with the
     /// next update. With [`Apply::Wait`] the audio server's answer is the result.
-    pub fn set_default_output(&self, device: &str, apply: Apply) -> Result<OutputDevice, String> {
+    pub fn set_default_output(&self, device: &str, apply: Apply) -> Result<OutputDevice, Refused> {
+        let unlogged = |why: &str| Err(Refused::Unlogged(why.into()));
         let devices = self.outputs();
         let device = resolve_device(&devices, device, AudioSide::Output)?.clone();
         let Some(control) = lock(&self.control).clone() else {
-            return Err("per-app audio is not running".into());
+            return unlogged("per-app audio is not running");
         };
         let (reply, answer) = mpsc::channel();
         let reply = (apply == Apply::Wait).then_some(reply);
@@ -917,12 +1237,12 @@ impl Shared {
             reply,
         };
         if control.send(message).is_err() {
-            return Err("per-app audio stopped".into());
+            return unlogged("per-app audio stopped");
         }
         if apply == Apply::Wait {
             match answer.recv_timeout(TAP_START_WAIT) {
-                Ok(outcome) => outcome?,
-                Err(_) => return Err("the audio server did not answer within 3 seconds".into()),
+                Ok(outcome) => outcome.map_err(Refused::Logged)?,
+                Err(_) => return unlogged("the audio server did not answer within 3 seconds"),
             }
         }
         Ok(device)
@@ -939,25 +1259,26 @@ impl Shared {
         app: &str,
         device: Option<&str>,
         apply: Apply,
-    ) -> Result<(String, Option<Route>), String> {
+    ) -> Result<(String, Option<Route>), Refused> {
         if !self.offers(Capability::AppOutput) {
-            return Err(
-                toolcrab_platform::Unsupported("playing one app on another device").to_string(),
-            );
+            let missing = toolcrab_platform::Unsupported("playing one app on another device");
+            return Err(Refused::Unlogged(missing.to_string()));
         }
         let rows = self.rows();
         let bundle = match resolve(&rows, app) {
             Ok(row) => {
                 if let Some(reason) = self.denial(row) {
-                    return Err(format!("{} cannot be routed: {reason}", row.name));
+                    let why = format!("{} cannot be routed: {reason}", row.name);
+                    return Err(Refused::Unlogged(why));
                 }
                 row.key().expect("controllable rows have an app id")
             }
-            Err(error) if !app.contains('.') => return Err(error),
+            Err(error) if !app.contains('.') => return Err(Refused::Unlogged(error)),
             Err(_) => app.trim().to_string(),
         };
         if let Some(reason) = bundle_denial(&bundle, self.call_apps_allowed()) {
-            return Err(format!("{bundle} cannot be routed: {reason}"));
+            let why = format!("{bundle} cannot be routed: {reason}");
+            return Err(Refused::Unlogged(why));
         }
         let route = match device {
             None => None,
@@ -992,18 +1313,19 @@ impl Shared {
             apply == Apply::Wait && route.is_some(),
         );
         // A device that went meanwhile is left out of the plan, which then succeeds without it.
-        let applied = applied.map_err(String::from).and_then(|()| match &route {
-            Some(route) if apply == Apply::Wait => route_connected(route, &self.outputs()),
+        let applied = applied.map_err(Refused::from).and_then(|()| match &route {
+            Some(route) if apply == Apply::Wait => {
+                route_connected(route, &self.outputs()).map_err(Refused::Unlogged)
+            }
             _ => Ok(()),
         });
         self.notify();
         if apply == Apply::Wait
-            && let (Some(route), Err(why)) = (&route, applied)
+            && let (Some(route), Err(refused)) = (&route, applied)
         {
-            return Err(format!(
-                "{bundle} on {}: {saved}, not applied: {why}",
-                route.name
-            ));
+            let device = &route.name;
+            return Err(refused
+                .reworded(|why| format!("{bundle} on {device}: {saved}, not applied: {why}")));
         }
         Ok((bundle, route))
     }
@@ -1031,10 +1353,10 @@ impl Shared {
         !lock(&self.meters).is_empty()
     }
 
-    /// The system output mute: `None` when the output device has no mute control (or the
-    /// service is not running).
+    /// The system output mute: `None` when the output device has no mute control, when it could
+    /// not be read, or while the service is not running.
     pub fn output_muted(&self) -> Option<bool> {
-        *lock(&self.output_muted)
+        self.answered_mute(AudioSide::Output).value()
     }
 
     /// Mutes (or unmutes) all sound: the system output mute of the default device, as the mute key
@@ -1042,73 +1364,83 @@ impl Shared {
     /// server; with [`Apply::Async`] it returns at once. [`Self::output_muted()`] shows the state
     /// asked for at once, and the one before again when the change fails. Unmuting at 0 % brings
     /// back the volume Toolcrab took to 0 ([`mute_at_zero`]). Returns the state asked for.
-    pub fn mute_all(&self, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
+    pub fn mute_all(&self, muted: Option<bool>, apply: Apply) -> Result<bool, Refused> {
         self.set_mute(false, muted, apply)
     }
 
     /// The microphone mute (the default input device's own mute control): `None` when the
-    /// input device has none (or the service is not running).
+    /// input device has none, when it could not be read, or while the service is not running.
     pub fn input_muted(&self) -> Option<bool> {
-        *lock(&self.input_muted)
+        self.answered_mute(AudioSide::Input).value()
+    }
+
+    /// The mute of the default device of `side` as the system last answered, or as Toolcrab
+    /// changed it since (`Absent` while stopped).
+    pub fn answered_mute(&self, side: AudioSide) -> ControlState<bool> {
+        lock(self.muted_state(side)).clone()
     }
 
     /// Mutes (or unmutes) the microphone through the default input device's mute control; `None`
     /// toggles. Like [`Self::mute_all`], for the input. A device without a mute control is
     /// reported, not emulated.
-    pub fn mic_mute(&self, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
+    pub fn mic_mute(&self, muted: Option<bool>, apply: Apply) -> Result<bool, Refused> {
         self.set_mute(true, muted, apply)
     }
 
-    fn set_mute(&self, input: bool, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
+    fn set_mute(&self, input: bool, muted: Option<bool>, apply: Apply) -> Result<bool, Refused> {
+        let unlogged = |why: &str| Err(Refused::Unlogged(why.into()));
         let Some(control) = lock(&self.control).clone() else {
-            return Err("per-app audio is not running".into());
+            return unlogged("per-app audio is not running");
         };
-        let (current, device) = if input {
-            (self.input_muted(), "input")
-        } else {
-            (self.output_muted(), "output")
-        };
-        let Some(current) = current else {
-            return Err(format!("this {device} device has no mute control"));
-        };
-        let muted = muted.unwrap_or(!current);
         let side = if input {
             AudioSide::Input
         } else {
             AudioSide::Output
         };
+        let current = match self.answered_mute(side) {
+            ControlState::Present(current) => current,
+            ControlState::Absent => {
+                let device = side_name(side);
+                return unlogged(&format!("this {device} device has no mute control"));
+            }
+            ControlState::Failed(error) => {
+                let why = unread_control(side, MUTE_CONTROL, &error);
+                return Err(Refused::Logged(why));
+            }
+        };
+        let muted = muted.unwrap_or(!current);
         let restore = self.device_level(side).and_then(|old| {
             let new = mute_at_zero(old, Change::Mute(muted), None);
             (new.volume != old.volume).then(|| {
                 let volume = f32::from(new.volume) / 100.0;
-                lock(&self.volumes).insert(side, volume);
+                lock(&self.volumes).insert(side, ControlState::Present(volume));
                 let used = self.remember_before_zero(side, new.before_zero);
                 Restore { volume, used }
             })
         });
         let (reply, answer) = mpsc::channel();
         let reply = (apply == Apply::Wait).then_some(reply);
-        *lock(self.muted_state(side)) = Some(muted);
+        *lock(self.muted_state(side)) = ControlState::Present(muted);
         lock(&self.mute_sent).insert(side, muted);
         if control
             .send(Message::SetMute {
                 input,
                 muted,
-                previous: Some(current),
+                previous: ControlState::Present(current),
                 restore,
                 reply,
             })
             .is_err()
         {
-            return Err("per-app audio stopped".into());
+            return unlogged("per-app audio stopped");
         }
         if apply == Apply::Wait {
             match answer.recv_timeout(TAP_START_WAIT) {
-                Ok(outcome) => outcome?,
+                Ok(outcome) => outcome.map_err(Refused::Logged)?,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err("the audio server did not answer within 3 seconds".into());
+                    return unlogged("the audio server did not answer within 3 seconds");
                 }
-                Err(RecvTimeoutError::Disconnected) => return Err("per-app audio stopped".into()),
+                Err(RecvTimeoutError::Disconnected) => return unlogged("per-app audio stopped"),
             }
         }
         Ok(muted)
@@ -1394,12 +1726,12 @@ impl Shared {
         &self,
         change: impl FnOnce(EqSetting) -> EqSetting,
         apply: Apply,
-    ) -> Result<EqSetting, String> {
+    ) -> Result<EqSetting, Refused> {
         self.try_set_master_equalizer(|master| Ok(change(master)), apply)
     }
 
     /// [`Self::set_master_equalizer`] with a `change` that can refuse: then nothing changes.
-    fn try_set_master_equalizer<E: From<String>>(
+    fn try_set_master_equalizer<E: From<String> + From<Refused>>(
         &self,
         change: impl FnOnce(EqSetting) -> Result<EqSetting, E>,
         apply: Apply,
@@ -1449,7 +1781,7 @@ impl Shared {
 
     /// Plans the taps of `change`; with [`Apply::Wait`] a refused new tap is the error, and the
     /// previous master is back.
-    fn start_master(&self, change: MasterChange, apply: Apply) -> Result<(), String> {
+    fn start_master(&self, change: MasterChange, apply: Apply) -> Result<(), Refused> {
         let wait = change.needs_new_tap && apply == Apply::Wait;
         let outcome = self.reconcile(change.followers, wait);
         if let Some(waiting) = change.waiting {
@@ -1629,7 +1961,10 @@ impl Shared {
         let source = started.err().map(|why| {
             let users = self.use_of(&lock(&self.settings), preset.clone());
             let in_use = app.map_or(users.master, |app| users.apps.contains(&app));
-            SourceNote { why, in_use }
+            SourceNote {
+                why: why.into(),
+                in_use,
+            }
         });
         PresetSaved {
             preset,
@@ -1820,9 +2155,9 @@ impl Shared {
     }
 
     /// The volume (0..=1) of the default device of `side`: `None` without a device or a
-    /// volume control.
+    /// volume control, or when it could not be read.
     pub fn device_volume(&self, side: AudioSide) -> Option<f32> {
-        lock(&self.volumes).get(&side).copied()
+        lock(&self.volumes).get(&side)?.value()
     }
 
     /// The volume of the default device of `side` in dB, as of the last snapshot or the last
@@ -1849,7 +2184,11 @@ impl Shared {
             return Err("per-app audio is not running".into());
         };
         let Some(old) = self.device_level(side) else {
-            return Err("this device has no volume control".into());
+            let state = lock(&self.volumes).get(&side).cloned();
+            return Err(match state.as_ref().and_then(ControlState::failure) {
+                Some(error) => unread_control(side, VOLUME_CONTROL, error),
+                None => "this device has no volume control".into(),
+            });
         };
         let volume = volume.clamp(0.0, 1.0);
         let change = Change::Volume {
@@ -1858,7 +2197,7 @@ impl Shared {
         };
         let new = mute_at_zero(old, change, None);
         let volume = if new.volume == 0 { 0.0 } else { volume };
-        lock(&self.volumes).insert(side, volume);
+        lock(&self.volumes).insert(side, ControlState::Present(volume));
         self.remember_before_zero(side, new.before_zero);
         if control.send(Message::SetVolume(side, volume)).is_err() {
             return Err("per-app audio stopped".into());
@@ -1868,12 +2207,13 @@ impl Shared {
             .muted
             .filter(|muted| new.muted != old.muted || sent.is_some_and(|sent| sent != *muted))
         {
-            *lock(self.muted_state(side)) = Some(muted);
+            let shown = ControlState::Present(muted);
+            let previous = std::mem::replace(&mut *lock(self.muted_state(side)), shown);
             lock(&self.mute_sent).insert(side, muted);
             let message = Message::SetMute {
                 input: side == AudioSide::Input,
                 muted,
-                previous: old.muted,
+                previous,
                 restore: None,
                 reply: None,
             };
@@ -1885,7 +2225,7 @@ impl Shared {
         Ok(volume)
     }
 
-    fn muted_state(&self, side: AudioSide) -> &Mutex<Option<bool>> {
+    fn muted_state(&self, side: AudioSide) -> &Mutex<ControlState<bool>> {
         match side {
             AudioSide::Output => &self.output_muted,
             AudioSide::Input => &self.input_muted,
@@ -1906,7 +2246,7 @@ impl Shared {
         let before_zero = lock(&self.before_zero).get(&key).map(|entry| entry.volume);
         Some(Level {
             volume: device_percent(volume),
-            muted: *lock(self.muted_state(side)),
+            muted: self.answered_mute(side).value(),
             before_zero,
         })
     }
@@ -1940,10 +2280,11 @@ impl Shared {
 
     /// Follows the default devices' `volumes` from a snapshot: a device shown above 0 after it
     /// was shown at 0 was raised outside Toolcrab, so the volume before 0 no longer applies.
-    fn saw_device_volumes(&self, volumes: &BTreeMap<AudioSide, f32>) {
+    fn saw_device_volumes(&self, volumes: &BTreeMap<AudioSide, ControlState<f32>>) {
         let keys: Vec<(DeviceKey, u16)> = volumes
             .iter()
-            .map(|(side, volume)| ((*side, self.default_device(*side)), device_percent(*volume)))
+            .filter_map(|(side, volume)| Some((*side, volume.value()?)))
+            .map(|(side, volume)| ((side, self.default_device(side)), device_percent(volume)))
             .collect();
         let mut before_zero = lock(&self.before_zero);
         for (key, percent) in keys {
@@ -2063,7 +2404,7 @@ impl Shared {
         app: &str,
         change: impl FnOnce(&mut Setting),
         apply: Apply,
-    ) -> Result<AudioApp, String> {
+    ) -> Result<AudioApp, Refused> {
         let change = |setting: &mut Setting| {
             change(setting);
             Ok(())
@@ -2084,7 +2425,7 @@ impl Shared {
     }
 
     /// [`Self::update`] with a `change` that can refuse: then nothing changes.
-    fn try_update<E: From<String>>(
+    fn try_update<E: From<String> + From<Refused>>(
         &self,
         app: &str,
         change: impl FnOnce(&mut Setting) -> Result<(), E>,
@@ -2139,7 +2480,7 @@ impl Shared {
         key: &str,
         needs_new_tap: bool,
         apply: Apply,
-    ) -> Result<AudioApp, String> {
+    ) -> Result<AudioApp, Refused> {
         let starts_tap = needs_new_tap && apply == Apply::Wait;
         let outcome = self.reconcile(vec![key.to_string()], starts_tap);
         self.notify();
@@ -2159,7 +2500,7 @@ impl Shared {
         };
         current
             .or_else(gone)
-            .ok_or_else(|| format!("{} stopped using audio", row.name))
+            .ok_or_else(|| Refused::Unlogged(format!("{} stopped using audio", row.name)))
     }
 
     /// Sets `app` back to 100 %, unmuted, centred and following the master equalizer, or every app
@@ -2429,19 +2770,20 @@ impl Shared {
 
     /// Re-plans the taps and returns once the controller has done it and all it was asked before.
     #[cfg(test)]
-    pub(crate) fn planned(&self) -> Result<(), String> {
+    pub(crate) fn planned(&self) -> Result<(), Refused> {
         Ok(self.reconcile(Vec::new(), true)?)
     }
 
     /// Asks the controller to re-plan; with `wait`, returns the first failure among `retry`.
     fn reconcile(&self, retry: Vec<String>, wait: bool) -> Result<(), NotPlanned> {
+        let unlogged = |why: &str| Err(NotPlanned::Other(Refused::Unlogged(why.into())));
         let Some(control) = lock(&self.control).clone() else {
-            return Err(NotPlanned::Other("per-app audio is not running".into()));
+            return unlogged("per-app audio is not running");
         };
         let (reply, answer) = mpsc::channel();
         let reply = wait.then_some(reply);
         if control.send(Message::Reconcile { retry, reply }).is_err() {
-            return Err(NotPlanned::Other("per-app audio stopped".into()));
+            return unlogged("per-app audio stopped");
         }
         #[cfg(test)]
         self.replans_queued
@@ -2451,12 +2793,10 @@ impl Shared {
         }
         match answer.recv_timeout(TAP_START_WAIT) {
             Ok(outcome) => outcome,
-            Err(RecvTimeoutError::Timeout) => Err(NotPlanned::Other(
-                "the audio tap did not start within 3 seconds; check `audio list` later".into(),
-            )),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(NotPlanned::Other("per-app audio stopped".into()))
+            Err(RecvTimeoutError::Timeout) => {
+                unlogged("the audio tap did not start within 3 seconds; check `audio list` later")
             }
+            Err(RecvTimeoutError::Disconnected) => unlogged("per-app audio stopped"),
         }
     }
 }
@@ -2544,6 +2884,10 @@ impl AudioService {
             meter_taps: BTreeMap::new(),
             meter_failed: BTreeMap::new(),
             output: None,
+            lookup_failed: BTreeMap::new(),
+            lookup_retries: LookupRetries::default(),
+            look_failed: None,
+            controls_failed: BTreeMap::new(),
             balance_read_for: None,
             system: None,
             device_volumes: BTreeMap::new(),
@@ -2628,8 +2972,8 @@ impl Drop for AudioService {
         lock(&self.shared.meters).clear();
         lock(&self.shared.passive).clear();
         lock(&self.shared.levels).clear();
-        *lock(&self.shared.output_muted) = None;
-        *lock(&self.shared.input_muted) = None;
+        *lock(&self.shared.output_muted) = ControlState::Absent;
+        *lock(&self.shared.input_muted) = ControlState::Absent;
         {
             let mut state = lock(&self.shared.output_balance);
             state.shown = None;
@@ -2648,6 +2992,7 @@ impl Drop for AudioService {
         *lock(&self.shared.default_output) = None;
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
+        lock(&self.shared.default_devices).clear();
         lock(&self.shared.errors).clear();
         lock(&self.shared.master_left_out).clear();
         lock(&self.shared.previous).clear();
@@ -2673,8 +3018,8 @@ struct Controller {
     taps: BTreeMap<String, ActiveTap>,
     /// Volume taps that failed in a way that can heal, retried with a backoff.
     failed: BTreeMap<String, FailedStart>,
-    /// Volume taps the audio server refused (permission); retried only on the user's next change of
-    /// that app, when its target changes, or when [`Shared::retry_refused_for`] finds that audio
+    /// Volume taps that failed in a way that cannot heal ([`can_heal`]: a missing permission, no
+    /// audio thread); retried only on the user's next change of that app, when its target changes, or when [`Shared::retry_refused_for`] finds that audio
     /// capture is allowed now.
     refused: BTreeMap<String, TapTarget>,
     /// Why taps failed to start since the last [`Message::Reconcile`] came, for its reply.
@@ -2684,12 +3029,19 @@ struct Controller {
     meter_taps: BTreeMap<String, ActiveTap>,
     meter_failed: BTreeMap<String, FailedStart>,
     output: Option<String>,
+    /// Why the last lookup of a default device failed, for the sides where it did.
+    lookup_failed: BTreeMap<AudioSide, TapError>,
+    lookup_retries: LookupRetries,
+    /// Why the last [`Controller::look_again`] gave no snapshot, as logged.
+    look_failed: Option<String>,
+    /// The failures [`control_failure_line`] logged last.
+    controls_failed: FailedControls,
     /// The default output device whose balance was read last (`Some(None)`: no device).
     balance_read_for: Option<Option<String>>,
     /// The last known system output ([`system::known_after`]), for the volume notice.
     system: Option<SystemOutput>,
     /// The device volumes of the last snapshot, shown again when a change of them fails.
-    device_volumes: BTreeMap<AudioSide, f32>,
+    device_volumes: BTreeMap<AudioSide, ControlState<f32>>,
     /// Routes that failed twice (app → device UID); the app plays on the default until the
     /// device list changes or the user chooses again.
     route_failed: BTreeMap<String, String>,
@@ -2763,6 +3115,7 @@ impl Controller {
                 panel,
                 strips,
                 retry,
+                self.lookup_retries.wait(now),
                 answer,
                 lingered,
             ]
@@ -2790,7 +3143,10 @@ impl Controller {
                         if self.shared.retrying_refused(now) {
                             self.try_refused();
                         }
-                        if self.failed.values().any(|failed| failed.retry_at <= now)
+                        if self.lookup_retries.take_due(now) {
+                            self.look_again();
+                        }
+                        if next_retry(self.failed.values(), now) == Some(Duration::ZERO)
                             || self.linger_end().is_some_and(|end| end <= now)
                         {
                             self.reconcile();
@@ -2821,10 +3177,58 @@ impl Controller {
                 Message::Update(Ok(snapshot)) => {
                     *lock(&self.shared.rows) =
                         group(&snapshot.processes, self.owner.as_ref(), self.self_pid);
+                    let read_at = Instant::now();
+                    for (side, device) in [
+                        (AudioSide::Output, &snapshot.default_output),
+                        (AudioSide::Input, &snapshot.default_input),
+                    ] {
+                        let failure = device.failure();
+                        self.lookup_retries.saw(side, failure, read_at);
+                        if let Some(line) =
+                            lookup_failure_line(&mut self.lookup_failed, side, failure)
+                        {
+                            log::error!("{line}");
+                        }
+                    }
+                    for (side, control, device, failure) in [
+                        (
+                            AudioSide::Output,
+                            MUTE_CONTROL,
+                            &snapshot.default_output,
+                            snapshot.output_muted.failure(),
+                        ),
+                        (
+                            AudioSide::Output,
+                            VOLUME_CONTROL,
+                            &snapshot.default_output,
+                            snapshot.output_volume.failure(),
+                        ),
+                        (
+                            AudioSide::Input,
+                            MUTE_CONTROL,
+                            &snapshot.default_input,
+                            snapshot.input_muted.failure(),
+                        ),
+                        (
+                            AudioSide::Input,
+                            VOLUME_CONTROL,
+                            &snapshot.default_input,
+                            snapshot.input_volume.failure(),
+                        ),
+                    ] {
+                        let failed = &mut self.controls_failed;
+                        if let Some(line) =
+                            control_failure_line(failed, (side, control), device, failure)
+                        {
+                            log::error!("{line}");
+                        }
+                    }
+                    let output = snapshot.default_output.uid().map(str::to_string);
+                    let input = snapshot.default_input.uid().map(str::to_string);
                     let system = SystemOutput {
-                        device: snapshot.default_output.clone(),
-                        muted: snapshot.output_muted,
-                        volume: snapshot.output_volume,
+                        device: output.clone(),
+                        muted: snapshot.output_muted.value(),
+                        volume: snapshot.output_volume.value(),
                     };
                     if let Some(notice) = volume_notice(self.system.as_ref(), &system) {
                         log::info!(
@@ -2841,50 +3245,50 @@ impl Controller {
                     }
                     let previous = lock(&self.shared.default_output).clone();
                     if previous.is_some()
-                        && previous != snapshot.default_output
+                        && previous != output
                         && let Some(device) = snapshot
                             .outputs
                             .iter()
-                            .find(|device| Some(&device.uid) == snapshot.default_output.as_ref())
+                            .find(|device| Some(&device.uid) == output.as_ref())
                     {
                         lock(&self.shared.notifier).notice(output_notice(device));
                     }
-                    if let Some(line) = default_change_line(
-                        AudioSide::Output,
-                        previous.as_deref(),
-                        snapshot.default_output.as_deref(),
-                        &snapshot.outputs,
-                    ) {
-                        log::info!("{line}");
-                    }
                     let previous_input = lock(&self.shared.default_input).clone();
-                    if let Some(line) = default_change_line(
-                        AudioSide::Input,
-                        previous_input.as_deref(),
-                        snapshot.default_input.as_deref(),
-                        &snapshot.inputs,
-                    ) {
-                        log::info!("{line}");
+                    for (side, previous, now, devices) in [
+                        (AudioSide::Output, &previous, &output, &snapshot.outputs),
+                        (AudioSide::Input, &previous_input, &input, &snapshot.inputs),
+                    ] {
+                        if !self.lookup_failed.contains_key(&side)
+                            && let Some(line) = default_change_line(
+                                side,
+                                previous.as_deref(),
+                                now.as_deref(),
+                                devices,
+                            )
+                        {
+                            log::info!("{line}");
+                        }
                     }
                     *lock(&self.shared.devices) = snapshot.outputs;
-                    *lock(&self.shared.default_output) = snapshot.default_output.clone();
-                    self.output = snapshot.default_output;
+                    *lock(&self.shared.default_output) = output.clone();
+                    self.output = output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
                     *lock(&self.shared.input_muted) = snapshot.input_muted;
-                    self.device_volumes = [
+                    self.device_volumes = BTreeMap::from([
                         (AudioSide::Output, snapshot.output_volume),
                         (AudioSide::Input, snapshot.input_volume),
-                    ]
-                    .into_iter()
-                    .filter_map(|(side, volume)| Some((side, volume?)))
-                    .collect();
+                    ]);
                     *lock(&self.shared.volumes) = self.device_volumes.clone();
                     *lock(&self.shared.volume_dbs) = [AudioSide::Output, AudioSide::Input]
                         .into_iter()
                         .filter_map(|side| Some((side, self.source.volume_db(side)?)))
                         .collect();
                     *lock(&self.shared.inputs) = snapshot.inputs;
-                    *lock(&self.shared.default_input) = snapshot.default_input;
+                    *lock(&self.shared.default_input) = input;
+                    *lock(&self.shared.default_devices) = BTreeMap::from([
+                        (AudioSide::Output, snapshot.default_output),
+                        (AudioSide::Input, snapshot.default_input),
+                    ]);
                     self.shared.saw_device_volumes(&self.device_volumes);
                     if self.balance_read_for.as_ref() != Some(&self.output) {
                         self.balance_read_for = Some(self.output.clone());
@@ -2966,13 +3370,8 @@ impl Controller {
                         }
                         .map_err(|error| format!("{error:#}"))
                     });
-                    let state = if input {
-                        &self.shared.input_muted
-                    } else {
-                        &self.shared.output_muted
-                    };
-                    *lock(state) = if outcome.is_ok() {
-                        Some(muted)
+                    *lock(self.shared.muted_state(side)) = if outcome.is_ok() {
+                        ControlState::Present(muted)
                     } else {
                         previous
                     };
@@ -3064,6 +3463,33 @@ impl Controller {
         drop(watch);
     }
 
+    /// Reads the audio system once more and queues the snapshot as an update; the running watch
+    /// stays. A failure to read it is logged once while the same failure goes on.
+    fn look_again(&mut self) {
+        let (sender, first) = mpsc::channel();
+        let looked = self
+            .source
+            .watch(Box::new(move |update| {
+                let _ = sender.send(update);
+            }))
+            .and_then(|_watch| first.recv().context("the watcher gave no snapshot")?);
+        let failed = match looked {
+            Ok(snapshot) => {
+                if let Some(control) = lock(&self.shared.control).as_ref() {
+                    let _ = control.send(Message::Update(Ok(snapshot)));
+                }
+                None
+            }
+            Err(error) => Some(format!("{error:#}")),
+        };
+        if let Some(why) = &failed
+            && self.look_failed != failed
+        {
+            log::error!("cannot look up the default devices again: {why}");
+        }
+        self.look_failed = failed;
+    }
+
     /// Sets the volume an unmute brings back; when it cannot, the slider and the volume before
     /// 0 show what they did before.
     fn restore_volume(&self, side: AudioSide, restore: Restore) -> Result<(), String> {
@@ -3103,7 +3529,12 @@ impl Controller {
             return Err(NotPlanned::Tap(error));
         }
         if self.output.is_none() {
-            return Err(NotPlanned::Other("there is no audio output device".into()));
+            return Err(NotPlanned::Other(
+                match self.lookup_failed.get(&AudioSide::Output) {
+                    Some(failed) => Refused::Logged(failed.to_string()),
+                    None => Refused::Unlogged(TapError::NoOutputDevice.to_string()),
+                },
+            ));
         }
         Ok(())
     }
@@ -3353,9 +3784,9 @@ impl Controller {
                     lock(&self.shared.device_errors).remove(&side);
                 }
                 LevelAction::Start(side, device) => {
-                    let level = self
-                        .source
-                        .start_level(side)
+                    let started = self.source.start_level(side);
+                    let failure = started.as_ref().err().cloned();
+                    let level = started
                         .map_err(|error| level_reason(side, error, self.source.microphone()));
                     if side == AudioSide::Input {
                         self.mic_refused_missing =
@@ -3374,7 +3805,13 @@ impl Controller {
                                     Some((_, Err(TapError::MicrophoneAccessPending)))
                                 );
                             if !polled {
-                                log::warn!("no {side:?} level on the default device: {error}");
+                                let detail = failure
+                                    .filter(|failure| failure != error)
+                                    .map(|failure| format!("; {failure}"))
+                                    .unwrap_or_default();
+                                log::warn!(
+                                    "no {side:?} level on the default device: {error}{detail}"
+                                );
                             }
                             lock(&self.shared.device_errors).insert(side, error.clone());
                         }
@@ -3435,12 +3872,9 @@ impl Controller {
                             self.meter_taps.insert(app, ActiveTap { _tap: tap, target });
                         }
                         Err(error) => {
-                            let failed =
-                                record_failure(self.meter_failed.get(&app), target, Instant::now());
-                            log::warn!(
-                                "no level meter for {app} ({error}); trying again in {:?}",
-                                retry_delay(failed.attempts)
-                            );
+                            let previous = self.meter_failed.get(&app);
+                            let failed = record_failure(previous, target, &error, Instant::now());
+                            log::warn!("no level meter for {app} ({error}); {}", failed.next_try());
                             self.meter_failed.insert(app, failed);
                         }
                     }
@@ -3567,11 +4001,8 @@ impl Controller {
                 true
             }
             Err(error) if duck_only => {
-                let failed = record_failure(self.failed.get(&app), target, Instant::now());
-                log::warn!(
-                    "cannot lower {app} ({error}); trying again in {:?}",
-                    retry_delay(failed.attempts)
-                );
+                let failed = record_failure(self.failed.get(&app), target, &error, Instant::now());
+                log::warn!("cannot lower {app} ({error}); {}", failed.next_try());
                 self.failed.insert(app, failed);
                 false
             }
@@ -3579,11 +4010,11 @@ impl Controller {
                 let attempts = self.route_attempts.entry(app.clone()).or_insert(0);
                 *attempts += 1;
                 log::warn!("{app} cannot play on its chosen device ({error})");
-                if *attempts >= 2 {
+                if *attempts >= 2 || remedy(&error) == Remedy::Nothing {
                     self.route_failed.insert(app.clone(), target.output.clone());
                 } else {
-                    let failed =
-                        record_failure(self.failed.get(&app), target.clone(), Instant::now());
+                    let previous = self.failed.get(&app);
+                    let failed = record_failure(previous, target.clone(), &error, Instant::now());
                     self.failed.insert(app.clone(), failed);
                 }
                 self.start_errors.insert(app.clone(), error.clone());
@@ -3593,11 +4024,11 @@ impl Controller {
             Err(error) => {
                 let heals = can_heal(&error);
                 if heals {
-                    let failed =
-                        record_failure(self.failed.get(&app), target.clone(), Instant::now());
+                    let previous = self.failed.get(&app);
+                    let failed = record_failure(previous, target.clone(), &error, Instant::now());
                     log::warn!(
-                        "no volume control for {app} ({error}); trying again in {:?}",
-                        retry_delay(failed.attempts)
+                        "no volume control for {app} ({error}); {}",
+                        failed.next_try()
                     );
                     self.failed.insert(app.clone(), failed);
                 } else {

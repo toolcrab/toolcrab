@@ -470,6 +470,7 @@ impl ErrorCode {
 pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,
+    logged: bool,
 }
 
 impl CommandError {
@@ -477,7 +478,33 @@ impl CommandError {
         Self {
             code,
             message: message.into(),
+            logged: false,
         }
+    }
+
+    /// What a feature's own `error` is to the caller: [`ErrorCode::Internal`] when an IO error (a
+    /// file or system call failed) caused it, else [`ErrorCode::Failed`].
+    pub(crate) fn of_feature(error: &anyhow::Error) -> Self {
+        let logged = error.downcast_ref::<Logged>();
+        let cause = logged.map_or(error, |logged| &logged.0);
+        let by_io = cause.chain().any(|cause| cause.is::<std::io::Error>());
+        let code = if by_io {
+            ErrorCode::Internal
+        } else {
+            ErrorCode::Failed
+        };
+        Self {
+            code,
+            message: format!("{error:#}"),
+            logged: logged.is_some(),
+        }
+    }
+
+    /// Whether the log already has the detail of this failure ([`Logged`]).
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+    pub fn is_logged(&self) -> bool {
+        self.logged
     }
 
     /// `what` (`feature \`audio\``) does not exist on this system, as it needs `capability`.
@@ -499,6 +526,33 @@ impl std::fmt::Display for CommandError {
 }
 
 impl std::error::Error for CommandError {}
+
+/// An error of [`crate::Feature::handle`] whose detail is already in the log, so nobody logs it
+/// again ([`CommandError::is_logged`]). It reads as the error it holds, but hides that error's
+/// type from a downcast.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug)]
+pub struct Logged(anyhow::Error);
+
+impl Logged {
+    /// `error` as one that the feature, or what it called, has logged.
+    pub fn mark(error: anyhow::Error) -> anyhow::Error {
+        Self(error).into()
+    }
+}
+
+impl std::fmt::Display for Logged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for Logged {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
 
 /// Checks `args` against `spec.params`: an object, no unknown keys, every required key, and
 /// each value of the declared type, inside its `enum` and `minimum` / `maximum`.
@@ -932,6 +986,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.effect, Effect::Destructive);
+    }
+
+    #[test]
+    fn a_marked_error_reads_as_before_and_only_it_is_logged() {
+        let errors: [(fn() -> anyhow::Error, _, _); 4] = [
+            (|| anyhow::anyhow!("no"), ErrorCode::Failed, "no"),
+            (
+                || anyhow::anyhow!("raw").context("cannot start"),
+                ErrorCode::Failed,
+                "cannot start: raw",
+            ),
+            (
+                || std::io::Error::other("disk gone").into(),
+                ErrorCode::Internal,
+                "disk gone",
+            ),
+            (
+                || anyhow::Error::from(std::io::Error::other("disk gone")).context("cannot write"),
+                ErrorCode::Internal,
+                "cannot write: disk gone",
+            ),
+        ];
+        for (error, code, message) in errors {
+            let plain = CommandError::of_feature(&error());
+            assert_eq!(plain, CommandError::new(code, message));
+            assert!(!plain.is_logged(), "{message}");
+            let marked = CommandError::of_feature(&Logged::mark(error()));
+            assert_eq!((marked.code, marked.message.as_str()), (code, message));
+            assert!(marked.is_logged(), "{message}");
+        }
+        let io = std::io::Error::other("disk gone").into();
+        let within = CommandError::of_feature(&Logged::mark(io).context("cannot save"));
+        assert_eq!(within.code, ErrorCode::Internal);
+        assert_eq!(within.message, "cannot save: disk gone");
+        assert!(within.is_logged(), "a context added later keeps the mark");
     }
 
     #[test]

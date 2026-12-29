@@ -959,7 +959,9 @@ fn staging_dir(target: &Path, zip_name: &str) -> Option<PathBuf> {
     Some(target.parent()?.join(prepared_name(stem)))
 }
 
-fn is_prepared(name: &OsStr) -> bool {
+/// Whether an entry with this `name` beside the app is one that an update or a move prepared: a
+/// download or a new app that was never in place, see [`PREPARED_PREFIX`].
+pub fn is_prepared(name: &OsStr) -> bool {
     name != bundle::SHARED_HIDDEN_NAME
         && name
             .to_str()

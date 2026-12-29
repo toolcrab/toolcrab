@@ -46,6 +46,9 @@ pub(crate) mod processes;
 pub mod procfs;
 pub mod programs;
 pub mod remote_desktop;
+#[cfg(any(all(test, unix), target_os = "linux"))]
+pub(crate) mod removal_facts;
+pub mod removal_units;
 pub mod restart;
 pub mod screens;
 pub mod selection;

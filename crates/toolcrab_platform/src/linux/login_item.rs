@@ -6,8 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
+use crate::dirs::AppDirs;
 use crate::login_item::{LoginCommand, LoginEntry};
 use crate::os_entry::EntryProgram;
 
@@ -18,15 +19,18 @@ pub fn autostart_file(config_home: &Path, app_id: &str) -> PathBuf {
         .join(format!("{app_id}.desktop"))
 }
 
-#[cfg(target_os = "linux")]
-fn path() -> Result<PathBuf> {
-    use anyhow::Context;
-    let dirs = crate::app_dirs()?;
+/// Toolcrab's autostart entry for the app folders `dirs`: in the config home that `dirs.config` is in.
+pub fn own_file(dirs: &AppDirs) -> Result<PathBuf> {
     let config_home = dirs
         .config
         .parent()
         .context("the config folder has no parent")?;
     Ok(autostart_file(config_home, crate::login_item::ENTRY_ID))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn path() -> Result<PathBuf> {
+    own_file(&crate::app_dirs()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -50,18 +54,23 @@ pub(crate) fn remove() -> Result<()> {
     crate::login_item::remove_entry(&path()?)
 }
 
-/// The autostart entry for `command`, shown as `name` with the icon `icon`.
+/// The autostart entry for `command`, shown as `name` with the icon `icon`. A desktop skips it
+/// when the program is gone.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
 pub fn render(command: &LoginCommand, name: &str, icon: &str) -> Result<String> {
     Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name={}\n\
          Exec={}\n\
+         TryExec={}\n\
          Icon={}\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n",
         string_value(name),
         exec_line(command)?,
+        string_value(command.program_text()?),
         string_value(icon),
     ))
 }
@@ -150,7 +159,7 @@ fn quote(word: &str) -> String {
 }
 
 /// The escapes of a string value; a newline or a tab in a value would end or break the line.
-fn string_value(text: &str) -> String {
+pub(super) fn string_value(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -270,6 +279,7 @@ mod tests {
 Type=Application
 Name=Toolcrab
 Exec=/usr/bin/toolcrab --background
+TryExec=/usr/bin/toolcrab
 Icon=org.toolcrab.Toolcrab
 Terminal=false
 X-GNOME-Autostart-enabled=true
@@ -323,7 +333,7 @@ X-GNOME-Autostart-enabled=true
             for args in [&["--background"][..], &[], &["a b", "", "%f"]] {
                 let wanted = command(program, args);
                 let text = render(&wanted, "Toolcrab", "org.toolcrab.Toolcrab").unwrap();
-                assert_eq!(text.lines().count(), 7, "one line per key: {program:?}");
+                assert_eq!(text.lines().count(), 8, "one line per key: {program:?}");
                 assert_eq!(parse(&text).command, wanted, "{program:?} {args:?}");
             }
         }
@@ -472,17 +482,29 @@ X-GNOME-Autostart-enabled=true
     /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
-    fn the_config_home_defaults_to_dot_config_in_home() {
-        let dirs = crate::xdg_dirs(|name| match name {
-            "HOME" => Some("/home/someone".into()),
-            _ => None,
-        })
-        .unwrap();
-        assert_eq!(
-            autostart_file(dirs.config.parent().unwrap(), "x"),
-            Path::new("/home/someone/.config/autostart/x.desktop"),
-            "the ~/.config default"
-        );
+    fn the_own_file_follows_the_config_home_and_defaults_to_dot_config_in_home() {
+        let usual = "/home/me/.config/autostart/org.toolcrab.Toolcrab.desktop";
+        for (config_home, file) in [
+            (None, usual),
+            (Some(""), usual),
+            (Some("relative"), usual),
+            (
+                Some("/home/me/settings"),
+                "/home/me/settings/autostart/org.toolcrab.Toolcrab.desktop",
+            ),
+            (
+                Some("/mnt/config/"),
+                "/mnt/config/autostart/org.toolcrab.Toolcrab.desktop",
+            ),
+        ] {
+            let dirs = crate::xdg_dirs(|name| match name {
+                "HOME" => Some("/home/me".into()),
+                "XDG_CONFIG_HOME" => config_home.map(String::from),
+                _ => None,
+            })
+            .unwrap();
+            assert_eq!(own_file(&dirs).unwrap(), Path::new(file), "{config_home:?}");
+        }
     }
 
     #[test]

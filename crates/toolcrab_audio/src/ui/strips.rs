@@ -6,6 +6,7 @@
 
 use gpui::{DragMoveEvent, point};
 use toolcrab_platform::AudioSide;
+use toolcrab_ui::clicks::OnEachPress;
 use toolcrab_ui::sortable::{self, Dragged};
 
 use super::*;
@@ -392,12 +393,13 @@ impl MixerSection {
                 let app = app?;
                 let reset_app = app.clone();
                 let reset = Button::new("strip-panel-reset")
+                    .debug_selector(|| "strip-panel-reset".into())
                     .label(t!("audio.row.reset"))
                     .ghost()
                     .xsmall()
                     .flex_none()
                     .disabled(!(app.controllable && shows_reset(app)))
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| this.reset(&reset_app, cx));
                     });
                 row()
@@ -516,7 +518,7 @@ impl MixerSection {
         let name = order
             .handle(&id, app.name.clone(), name)
             // The keys go to the mixer, so Esc can cancel the drag this press may start.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_each_press(Some(MouseButton::Left), move |_, window, cx| {
                 window.focus(&focus, cx)
             });
         self.strip_frame(&key, logic::spoken_name(app), is_selected, cx)
@@ -667,6 +669,7 @@ impl MixerSection {
         let toggle_key = key.to_string();
         h_flex()
             .id(SharedString::from(format!("strip-name-{key}")))
+            .debug_selector(|| format!("strip-name-{key}"))
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
             .w_full()
@@ -681,7 +684,7 @@ impl MixerSection {
                 Tooltip::new(toolcrab_ui::tooltip::text(tip.clone())).build(window, cx)
             })
             .when(selectable, |this| {
-                this.cursor_pointer().on_click(move |_, _, cx| {
+                this.cursor_pointer().on_first_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| {
                         this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
                     });
@@ -819,7 +822,7 @@ impl MixerSection {
             logic::strip_select_tooltip(selected, changes),
         )
         .when(selected, |this| this.success())
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             entity.update(cx, |this, cx| {
                 this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
             });

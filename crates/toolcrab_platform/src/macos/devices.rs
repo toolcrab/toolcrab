@@ -3,7 +3,7 @@
 
 use std::ptr::{NonNull, null};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
@@ -16,7 +16,8 @@ use objc2_core_audio::{
     kAudioObjectPropertyScopeOutput, kAudioProcessPropertyDevices,
 };
 
-use super::audio::{SYSTEM, read_string, read_value};
+use super::audio::{SYSTEM, default_device, device_of, read_string, read_value};
+use crate::audio::{AudioSide, TapError};
 use crate::{DeviceFacts, OutputDevice, Transport, is_listed_output};
 
 fn scoped(
@@ -171,9 +172,9 @@ fn devices(scope: AudioObjectPropertyScope) -> Vec<OutputDevice> {
 pub(crate) fn headset_call_mode(input: Option<&str>) -> bool {
     let input = match input {
         Some(uid) => device_of(uid),
-        None => super::audio::default_input(),
+        None => default_device(AudioSide::Input),
     };
-    let (Some(input), Some((output, _))) = (input, super::audio::default_output()) else {
+    let (Ok(Some(input)), Ok(Some(output))) = (input, default_device(AudioSide::Output)) else {
         return false;
     };
     crate::audio::one_bluetooth_headset(&facts(input), &facts(output))
@@ -212,13 +213,6 @@ pub(crate) fn process_outputs(processes: &[AudioObjectID]) -> Vec<String> {
         }
     }
     uids
-}
-
-/// The device object with `uid`, if it is connected.
-pub(crate) fn device_of(uid: &str) -> Option<AudioObjectID> {
-    device_ids()
-        .into_iter()
-        .find(|device| read_string(*device, kAudioDevicePropertyDeviceUID).as_deref() == Some(uid))
 }
 
 /// How many buffers `device`'s input streams take in an IO proc's input list (one per
@@ -266,11 +260,17 @@ pub(crate) fn set_default_input(uid: &str) -> Result<()> {
     set_default(kAudioHardwarePropertyDefaultInputDevice, uid, "input")
 }
 
+/// The chosen device from what the system `answered`; "not connected" only when it knows none.
+fn chosen_there(
+    side: &str,
+    answered: Result<Option<AudioObjectID>, TapError>,
+) -> Result<AudioObjectID> {
+    answered?.with_context(|| format!("the chosen {side} device is not connected"))
+}
+
 /// Writes the device `uid` to the system's default-device property `selector`.
 fn set_default(selector: AudioObjectPropertySelector, uid: &str, side: &str) -> Result<()> {
-    let Some(device) = device_of(uid) else {
-        bail!("the chosen {side} device is not connected");
-    };
+    let device = chosen_there(side, device_of(uid))?;
     let address = scoped(selector, kAudioObjectPropertyScopeGlobal);
     // SAFETY: `device` is a readable `AudioObjectID` of the size given; the address is valid.
     let status = unsafe {
@@ -333,8 +333,12 @@ mod tests {
                     .all(|device| !device.uid.starts_with(crate::OWN_DEVICE_PREFIX))
             );
         }
-        assert_eq!(device_of("toolcrab-no-such-device"), None);
+        for uid in ["toolcrab-no-such-device", ""] {
+            assert_eq!(device_of(uid), Ok(None), "{uid:?}");
+        }
         for device in device_ids() {
+            let uid = read_string(device, kAudioDevicePropertyDeviceUID).unwrap();
+            assert_eq!(device_of(&uid), Ok(Some(device)), "found by its own id");
             let streams = data_size(
                 device,
                 &scoped(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput),
@@ -350,10 +354,32 @@ mod tests {
             "an input that is not there"
         );
         let _ = headset_call_mode(None);
-        assert!(
-            set_default_input("toolcrab-no-such-device").is_err(),
+        assert_eq!(
+            set_default_input("toolcrab-no-such-device")
+                .unwrap_err()
+                .to_string(),
+            "the chosen input device is not connected",
             "an unknown device is refused before anything is written"
         );
+    }
+
+    #[test]
+    fn a_chosen_device_is_not_connected_only_when_the_system_knows_none() {
+        for side in ["output", "input"] {
+            assert_eq!(chosen_there(side, Ok(Some(7))).unwrap(), 7);
+            assert_eq!(
+                chosen_there(side, Ok(None)).unwrap_err().to_string(),
+                format!("the chosen {side} device is not connected")
+            );
+            let failed = TapError::Failed {
+                step: "find the chosen audio device",
+                status: 0x7374_6f70,
+            };
+            assert_eq!(
+                chosen_there(side, Err(failed)).unwrap_err().to_string(),
+                "the audio system could not find the chosen audio device (error 0x73746f70)"
+            );
+        }
     }
 
     /// Prints the transports and the count (no names), to compare with System Information:

@@ -1001,10 +1001,11 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
     let previous = setting::read(settings::get(cx), spec);
     if spec.section == FEATURES {
         let on = value.as_bool().unwrap_or(true);
-        crate::set_feature_enabled(spec.key, on, cx).map_err(|detail| {
+        crate::set_feature_enabled(spec.key, on, cx).map_err(|fault| {
             failed(format!(
-                "`{}` did not start and stays off: {detail}",
-                spec.name()
+                "`{}` did not start and stays off: {}",
+                spec.name(),
+                fault.reason
             ))
         })?;
     } else {

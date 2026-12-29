@@ -2,7 +2,7 @@
 //! 16-bit samples, and a thread turns each chunk into the peaks and samples of the tap's
 //! [`TapMeter`], as the macOS tap's audio thread does.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -117,22 +117,32 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start(recording: Recording, meter: Arc<TapMeter>, hears: Hears) -> Option<Self> {
+    /// Measures `recording` on a new thread. When the system refuses the thread, the recording is
+    /// ended and the system's error returned.
+    pub fn start(recording: Recording, meter: Arc<TapMeter>, hears: Hears) -> io::Result<Self> {
         let keeps = Arc::new(AtomicBool::new(false));
         let Recording { pcm, stop } = recording;
         let flag = keeps.clone();
         let spawned = thread::Builder::new()
             .name("toolcrab-audio-meter".into())
             .spawn(move || pump(pcm, &meter, hears, &flag));
+        Self::on(spawned, stop, keeps)
+    }
+
+    fn on(
+        spawned: io::Result<JoinHandle<()>>,
+        stop: Box<dyn FnOnce() + Send>,
+        keeps: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
         match spawned {
-            Ok(thread) => Some(Self {
+            Ok(thread) => Ok(Self {
                 stop: Some(stop),
                 thread: Some(thread),
                 keeps,
             }),
-            Err(_) => {
+            Err(error) => {
                 stop();
-                None
+                Err(error)
             }
         }
     }
@@ -261,6 +271,30 @@ mod tests {
         bytes.push(7);
         pump(&bytes[..], &meter, Hears::AsIs, &AtomicBool::new(true));
         assert_eq!(meter.take_levels().output_peak, 1.0);
+    }
+
+    #[test]
+    fn a_refused_thread_ends_the_recording_and_keeps_the_systems_error() {
+        const NO_MORE_THREADS: i32 = 11;
+        let started = |spawned| {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let stop = Box::new(move || flag.store(true, Ordering::SeqCst));
+            let recorder = Recorder::on(spawned, stop, Arc::default());
+            (recorder, stopped)
+        };
+
+        let refused = io::Error::from_raw_os_error(NO_MORE_THREADS);
+        let (recorder, stopped) = started(Err(refused));
+        let error = recorder.err().unwrap();
+        assert_eq!(error.raw_os_error(), Some(NO_MORE_THREADS));
+        assert!(stopped.load(Ordering::SeqCst), "nothing records on");
+
+        let (recorder, stopped) = started(thread::Builder::new().spawn(|| {}));
+        let recorder = recorder.unwrap();
+        assert!(!stopped.load(Ordering::SeqCst), "it records");
+        drop(recorder);
+        assert!(stopped.load(Ordering::SeqCst));
     }
 
     #[test]

@@ -11,8 +11,10 @@ details that make this hold on every OS.
 
 ## Decision
 
-- A leftover `<path>.tmp` is removed first, and the temporary file is always created new. A stale
-  one may have looser permissions or be a link, and a new file never writes through one.
+- A leftover `<path>.toolcrab-tmp` is removed first, and the temporary file is always created new. A
+  stale one may have looser permissions or be a link, and a new file never writes through one. The
+  `<path>.tmp` of a release up to 0.5.0 goes too: it can hold clipboard history. The form of the name
+  is decided in [0138](0138-uninstall-quits-the-app-first.md).
 - `create_file` reports a taken name as `AlreadyExists` on every OS. Windows answers "access
   denied" where a folder has the name; `unique_temp` needs the common error to try the next name.
 - `replace_if_unchanged` refuses a read-only file itself. On Unix a rename would replace it anyway,

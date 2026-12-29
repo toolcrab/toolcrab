@@ -447,7 +447,7 @@ fn an_output_that_fails_to_start_after_a_seek_reopens_the_player_ends_the_readin
             lock(&trail.played).end == Some(PlayEnd::Finished)
         });
     }
-    let failed = ReadError::Failed("the device is gone".into());
+    let failed = Failure::output("the device is gone");
     assert_eq!(rig.ended(id), Outcome::Failed(failed.clone()));
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
     assert_eq!(rig.sounds.notices(), [failed]);

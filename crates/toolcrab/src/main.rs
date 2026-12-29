@@ -3,7 +3,8 @@
 //! opens the main window (with `--background`, the start at login, only when no tray icon came:
 //! [`tray::open_window_without_icon`]), and toggles a popover under the tray icon on left click.
 //! `--after-update` (the new version started by the old one) first waits for the old instance to
-//! quit. With other arguments: a CLI client of the running app (no GPUI, no tray icon).
+//! quit. `watch-removal` (macOS and Linux) is the removal watcher, which the system starts. With
+//! other arguments: a CLI client of the running app (no GPUI, no tray icon).
 
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
@@ -38,6 +39,8 @@ mod pill;
 mod poll;
 mod popover;
 mod quick;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod removal_watcher;
 mod settings;
 mod settings_commands;
 mod settings_window;
@@ -85,6 +88,12 @@ fn main() {
         app_log::init_file();
         app_log::log_start(true);
         std::process::exit(mcp::run(&args[1..]));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if removal_watcher::handles(&args) {
+        app_log::init_file();
+        removal_watcher::watch();
+        std::process::exit(cli::EXIT_OK);
     }
     let Some(start) = cli::app_start(&args) else {
         app_log::init_stderr();
@@ -138,7 +147,7 @@ fn main() {
             let seen = toolcrab_platform::capabilities();
             start_features(cx);
             events::follow(cx);
-            toolcrab_platform::give_back_app_volumes();
+            give_back_app_volumes();
             tray::start(seen, cx);
             attention::watch_permission(cx);
             attention::watch(cx);
@@ -155,6 +164,23 @@ fn main() {
                 move_app::offer_at_start(cx);
             }
         });
+}
+
+/// Gives back the volumes of other apps that an earlier run left changed, on a thread of its own.
+fn give_back_app_volumes() {
+    if !toolcrab_platform::app_volumes_left() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("toolcrab-volumes-back".into())
+        .spawn(|| {
+            if let Err(error) = toolcrab_platform::give_back_app_volumes() {
+                log::error!("cannot give back the changed app volumes: {error:#}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::error!("cannot give back the changed app volumes: {error}");
+    }
 }
 
 actions!(

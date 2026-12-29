@@ -36,6 +36,17 @@ Narrow room:
   row. The player and the learned lines get the full width.
 - The player of an open dictation row has no `min_w_0`. It never shrinks under Play, the shortest
   bar and the time, so the buttons wrap to a line of their own and do not cover the time.
+- A row or a section grows with its failure sentence, and gives the room back when the sentence
+  goes. The sentence says what to do, so it is never cut
+  ([0140](0140-failures-say-why-in-the-apps-language.md)).
+- The controls of an attention row, of a stopped process's row and of a settings row with a custom
+  control go under the text when they leave it less than 100 points. The three rows share one
+  constant, so they change over at the same text width. In the narrowest island the Ukrainian
+  Force stop and Cancel left the sentence 17 points.
+- Beside its control, the text of such a settings row takes at most 60 % of the row. With the
+  control under it, at the right edge, the text takes the whole row, so a long description needs
+  fewer lines. The control's column therefore takes at least 40 % of the row; a maximum width on
+  the text would also hold after the wrap.
 - Built-in voice phrases are one flex item each, so lines break between phrases. A phrase that is
   too long wraps itself.
 
@@ -53,12 +64,21 @@ Tests:
 
 ## Code
 
-- `crates/toolcrab_color/src/ui/mod.rs`: `ColorSection::render`.
+- `crates/toolcrab_audio/src/ui/mod.rs`: `problem_height`.
+- `crates/toolcrab_color/src/ui/mod.rs`: `ColorSection::render`, `pick_failure_height`.
 - `crates/toolcrab_dictation/src/ui/section.rs`: `DictationSection::top`, `DictationSection::row`,
-  `DictationSection::open_parts`.
+  `DictationSection::open_parts`, `failures_height`, `top_failures_height`, `wanted_height_in`.
+- `crates/toolcrab_dictation/src/ui/panel.rs`: `lines_over`.
 - `crates/toolcrab_dictation/src/ui/replacements.rs`: `bounded`.
 - `crates/toolcrab_dictation/src/ui/voice_phrases.rs`: `render`.
-- `crates/toolcrab_homebrew/src/ui/mod.rs`: `HomebrewSection::render_row`.
+- `crates/toolcrab_homebrew/src/ui/mod.rs`: `HomebrewSection::render_row`,
+  `HomebrewSection::wanted_height`.
+- `crates/toolcrab_processes/src/ui/mod.rs`: `ProcessesSection::render_flow`,
+  `ProcessesSection::sentence_row`.
 - `crates/toolcrab_timer/src/ui/mod.rs`: `TimerSection::render_row`, `QuickTimer::render`.
 - `crates/toolcrab_text/src/window.rs`: test
   `the_right_group_fits_beside_the_left_group_in_every_locale`.
+- `crates/toolcrab_ui/src/lib.rs`: `tokens::ROW_TEXT_MIN_WIDTH`. Its users are
+  `crates/toolcrab_ui/src/attention.rs`: `row`, `row_height`;
+  `crates/toolcrab_ui/src/settings_page.rs`: `custom_row`; and
+  `crates/toolcrab_processes/src/ui/mod.rs`: `ProcessesSection::sentence_row`.

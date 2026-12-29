@@ -1,22 +1,26 @@
 use std::path::{Path, PathBuf};
 
+use super::copies::Permissions;
 use super::facts::{AgentFacts, BackupFact, Facts, Left, Seen, look};
-use super::plan::{Expect, Item, Keep, OsEntry, Plan, Work, plan};
+use super::leftovers::{Fate, Leftover};
+use super::plan::{Expect, Item, Keep, Note, OsEntry, Plan, Work, plan};
+use super::program::{End, Program};
 use super::quit_tests::Untouched;
-use super::report;
-use super::run::{Actions, Note, Outcome, run};
+use super::run::{Actions, Outcome, run};
 use super::*;
-use crate::agents::backups;
+use crate::agents::backups::{self, LeftTemp};
 use crate::agents::config_file::{FileError, desktop_entry};
 use crate::agents::connect::Owner;
 use crate::agents::detect::{Detection, Found, Source};
-use crate::agents::tests::{CLI, FakeSystem, unix_home};
+use crate::agents::tests::{CLI, FakeSystem, under, unix_home, windows_home};
 use crate::agents::{AGENTS, AgentId, Os, Ran, status_bridge};
 
 const SETTINGS: &str = "/home/me/.claude/settings.json";
 const CLAUDE_JSON: &str = "/home/me/.claude.json";
 const DESKTOP: &str = "/home/me/.config/Claude/claude_desktop_config.json";
 const CODEX: &str = "/home/me/.codex/config.toml";
+/// A Codex config with an entry that names no program.
+const CODEX_UNTOLD: &str = "[mcp_servers.toolcrab]\nurl = \"x\"\n";
 const HERMES: &str = "/home/me/.hermes/config.yaml";
 const OPENCODE_JSON: &str = "/home/me/.config/opencode/opencode.json";
 const OPENCODE_JSONC: &str = "/home/me/.config/opencode/opencode.jsonc";
@@ -24,7 +28,12 @@ const SAVED: &str = "/data/claude-status-line.json";
 const OTHER: &str = "/other/toolcrab";
 
 fn agent(id: AgentId, bridge: Option<Seen>, entry: Seen) -> AgentFacts {
-    AgentFacts { id, bridge, entry }
+    AgentFacts {
+        id,
+        bridge,
+        entry,
+        notes: Vec::new(),
+    }
 }
 
 fn backup(left: Left) -> BackupFact {
@@ -55,13 +64,11 @@ fn with_cli(id: AgentId) -> Detection {
 }
 
 fn found(system: &FakeSystem, detections: &[Detection]) -> Facts {
-    look(
-        Os::Linux,
-        system,
-        detections,
-        Path::new(CLI),
-        Path::new(SAVED),
-    )
+    found_on(Os::Linux, system, detections)
+}
+
+fn found_on(os: Os, system: &FakeSystem, detections: &[Detection]) -> Facts {
+    look(os, system, detections, Path::new(CLI), Path::new(SAVED))
 }
 
 fn previewed(system: &FakeSystem, detections: &[Detection], out: &mut Vec<u8>) -> i32 {
@@ -160,24 +167,61 @@ fn the_plan_has_every_agent_then_the_backups_and_names_what_stays() {
     }
 }
 
-/// Records its calls; the call at `fails` gives a failure, every other one `gives`.
-struct Fake {
+#[test]
+fn the_plan_gives_each_item_its_own_notes_in_their_order() {
+    use AgentId::{ClaudeCode, OpenCode};
+    let (bridge, entry) = (Item::Bridge(ClaudeCode), Item::Entry(ClaudeCode));
+    let claude = AgentFacts {
+        notes: vec![
+            (bridge.clone(), Note::LineBack),
+            (bridge.clone(), Note::OtherCopyStays),
+        ],
+        ..agent(ClaudeCode, Some(Seen::Ours), Seen::Ours)
+    };
+    let opencode = AgentFacts {
+        notes: vec![(Item::Entry(OpenCode), Note::OtherCopyStays)],
+        ..agent(OpenCode, None, Seen::Ours)
+    };
+    let facts = Facts {
+        agents: vec![claude, opencode],
+        ..Facts::default()
+    };
+    let plan = plan(&facts, Scope::Everything);
+    for (item, notes) in [
+        (bridge, vec![Note::LineBack, Note::OtherCopyStays]),
+        (entry, vec![]),
+        (Item::Entry(OpenCode), vec![Note::OtherCopyStays]),
+        (Item::App, vec![]),
+    ] {
+        assert_eq!(plan.notes_of(&item), notes, "{item}");
+    }
+}
+
+/// Records its calls; the call at `fails` gives a failure, the one at `ends` never returns, and every
+/// other one `gives`.
+pub(super) struct Fake {
     calls: Vec<Work>,
     fails: Option<usize>,
+    pub ends: Option<usize>,
     gives: Outcome,
+    /// What the step of the program was told, once it ran.
+    pub earlier_failure: Option<bool>,
 }
 
 impl Fake {
-    fn new(fails: Option<usize>, gives: Outcome) -> Self {
+    pub fn new(fails: Option<usize>, gives: Outcome) -> Self {
         let calls = Vec::new();
         Fake {
             calls,
             fails,
+            ends: None,
             gives,
+            earlier_failure: None,
         }
     }
 
     fn act(&mut self, work: Work, item: Item) -> Vec<(Item, Outcome)> {
+        assert_ne!(self.ends, Some(self.calls.len()), "the process ends here");
         let outcome = if self.fails == Some(self.calls.len()) {
             failure()
         } else {
@@ -201,19 +245,38 @@ impl Actions for Fake {
         self.act(Work::Quit, Item::App)
     }
 
+    fn volumes(&mut self) -> Vec<(Item, Outcome)> {
+        self.act(Work::Volumes, Item::Volumes)
+    }
+
     fn os_entry(&mut self, entry: OsEntry) -> Vec<(Item, Outcome)> {
         self.act(Work::OsEntry(entry), Item::OsEntry(entry))
     }
-}
 
-fn failure() -> Outcome {
-    Outcome::Failed {
-        why: Some("Boom.".into()),
-        by_hand: "Do it.".into(),
+    fn permissions(&mut self) -> Vec<(Item, Outcome)> {
+        self.act(Work::Permissions, Item::Permissions)
+    }
+
+    fn leftovers(&mut self) -> Vec<(Item, Outcome)> {
+        self.act(Work::Leftovers, Item::Leftover("/l".into()))
+    }
+
+    fn program(&mut self, earlier_failure: bool) -> Vec<(Item, Outcome)> {
+        self.earlier_failure = Some(earlier_failure);
+        self.act(Work::Program, Item::Program("/p".into()))
     }
 }
 
-fn full_plan() -> Plan {
+pub(super) fn failure() -> Outcome {
+    Outcome::Failed {
+        why: Some("Boom.".into()),
+        by_hand: "Do it.".into(),
+        cause: None,
+    }
+}
+
+/// A plan with a step for every agent, and one of every other kind but [`Work::OsEntry`].
+pub(super) fn full_plan() -> Plan {
     let agents = AGENTS
         .iter()
         .map(|known| agent(known.id, None, Seen::Ours))
@@ -222,14 +285,38 @@ fn full_plan() -> Plan {
     let facts = Facts {
         agents,
         backups,
+        volumes: Some(Seen::Unsure),
+        permissions: Some(Permissions::Ours),
+        leftovers: Some(vec![Leftover {
+            path: "/l".into(),
+            fate: Fate::Delete,
+        }]),
+        program: Some(Program {
+            path: "/p".into(),
+            end: End::Delete,
+        }),
         ..Facts::default()
     };
     plan(&facts, Scope::Everything)
 }
 
-fn written(results: &[(Item, Outcome)]) -> (i32, String, String) {
+/// What a run of `plan` tells, in that order.
+pub(super) fn results_of(plan: &Plan, actions: &mut dyn Actions) -> Vec<(Item, Outcome)> {
+    let mut results = Vec::new();
+    run(plan, actions, &mut |item, outcome| {
+        results.push((item, outcome));
+    });
+    results
+}
+
+/// The exit code of a run with these `results`, and what goes to stdout and to stderr.
+pub(super) fn written(results: &[(Item, Outcome)]) -> (i32, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = report::write(results, &mut out, &mut err);
+    let mut report = Report::new(&mut out);
+    for (item, outcome) in results {
+        report.tell(item, outcome);
+    }
+    let exit = report.end(&mut err);
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (exit, text(out), text(err))
 }
@@ -238,19 +325,29 @@ fn written(results: &[(Item, Outcome)]) -> (i32, String, String) {
 fn a_step_that_fails_stops_no_other_and_the_exit_code_tells_it() {
     let plan = full_plan();
     let works: Vec<Work> = plan.steps.iter().map(|step| step.work).collect();
-    assert_eq!(works.len(), AGENTS.len() + 2);
+    assert_eq!(works.len(), AGENTS.len() + 6);
+    assert_eq!(works.last(), Some(&Work::Program));
     for failed in 0..works.len() {
         let mut fake = Fake::new(Some(failed), Outcome::Removed(Vec::new()));
-        let results = run(&plan, &mut fake);
-        assert_eq!(fake.calls, works, "step {failed} failed");
+        let results = results_of(&plan, &mut fake);
+        let stops = works[failed] == Work::Quit;
+        let ran = if stops { failed + 1 } else { works.len() };
+        assert_eq!(fake.calls, works[..ran], "step {failed} failed");
+        let told = (!stops).then_some(works[failed] != Work::Program);
+        assert_eq!(fake.earlier_failure, told, "step {failed} failed");
         for (at, ((item, outcome), step)) in results.iter().zip(&plan.steps).enumerate() {
             assert_eq!(item, &step.items[0].0);
             assert_eq!(*outcome == failure(), at == failed, "{item}");
+            assert_eq!(
+                *outcome == Outcome::Kept(Keep::AppRuns),
+                at >= ran,
+                "{item}"
+            );
         }
         let (exit, out, err) = written(&results);
         assert_eq!(exit, EXIT_COMMAND_ERROR);
         assert_eq!(out.lines().count(), works.len());
-        assert_eq!(err.lines().count(), 1, "{err}");
+        assert_eq!(err.lines().count(), 1 + works.len() - ran, "{err}");
         assert_eq!(out.lines().nth(failed), err.lines().next());
     }
 }
@@ -258,15 +355,21 @@ fn a_step_that_fails_stops_no_other_and_the_exit_code_tells_it() {
 #[test]
 fn nothing_there_anywhere_is_a_success() {
     let mut fake = Fake::new(None, Outcome::NothingThere);
-    let (exit, out, err) = written(&run(&full_plan(), &mut fake));
+    let (exit, out, err) = written(&results_of(&full_plan(), &mut fake));
     assert_eq!((exit, err.as_str()), (EXIT_OK, ""));
-    let (last, others) = out
-        .trim_end()
-        .rsplit_once('\n')
-        .map(|(a, b)| (b, a))
-        .unwrap();
-    assert!(others.lines().all(|line| line.ends_with(": nothing there")));
-    assert_eq!(last, "Toolcrab: not running");
+    let lines: Vec<&str> = out.lines().collect();
+    let (others, last) = lines.split_at(lines.len() - 5);
+    assert!(others.iter().all(|line| line.ends_with(": nothing there")));
+    assert_eq!(
+        last,
+        [
+            "Toolcrab: not running",
+            "Volumes of other apps: nothing to give back",
+            "macOS permissions: nothing to reset",
+            "Update leftover /l: nothing there",
+            "Program /p: nothing there"
+        ]
+    );
     assert_eq!(written(&[]), (EXIT_OK, String::new(), String::new()));
 }
 
@@ -278,6 +381,7 @@ fn every_outcome_has_its_words_and_its_weight() {
     let failed = |why: Option<&str>| Outcome::Failed {
         why: why.map(Into::into),
         by_hand: "Do it.".into(),
+        cause: None,
     };
     let lost = Note::LineLost {
         why: FileError::NotUtf8("/s".into()),
@@ -440,8 +544,11 @@ fn an_mcp_entry_is_told_by_whose_it_is_and_who_can_remove_it() {
         ),
         (missing(ClaudeDesktop), DESKTOP, "{".into(), Seen::Unsure),
         (with_cli(Codex), CODEX, codex(CLI), Seen::Ours),
-        (missing(Codex), CODEX, codex(CLI), Seen::ByHand),
-        (missing(Codex), CODEX, "[".into(), Seen::ByHand),
+        (missing(Codex), CODEX, codex(CLI), Seen::Ours),
+        (missing(Codex), CODEX, codex("/gone"), Seen::Ours),
+        (missing(Codex), CODEX, "[".into(), Seen::Unsure),
+        (missing(Codex), CODEX, CODEX_UNTOLD.into(), Seen::ByHand),
+        (with_cli(Codex), CODEX, CODEX_UNTOLD.into(), Seen::Unsure),
         (missing(Hermes), HERMES, "toolcrab:\n".into(), Seen::ByHand),
         (missing(Codex), CODEX, codex(OTHER), Seen::OtherCopy),
         (missing(Codex), CODEX, "# toolcrab\n".into(), Seen::Nothing),
@@ -477,9 +584,10 @@ fn of_two_config_files_the_one_that_matters_more_counts() {
 
 #[test]
 fn the_backups_found_are_the_ones_the_removal_meets() {
-    let not_edited = format!("{CODEX}.toolcrab-backup");
+    let not_edited = format!("{HERMES}.toolcrab-backup");
     let edited = [
         CLAUDE_JSON,
+        CODEX,
         DESKTOP,
         OPENCODE_JSON,
         OPENCODE_JSONC,
@@ -487,9 +595,7 @@ fn the_backups_found_are_the_ones_the_removal_meets() {
     ];
     let mut system = unix_home().file(not_edited, "");
     for file in edited {
-        system = system
-            .file(format!("{file}.toolcrab-backup"), "{}")
-            .file(format!("{file}.toolcrab-backup.tmp"), "{");
+        system = system.file(format!("{file}.toolcrab-backup"), "{}");
     }
     let facts = found(&system, &[]);
     let paths: Vec<PathBuf> = facts.backups.iter().map(|one| one.path.clone()).collect();
@@ -498,9 +604,88 @@ fn the_backups_found_are_the_ones_the_removal_meets() {
         .into_iter()
         .map(|one| one.path)
         .collect();
-    assert_eq!(cleared.len(), 2 * edited.len());
+    assert_eq!(cleared.len(), edited.len());
     assert_eq!(paths, cleared);
     assert_eq!(found(&system, &[]).backups, []);
+}
+
+#[test]
+fn what_a_crash_left_beside_the_config_files_goes_as_the_preview_told() {
+    let ends = [
+        ".12-0.toolcrab-tmp",
+        ".toolcrab-backup.tmp",
+        ".toolcrab-backup.toolcrab-tmp",
+        ".toolcrab-tmp",
+    ];
+    let foreign = [
+        format!("{CODEX}.tmp"),
+        format!("{CODEX}.12-0.tmp"),
+        format!("{DESKTOP}.tmp"),
+        format!("{HERMES}.toolcrab-tmp"),
+        "/home/me/.codex/auth.json.toolcrab-tmp".into(),
+    ];
+    let mut system = connected();
+    let mut expected = Vec::new();
+    for file in [
+        CLAUDE_JSON,
+        CODEX,
+        DESKTOP,
+        OPENCODE_JSON,
+        OPENCODE_JSONC,
+        SETTINGS,
+    ] {
+        for end in ends {
+            let path = format!("{file}{end}");
+            expected.push(PathBuf::from(&path));
+            system = system.file(path, "{");
+        }
+    }
+    for file in &foreign {
+        system = system.file(file, "x");
+    }
+    let mut told: Vec<PathBuf> = found(&system, &three())
+        .temps
+        .into_iter()
+        .map(|temp| match temp {
+            LeftTemp::File(path) => path,
+            LeftTemp::Unlisted(..) => panic!("{temp:?}"),
+        })
+        .collect();
+    told.sort();
+    expected.sort();
+    assert_eq!(told, expected);
+    let mut out = Vec::new();
+    previewed(&system, &three(), &mut out);
+    let out = String::from_utf8(out).unwrap();
+    let line = format!("Unfinished copy {CODEX}.12-0.toolcrab-tmp: would be removed\n");
+    assert!(out.contains(&line), "{out}");
+
+    assert_eq!(as_told("crash", &system, &three()), []);
+    for path in &expected {
+        assert_eq!(system.text(path), None, "{}", path.display());
+    }
+    for path in &foreign {
+        assert_eq!(system.text(Path::new(path)).as_deref(), Some("x"), "{path}");
+    }
+    assert_eq!(found(&system, &three()).temps, []);
+}
+
+#[test]
+fn a_folder_that_cannot_be_searched_is_told_once_and_left_to_the_user() {
+    let mut system = unix_home().file(CODEX, "");
+    system
+        .unlisted
+        .insert(Path::new(CODEX).parent().unwrap().into());
+    system
+        .unlisted
+        .insert(Path::new(OPENCODE_JSON).parent().unwrap().into());
+    let folders = ["/home/me/.codex", "/home/me/.config/opencode"];
+    let items = folders.map(|folder| Item::Temp(folder.into()));
+    let facts = found(&system, &[]);
+    let steps = plan(&facts, Scope::Integrations).steps;
+    let unsure = items.clone().map(|item| (item, Expect::Unsure));
+    assert_eq!(steps[0].items, unsure);
+    assert_eq!(as_told("unlisted", &system, &[]), items);
 }
 
 /// Claude Code and Claude Desktop connected to this copy, Codex to another, with old backups.
@@ -567,7 +752,7 @@ fn the_same_plan_twice_changes_nothing_the_second_time() {
         saved: Path::new(SAVED),
         outside: &Untouched,
     };
-    let first = run(&plan, &mut actions);
+    let first = results_of(&plan, &mut actions);
     let removed = |results: &[(Item, Outcome)]| {
         let gone = |(_, outcome): &&(Item, Outcome)| matches!(outcome, Outcome::Removed(_));
         results.iter().filter(gone).count()
@@ -578,7 +763,7 @@ fn the_same_plan_twice_changes_nothing_the_second_time() {
         "the backup of the settings is new: {first:?}"
     );
     let files = system.files.borrow().clone();
-    let second = run(&plan, &mut actions);
+    let second = results_of(&plan, &mut actions);
     assert_eq!(removed(&second), 0, "{second:?}");
     assert_eq!(written(&second).0, EXIT_OK);
     assert_eq!(*system.files.borrow(), files);
@@ -592,22 +777,36 @@ fn said(code: i32, stdout: &str) -> Result<Ran, String> {
     })
 }
 
-/// Runs the plan of the preview on the same `system` and compares every item. The items that the
-/// preview left open.
 fn as_told(name: &str, system: &FakeSystem, detections: &[Detection]) -> Vec<Item> {
-    let files = system.files.borrow().clone();
-    let plan = plan(&found(system, detections), Scope::Integrations);
-    assert_eq!(*system.files.borrow(), files, "{name}");
-    assert!(system.runs.borrow().is_empty(), "{name}: no agent is run");
-    let mut actions = Real {
-        os: Os::Linux,
+    as_told_on(Os::Linux, name, system, detections)
+}
+
+/// Runs the plan of the preview on the same `system` and compares every item, its notes included.
+/// The items that the preview left open.
+fn as_told_on(os: Os, name: &str, system: &FakeSystem, detections: &[Detection]) -> Vec<Item> {
+    let mut real = Real {
+        os,
         system,
         detections,
         cli: Path::new(CLI),
         saved: Path::new(SAVED),
         outside: &Untouched,
     };
-    let results = run(&plan, &mut actions);
+    run_as_told(name, system, Scope::Integrations, &mut real)
+}
+
+/// [`as_told_on`] for `real`, which changes `system`, and any `scope`.
+pub(super) fn run_as_told(
+    name: &str,
+    system: &FakeSystem,
+    scope: Scope,
+    real: &mut Real,
+) -> Vec<Item> {
+    let files = system.files.borrow().clone();
+    let plan = planned(scope, real);
+    assert_eq!(*system.files.borrow(), files, "{name}");
+    assert!(system.runs.borrow().is_empty(), "{name}: no agent is run");
+    let results = results_of(&plan, real);
     assert!(system.replies.borrow().is_empty(), "{name}");
     let outcome = |item: &Item| {
         let mut met = results.iter().filter(|(one, _)| one == item);
@@ -619,7 +818,7 @@ fn as_told(name: &str, system: &FakeSystem, detections: &[Detection]) -> Vec<Ite
     for (item, expect) in plan.steps.iter().flat_map(|step| &step.items) {
         let outcome = outcome(item);
         let same = match expect {
-            Expect::Remove => matches!(outcome, Outcome::Removed(_)),
+            Expect::Remove => *outcome == Outcome::Removed(plan.notes_of(item)),
             Expect::NothingThere => *outcome == Outcome::NothingThere,
             Expect::ByHand => matches!(outcome, Outcome::Failed { .. }),
             Expect::Unsure => {
@@ -627,7 +826,9 @@ fn as_told(name: &str, system: &FakeSystem, detections: &[Detection]) -> Vec<Ite
                 true
             }
         };
-        assert!(same, "{name}: {item}: {expect:?} but {outcome:?}");
+        let notes = plan.notes_of(item);
+        assert!(same, "{name}: {item}: {expect:?} {notes:?} but {outcome:?}");
+        assert!(notes.is_empty() || *expect == Expect::Remove, "{name}");
     }
     for (item, keep) in &plan.kept {
         assert_eq!(
@@ -701,11 +902,11 @@ fn a_lost_status_line_keeps_the_backup_in_the_preview_too() {
     }
 }
 
-fn claude_entry(cli: &str) -> String {
+pub(super) fn claude_entry(cli: &str) -> String {
     format!("{{\"toolcrab\": {{\"command\": \"{cli}\", \"args\": [\"mcp\"]}}}}")
 }
 
-fn codex_entry(cli: &str) -> String {
+pub(super) fn codex_entry(cli: &str) -> String {
     format!("[mcp_servers.toolcrab]\ncommand = \"{cli}\"\n")
 }
 
@@ -724,26 +925,274 @@ fn without_a_cli_the_run_does_with_the_file_what_the_preview_told() {
         (OpenCode, OPENCODE_JSON, both),
         (Codex, CODEX, codex_entry(CLI)),
         (Codex, CODEX, codex_entry(OTHER)),
-        (Codex, CODEX, "[".into()),
+        (Codex, CODEX, codex_entry("/gone")),
+        (
+            Codex,
+            CODEX,
+            format!("mcp_servers = {{ toolcrab = {{ command = \"{CLI}\" }} }}"),
+        ),
         (Codex, CODEX, String::new()),
         (Hermes, HERMES, "toolcrab:\n".into()),
         (Hermes, HERMES, "other:\n".into()),
     ] {
         let mut system = unix_home().program(OTHER).file(file, &text);
-        if ![Codex, Hermes].contains(&id) {
+        if id != Hermes {
             system = system.file(format!("{file}.toolcrab-backup"), "{}");
         }
         assert_eq!(as_told(&text, &system, &[missing(id)]), [], "{id:?}");
     }
-    let mut out = Vec::new();
-    let system = unix_home().file(CODEX, &codex_entry(CLI));
-    let codex = [missing(Codex)];
-    previewed(&system, &codex, &mut out);
-    let out = String::from_utf8(out).unwrap();
-    assert!(
-        out.contains("Codex MCP server: would not be removed: "),
-        "{out}"
+    let backup = Item::Backup(format!("{CODEX}.toolcrab-backup").into());
+    let server = Item::Entry(Codex);
+    for (text, open, line) in [
+        (codex_entry(CLI), vec![], "would be removed"),
+        (
+            CODEX_UNTOLD.into(),
+            vec![backup.clone()],
+            "would not be removed: ",
+        ),
+        ("[".into(), vec![server, backup], "would be checked: "),
+    ] {
+        let system = unix_home()
+            .file(CODEX, &text)
+            .file(format!("{CODEX}.toolcrab-backup"), "");
+        let codex = [missing(Codex)];
+        let mut out = Vec::new();
+        previewed(&system, &codex, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(&format!("Codex MCP server: {line}")), "{out}");
+        assert_eq!(as_told(&text, &system, &codex), open);
+    }
+}
+
+#[test]
+fn of_two_config_files_the_run_names_those_with_the_entry_and_does_what_the_preview_told() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum File {
+        Clean,
+        Ours,
+        /// Our entry, in a file that cannot be changed.
+        OursReadOnly,
+        Others,
+        Broken,
+        Unreadable,
+    }
+    use File::*;
+    const CHECKED: &str = "would be checked: what can be removed shows only when it is done";
+    const NOTHING: &str = "nothing there";
+    let (json, jsonc) = (OPENCODE_JSON, OPENCODE_JSONC);
+    let both = format!("{json} and {jsonc}");
+    let entry =
+        |cli: &str| format!("{{\"mcp\": {{\"toolcrab\": {{\"command\": [\"{cli}\", \"mcp\"]}}}}}}");
+    let home = |states: [File; 2]| {
+        let mut system = unix_home().program(OTHER);
+        for (path, state) in [json, jsonc].into_iter().zip(states) {
+            let text = match state {
+                Clean | Unreadable => "{}".into(),
+                Ours | OursReadOnly => entry(CLI),
+                Others => entry(OTHER),
+                Broken => "{".into(),
+            };
+            system = system.file(path, &text);
+            match state {
+                OursReadOnly => system.read_only.insert(path.into()),
+                Unreadable => system.unreadable.insert(path.into()),
+                Clean | Ours | Others | Broken => false,
+            };
+        }
+        system
+    };
+    let opencode = [missing(AgentId::OpenCode)];
+    let item = Item::Entry(AgentId::OpenCode);
+    let start = format!("{item}: ");
+    let line = |out: Vec<u8>| {
+        let out = String::from_utf8(out).unwrap();
+        let mut lines = out.lines().filter_map(|line| line.strip_prefix(&start));
+        let line = lines.next().unwrap_or_else(|| panic!("{start}: {out}"));
+        assert_eq!(lines.count(), 0, "{out}");
+        line.to_string()
+    };
+    for (states, preview, named) in [
+        ([OursReadOnly, Clean], CHECKED, Ok(json)),
+        ([Clean, OursReadOnly], CHECKED, Ok(jsonc)),
+        ([OursReadOnly, OursReadOnly], CHECKED, Ok(&*both)),
+        ([OursReadOnly, Ours], CHECKED, Ok(json)),
+        ([OursReadOnly, Others], CHECKED, Ok(json)),
+        ([Others, OursReadOnly], CHECKED, Ok(jsonc)),
+        ([Unreadable, Clean], CHECKED, Ok(json)),
+        ([Clean, Unreadable], CHECKED, Ok(jsonc)),
+        ([Unreadable, OursReadOnly], CHECKED, Ok(&*both)),
+        ([Unreadable, Unreadable], CHECKED, Ok(&*both)),
+        ([Broken, Others], CHECKED, Ok(json)),
+        ([Clean, Clean], NOTHING, Err(NOTHING)),
+        ([Ours, Clean], "would be removed", Err("removed")),
+        ([Clean, Ours], "would be removed", Err("removed")),
+        ([Ours, Ours], "would be removed", Err("removed")),
+    ] {
+        let name = format!("{states:?}");
+        let mut out = Vec::new();
+        previewed(&home(states), &opencode, &mut out);
+        assert_eq!(line(out), preview, "{name}");
+        let open = as_told(&name, &home(states), &opencode);
+        assert_eq!(open.contains(&item), preview == CHECKED, "{name}");
+
+        let system = home(states);
+        let mut real = Real {
+            os: Os::Linux,
+            system: &system,
+            detections: &opencode,
+            cli: Path::new(CLI),
+            saved: Path::new(SAVED),
+            outside: &Untouched,
+        };
+        let mut out = Vec::new();
+        remove(Scope::Integrations, &mut real, &mut out, &mut Vec::new());
+        let told = line(out);
+        match named {
+            Ok(files) => {
+                let by_hand =
+                    format!(" To finish by hand, delete the `toolcrab` server in {files}.");
+                assert!(told.starts_with("failed: "), "{name}: {told}");
+                assert!(told.ends_with(&by_hand), "{name}: {told}");
+            }
+            Err(text) => assert_eq!(told, text, "{name}"),
+        }
+    }
+}
+
+/// A `.claude.json` with the entry of `user` in the user scope and the one of `local` in the local
+/// scope of `folder`.
+fn scopes(folder: &str, local: Option<&str>, user: Option<&str>) -> String {
+    let servers = |cli: Option<&str>| cli.map_or_else(|| "{}".into(), claude_entry);
+    let (local, user) = (servers(local), servers(user));
+    format!(
+        "{{\"mcpServers\": {user}, \"projects\": {{\"{folder}\": {{\"mcpServers\": {local}}}}}}}"
+    )
+}
+
+#[test]
+fn without_a_cli_the_plan_looks_into_the_local_scope_of_the_home_folder_too() {
+    let claude = [missing(AgentId::ClaudeCode)];
+    let entry = Item::Entry(AgentId::ClaudeCode);
+    let (linux, windows) = (r"/home/me", r"C:\\Users\\me");
+    let other = |os| match os {
+        Os::Windows => r"C:\\other\\toolcrab.exe",
+        Os::Mac | Os::Linux => OTHER,
+    };
+    #[derive(Clone, Copy, Debug)]
+    enum By {
+        Us,
+        Gone,
+        Other,
+        Nobody,
+    }
+    use By::{Gone, Nobody, Other, Us};
+    for (os, folder, local, user, seen, left) in [
+        (Os::Linux, linux, Us, Nobody, Seen::Ours, Left::Nothing),
+        (Os::Linux, linux, Gone, Nobody, Seen::Ours, Left::Nothing),
+        (Os::Linux, linux, Us, Us, Seen::Ours, Left::Nothing),
+        (Os::Linux, linux, Us, Other, Seen::Ours, Left::OtherCopy),
+        (Os::Linux, linux, Other, Us, Seen::Ours, Left::OtherCopy),
+        (
+            Os::Linux,
+            linux,
+            Other,
+            Nobody,
+            Seen::OtherCopy,
+            Left::OtherCopy,
+        ),
+        (
+            Os::Linux,
+            linux,
+            Other,
+            Other,
+            Seen::OtherCopy,
+            Left::OtherCopy,
+        ),
+        (
+            Os::Linux,
+            linux,
+            Nobody,
+            Nobody,
+            Seen::Nothing,
+            Left::Nothing,
+        ),
+        (
+            Os::Linux,
+            "/home/me/code",
+            Us,
+            Nobody,
+            Seen::Nothing,
+            Left::Nothing,
+        ),
+        (Os::Windows, windows, Us, Nobody, Seen::Ours, Left::Nothing),
+        (
+            Os::Windows,
+            "C:/Users/me",
+            Us,
+            Nobody,
+            Seen::Ours,
+            Left::Nothing,
+        ),
+        (
+            Os::Windows,
+            "C:/Users/me",
+            Other,
+            Us,
+            Seen::Ours,
+            Left::OtherCopy,
+        ),
+        (
+            Os::Windows,
+            windows,
+            Other,
+            Nobody,
+            Seen::OtherCopy,
+            Left::OtherCopy,
+        ),
+    ] {
+        let name = format!("{os:?} {folder}: local {local:?}, user {user:?}");
+        let cli = |by| match by {
+            Us => Some(CLI),
+            Gone => Some("/gone"),
+            Other => Some(other(os)),
+            Nobody => None,
+        };
+        let home = match os {
+            Os::Windows => windows_home(),
+            Os::Mac | Os::Linux => unix_home(),
+        };
+        let file = AgentId::ClaudeCode.agent().config_file(os, &home).unwrap();
+        let backup = PathBuf::from(format!("{}.toolcrab-backup", file.display()));
+        let system = home
+            .program(other(os).replace(r"\\", r"\"))
+            .file(&file, &scopes(folder, cli(local), cli(user)))
+            .file(&backup, "{}");
+        let facts = found_on(os, &system, &claude);
+        assert_eq!(facts.agents[0].entry, seen, "{name}");
+        assert_eq!(facts.backups, [BackupFact { path: backup, left }], "{name}");
+        assert_eq!(as_told_on(os, &name, &system, &claude), [], "{name}");
+        let after = found_on(os, &system, &claude);
+        assert_ne!(after.agents[0].entry, Seen::Ours, "{name}");
+    }
+
+    let backup = format!("{CLAUDE_JSON}.toolcrab-backup");
+    let open = [entry.clone(), Item::Backup(backup.clone().into())];
+    let twice = format!(
+        "{{\"projects\": {{}}, {}",
+        &scopes(linux, Some(CLI), None)[1..]
     );
+    for text in ["{", "{\"projects\": []}", &twice] {
+        let system = unix_home().file(CLAUDE_JSON, text).file(&backup, "{}");
+        let plan = plan(&found(&system, &claude), Scope::Integrations);
+        let mut items = plan.steps.iter().flat_map(|step| &step.items);
+        assert!(
+            items.any(|item| *item == (entry.clone(), Expect::Unsure)),
+            "{text}"
+        );
+        assert_eq!(as_told(text, &system, &claude), open, "{text}");
+        assert_eq!(system.text(Path::new(CLAUDE_JSON)).as_deref(), Some(text));
+        assert!(system.text(Path::new(&backup)).is_some(), "{text}");
+    }
 }
 
 #[test]
@@ -757,12 +1206,7 @@ fn an_entry_that_only_the_cli_can_tell_is_left_open() {
         )
     };
     let user = |cli: &str| format!("{{\"mcpServers\": {}}}", claude_entry(cli));
-    let local = |folder: &str| {
-        let (own, local) = (claude_entry(CLI), claude_entry(OTHER));
-        format!(
-            "{{\"mcpServers\": {own}, \"projects\": {{\"{folder}\": {{\"mcpServers\": {local}}}}}}}"
-        )
-    };
+    let local = |folder: &str| scopes(folder, Some(OTHER), Some(CLI));
     let backup = format!("{CLAUDE_JSON}.toolcrab-backup");
     let none = || said(1, "No MCP server found");
     let sure = [
@@ -799,8 +1243,10 @@ fn an_entry_that_only_the_cli_can_tell_is_left_open() {
     }
     let managed = claude(&user(CLI), vec![none()]).file("/etc/claude-code/managed-mcp.json", "{}");
     let no_program = "{\"mcpServers\": {\"toolcrab\": {\"url\": \"x\"}}}";
+    let only_local = scopes("/home/me", Some(OTHER), None);
     for (name, system) in [
         ("local scope", local_scope),
+        ("only local", claude(&only_local, vec![get(OTHER)])),
         ("project file", project),
         ("administrator", managed),
         (
@@ -841,4 +1287,264 @@ fn an_entry_that_only_the_cli_can_tell_is_left_open() {
     }
     let broken = codex("[mcp_servers.toolcrab]\n", vec![said(1, "invalid config")]);
     assert_eq!(as_told("no program", &broken, &[with_cli(Codex)]), open);
+}
+
+/// Claude Code's settings with Toolcrab's status line of the program `line` and hook of `hook`.
+pub(super) fn settings(line: Option<&str>, hook: Option<&str>) -> String {
+    let line =
+        line.map(|cli| format!("\"statusLine\": {{\"command\": \"'{cli}' claude-status-line\"}}"));
+    let hook = hook.map(|cli| {
+        format!(
+            "\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"command\": \"'{cli}' claude-hook\"}}]}}]}}"
+        )
+    });
+    let parts: Vec<String> = line.into_iter().chain(hook).collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
+fn own_line() -> String {
+    status_bridge::saved_text(Some("{\"command\": \"line.sh\"}"))
+}
+
+#[test]
+fn every_mix_of_status_line_hook_and_kept_line_is_told_as_it_goes() {
+    let claude = [missing(AgentId::ClaudeCode)];
+    let programs = [None, Some(CLI), Some("/gone/toolcrab"), Some(OTHER)];
+    let kept = [
+        None,
+        Some(own_line()),
+        Some(status_bridge::saved_text(None)),
+        Some("{".into()),
+    ];
+    for line in programs {
+        for hook in programs {
+            for kept in &kept {
+                let name = format!("line {line:?}, hook {hook:?}, kept {kept:?}");
+                let mut system = unix_home()
+                    .program(OTHER)
+                    .file(SETTINGS, &settings(line, hook));
+                if let Some(text) = kept {
+                    system = system.file(SAVED, text);
+                }
+                assert_eq!(as_told(&name, &system, &claude), [], "{name}");
+            }
+        }
+    }
+}
+
+/// What the preview and then the run say of `item`.
+fn both_lines(os: Os, system: &FakeSystem, detection: Detection, item: &Item) -> (String, String) {
+    let mut real = Real {
+        os,
+        system,
+        detections: &[detection],
+        cli: Path::new(CLI),
+        saved: Path::new(SAVED),
+        outside: &Untouched,
+    };
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    dry_run(Scope::Integrations, &real, &mut before);
+    let exit = remove(Scope::Integrations, &mut real, &mut after, &mut Vec::new());
+    assert_eq!(exit, EXIT_OK);
+    let start = format!("{item}: ");
+    let line = |out: Vec<u8>| {
+        let out = String::from_utf8(out).unwrap();
+        let mut lines = out.lines().filter_map(|line| line.strip_prefix(&start));
+        let line = lines.next().unwrap_or_else(|| panic!("{start}: {out}"));
+        assert_eq!(lines.count(), 0, "{out}");
+        line.to_string()
+    };
+    (line(before), line(after))
+}
+
+#[test]
+fn the_preview_names_another_copys_entry_beside_ours_in_the_words_of_the_run() {
+    use AgentId::{ClaudeCode, ClaudeDesktop, OpenCode};
+    const WINDOWS_OTHER: &str = r"C:\other\toolcrab.exe";
+    let kept = "removed; the MCP server of another copy of Toolcrab is kept";
+    let opencode =
+        |cli: &str| format!("{{\"mcp\": {{\"toolcrab\": {{\"command\": [\"{cli}\", \"mcp\"]}}}}}}");
+    let two_places = |old: &str, new: &str| {
+        format!(
+            "{{\"mcp\": {{\"toolcrab\": {{\"command\": [\"{old}\"]}}, \"servers\": {{\"toolcrab\": \
+             {{\"command\": [\"{new}\"]}}}}}}}}"
+        )
+    };
+    let claude = |local, user| {
+        unix_home()
+            .program(OTHER)
+            .file(CLAUDE_JSON, &scopes("/home/me", local, user))
+    };
+    let files = |json: &str, jsonc: &str| {
+        unix_home()
+            .program(OTHER)
+            .file(OPENCODE_JSON, json)
+            .file(OPENCODE_JSONC, jsonc)
+    };
+    let desktop = |classic: &str, packaged: &str| {
+        let local = r"C:\Users\me\AppData\Local";
+        let package = under(local, &["Packages", "Claude_abc"]);
+        let packaged_dir = under(
+            &package.to_string_lossy(),
+            &["LocalCache", "Roaming", "Claude"],
+        );
+        let classic_dir = under(r"C:\Users\me\AppData\Roaming", &["Claude"]);
+        windows_home()
+            .env("LOCALAPPDATA", local)
+            .program(WINDOWS_OTHER)
+            .path(&package)
+            .file(
+                classic_dir.join("claude_desktop_config.json"),
+                &desktop_entry(classic),
+            )
+            .file(
+                packaged_dir.join("claude_desktop_config.json"),
+                &desktop_entry(packaged),
+            )
+    };
+    let (ours, other) = (Some(CLI), Some(OTHER));
+    let (linux, windows) = (Os::Linux, Os::Windows);
+    for (name, os, id, system, run) in [
+        ("local", linux, ClaudeCode, claude(ours, other), kept),
+        ("user", linux, ClaudeCode, claude(other, ours), kept),
+        ("scopes", linux, ClaudeCode, claude(ours, ours), "removed"),
+        (
+            "json",
+            linux,
+            OpenCode,
+            files(&opencode(CLI), &opencode(OTHER)),
+            kept,
+        ),
+        (
+            "jsonc",
+            linux,
+            OpenCode,
+            files(&opencode(OTHER), &opencode(CLI)),
+            kept,
+        ),
+        (
+            "both",
+            linux,
+            OpenCode,
+            files(&opencode(CLI), &opencode("/gone")),
+            "removed",
+        ),
+        (
+            "old place",
+            linux,
+            OpenCode,
+            files(&two_places(CLI, OTHER), "{}"),
+            kept,
+        ),
+        (
+            "new place",
+            linux,
+            OpenCode,
+            files("{}", &two_places(OTHER, CLI)),
+            kept,
+        ),
+        (
+            "classic",
+            windows,
+            ClaudeDesktop,
+            desktop(CLI, WINDOWS_OTHER),
+            kept,
+        ),
+        (
+            "packaged",
+            windows,
+            ClaudeDesktop,
+            desktop(WINDOWS_OTHER, CLI),
+            kept,
+        ),
+        (
+            "folders",
+            windows,
+            ClaudeDesktop,
+            desktop(CLI, CLI),
+            "removed",
+        ),
+    ] {
+        let before = system.files.borrow().clone();
+        let told = both_lines(os, &system, missing(id), &Item::Entry(id));
+        assert_eq!(told, (format!("would be {run}"), run.into()), "{name}");
+        system.files.replace(before);
+        assert_eq!(as_told_on(os, name, &system, &[missing(id)]), [], "{name}");
+    }
+}
+
+#[test]
+fn with_its_cli_a_mix_of_claude_codes_entries_is_named_or_left_open() {
+    let id = AgentId::ClaudeCode;
+    let get = |cli: &str| said(0, &format!("  Command: {cli}\n  Args: mcp\n"));
+    let kept = "removed; the MCP server of another copy of Toolcrab is kept";
+    let unsure = "would be checked: what can be removed shows only when it is done";
+    for (folder, local, user, shown, preview, run) in [
+        ("/home/me", OTHER, CLI, OTHER, unsure, kept),
+        ("/home/me", CLI, OTHER, CLI, unsure, kept),
+        (
+            "/home/me/code",
+            OTHER,
+            CLI,
+            CLI,
+            "would be removed",
+            "removed",
+        ),
+    ] {
+        let system = unix_home()
+            .program(OTHER)
+            .file(CLAUDE_JSON, &scopes(folder, Some(local), Some(user)));
+        system
+            .replies
+            .borrow_mut()
+            .extend([get(shown), said(0, "")]);
+        let told = both_lines(Os::Linux, &system, with_cli(id), &Item::Entry(id));
+        assert_eq!(told, (preview.into(), run.into()), "{folder} {local}");
+        assert!(system.replies.borrow().is_empty(), "{folder} {local}");
+    }
+}
+
+#[test]
+fn the_preview_tells_of_the_status_line_and_hooks_what_the_run_tells() {
+    let id = AgentId::ClaudeCode;
+    let kept = "; what another copy of Toolcrab added is kept";
+    let (ours, other) = (Some(CLI), Some(OTHER));
+    for (line, hook, saved, back, stays) in [
+        (ours, other, None, "", kept),
+        (other, ours, None, "", kept),
+        (other, ours, Some(own_line()), "", kept),
+        (ours, ours, None, "", ""),
+        (ours, None, Some(own_line()), ", your earlier", ""),
+        (ours, other, Some(own_line()), ", your earlier", kept),
+        (ours, None, Some("{".into()), ". Your earlier", ""),
+        (ours, other, Some("{".into()), ". Your earlier", kept),
+    ] {
+        let name = format!("{line:?} {hook:?} {saved:?}");
+        for cli in [false, true] {
+            let mut system = unix_home()
+                .program(OTHER)
+                .file(SETTINGS, &settings(line, hook));
+            if let Some(text) = &saved {
+                system = system.file(SAVED, text);
+            }
+            let detection = if cli {
+                let none = said(1, "No MCP server found");
+                system.replies.borrow_mut().push_back(none);
+                with_cli(id)
+            } else {
+                missing(id)
+            };
+            let (preview, run) = both_lines(Os::Linux, &system, detection, &Item::Bridge(id));
+            assert!(run.starts_with(&format!("removed{back}")), "{name}: {run}");
+            assert!(run.ends_with(stays), "{name}: {run}");
+            let would_be = run
+                .replace("removed", "would be removed")
+                .replace("status line is back", "status line would be back")
+                .replace("Claude Code has none now", "Claude Code would have none");
+            assert_eq!(preview, would_be, "{name}");
+            if back.is_empty() {
+                assert_eq!(run, format!("removed{stays}"), "{name}");
+            }
+        }
+    }
 }

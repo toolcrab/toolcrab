@@ -19,10 +19,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+use toolcrab_core::fault::Fault;
 use toolcrab_platform::{Pid, ProcessSample};
 
 /// One supported agent.
@@ -180,13 +181,30 @@ pub trait System {
         input: &[u8],
         timeout: Duration,
     ) -> Result<Ran, String>;
+    /// [`System::run`] with the cause of its `Err`: `FileGone` when `program`, the interpreter it
+    /// names or `dir` is not there, `NoPermission` when it may not be run, `TimedOut` when it did
+    /// not end within `timeout`. The default knows no cause.
+    fn run_or_fault(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        dir: &Path,
+        input: &[u8],
+        timeout: Duration,
+    ) -> Result<Ran, Fault> {
+        self.run(program, args, dir, input, timeout)
+            .map_err(Fault::other)
+    }
     /// The bytes of the file at `path` (its target, when a link); `Ok(None)` when there is none.
     fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
     /// Writes `bytes` to `path` as an owner-only file through a temp file and a rename; a link
     /// at `path` is replaced, not followed.
-    fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn write_backup(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()>;
     /// Removes the file at `path` (a link itself, not its target); `Ok(false)` when there is none.
     fn remove_file(&self, path: &Path) -> io::Result<bool>;
+    /// The temp files that cut-off writes of Toolcrab left for the file at `path`
+    /// ([`toolcrab_platform::owner_only::left_temps`]).
+    fn left_temps(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     /// Whether the file at `path` (its target, when a link) exists and is read-only.
     fn is_read_only(&self, path: &Path) -> bool;
     /// Replaces the file at `path` (its target, when a link) by `bytes`: a temp file in the same
@@ -236,12 +254,13 @@ pub const INPUT_CAP: usize = 512;
 /// Never waits for a reader. `Err` for more than [`INPUT_CAP`] bytes or when no pipe can be made.
 ///
 /// Decision record: `docs/adr/0125-hermes-status-and-confirmation.md`.
-fn stdin_of(input: &[u8]) -> Result<Stdio, String> {
+fn stdin_of(input: &[u8]) -> Result<Stdio, Fault> {
     if input.is_empty() {
         return Ok(Stdio::null());
     }
     if input.len() > INPUT_CAP {
-        return Err(format!("the input is longer than {INPUT_CAP} bytes"));
+        let reason = format!("the input is longer than {INPUT_CAP} bytes");
+        return Err(Fault::other(reason));
     }
     let filled = || {
         let (reader, mut writer) = io::pipe()?;
@@ -250,7 +269,21 @@ fn stdin_of(input: &[u8]) -> Result<Stdio, String> {
     };
     filled()
         .map(Stdio::from)
-        .map_err(|error| format!("cannot prepare its input: {error}"))
+        .map_err(|error| Fault::of(&anyhow::Error::from(error).context("cannot prepare its input")))
+}
+
+/// Runs `command` as [`System::run_or_fault`] does, with `input` on its stdin.
+fn run_command(mut command: Command, input: &[u8], timeout: Duration) -> Result<Ran, Fault> {
+    command.stdin(stdin_of(input)?);
+    #[cfg(windows)]
+    toolcrab_platform::no_console_window(&mut command);
+    let output =
+        toolcrab_platform::output_within(command, timeout).map_err(|error| Fault::of(&error))?;
+    Ok(Ran {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 /// This machine.
@@ -297,7 +330,7 @@ impl System for RealSystem {
 
     /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
-        let mut command = std::process::Command::new(shell);
+        let mut command = Command::new(shell);
         command.args(["-lic", script]).stdin(Stdio::null());
         let output = toolcrab_platform::output_within(command, detect::SHELL_TIMEOUT).ok()?;
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -328,8 +361,20 @@ impl System for RealSystem {
         input: &[u8],
         timeout: Duration,
     ) -> Result<Ran, String> {
-        let mut command = std::process::Command::new(program);
-        command.args(args).current_dir(dir).stdin(stdin_of(input)?);
+        self.run_or_fault(program, args, dir, input, timeout)
+            .map_err(|fault| fault.reason)
+    }
+
+    fn run_or_fault(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        dir: &Path,
+        input: &[u8],
+        timeout: Duration,
+    ) -> Result<Ran, Fault> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(dir);
         if let Some(inherited) = std::env::var_os("PATH").unwrap_or_default().to_str() {
             let known = detect::known_dirs(Os::CURRENT, self);
             command.env("PATH", run_path(Os::CURRENT, program, &known, inherited));
@@ -339,15 +384,7 @@ impl System for RealSystem {
                 command.env(name, value);
             }
         }
-        #[cfg(windows)]
-        toolcrab_platform::no_console_window(&mut command);
-        let output = toolcrab_platform::output_within(command, timeout)
-            .map_err(|error| format!("{error:#}"))?;
-        Ok(Ran {
-            code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        run_command(command, input, timeout)
     }
 
     fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -358,9 +395,8 @@ impl System for RealSystem {
         }
     }
 
-    fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    fn write_backup(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         toolcrab_platform::owner_only::write_atomically(path, bytes)
-            .map_err(|error| io::Error::other(format!("{error:#}")))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<bool> {
@@ -369,6 +405,10 @@ impl System for RealSystem {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    fn left_temps(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        toolcrab_platform::owner_only::left_temps(path)
     }
 
     fn is_read_only(&self, path: &Path) -> bool {
@@ -633,6 +673,9 @@ pub(crate) mod tests {
         pub shell_calls: RefCell<Vec<(PathBuf, String)>>,
         /// The answers to `run`, in order; a run with none left panics.
         pub replies: RefCell<VecDeque<Result<Ran, String>>>,
+        /// Whether `run_or_fault` starts the program instead of taking a reply; for a program made
+        /// by the test, with a home made by it too.
+        pub starts_programs: bool,
         /// The answer to a `--version` run; `None`: that of OpenCode 2.4.0.
         pub version: Option<Result<Ran, String>>,
         /// Every `--version` run, in order.
@@ -648,8 +691,12 @@ pub(crate) mod tests {
         /// A file every run writes, as an agent CLI that changes its config.
         pub run_writes: Option<(PathBuf, String)>,
         pub read_only: HashSet<PathBuf>,
+        /// How every `write_backup` fails; `None`: it writes.
+        pub no_backup: Option<io::ErrorKind>,
         /// Files whose removal fails, as in a read-only folder.
         pub unremovable: HashSet<PathBuf>,
+        /// Folders that cannot be listed.
+        pub unlisted: HashSet<PathBuf>,
         /// What another program writes to a file just before `replace_file` looks at it.
         pub meanwhile: HashMap<PathBuf, String>,
         /// What `processes` lists; `None`: the listing fails.
@@ -772,6 +819,23 @@ pub(crate) mod tests {
                 .expect("an unexpected run")
         }
 
+        fn run_or_fault(
+            &self,
+            program: &Path,
+            args: &[OsString],
+            dir: &Path,
+            input: &[u8],
+            timeout: Duration,
+        ) -> Result<Ran, Fault> {
+            if self.starts_programs {
+                let mut command = Command::new(program);
+                command.args(args).current_dir(dir);
+                return run_command(command, input, timeout);
+            }
+            self.run(program, args, dir, input, timeout)
+                .map_err(Fault::other)
+        }
+
         fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
             if self.unreadable.contains(path) {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -779,7 +843,11 @@ pub(crate) mod tests {
             Ok(self.files.borrow().get(path).cloned())
         }
 
-        fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        fn write_backup(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+            if let Some(kind) = self.no_backup {
+                let error = io::Error::new(kind, "raw detail");
+                return Err(anyhow::Error::new(error).context("cannot write the copy"));
+            }
             self.files
                 .borrow_mut()
                 .insert(path.to_path_buf(), bytes.to_vec());
@@ -791,6 +859,25 @@ pub(crate) mod tests {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             Ok(self.files.borrow_mut().remove(path).is_some())
+        }
+
+        fn left_temps(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                return Ok(Vec::new());
+            };
+            if self.unlisted.contains(dir) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let files = self.files.borrow();
+            let is_temp = |file: &&PathBuf| {
+                let temp = file.file_name();
+                file.parent() == Some(dir)
+                    && temp
+                        .is_some_and(|temp| toolcrab_platform::owner_only::is_temp_of(name, temp))
+            };
+            let mut found: Vec<PathBuf> = files.keys().filter(is_temp).cloned().collect();
+            found.sort();
+            Ok(found)
         }
 
         fn is_read_only(&self, path: &Path) -> bool {
@@ -1293,7 +1380,7 @@ pub(crate) mod tests {
     /// Runs `script` in `sh` with `input` as [`System::run`] gives it.
     #[cfg(unix)]
     fn sh(script: &str, input: &[u8]) -> std::process::Output {
-        let mut command = std::process::Command::new("/bin/sh");
+        let mut command = Command::new("/bin/sh");
         command.args(["-c", script]).stdin(stdin_of(input).unwrap());
         toolcrab_platform::output_within(command, Duration::from_secs(20)).unwrap()
     }
@@ -1321,7 +1408,7 @@ pub(crate) mod tests {
         assert!(stdin_of(&[b'x'; INPUT_CAP]).is_ok());
         assert_eq!(
             stdin_of(&[b'x'; INPUT_CAP + 1]).unwrap_err(),
-            "the input is longer than 512 bytes"
+            Fault::other("the input is longer than 512 bytes")
         );
     }
 

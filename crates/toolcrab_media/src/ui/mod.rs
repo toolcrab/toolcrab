@@ -12,8 +12,9 @@ use gpui::{App, Context, Entity, Subscription, Task, Window, div, px};
 use gpui_component::ActiveTheme;
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::clicks::{OnEachClick as _, OnFirstClick as _};
 use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
-use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, t, tokens};
+use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, host, t, tokens};
 
 use crate::{NEXT, PLAY_PAUSE, PREVIOUS, QUICK_ID};
 
@@ -56,6 +57,20 @@ fn keys_allowed() -> bool {
     !toolcrab_platform::media_keys_need_accessibility()
         || toolcrab_platform::accessibility_granted()
 }
+
+/// The permission of the media keys; a fake in tests.
+#[derive(Clone, Copy)]
+struct Permission {
+    /// Whether the keys may be sent now.
+    allowed: fn() -> bool,
+    /// Asks the user for it.
+    ask: fn(&mut App),
+}
+
+const PERMISSION: Permission = Permission {
+    allowed: keys_allowed,
+    ask: |cx| toolcrab_ui::permission::ask(toolcrab_ui::permission::Asked::Accessibility, cx),
+};
 
 /// The tooltip of a button: its action, or why it is dimmed.
 pub fn tooltip(action: &str, allowed: bool) -> String {
@@ -232,6 +247,7 @@ fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
             drawn_at,
             hear_task: None,
             named,
+            permission: PERMISSION,
         }
     })
 }
@@ -252,6 +268,7 @@ struct MediaButtons {
     hear_task: Option<Task<()>>,
     /// Shows the name of the app that sounds before the buttons (the panel's widget).
     named: bool,
+    permission: Permission,
 }
 
 impl MediaButtons {
@@ -326,7 +343,8 @@ impl MediaButtons {
 impl Render for MediaButtons {
     /// Decision record: `docs/adr/0087-media-buttons-drawn-state.md`.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let allowed = keys_allowed();
+        let Permission { allowed, ask } = self.permission;
+        let allowed = allowed();
         self.drawn_at = Instant::now();
         self.hear_while_shown(cx);
         let audio = self.audio_playing(cx);
@@ -355,6 +373,7 @@ impl Render for MediaButtons {
                 .child(widget_text(&apps))
         });
         let view = cx.entity().downgrade();
+        let place = usize::from(self.named);
         div()
             .flex()
             .items_center()
@@ -369,29 +388,166 @@ impl Render for MediaButtons {
                     (icon, t!(action))
                 };
                 let view = view.clone();
-                toolcrab_ui::quick_toggle(id, icon, false, false, "")
+                let button = toolcrab_ui::quick_toggle((id, place), icon, false, false, "")
                     .tooltip(toolcrab_ui::tooltip::text(tooltip(&action, allowed)))
-                    .on_click(move |_, _, cx| {
-                        if allowed {
-                            if toolcrab_ui::host::dispatch(Command::new(command, json!({})), cx)
-                                && command == PLAY_PAUSE
-                            {
-                                let _ = view.update(cx, |this, cx| this.clicked(cx));
-                            }
-                        } else {
-                            toolcrab_ui::permission::ask(
-                                toolcrab_ui::permission::Asked::Accessibility,
-                                cx,
-                            );
+                    .debug_selector(|| id.into());
+                let send = move |cx: &mut App| host::dispatch(Command::new(command, json!({})), cx);
+                if !allowed {
+                    button.on_first_click(move |_, _, cx| ask(cx))
+                } else if command == PLAY_PAUSE {
+                    button.on_first_click(move |_, _, cx| {
+                        if send(cx) {
+                            let _ = view.update(cx, |this, cx| this.clicked(cx));
                         }
                     })
+                } else {
+                    button.on_each_click(move |_, _, cx| {
+                        send(cx);
+                    })
+                }
             }))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::{
+        Global, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
+    };
+    use toolcrab_ui::host::Host;
+    use toolcrab_ui::testing::quiet_host;
+
     use super::*;
+
+    /// The commands the buttons ran, and "ask" for each request for the permission.
+    #[derive(Default)]
+    struct Ran(Vec<String>);
+
+    impl Global for Ran {}
+
+    /// The quick strip's group and the panel's widget in one window, as the island shows them.
+    struct Both(Entity<MediaButtons>, Entity<MediaButtons>);
+
+    impl Render for Both {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let widget = div()
+                .debug_selector(|| "widget".into())
+                .w(px(300.))
+                .h(px(40.))
+                .child(self.1.clone());
+            div().child(self.0.clone()).child(widget)
+        }
+    }
+
+    fn both(allowed: fn() -> bool, cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Host {
+                dispatch: |command, cx| {
+                    cx.default_global::<Ran>().0.push(command.name);
+                    true
+                },
+                ..quiet_host()
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let [group, widget] = [false, true].map(|named| {
+                let view = buttons(named, cx);
+                view.update(cx, |view, _| {
+                    view.permission = Permission {
+                        allowed,
+                        ask: |cx| cx.default_global::<Ran>().0.push("ask".into()),
+                    };
+                });
+                view
+            });
+            Both(group, widget)
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    /// What the click number `click_count` of a row of clicks at `position` ran.
+    fn click_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        let button = MouseButton::Left;
+        cx.simulate_event(MouseDownEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| std::mem::take(&mut cx.default_global::<Ran>().0))
+    }
+
+    /// The centre of button `at` of [`BUTTONS`] in the group and in the widget.
+    fn places(at: usize, cx: &mut VisualTestContext) -> [gpui::Point<gpui::Pixels>; 2] {
+        let in_widget = cx.debug_bounds(BUTTONS[at].0).unwrap().center();
+        let step = tokens::QUICK_TOGGLE_WIDTH + tokens::QUICK_GAP;
+        let half = tokens::QUICK_TOGGLE_WIDTH / 2.0;
+        let in_group = gpui::point(px(at as f32 * step + half), px(half));
+        assert!(!cx.debug_bounds("widget").unwrap().contains(&in_group));
+        [in_group, in_widget]
+    }
+
+    #[gpui::test]
+    fn each_fast_click_on_previous_and_next_skips_a_track(cx: &mut TestAppContext) {
+        let cx = both(|| true, cx);
+        for (at, command) in [(0, PREVIOUS), (2, NEXT)] {
+            for position in places(at, cx) {
+                for click_count in [1, 2, 3] {
+                    assert_eq!(click_at(position, click_count, cx), [command]);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_of_clicks_that_began_on_another_button_skips_no_track(cx: &mut TestAppContext) {
+        let cx = both(|| true, cx);
+        let [next_in_group, next_in_widget] = places(2, cx);
+        let [play, _] = places(1, cx);
+        for (began, ran) in [(play, PLAY_PAUSE), (next_in_group, NEXT)] {
+            assert_eq!(click_at(began, 1, cx), [ran]);
+            for click_count in [2, 3] {
+                let ran = click_at(next_in_widget, click_count, cx);
+                assert!(ran.is_empty(), "{click_count}: {ran:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_play_counts_once(cx: &mut TestAppContext) {
+        let cx = both(|| true, cx);
+        for position in places(1, cx) {
+            for _row in 0..2 {
+                assert_eq!(click_at(position, 1, cx), [PLAY_PAUSE]);
+                assert!(click_at(position, 2, cx).is_empty());
+                assert!(click_at(position, 3, cx).is_empty());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_without_the_permission_asks_once_and_sends_nothing(cx: &mut TestAppContext) {
+        let cx = both(|| false, cx);
+        for at in 0..BUTTONS.len() {
+            for position in places(at, cx) {
+                assert_eq!(click_at(position, 1, cx), ["ask"]);
+                assert!(click_at(position, 2, cx).is_empty());
+            }
+        }
+    }
 
     const NEEDS_ACCESS: &str = "Allow Accessibility to use the media buttons";
 

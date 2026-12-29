@@ -21,7 +21,7 @@ fn signal_of(mode: StopMode) -> c_int {
 }
 
 /// Sends the signal of `mode`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
-/// turn negative: a process group).
+/// turn negative: a process group). A refusal of the system comes back as its [`std::io::Error`].
 pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     let raw = i32::try_from(pid).ok().filter(|&raw| raw > 1);
     let Some(raw) = raw else {
@@ -29,7 +29,7 @@ pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     };
     // SAFETY: a plain system call with a checked pid.
     if unsafe { libc::kill(raw, signal_of(mode)) } != 0 {
-        bail!("{}", std::io::Error::last_os_error());
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
@@ -80,6 +80,16 @@ mod tests {
                 let error = stop(Pid(pid), mode).unwrap_err();
                 assert_eq!(error.to_string(), format!("refusing to signal pid {pid}"));
             }
+        }
+    }
+
+    #[test]
+    fn a_pid_that_nobody_has_gives_the_errno_of_the_system() {
+        let above_every_pid = Pid(i32::MAX as u32);
+        for mode in [StopMode::AskToClose, StopMode::Force] {
+            let error = stop(above_every_pid, mode).unwrap_err();
+            let of_the_system = error.downcast_ref::<std::io::Error>().unwrap();
+            assert_eq!(of_the_system.raw_os_error(), Some(libc::ESRCH));
         }
     }
 

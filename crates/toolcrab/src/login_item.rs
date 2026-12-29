@@ -12,14 +12,16 @@ use std::time::Duration;
 use gpui::App;
 use serde_json::json;
 use toolcrab_core::Settings;
+use toolcrab_core::fault::Fault;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::login_item::{SYSTEM_SWITCH, SystemSwitch};
 use toolcrab_platform::{
-    Capability, LoginAction, LoginCommand, LoginItem, Permission, login_action,
+    Capability, LoginAction, LoginCommand, LoginItem, Permission, ProgramProblem, login_action,
     login_recheck_action,
 };
+use toolcrab_ui::i18n::{locale, text_in};
+use toolcrab_ui::key;
 use toolcrab_ui::settings_page::Text;
-use toolcrab_ui::{key, t};
 
 use crate::settings;
 
@@ -51,14 +53,10 @@ pub fn wanted(settings: &Settings) -> bool {
 /// The setting as Settings and the Permissions list show it: while the config file is unread
 /// and the key is missing, the entry as the OS has it (what Start fresh saves); else [`wanted`].
 pub fn shown(cx: &App) -> bool {
-    let status = STATUS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
     shown_of(
         settings::get(cx),
         settings::config_unread(cx),
-        status.as_ref(),
+        known().latest.as_ref(),
     )
 }
 
@@ -75,15 +73,93 @@ fn on_at_login(item: LoginItem) -> bool {
     item != LoginItem::Off
 }
 
-/// The entry after the last reconcile, for the Settings row.
+/// The entry after a reconcile or a recheck.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Item(LoginItem),
-    /// Reading or changing the entry failed, with the error.
-    Failed(String),
+    /// Reading or changing the entry failed.
+    Failed(Failure),
 }
 
-static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+/// Why the entry could not be read or changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    step: Step,
+    /// What is wrong with the running program itself; said in place of the cause of `fault`.
+    program: Option<ProgramProblem>,
+    fault: Fault,
+}
+
+/// What failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Finding this program or reading the entry; nothing was changed.
+    Read,
+    /// Writing or removing the entry.
+    Change,
+}
+
+impl Failure {
+    fn of(step: Step, error: &anyhow::Error) -> Self {
+        Self {
+            step,
+            program: error.downcast_ref().cloned(),
+            fault: Fault::of(error),
+        }
+    }
+
+    /// Whether the row keeps this failure after a recheck for `wanted` ([`WANTED`]) gave `next`. A
+    /// failed read never does. A failed change does until the entry is as the setting asks
+    /// ([`login_action`]) or a newer change fails.
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+    fn outlasts(&self, wanted: u8, next: &Status) -> bool {
+        self.step == Step::Change
+            && match next {
+                Status::Item(item) => {
+                    wanted != UNSET && login_action(wanted == ON, *item) != LoginAction::Nothing
+                }
+                Status::Failed(next) => next.step == Step::Read,
+            }
+    }
+}
+
+/// What the app knows of the entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Known {
+    /// The last result, for everything but the row's text; `None` before the first one.
+    latest: Option<Status>,
+    /// An earlier failure that [`Failure::outlasts`] `latest`; the row says it instead.
+    kept: Option<Failure>,
+}
+
+impl Known {
+    const NOTHING: Self = Self {
+        latest: None,
+        kept: None,
+    };
+
+    fn without_kept(self) -> Self {
+        Self { kept: None, ..self }
+    }
+
+    /// The failure the row says.
+    fn failure(&self) -> Option<&Failure> {
+        self.kept.as_ref().or(match &self.latest {
+            Some(Status::Failed(failure)) => Some(failure),
+            _ => None,
+        })
+    }
+}
+
+static STATUS: Mutex<Known> = Mutex::new(Known::NOTHING);
+
+fn known() -> Known {
+    STATUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
 
 /// [`apply`] at the GUI start, unless the config file failed to load: its defaults say "on" and
 /// would register an entry the user switched off. A fresh install (no file yet) registers.
@@ -129,12 +205,12 @@ pub fn apply(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         return;
     }
-    let wanted = wanted(settings::get(cx));
-    WANTED.store(if wanted { ON } else { OFF }, Ordering::SeqCst);
-    let _one_at_a_time = RECONCILE
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let status = reconcile(
+    let wanted = if wanted(settings::get(cx)) { ON } else { OFF };
+    WANTED.store(wanted, Ordering::SeqCst);
+    let mut owed = OWED.lock().unwrap_or_else(|poison| poison.into_inner());
+    *owed = true;
+    let status = run_owed(
+        &mut owed,
         wanted,
         LoginCommand::this_program(&[crate::cli::BACKGROUND]),
         toolcrab_platform::launch_at_login,
@@ -150,14 +226,16 @@ static WANTED: AtomicU8 = AtomicU8::new(UNSET);
 const UNSET: u8 = 0;
 const OFF: u8 = 1;
 const ON: u8 = 2;
-/// Held around a reconcile, so a [`watch`] round never undoes a change [`apply`] just made.
-static RECONCILE: Mutex<()> = Mutex::new(());
+/// Whether the last [`apply`] still waits for a good read ([`still_owed`]). Held around a
+/// reconcile, so a [`watch`] round never undoes a change [`apply`] just made.
+static OWED: Mutex<bool> = Mutex::new(false);
 /// How often [`watch`] reads the entry again.
 const RECHECK: Duration = Duration::from_secs(2);
 
 /// Reads the entry again each [`RECHECK`] while the app runs, off the UI thread, since the system's
 /// switch tells the app nothing; writes a wanted entry that went missing
-/// ([`login_recheck_action`]), and redraws when the result changes.
+/// ([`login_recheck_action`]), repeats an [`apply`] whose read failed ([`run_owed`]), and redraws
+/// when the result changes.
 pub fn watch(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         return;
@@ -168,16 +246,16 @@ pub fn watch(cx: &mut App) {
             let changed = cx
                 .background_executor()
                 .spawn(async {
-                    let _one_at_a_time = RECONCILE
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    let status = refresh(
-                        WANTED.load(Ordering::SeqCst),
+                    let mut owed = OWED.lock().unwrap_or_else(|poison| poison.into_inner());
+                    let wanted = WANTED.load(Ordering::SeqCst);
+                    let status = run_owed(
+                        &mut owed,
+                        wanted,
                         LoginCommand::this_program(&[crate::cli::BACKGROUND]),
                         toolcrab_platform::launch_at_login,
                         toolcrab_platform::set_launch_at_login,
                     );
-                    keep(&STATUS, status)
+                    keep_recheck(&STATUS, wanted, status)
                 })
                 .await;
             if changed {
@@ -188,8 +266,32 @@ pub fn watch(cx: &mut App) {
     .detach();
 }
 
-/// The status of one [`watch`] round for `wanted` ([`WANTED`]): a reconcile by
-/// [`login_recheck_action`], or only a read while it is [`UNSET`].
+/// The status of an [`apply`] or of one [`watch`] round for `wanted` ([`WANTED`]): a [`reconcile`]
+/// while `owed` ([`OWED`]), else a [`refresh`]. Updates `owed`.
+fn run_owed(
+    owed: &mut bool,
+    wanted: u8,
+    command: anyhow::Result<LoginCommand>,
+    read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
+    set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
+) -> Status {
+    let status = if *owed && wanted != UNSET {
+        reconcile(wanted == ON, command, read, set)
+    } else {
+        refresh(wanted, command, read, set)
+    };
+    *owed = still_owed(*owed, &status);
+    status
+}
+
+/// Whether a reconcile that was `owed` is owed again after it gave `status`: only when a read
+/// failed. A recheck that was not owed never makes one owed.
+fn still_owed(owed: bool, status: &Status) -> bool {
+    owed && matches!(status, Status::Failed(failure) if failure.step == Step::Read)
+}
+
+/// The status of a recheck for `wanted` ([`WANTED`]): a reconcile by [`login_recheck_action`], or
+/// only a read while it is [`UNSET`].
 fn refresh(
     wanted: u8,
     command: anyhow::Result<LoginCommand>,
@@ -199,21 +301,45 @@ fn refresh(
     if wanted != UNSET {
         return reconcile_by(login_recheck_action, wanted == ON, command, read, set);
     }
-    command
-        .and_then(|command| read(&command))
-        .map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
+    command.and_then(|command| read(&command)).map_or_else(
+        |error| Status::Failed(Failure::of(Step::Read, &error)),
+        Status::Item,
+    )
 }
 
-/// Puts `status` into `slot`; returns whether it changed. A new failure is logged once.
-fn keep(slot: &Mutex<Option<Status>>, status: Status) -> bool {
+/// Puts the result of [`apply`] into `slot`; returns whether it changed.
+fn keep(slot: &Mutex<Known>, status: Status) -> bool {
     let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
-    if slot.as_ref() == Some(&status) {
+    put(&mut slot, status, None)
+}
+
+/// [`keep`] for the result of a recheck for `wanted` ([`WANTED`]): the row keeps a failure that
+/// [`Failure::outlasts`] it.
+fn keep_recheck(slot: &Mutex<Known>, wanted: u8, status: Status) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+    let kept = slot
+        .failure()
+        .filter(|failure| failure.outlasts(wanted, &status))
+        .cloned();
+    put(&mut slot, status, kept)
+}
+
+/// Puts `status` and `kept` into `slot`; returns whether it changed. A failure is logged when it is
+/// not the last result already, also while the row says `kept`.
+fn put(slot: &mut Known, status: Status, kept: Option<Failure>) -> bool {
+    let next = Known {
+        latest: Some(status),
+        kept,
+    };
+    if *slot == next {
         return false;
     }
-    if let Status::Failed(error) = &status {
-        log::warn!("launch at login: {error}");
+    if let Some(Status::Failed(failure)) = &next.latest
+        && slot.latest != next.latest
+    {
+        log::warn!("launch at login: {}", failure.fault.reason);
     }
-    *slot = Some(status);
+    *slot = next;
     true
 }
 
@@ -236,34 +362,32 @@ fn reconcile_by(
     read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
     set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
 ) -> Status {
-    let run = || -> anyhow::Result<LoginItem> {
-        let command = command?;
-        let item = read(&command)?;
+    let unread = |error| Failure::of(Step::Read, &error);
+    let unchanged = |error| Failure::of(Step::Change, &error);
+    let run = || -> Result<LoginItem, Failure> {
+        let command = command.map_err(unread)?;
+        let item = read(&command).map_err(unread)?;
         match action(wanted, item) {
             LoginAction::Nothing => Ok(item),
             LoginAction::Write => {
-                set(true, &command)?;
-                read(&command)
+                set(true, &command).map_err(unchanged)?;
+                read(&command).map_err(unread)
             }
             LoginAction::Remove => {
-                set(false, &command)?;
+                set(false, &command).map_err(unchanged)?;
                 Ok(LoginItem::Off)
             }
         }
     };
-    run().map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
+    run().map_or_else(Status::Failed, Status::Item)
 }
 
 /// The entry as a permission, from the last reconcile or [`recheck`]: [`Permission::Granted`] while
 /// it runs at login, [`Permission::Missing`] while the system's own switch keeps it off
 /// (`can_request` where Toolcrab may switch it back on), else [`Permission::NotNeeded`] (off as
-/// set, or a failure the row says).
+/// set, or that last one failed). A failure the row keeps from earlier changes nothing here.
 pub fn permission() -> Permission {
-    let status = STATUS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
-    permission_of(status.as_ref(), CAN_SWITCH_ON)
+    permission_of(known().latest.as_ref(), CAN_SWITCH_ON)
 }
 
 /// Toolcrab may switch an entry the system switched off back on (not on macOS).
@@ -293,7 +417,7 @@ pub fn recheck() -> Permission {
             toolcrab_platform::launch_at_login,
             |_, _| unreachable!("a read only"),
         );
-        keep(&STATUS, status);
+        keep_recheck(&STATUS, WANTED.load(Ordering::SeqCst), status);
     }
     permission()
 }
@@ -313,18 +437,20 @@ pub fn request() -> bool {
 
 /// The row's description: what the setting does, or why the entry is not as it says.
 pub fn description() -> Text {
-    let status = STATUS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
-    describe(status.as_ref(), SYSTEM_SWITCH)
+    describe(&known(), SYSTEM_SWITCH)
 }
 
-fn describe(status: Option<&Status>, switch: Option<SystemSwitch>) -> Text {
-    match (status, switch) {
-        (Some(Status::Failed(error)), _) => {
-            Text::Plain(t!("settings.general.launch_at_login.failed", error = error))
-        }
+/// The description of the entry's line in the Permissions list: [`description`] without a failure
+/// that only the row keeps, so it agrees with [`permission`].
+pub fn permission_description() -> Text {
+    describe(&known().without_kept(), SYSTEM_SWITCH)
+}
+
+fn describe(known: &Known, switch: Option<SystemSwitch>) -> Text {
+    if let Some(failure) = known.failure() {
+        return Text::Plain(failed_in(&locale(), failure));
+    }
+    match (&known.latest, switch) {
         (Some(Status::Item(LoginItem::OffBySystem)), Some(SystemSwitch::LoginItems)) => {
             Text::Key(key!("settings.general.launch_at_login.off_in_login_items"))
         }
@@ -338,12 +464,37 @@ fn describe(status: Option<&Status>, switch: Option<SystemSwitch>) -> Text {
     }
 }
 
+/// The row's description in the language `locale` after `failure`: what the setting does, why it
+/// did not work and what to do.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn failed_in(locale: &str, failure: &Failure) -> String {
+    let reason = match &failure.program {
+        Some(ProgramProblem::Gone(_)) => {
+            text_in(locale, key!("settings.general.launch_at_login.moved"), &[])
+        }
+        Some(ProgramProblem::TemporaryCopy) => text_in(
+            locale,
+            key!("settings.general.launch_at_login.temporary_copy"),
+            &[],
+        ),
+        None => toolcrab_ui::fault::reason_in(locale, failure.fault.cause),
+    };
+    let lead = match failure.step {
+        Step::Read => key!("settings.general.launch_at_login.not_working"),
+        Step::Change => key!("settings.general.launch_at_login.failed"),
+    };
+    text_in(locale, lead, &[("reason", &reason)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::io::{Error, ErrorKind};
     #[cfg(unix)]
     use std::path::Path;
+    use toolcrab_core::testing::{capture_logs, logged_here};
     #[cfg(unix)]
     use toolcrab_platform::LoginEntry;
 
@@ -565,7 +716,7 @@ mod tests {
             true,
             Some(&Status::Item(LoginItem::Off))
         ));
-        for unknown in [None, Some(Status::Failed("denied".into()))] {
+        for unknown in [None, Some(denied())] {
             assert!(
                 shown_of(&missing, true, unknown.as_ref()),
                 "not read: the setting, {unknown:?}"
@@ -592,38 +743,462 @@ mod tests {
         LoginCommand::this_program(&[crate::cli::BACKGROUND])
     }
 
+    /// The status after a write the system refused.
+    fn denied() -> Status {
+        let error = Error::from(ErrorKind::PermissionDenied);
+        Status::Failed(Failure::of(Step::Change, &anyhow::Error::from(error)))
+    }
+
+    /// The row in the language `locale` and the log's text after a reconcile that failed.
+    fn said(locale: &str, status: &Status) -> (String, String) {
+        let Status::Failed(failure) = status else {
+            panic!("not a failure: {status:?}");
+        };
+        (failed_in(locale, failure), failure.fault.reason.clone())
+    }
+
+    /// A reconcile whose write fails with `error`.
+    fn refused_write(error: anyhow::Error) -> Status {
+        let error = RefCell::new(Some(error.context("cannot write")));
+        reconcile(
+            true,
+            this_command(),
+            |_| Ok(LoginItem::Off),
+            |_, _| Err(error.take().expect("one write")),
+        )
+    }
+
+    /// A recheck whose read fails with `error`.
+    fn refused_read(error: anyhow::Error) -> Status {
+        let error = RefCell::new(Some(error.context("cannot read")));
+        refresh(
+            ON,
+            this_command(),
+            |_| Err(error.take().expect("one read")),
+            |_, _| unreachable!(),
+        )
+    }
+
+    /// The row over time, against an entry on a fake disk.
+    struct Row {
+        slot: Mutex<Known>,
+        wanted: u8,
+        owed: Cell<bool>,
+        item: RefCell<LoginItem>,
+        /// The changes that worked, in order.
+        sets: RefCell<Vec<bool>>,
+        read_fails: Option<ErrorKind>,
+        change_fails: Option<ErrorKind>,
+    }
+
+    impl Row {
+        fn new(item: LoginItem) -> Self {
+            Self {
+                slot: Mutex::new(Known::NOTHING),
+                wanted: UNSET,
+                owed: Cell::new(false),
+                item: RefCell::new(item),
+                sets: RefCell::default(),
+                read_fails: None,
+                change_fails: None,
+            }
+        }
+
+        fn read(&self) -> anyhow::Result<LoginItem> {
+            match self.read_fails {
+                Some(kind) => Err(Error::from(kind).into()),
+                None => Ok(*self.item.borrow()),
+            }
+        }
+
+        fn change(&self, enabled: bool) -> anyhow::Result<()> {
+            if let Some(kind) = self.change_fails {
+                return Err(Error::from(kind).into());
+            }
+            self.sets.borrow_mut().push(enabled);
+            *self.item.borrow_mut() = if enabled {
+                LoginItem::On { stale: false }
+            } else {
+                LoginItem::Off
+            };
+            Ok(())
+        }
+
+        /// What [`apply`] does for the setting `wanted`; the row after it.
+        fn set(&mut self, wanted: bool) -> String {
+            self.wanted = if wanted { ON } else { OFF };
+            self.owed.set(true);
+            let status = self.run_owed();
+            keep(&self.slot, status);
+            self.text()
+        }
+
+        fn run_owed(&self) -> Status {
+            let mut owed = self.owed.get();
+            let status = run_owed(
+                &mut owed,
+                self.wanted,
+                this_command(),
+                |_| self.read(),
+                |enabled, _| self.change(enabled),
+            );
+            self.owed.set(owed);
+            status
+        }
+
+        /// What a [`watch`] round does; whether the windows are redrawn, and the row after it.
+        fn recheck(&self) -> (bool, String) {
+            let status = self.run_owed();
+            let changed = keep_recheck(&self.slot, self.wanted, status);
+            (changed, self.text())
+        }
+
+        fn text(&self) -> String {
+            let known = self.slot.lock().unwrap().clone();
+            describe(&known, Some(SystemSwitch::LoginItems)).text()
+        }
+
+        /// The entry's line in the Permissions list; `None`: not listed.
+        fn permission(&self) -> Option<(Permission, String)> {
+            let entry = permission_entry(&self.slot);
+            let known = self.slot.lock().unwrap().clone().without_kept();
+            let text = describe(&known, Some(SystemSwitch::LoginItems)).text();
+            entry.shown().then_some((entry.state, text))
+        }
+    }
+
+    /// The failures of the login item that this test logged so far.
+    fn logged_failures() -> Vec<String> {
+        logged_here()
+            .into_iter()
+            .filter(|line| line.starts_with("launch at login: "))
+            .collect()
+    }
+
+    const CHANGE_FAILED: &str = "The change did not work: Toolcrab is not allowed to do this.";
+    const NOT_WORKING: &str = "This does not work now: Toolcrab is not allowed to do this.";
+
+    fn plain() -> String {
+        Text::SettingDescription("general.launch_at_login").text()
+    }
+
+    #[test]
+    fn a_failed_change_stays_over_rechecks_until_the_entry_is_as_the_setting_asks() {
+        let on = LoginItem::On { stale: false };
+        let stale = LoginItem::On { stale: true };
+        for (what, wanted, before, repaired) in [
+            ("removal", false, on, LoginItem::Off),
+            ("removal of another copy's", false, stale, LoginItem::Off),
+            ("rewrite", true, stale, on),
+            ("write", true, LoginItem::Off, on),
+        ] {
+            let mut row = Row::new(before);
+            row.change_fails = Some(ErrorKind::PermissionDenied);
+            let failed = row.set(wanted);
+            assert!(failed.contains(CHANGE_FAILED), "{what}: {failed}");
+            for round in 1..=3 {
+                let (changed, text) = row.recheck();
+                assert_eq!(text, failed, "{what}: {round}");
+                assert!(!changed || round == 1, "{what}: {round}, drawn again");
+            }
+            *row.item.borrow_mut() = repaired;
+            assert_eq!(row.recheck(), (true, plain()), "{what}: repaired outside");
+            assert_eq!(row.recheck(), (false, plain()), "{what}: nothing new");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_goes_at_the_next_good_one_whatever_the_entry_holds() {
+        let on = LoginItem::On { stale: false };
+        let stale = LoginItem::On { stale: true };
+        for (wanted, item) in [
+            (true, on),
+            (true, stale),
+            (false, LoginItem::Off),
+            (false, on),
+            (false, stale),
+        ] {
+            let mut row = Row::new(item);
+            row.read_fails = Some(ErrorKind::PermissionDenied);
+            assert!(row.set(wanted).contains(NOT_WORKING), "{wanted} {item:?}");
+            assert!(row.recheck().1.contains(NOT_WORKING), "still unreadable");
+            row.read_fails = None;
+            assert_eq!(row.recheck(), (true, plain()), "{wanted} {item:?}");
+
+            row.read_fails = Some(ErrorKind::PermissionDenied);
+            assert!(row.recheck().1.contains(NOT_WORKING), "failed in a recheck");
+            row.read_fails = None;
+            assert_eq!(row.recheck(), (true, plain()), "{wanted} {item:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_failure_leaves_the_permissions_line_as_the_entry_is() {
+        let granted = Some((Permission::Granted, plain()));
+        for (wanted, item) in [
+            (true, LoginItem::On { stale: true }),
+            (false, LoginItem::On { stale: false }),
+        ] {
+            let mut row = Row::new(item);
+            row.change_fails = Some(ErrorKind::PermissionDenied);
+            let failed = row.set(wanted);
+            assert!(failed.contains(CHANGE_FAILED), "{failed}");
+            assert_eq!(row.permission(), None, "not read since the failure");
+            assert_eq!(row.recheck(), (true, failed.clone()), "drawn for the line");
+            assert_eq!(row.permission(), granted);
+            assert_eq!(row.recheck(), (false, failed.clone()));
+            assert_eq!(row.permission(), granted);
+            row.read_fails = Some(ErrorKind::TimedOut);
+            assert_eq!(row.recheck(), (true, failed.clone()));
+            assert_eq!(row.permission(), None, "the entry is not known");
+            row.read_fails = None;
+            assert_eq!(row.recheck(), (true, failed));
+            assert_eq!(row.permission(), granted);
+        }
+    }
+
+    #[test]
+    fn a_failed_read_under_a_kept_failure_is_logged_once_each_time_it_starts() {
+        capture_logs();
+        let raw = |kind| format!("launch at login: {}", Error::from(kind));
+        let denied = raw(ErrorKind::PermissionDenied);
+        let timed_out = raw(ErrorKind::TimedOut);
+        let mut row = Row::new(LoginItem::On { stale: false });
+        row.change_fails = Some(ErrorKind::PermissionDenied);
+        let failed = row.set(false);
+        assert_eq!(logged_failures(), [denied.as_str()]);
+        row.read_fails = Some(ErrorKind::TimedOut);
+        for _ in 0..3 {
+            assert_eq!(row.recheck().1, failed);
+            assert_eq!(logged_failures(), [denied.clone(), timed_out.clone()]);
+        }
+        row.read_fails = None;
+        for _ in 0..2 {
+            assert_eq!(row.recheck().1, failed);
+            assert_eq!(logged_failures().len(), 2, "the kept one is not said again");
+        }
+        row.read_fails = Some(ErrorKind::TimedOut);
+        row.recheck();
+        row.recheck();
+        assert_eq!(logged_failures(), [denied, timed_out.clone(), timed_out]);
+    }
+
+    #[test]
+    fn an_entry_repaired_before_the_first_recheck_clears_the_failure_at_once() {
+        let mut row = Row::new(LoginItem::On { stale: false });
+        row.change_fails = Some(ErrorKind::PermissionDenied);
+        assert!(row.set(false).contains(CHANGE_FAILED));
+        *row.item.borrow_mut() = LoginItem::Off;
+        assert_eq!(row.recheck(), (true, plain()));
+    }
+
+    #[test]
+    fn a_change_of_the_setting_ends_the_failure() {
+        let mut row = Row::new(LoginItem::On { stale: false });
+        row.change_fails = Some(ErrorKind::PermissionDenied);
+        assert!(row.set(false).contains(CHANGE_FAILED));
+        assert_eq!(row.set(true), plain(), "back on: the entry is there");
+        assert_eq!(row.recheck(), (false, plain()));
+        assert!(row.set(false).contains(CHANGE_FAILED));
+        row.change_fails = None;
+        assert_eq!(row.set(false), plain(), "tried again: removed");
+        assert_eq!(*row.item.borrow(), LoginItem::Off);
+    }
+
+    #[test]
+    fn the_system_switch_ends_a_failure_only_while_the_setting_is_on() {
+        for (wanted, before) in [
+            (true, LoginItem::On { stale: true }),
+            (false, LoginItem::On { stale: false }),
+        ] {
+            let mut row = Row::new(before);
+            row.change_fails = Some(ErrorKind::PermissionDenied);
+            let failed = row.set(wanted);
+            *row.item.borrow_mut() = LoginItem::OffBySystem;
+            let (_, text) = row.recheck();
+            assert_eq!(text.contains("Turned off in System Settings"), wanted);
+            assert_eq!(text == failed, !wanted, "off: the entry is still there");
+        }
+    }
+
+    #[test]
+    fn a_later_failure_replaces_the_row_unless_only_a_read_failed_after_a_change() {
+        let denied = Some(ErrorKind::PermissionDenied);
+        let full = Some(ErrorKind::StorageFull);
+        let mut row = Row::new(LoginItem::Off);
+        row.change_fails = denied;
+        let failed = row.set(true);
+        row.read_fails = full;
+        assert_eq!(row.recheck().1, failed, "the change is still said");
+        row.read_fails = None;
+        row.change_fails = full;
+        let (changed, text) = row.recheck();
+        assert!(changed);
+        assert!(text.contains("The change did not work: the disk is full."));
+
+        let mut row = Row::new(LoginItem::Off);
+        row.read_fails = denied;
+        assert!(row.set(true).contains(NOT_WORKING));
+        row.read_fails = full;
+        let (changed, text) = row.recheck();
+        assert!(changed);
+        assert!(text.contains("This does not work now: the disk is full."));
+        row.read_fails = None;
+        row.change_fails = denied;
+        let (changed, text) = row.recheck();
+        assert!(changed);
+        assert!(text.contains(CHANGE_FAILED), "{text}");
+    }
+
+    #[test]
+    fn a_start_that_left_the_entry_alone_forgets_a_failed_read_at_the_next_good_one() {
+        for item in [LoginItem::Off, LoginItem::On { stale: true }] {
+            let mut row = Row::new(item);
+            row.read_fails = Some(ErrorKind::PermissionDenied);
+            let (changed, text) = row.recheck();
+            assert!(changed && text.contains(NOT_WORKING), "{text}");
+            row.read_fails = None;
+            assert_eq!(row.recheck(), (true, plain()), "no setting to match");
+        }
+    }
+
     #[test]
     fn a_failed_read_or_write_is_said_and_stops_there() {
-        let failed = reconcile(
+        const PLAIN: &str = "Starts Toolcrab in the background when you log in.";
+        let (now, change) = ("This does not work now:", "The change did not work:");
+        let unexpected = "something unexpected went wrong. Try again; the log says why.";
+        let no_command = reconcile(
             true,
             Err(anyhow::anyhow!("cannot find this program's path")),
             |_| unreachable!(),
             |_, _| unreachable!(),
         );
-        assert_eq!(
-            failed,
-            Status::Failed("cannot find this program's path".into())
-        );
-        let this = || LoginCommand::this_program(&[]);
-        let failed = reconcile(
+        let no_read = reconcile(
             true,
-            this(),
+            this_command(),
             |_| anyhow::bail!("no home"),
             |_, _| unreachable!(),
         );
-        assert_eq!(failed, Status::Failed("no home".into()));
-        let failed = reconcile(
-            true,
-            this(),
-            |_| Ok(LoginItem::Off),
-            |_, _| Err(anyhow::anyhow!("denied").context("cannot write")),
+        let only_read = refresh(
+            UNSET,
+            this_command(),
+            |_| Err(Error::from_raw_os_error(5).into()),
+            |_, _| unreachable!(),
         );
-        assert_eq!(failed, Status::Failed("cannot write: denied".into()));
+        let no_write = refused_write(Error::new(ErrorKind::PermissionDenied, "raw").into());
+        let not_allowed =
+            "Toolcrab is not allowed to do this. Check the permissions, then try again.";
+        for (status, lead, shown, logged) in [
+            (
+                no_command,
+                now,
+                unexpected,
+                "cannot find this program's path",
+            ),
+            (no_read, now, unexpected, "no home"),
+            (no_write, change, not_allowed, "cannot write: raw"),
+        ] {
+            assert_eq!(
+                said("en", &status),
+                (format!("{PLAIN} {lead} {shown}"), logged.to_string())
+            );
+        }
+        let (shown, logged) = said("en", &only_read);
+        assert!(shown.starts_with(&format!("{PLAIN} {now} ")), "{shown}");
+        assert!(!shown.contains("os error"), "{shown}");
+        assert!(logged.contains("os error 5"), "{logged}");
+    }
+
+    #[test]
+    fn a_moved_app_and_a_temporary_copy_are_told_what_to_do() {
+        let gone = LoginCommand {
+            program: "/Applications/Gone.app/toolcrab".into(),
+            args: vec![],
+        };
+        let gone = gone.check_program(|_| false).unwrap_err();
+        for (error, shown, logged) in [
+            (
+                gone,
+                "Toolcrab was moved or replaced while it was running. Quit it and open it again.",
+                "/Applications/Gone.app/toolcrab is no longer there",
+            ),
+            (
+                ProgramProblem::TemporaryCopy.into(),
+                "Toolcrab runs from a temporary copy. Move it to the Applications folder, then \
+                 open it from there.",
+                "Toolcrab runs from a temporary copy;",
+            ),
+        ] {
+            let (row, log) = said("en", &refused_write(error));
+            assert!(row.ends_with(&format!("The change did not work: {shown}")));
+            assert!(log.starts_with(&format!("cannot write: {logged}")), "{log}");
+        }
+    }
+
+    #[test]
+    fn each_failure_has_a_row_of_its_own_in_each_language_without_the_raw_error() {
+        let raw = "Permission denied (os error 13)";
+        let shared = || {
+            [
+                ErrorKind::PermissionDenied,
+                ErrorKind::StorageFull,
+                ErrorKind::NotFound,
+                ErrorKind::ResourceBusy,
+                ErrorKind::TimedOut,
+                ErrorKind::Other,
+            ]
+            .map(|kind| anyhow::Error::from(Error::new(kind, raw)))
+        };
+        let program = [
+            ProgramProblem::Gone("/opt/raw".into()),
+            ProgramProblem::TemporaryCopy,
+        ]
+        .map(anyhow::Error::from);
+        let reads = shared().map(refused_read);
+        let read_count = reads.len();
+        let changes = shared().into_iter().chain(program).map(refused_write);
+        let failures: Vec<Status> = reads.into_iter().chain(changes).collect();
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let code = language.code;
+            let rows: Vec<String> = failures.iter().map(|it| said(code, it).0).collect();
+            let lead = |key| text_in(code, key, &[("reason", &"")]);
+            let not_working = lead(key!("settings.general.launch_at_login.not_working"));
+            let change_failed = lead(key!("settings.general.launch_at_login.failed"));
+            for (n, row) in rows.iter().enumerate() {
+                let read = n < read_count;
+                assert_eq!(row.starts_with(&not_working), read, "{code}: {row}");
+                assert_eq!(row.starts_with(&change_failed), !read, "{code}: {row}");
+                assert!(row.ends_with(['.', '。']), "{code}: {row}");
+                for never in [
+                    "os error",
+                    "denied",
+                    "/opt/raw",
+                    "cannot write",
+                    "cannot read",
+                    "%{",
+                    "settings.",
+                ] {
+                    assert!(!row.contains(never), "{code}: {row}");
+                }
+                assert!(!rows[..n].contains(row), "{code}: {row} twice");
+                assert!(
+                    code == "en" || *row != said("en", &failures[n]).0,
+                    "{row} untranslated in {code}"
+                );
+            }
+        }
     }
 
     #[test]
     fn the_row_says_what_it_does_or_where_the_system_switched_it_off() {
         let off = Status::Item(LoginItem::OffBySystem);
+        let describe = |latest: Option<&Status>, switch| {
+            let known = Known {
+                latest: latest.cloned(),
+                kept: None,
+            };
+            super::describe(&known, switch)
+        };
         let plain = describe(None, Some(SystemSwitch::StartupApps));
         assert_eq!(plain, Text::SettingDescription("general.launch_at_login"));
         assert_eq!(
@@ -645,8 +1220,11 @@ mod tests {
                 .text()
                 .contains("Login Items")
         );
-        let failed = describe(Some(&Status::Failed("denied".into())), None).text();
-        assert!(failed.ends_with("denied"), "{failed}");
+        assert_eq!(
+            describe(Some(&denied()), None).text(),
+            "Starts Toolcrab in the background when you log in. The change did not work: Toolcrab \
+             is not allowed to do this. Check the permissions, then try again."
+        );
     }
 
     #[test]
@@ -668,11 +1246,7 @@ mod tests {
                 Permission::Granted
             );
         }
-        for not_asked in [
-            None,
-            Some(Status::Item(LoginItem::Off)),
-            Some(Status::Failed("denied".into())),
-        ] {
+        for not_asked in [None, Some(Status::Item(LoginItem::Off)), Some(denied())] {
             assert_eq!(
                 permission_of(not_asked.as_ref(), true),
                 Permission::NotNeeded,
@@ -681,16 +1255,18 @@ mod tests {
         }
     }
 
-    /// The warnings for the entry as `slot` holds it, with the setting on.
-    fn warnings(slot: &Mutex<Option<Status>>) -> Vec<&'static str> {
-        let state = permission_of(slot.lock().unwrap().as_ref(), true);
-        let entry = crate::permissions::Entry {
+    /// The entry as `slot` holds it, for the Permissions list and the warnings, with the setting on.
+    fn permission_entry(slot: &Mutex<Known>) -> crate::permissions::Entry {
+        crate::permissions::Entry {
             need: crate::permissions::Need::LaunchAtLogin,
-            state,
+            state: permission_of(slot.lock().unwrap().latest.as_ref(), true),
             used: true,
             needed: true,
-        };
-        crate::attention::permission_items(&[entry])
+        }
+    }
+
+    fn warnings(slot: &Mutex<Known>) -> Vec<&'static str> {
+        crate::attention::permission_items(&[permission_entry(slot)])
             .iter()
             .map(|item| item.id)
             .collect()
@@ -698,7 +1274,7 @@ mod tests {
 
     #[test]
     fn a_refresh_that_reads_another_state_changes_the_warnings() {
-        let slot = Mutex::new(None);
+        let slot = Mutex::new(Known::NOTHING);
         assert!(warnings(&slot).is_empty(), "nothing read yet");
         let on = Status::Item(LoginItem::On { stale: false });
         let off = Status::Item(LoginItem::OffBySystem);
@@ -710,7 +1286,7 @@ mod tests {
         assert!(!keep(&slot, off));
         assert!(keep(&slot, on), "switched back on");
         assert!(warnings(&slot).is_empty());
-        assert!(keep(&slot, Status::Failed("denied".into())));
+        assert!(keep(&slot, denied()));
         assert!(warnings(&slot).is_empty(), "a failure the row says");
     }
 
@@ -766,6 +1342,151 @@ mod tests {
         }
     }
 
+    const ENTRY: LoginItem = LoginItem::On { stale: false };
+    const STALE: LoginItem = LoginItem::On { stale: true };
+    /// No change, as [`sets`] gives it.
+    const NONE: [bool; 0] = [];
+
+    /// A row whose setting changed to `wanted` while the entry `item` could not be read.
+    fn unread_change(wanted: bool, item: LoginItem) -> Row {
+        let mut row = Row::new(item);
+        row.read_fails = Some(ErrorKind::PermissionDenied);
+        assert!(row.set(wanted).contains(NOT_WORKING));
+        assert_eq!(*row.item.borrow(), item, "nothing changed unread");
+        row
+    }
+
+    /// The changes that worked since the last call.
+    fn sets(row: &Row) -> Vec<bool> {
+        row.sets.take()
+    }
+
+    #[test]
+    fn a_switch_off_whose_read_failed_is_repeated_once_at_the_next_good_read() {
+        for item in [ENTRY, STALE, LoginItem::OffBySystem] {
+            let mut row = unread_change(false, item);
+            row.read_fails = None;
+            assert_eq!(row.recheck(), (true, plain()));
+            assert_eq!(sets(&row), [false], "{item:?}");
+            assert_eq!(*row.item.borrow(), LoginItem::Off);
+
+            *row.item.borrow_mut() = item;
+            row.recheck();
+            assert_eq!(sets(&row), NONE, "written by another copy later: {item:?}");
+            assert_eq!(*row.item.borrow(), item);
+        }
+    }
+
+    #[test]
+    fn failed_reads_in_between_keep_the_change_owed() {
+        for (wanted, item) in [(false, ENTRY), (true, STALE)] {
+            let mut row = unread_change(wanted, item);
+            for _ in 0..2 {
+                assert!(row.recheck().1.contains(NOT_WORKING));
+                assert_eq!(sets(&row), NONE);
+            }
+            row.read_fails = None;
+            row.recheck();
+            row.recheck();
+            assert_eq!(sets(&row), [wanted], "{item:?}");
+        }
+    }
+
+    #[test]
+    fn a_switch_on_whose_read_failed_rewrites_a_stale_entry_once() {
+        let mut row = unread_change(true, STALE);
+        row.read_fails = None;
+        row.recheck();
+        assert_eq!(sets(&row), [true]);
+        assert_eq!(*row.item.borrow(), ENTRY);
+        *row.item.borrow_mut() = STALE;
+        row.recheck();
+        assert_eq!(sets(&row), NONE, "another copy's path, later");
+    }
+
+    #[test]
+    fn a_good_read_with_nothing_to_change_ends_the_owed_change() {
+        for (wanted, asked, later) in [(false, LoginItem::Off, ENTRY), (true, ENTRY, STALE)] {
+            let mut row = unread_change(wanted, asked);
+            row.read_fails = None;
+            row.recheck();
+            *row.item.borrow_mut() = later;
+            row.recheck();
+            assert_eq!(sets(&row), NONE, "{wanted}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_in_a_round_after_a_good_change_makes_nothing_owed() {
+        for (wanted, asked, later) in [(false, LoginItem::Off, ENTRY), (true, ENTRY, STALE)] {
+            let mut row = Row::new(asked);
+            row.set(wanted);
+            row.read_fails = Some(ErrorKind::TimedOut);
+            row.recheck();
+            row.read_fails = None;
+            *row.item.borrow_mut() = later;
+            row.recheck();
+            assert_eq!(sets(&row), NONE, "{wanted}");
+        }
+    }
+
+    #[test]
+    fn a_new_change_replaces_the_owed_one() {
+        let mut row = unread_change(false, ENTRY);
+        row.read_fails = None;
+        row.set(true);
+        row.recheck();
+        assert_eq!(sets(&row), NONE, "back on: the entry is kept");
+        *row.item.borrow_mut() = STALE;
+        row.recheck();
+        assert_eq!(sets(&row), NONE, "read well: nothing is owed");
+
+        let mut row = unread_change(false, STALE);
+        assert!(row.set(true).contains(NOT_WORKING));
+        row.read_fails = None;
+        row.recheck();
+        assert_eq!(sets(&row), [true], "the newer one is repeated");
+    }
+
+    #[test]
+    fn a_repeat_the_system_refuses_is_said_and_not_tried_again() {
+        let mut row = unread_change(false, ENTRY);
+        row.read_fails = None;
+        row.change_fails = Some(ErrorKind::PermissionDenied);
+        assert!(row.recheck().1.contains(CHANGE_FAILED));
+        row.change_fails = None;
+        assert!(row.recheck().1.contains(CHANGE_FAILED));
+        assert_eq!(sets(&row), NONE);
+    }
+
+    #[test]
+    fn a_reconcile_stays_owed_only_after_a_failed_read() {
+        let failed = |step| Status::Failed(Failure::of(step, &anyhow::anyhow!("raw")));
+        for (owed, status, after) in [
+            (true, failed(Step::Read), true),
+            (true, failed(Step::Change), false),
+            (true, Status::Item(LoginItem::Off), false),
+            (true, Status::Item(ENTRY), false),
+            (false, failed(Step::Read), false),
+            (false, failed(Step::Change), false),
+            (false, Status::Item(ENTRY), false),
+        ] {
+            assert_eq!(still_owed(owed, &status), after, "{owed} {status:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_known_setting_a_round_only_reads_even_when_owed() {
+        for item in [LoginItem::Off, ENTRY, STALE, LoginItem::OffBySystem] {
+            for owed in [false, true] {
+                let row = Row::new(item);
+                row.owed.set(owed);
+                row.recheck();
+                assert_eq!(sets(&row), NONE, "{owed} {item:?}");
+            }
+        }
+    }
+
     /// The three ways an autostart file reads with the setting on, after one `watch` round: a
     /// desktop's switch keeps it off and warns, a missing file is written again. A deleted
     /// Windows Run value reads as the missing file.
@@ -803,7 +1524,8 @@ mod tests {
             );
             assert_eq!(status, Status::Item(after), "{file:?}");
             assert_eq!(count.into_inner(), writes, "{file:?}");
-            let slot = Mutex::new(Some(status));
+            let slot = Mutex::new(Known::NOTHING);
+            keep(&slot, status);
             assert_eq!(!warnings(&slot).is_empty(), warns, "{file:?}");
         }
     }

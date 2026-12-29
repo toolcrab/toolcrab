@@ -138,10 +138,10 @@ impl FakeSounds {
 }
 
 impl Sounds for FakeSounds {
-    fn output(&self) -> Result<Box<dyn Output>, String> {
+    fn output(&self) -> Result<Box<dyn Output>, Failure> {
         run_hook(&self.on_output);
         if self.no_device.load(Ordering::SeqCst) {
-            return Err("no output device".into());
+            return Err(Failure::NoOutput);
         }
         self.opened.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(Drain {
@@ -234,8 +234,8 @@ impl Output for Drain {
 
 /// A clipboard and a selection that hold what a test puts there, and count their reads.
 pub struct FakeSources {
-    pub clipboard: Mutex<Result<Found, String>>,
-    pub selection: Mutex<Result<Found, String>>,
+    pub clipboard: Mutex<Result<Found, Failure>>,
+    pub selection: Mutex<Result<Found, Failure>>,
     pub clipboard_reads: AtomicUsize,
     /// Runs at the next read of either, before it reads.
     pub on_read: Hook,
@@ -259,13 +259,13 @@ impl FakeSources {
 }
 
 impl Sources for FakeSources {
-    fn clipboard(&self) -> Result<Found, String> {
+    fn clipboard(&self) -> Result<Found, Failure> {
         run_hook(&self.on_read);
         self.clipboard_reads.fetch_add(1, Ordering::SeqCst);
         lock(&self.clipboard).clone()
     }
 
-    fn selection(&self) -> Result<Found, String> {
+    fn selection(&self) -> Result<Found, Failure> {
         run_hook(&self.on_read);
         lock(&self.selection).clone()
     }

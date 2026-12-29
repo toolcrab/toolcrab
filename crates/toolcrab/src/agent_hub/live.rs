@@ -3,7 +3,7 @@
 //! ([`ClaudeLive`], in memory only, expired on a timer). Two entities, so a report redraws only
 //! what shows it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, Global};
@@ -13,7 +13,7 @@ use crate::agent_log::unix_now;
 use crate::agents::config_file::FileError;
 use crate::agents::connect::Owner;
 use crate::agents::status_bridge::{self, Bridge, Found, SAVED_FILE};
-use crate::agents::{Os, RealSystem};
+use crate::agents::{Os, RealSystem, System};
 use crate::settings_window::AgentsModel;
 use crate::settings_window::agent_rows::{bridge_removal_text, file_text};
 use crate::settings_window::agents_page::cli_path;
@@ -118,10 +118,7 @@ impl ClaudeLink {
         cx.spawn(async move |link, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async {
-                    status_bridge::check(Os::CURRENT, &RealSystem, cli_path())
-                        .map_err(|error| file_text(&error))
-                })
+                .spawn(async { look(Os::CURRENT, &RealSystem, cli_path()) })
                 .await;
             let _ = link.update(cx, |link, cx| {
                 if matches!(&found, Ok(found) if found.bridge == Bridge::Off)
@@ -155,11 +152,7 @@ impl ClaudeLink {
                 .background_executor()
                 .spawn(async move {
                     let saved = saved_path()?;
-                    if install {
-                        status_bridge::install(Os::CURRENT, &RealSystem, cli_path(), &saved)
-                    } else {
-                        status_bridge::remove(Os::CURRENT, &RealSystem, &saved, Owner::Any)
-                    }
+                    change(Os::CURRENT, &RealSystem, cli_path(), &saved, install)
                 })
                 .await;
             let _ = link.update(cx, |link, cx| {
@@ -181,6 +174,31 @@ impl ClaudeLink {
         })
         .detach();
     }
+}
+
+/// [`status_bridge::check`] with the error as the text for the screen; logs a file that could not
+/// be read. Blocking.
+fn look(os: Os, system: &dyn System, cli: &str) -> Result<Found, String> {
+    status_bridge::check(os, system, cli)
+        .inspect_err(FileError::log)
+        .map_err(|error| file_text(&error))
+}
+
+/// Installs (`install`) or removes the bridge; logs a file that could not be read or written.
+/// Blocking.
+fn change(
+    os: Os,
+    system: &dyn System,
+    cli: &str,
+    saved: &Path,
+    install: bool,
+) -> Result<(), FileError> {
+    if install {
+        status_bridge::install(os, system, cli, saved)
+    } else {
+        status_bridge::remove(os, system, saved, Owner::Any)
+    }
+    .inspect_err(FileError::log)
 }
 
 /// Whether a read that ended installs the bridge for an update: it is `stale`, usage is still
@@ -219,7 +237,42 @@ impl ClaudeLive {
 
 #[cfg(test)]
 mod tests {
-    use super::should_update;
+    use std::io::ErrorKind;
+
+    use toolcrab_core::testing::{capture_logs, logged_here};
+
+    use super::*;
+    use crate::agents::tests::{CLI, FakeSystem, unix_home};
+
+    const SETTINGS: &str = "/home/me/.claude/settings.json";
+
+    #[test]
+    fn a_failed_read_or_change_of_the_bridge_is_logged_once_each() {
+        capture_logs();
+        let own_line = || unix_home().file(SETTINGS, r#"{"statusLine": {"command": "line.sh"}}"#);
+        let saved = Path::new("/data/claude-status-line.json");
+        let mut unread = own_line();
+        unread.unreadable.insert(SETTINGS.into());
+        let mut full = own_line();
+        full.no_backup = Some(ErrorKind::StorageFull);
+        let run = |system: &FakeSystem, install| change(Os::Linux, system, CLI, saved, install);
+
+        assert!(look(Os::Linux, &own_line(), CLI).is_ok());
+        assert_eq!(run(&own_line(), true), Ok(()));
+        assert_eq!(logged_here(), [""; 0], "nothing failed");
+
+        let shown = look(Os::Linux, &unread, CLI).unwrap_err();
+        assert!(!shown.contains("permission denied"), "{shown}");
+        assert!(run(&unread, true).is_err());
+        assert!(run(&unread, false).is_err());
+        assert!(run(&full, true).is_err());
+        let logged = logged_here();
+        assert_eq!(logged.len(), 4, "{logged:?}");
+        for line in &logged[..3] {
+            assert!(line.starts_with("cannot read "), "{line}");
+        }
+        assert!(logged[3].ends_with("raw detail"), "{logged:?}");
+    }
 
     #[test]
     fn a_stale_read_installs_only_while_usage_is_wanted_and_nothing_ran() {

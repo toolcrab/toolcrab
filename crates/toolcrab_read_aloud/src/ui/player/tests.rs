@@ -8,6 +8,7 @@ use toolcrab_ui::testing::{TestSettings, quiet_host};
 
 use super::*;
 use crate::service::State;
+use crate::tests::click_at;
 
 fn status(reading: bool, paused: bool) -> Status {
     Status {
@@ -1305,6 +1306,181 @@ impl Render for Framed {
             .h(px(SIZE.1 as f32))
             .child(self.0.clone())
     }
+}
+
+/// The bar over a reading of `nine`, drawn in a window.
+fn drawn_bar<'a>(
+    model: &Entity<ReadAloudModel>,
+    cx: &'a mut gpui::TestAppContext,
+) -> &'a mut gpui::VisualTestContext {
+    cx.update(gpui_component::init);
+    let place = cx.update(|cx| model.read(cx).place.clone());
+    let (_, window) =
+        cx.add_window_view(|_, cx| Framed(cx.new(|cx| PlayerView::new(model.clone(), place, cx))));
+    window.run_until_parked();
+    window
+}
+
+fn center(control: Control, window: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let selector = format!("read-aloud-player-{control:?}");
+    window
+        .debug_bounds(selector.leak())
+        .expect("drawn")
+        .center()
+}
+
+#[gpui::test]
+fn a_double_click_on_the_text_seeks_once(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    let window = drawn_bar(&model, cx);
+    let text = window.debug_bounds("read-aloud-player-text").unwrap();
+    let first = text.origin + point_of(10.0, LINE_HEIGHT / 2.0);
+    let last = gpui::point(text.left() + px(10.0), text.bottom() - px(10.0));
+    click_at(first, 2, window);
+    assert!(dispatched().is_empty(), "a row begun elsewhere");
+    click_at(first, 1, window);
+    let sought = dispatched();
+    assert_eq!(sought.len(), 1, "{sought:?}");
+    assert!(sought[0].starts_with(SEEK), "{sought:?}");
+    for (at, click_count) in [(first, 2), (last, 3)] {
+        click_at(at, click_count, window);
+        assert_eq!(dispatched(), sought, "click {click_count}");
+    }
+    click_at(last, 1, window);
+    let sought_again = dispatched();
+    assert_eq!(sought_again.len(), 2, "a new click seeks again");
+    assert_ne!(sought_again[0], sought_again[1], "to another unit");
+}
+
+fn point_of(x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    gpui::point(px(x), px(y))
+}
+
+#[gpui::test]
+fn a_double_click_on_pause_or_resume_counts_once(cx: &mut gpui::TestAppContext) {
+    for (paused, command) in [(false, PAUSE), (true, RESUME)] {
+        let model = player(false, cx);
+        set_place(&model, Some(at(nine())), cx);
+        assert!(settle_at(&model, Some(status(true, paused)), cx));
+        let window = drawn_bar(&model, cx);
+        let pause = center(Control::Pause, window);
+        click_at(pause, 1, window);
+        model.update(window, |model, cx| {
+            model.status = Some(status(true, !paused));
+            cx.notify();
+        });
+        window.run_until_parked();
+        for click_count in [2, 3] {
+            click_at(pause, click_count, window);
+            assert_eq!(dispatched(), [command], "click {click_count}");
+        }
+        window.update(|_, cx| cx.global_mut::<Escape>().set(false));
+    }
+}
+
+#[gpui::test]
+fn repeat_stop_and_close_take_the_first_click_of_a_row(cx: &mut gpui::TestAppContext) {
+    for (control, command) in [
+        (Control::Repeat, REPEAT),
+        (Control::Stop, STOP),
+        (Control::Close, STOP),
+    ] {
+        let model = player(false, cx);
+        set_place(&model, Some(at(nine())), cx);
+        assert!(settle_at(&model, Some(status(true, false)), cx));
+        let window = drawn_bar(&model, cx);
+        let button = center(control, window);
+        click_at(button, 2, window);
+        assert!(dispatched().is_empty(), "{control:?}: begun elsewhere");
+        for click_count in [1, 2, 3] {
+            click_at(button, click_count, window);
+            assert_eq!(dispatched(), [command], "{control:?}, {click_count}");
+        }
+        window.update(|_, cx| cx.global_mut::<Escape>().set(false));
+    }
+}
+
+#[gpui::test]
+fn a_double_click_on_repeat_reads_an_ended_text_again_once(cx: &mut gpui::TestAppContext) {
+    let (model, reads) = player_reading(false, cx);
+    end_under_the_pointer(&model, cx);
+    let window = drawn_bar(&model, cx);
+    let repeat = center(Control::Repeat, window);
+    for click_count in [1, 2, 3] {
+        click_at(repeat, click_count, window);
+        assert_eq!(crate::lock(&reads.given).len(), 1, "click {click_count}");
+    }
+}
+
+#[gpui::test]
+fn each_fast_click_on_previous_goes_back_and_none_of_a_row_begun_on_pause(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    let window = drawn_bar(&model, cx);
+    let [previous, pause] = [Control::Previous, Control::Pause].map(|of| center(of, window));
+    for click_count in [1, 2, 3] {
+        click_at(previous, click_count, window);
+        assert_eq!(dispatched(), vec![PREVIOUS; click_count]);
+    }
+    click_at(pause, 1, window);
+    click_at(previous, 2, window);
+    assert_eq!(dispatched(), [PREVIOUS, PREVIOUS, PREVIOUS, PAUSE]);
+}
+
+#[gpui::test]
+fn a_double_click_on_speed_leaves_its_menu_open_and_the_window_with_room(
+    cx: &mut gpui::TestAppContext,
+) {
+    let model = player(false, cx);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    let window = drawn_bar(&model, cx);
+    let speed = center(Control::Speed, window);
+    let state = |window: &mut gpui::VisualTestContext| {
+        window.update(|_, cx| (cx.global::<Player>().stay.menu_open, settle(cx).size))
+    };
+    let shut = (false, SIZE);
+    let open = (true, (SIZE.0, SIZE.1 + MENU_ROOM));
+    for (row, expected) in [open, shut, open].into_iter().enumerate() {
+        for click_count in [1, 2, 3] {
+            click_at(speed, click_count, window);
+            assert_eq!(state(window), expected, "row {row}, click {click_count}");
+        }
+    }
+    assert!(dispatched().is_empty());
+    click_at(speed - point_of(0.0, 40.0), 1, window);
+    assert_eq!(dispatched().len(), 1, "a line of the drawn menu");
+    assert_eq!(state(window), shut, "and the choice closes it");
+    for click_count in [2, 3] {
+        click_at(speed, click_count, window);
+        assert_eq!(state(window), shut, "begun elsewhere, {click_count}");
+    }
+}
+
+#[gpui::test]
+fn a_later_click_of_the_row_that_opened_the_speeds_chooses_none(cx: &mut gpui::TestAppContext) {
+    let model = player(false, cx);
+    set_place(&model, Some(at(nine())), cx);
+    assert!(settle_at(&model, Some(status(true, false)), cx));
+    let window = drawn_bar(&model, cx);
+    let speed = center(Control::Speed, window);
+    let item = speed - point_of(0.0, 40.0);
+    click_at(speed, 1, window);
+    click_at(item, 2, window);
+    assert!(dispatched().is_empty(), "{:?}", dispatched());
+    click_at(speed, 1, window);
+    click_at(item, 1, window);
+    let stored = dispatched();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(
+        stored[0].starts_with("read_aloud.speed_percent="),
+        "{stored:?}"
+    );
 }
 
 #[gpui::test]

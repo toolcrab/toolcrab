@@ -50,11 +50,13 @@ use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
-use super::audio::{address, default_output, process_object, read_scoped, read_value, write_value};
+use super::audio::{
+    address, default_output, device_of, process_objects, read_scoped, read_value, write_value,
+};
 use super::tap_dump::{self, Cycle, TapDump};
 use crate::audio::{
     ChannelGains, Mixdown, TapCounters, TapError, TapGain, TapMeter, VolumeTap, fade_frames,
-    peak_of,
+    output_there, peak_of,
 };
 use crate::equalizer::{EqCurve, Equalizer};
 
@@ -541,18 +543,10 @@ pub(crate) fn start(
     output: Option<&str>,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     autoreleasepool(|_| {
-        let objects: Vec<AudioObjectID> =
-            pids.iter().filter_map(|&pid| process_object(pid)).collect();
-        if objects.is_empty() {
-            return Err(TapError::ProcessesGone);
-        }
-        let default = default_output();
+        let objects = process_objects(pids)?;
         let (output_device, output_uid) = match output {
-            Some(uid) => (
-                super::devices::device_of(uid).ok_or(TapError::NoOutputDevice)?,
-                uid.to_string(),
-            ),
-            None => default.ok_or(TapError::NoOutputDevice)?,
+            Some(uid) => (output_there(device_of(uid))?, uid.to_string()),
+            None => output_there(default_output())?,
         };
         let forced = tap_dump::drift_override(std::env::var(tap_dump::DRIFT_VAR).ok().as_deref());
         let drift = forced.unwrap_or(true);

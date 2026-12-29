@@ -14,6 +14,7 @@ use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
 use toolcrab_platform::{Capabilities, Capability};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, hotkeys, key, t};
@@ -103,7 +104,7 @@ fn themes_folder_row() -> Row {
                         .label(t!("settings.general.themes_folder.show"))
                         .small()
                         .disabled(dir.is_none())
-                        .on_click(move |_, _, _| {
+                        .on_first_click(move |_, _, _| {
                             let Some(dir) = &dir else {
                                 return;
                             };
@@ -132,7 +133,7 @@ fn tray_icon_row(url: &'static str) -> Row {
         capped(Button::new("open-tray-icon-settings"), options.layout())
             .label(t!("settings.general.tray_icon.open"))
             .small()
-            .on_click(move |_, _, _| {
+            .on_first_click(move |_, _, _| {
                 if let Err(error) = toolcrab_platform::open_url(url) {
                     log::warn!("{error:#}");
                 }
@@ -183,7 +184,7 @@ fn permissions_row() -> Row {
                 )
                 .label(permission_button(need, can_request))
                 .small()
-                .on_click(move |_, _, cx| need.request(cx))
+                .on_first_click(move |_, _, cx| need.request(cx))
                 .into_any_element(),
                 _ => div()
                     .text_xs()
@@ -201,7 +202,7 @@ fn permissions_row() -> Row {
                 .debug_selector(|| "permissions-folders-open".into())
                 .label(t!("settings.permissions.open_settings"))
                 .small()
-                .on_click(|_, _, cx| toolcrab_launcher::ui::contract::open_folder_access(cx))
+                .on_first_click(|_, _, cx| toolcrab_launcher::ui::contract::open_folder_access(cx))
                 .into_any_element();
             let name = t!("settings.permissions.folders");
             let why = t!("settings.permissions.folders_why", names = names);
@@ -244,7 +245,7 @@ fn permission_why(need: crate::permissions::Need) -> String {
     match need {
         Need::Accessibility => t!("settings.permissions.accessibility_why"),
         Need::Microphone => t!("settings.permissions.microphone_why"),
-        Need::LaunchAtLogin => crate::login_item::description().text(),
+        Need::LaunchAtLogin => crate::login_item::permission_description().text(),
         Need::Notifications => t!("settings.permissions.notifications_why"),
     }
 }

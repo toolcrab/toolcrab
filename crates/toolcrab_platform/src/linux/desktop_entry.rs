@@ -36,11 +36,15 @@ pub fn icon_file(data_home: &Path, app_id: &str) -> PathBuf {
         .join(format!("{app_id}.png"))
 }
 
-/// The entry of `app_id` that starts `command`.
+/// The entry of `app_id` that starts `command`. A desktop hides it when the program is gone.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
 pub fn render(app_id: &str, command: &LoginCommand) -> Result<String> {
+    let exec = super::login_item::exec_line(command)?;
+    let program = super::login_item::string_value(command.program_text()?);
     Ok(TEMPLATE.replace("__APP_ID__", app_id).replacen(
         "__EXEC__",
-        &super::login_item::exec_line(command)?,
+        &format!("{exec}\nTryExec={program}"),
         1,
     ))
 }
@@ -55,6 +59,16 @@ pub fn needs_writing(existing: Option<&str>, command: &LoginCommand) -> bool {
 /// The program the entry of `app_id` in `data_home` starts; `None` when there is no entry.
 pub fn read_program(data_home: &Path, app_id: &str) -> Result<Option<EntryProgram>> {
     read_entry(&entry_file(data_home, app_id), super::login_item::program)
+}
+
+/// Whether the icon of `app_id` is in `data_home`: without an entry, [`remove`] takes it.
+pub fn has_icon(data_home: &Path, app_id: &str) -> Result<bool> {
+    let icon = icon_file(data_home, app_id);
+    match std::fs::symlink_metadata(&icon) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("cannot look at {}", icon.display())),
+    }
 }
 
 /// Removes the entry of `app_id` from `data_home` and its icon, when it starts `program` or a
@@ -181,7 +195,10 @@ mod tests {
                 text.contains(&format!("\nStartupWMClass={app_id}\n")),
                 "{text}"
             );
-            assert!(text.contains("\nExec=/usr/bin/toolcrab\n"), "{text}");
+            assert!(
+                text.contains("\nExec=/usr/bin/toolcrab\nTryExec=/usr/bin/toolcrab\nIcon="),
+                "{text}"
+            );
             assert!(!text.contains("__"), "every placeholder filled: {text}");
         }
     }
@@ -203,7 +220,7 @@ mod tests {
         }
         let text = render("org.toolcrab.Toolcrab", &command("/opt/My Tools/100%/x")).unwrap();
         assert!(
-            text.contains("\nExec=\"/opt/My Tools/100%%/x\"\n"),
+            text.contains("\nExec=\"/opt/My Tools/100%%/x\"\nTryExec=/opt/My Tools/100%/x\n"),
             "{text}"
         );
         assert!(
@@ -376,6 +393,42 @@ mod tests {
             remove(&home, APP_ID, &here),
             EntryRemoval::NothingThere
         ));
+    }
+
+    #[test]
+    fn what_the_reads_tell_is_what_the_removal_finds() {
+        let dir = test_dir("menu-reads");
+        let here = dir.join("toolcrab");
+        for (entry, icon) in [(true, true), (true, false), (false, true), (false, false)] {
+            let home = menu_with(&dir, &starting(&here));
+            for (stays, file) in [
+                (entry, entry_file(&home, APP_ID)),
+                (icon, icon_file(&home, APP_ID)),
+            ] {
+                if !stays {
+                    fs::remove_file(file).unwrap();
+                }
+            }
+            fs::write(icon_file(&home, "org.other"), "x").unwrap();
+            assert_eq!(read_program(&home, APP_ID).unwrap().is_some(), entry);
+            assert_eq!(has_icon(&home, APP_ID).unwrap(), icon);
+            let removed = matches!(remove(&home, APP_ID, &here), EntryRemoval::Removed);
+            assert_eq!(removed, entry || icon, "entry {entry}, icon {icon}");
+            assert!(!has_icon(&home, APP_ID).unwrap());
+        }
+        assert!(!has_icon(&dir.join("none"), APP_ID).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_icon_that_cannot_be_looked_at_is_an_error() {
+        let dir = test_dir("menu-icon-unseen");
+        fs::write(dir.join("icons"), "a file").unwrap();
+        let error = format!("{:#}", has_icon(&dir, APP_ID).unwrap_err());
+        let icon = icon_file(&dir, APP_ID).display().to_string();
+        assert!(error.contains(&icon), "{error}");
+        let removed = remove(&dir, APP_ID, &dir.join("toolcrab"));
+        assert!(matches!(removed, EntryRemoval::Failed(_)), "{removed:?}");
     }
 
     #[test]

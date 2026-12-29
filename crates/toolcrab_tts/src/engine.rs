@@ -5,6 +5,7 @@
 //! Decision record: `docs/adr/0102-tts-helper-process.md`.
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -126,8 +127,9 @@ pub enum Error {
     BadRequest(String),
     /// The cancel flag was set; a loaded model stays loaded.
     Cancelled,
-    /// Starting or talking to the engine failed for another reason.
-    Io(String),
+    /// The engine did not start: the system refused the helper or a thread. `kind` is the system's
+    /// own, `reason` its text with what was tried.
+    Io { kind: io::ErrorKind, reason: String },
     /// The shared memory budget refused the load: other models in use take the room.
     NoRoom(toolcrab_engine_kit::NoRoom),
 }
@@ -143,7 +145,7 @@ impl fmt::Display for Error {
             }
             Self::BadRequest(why) => write!(f, "cannot speak this text: {why}"),
             Self::Cancelled => f.write_str("cancelled"),
-            Self::Io(why) => write!(f, "speech engine I/O: {why}"),
+            Self::Io { reason, .. } => write!(f, "speech engine I/O: {reason}"),
             Self::NoRoom(why) => write!(f, "cannot load the speech model: {why}"),
         }
     }

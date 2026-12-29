@@ -14,8 +14,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
+use toolcrab_core::fault::Fault;
 
-use brew::{Action, INSTALLED_ARGS, OUTDATED_ARGS, Output, READ_TIMEOUT, Runner};
+use brew::{Action, Exit, INSTALLED_ARGS, OUTDATED_ARGS, Output, READ_TIMEOUT, Runner};
 use parse::Package;
 
 /// An operation's log keeps this many lines; older ones are dropped.
@@ -136,14 +137,14 @@ pub struct Operation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunFailure {
     NotFound,
-    Spawn(String),
+    Spawn(Fault),
 }
 
 impl std::fmt::Display for RunFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound => write!(f, "brew was not found."),
-            Self::Spawn(error) => write!(f, "Could not run brew: {error}"),
+            Self::Spawn(fault) => write!(f, "Could not run brew: {}", fault.reason),
         }
     }
 }
@@ -203,18 +204,20 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// Why a check failed. `Display` is the English text the commands return.
+/// Why a check failed. `Display` is the English text the commands return and the log keeps; the
+/// UI shows its own sentence ([`crate::ui::logic::check_error_text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckError {
-    /// `brew` could not be started; the OS error.
-    Run(String),
+    /// `brew` could not be started.
+    Run(Fault),
     /// `brew <command>` ran longer than `seconds`.
     TimedOut { command: String, seconds: u64 },
-    /// `brew <command>` ended with `code` (`None`: a signal); `detail` is the first lines brew
-    /// printed, empty when it printed nothing.
+    /// `brew <command>` ended with `code` (`None`: `signal`, its number if known); `detail` is the
+    /// first lines brew printed, empty when it printed nothing.
     Failed {
         command: String,
         code: Option<i32>,
+        signal: Option<i32>,
         detail: String,
     },
     /// brew's answer could not be read; why, in English.
@@ -224,17 +227,18 @@ pub enum CheckError {
 impl std::fmt::Display for CheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CheckError::Run(error) => write!(f, "could not run brew: {error}"),
+            CheckError::Run(fault) => write!(f, "could not run brew: {}", fault.reason),
             CheckError::TimedOut { command, seconds } => {
                 write!(f, "`brew {command}` took longer than {seconds} s")
             }
             CheckError::Failed {
                 command,
                 code,
+                signal,
                 detail,
             } => {
-                let code = code.map_or("a signal".to_string(), |code| format!("exit {code}"));
-                write!(f, "`brew {command}` failed ({code})")?;
+                let end = ended_by(*code, *signal);
+                write!(f, "`brew {command}` failed ({end})")?;
                 if !detail.is_empty() {
                     write!(f, ": {detail}")?;
                 }
@@ -246,6 +250,15 @@ impl std::fmt::Display for CheckError {
 }
 
 impl std::error::Error for CheckError {}
+
+/// How brew ended, in English: its exit code, or a signal when there is none.
+fn ended_by(code: Option<i32>, signal: Option<i32>) -> String {
+    match (code, signal) {
+        (Some(code), _) => format!("exit {code}"),
+        (None, Some(signal)) => format!("signal {signal}"),
+        (None, None) => "a signal".to_string(),
+    }
+}
 
 /// What the UI and the commands see.
 #[derive(Debug, Clone, Default)]
@@ -434,7 +447,7 @@ fn read_json(
     let command = args.first().copied().unwrap_or_default().to_string();
     let output = runner
         .read(brew, args, READ_TIMEOUT, stop)
-        .map_err(|error| CheckError::Run(error.to_string()))?;
+        .map_err(|error| CheckError::Run(Fault::of(&error.into())))?;
     if output.timed_out {
         return Err(CheckError::TimedOut {
             command,
@@ -446,6 +459,7 @@ fn read_json(
         code => Err(CheckError::Failed {
             command,
             code,
+            signal: output.signal,
             detail: first_lines(&output),
         }),
     }
@@ -620,8 +634,8 @@ impl Shared {
                 log::warn!("brew update ran longer than {} s", READ_TIMEOUT.as_secs());
             }
             Ok(output) => log::warn!(
-                "brew update ended with {:?}: {}",
-                output.code,
+                "brew update failed ({}): {}",
+                ended_by(output.code, output.signal),
                 first_lines(&output)
             ),
             Err(error) => log::warn!("brew update: {error}"),
@@ -629,7 +643,7 @@ impl Shared {
     }
 
     /// Renews an old package index ([`Self::update_index`]), then reads both lists and stores them
-    /// (or the error).
+    /// (or the error, which it also logs).
     fn check(&self) {
         let brew = self.runner.locate();
         let unreadable = |error: anyhow::Error| CheckError::Unreadable(format!("{error:#}"));
@@ -648,6 +662,9 @@ impl Shared {
         });
         if self.halt.load(Ordering::SeqCst) {
             return;
+        }
+        if let Some(Err(error)) = &result {
+            log::warn!("Homebrew check: {error}");
         }
         {
             let mut inner = lock(&self.inner);
@@ -674,7 +691,7 @@ impl Shared {
         self.notify();
     }
 
-    /// Runs the queued operation to its end, then reads the lists again.
+    /// Runs the queued operation to its end and logs a failure, then reads the lists again.
     fn run_operation(&self) {
         let (action, brew) = {
             let mut inner = lock(&self.inner);
@@ -684,7 +701,15 @@ impl Shared {
             };
             (operation.action.clone(), self.runner.locate())
         };
+        let log_failure = |why: String| {
+            if !self.cancel.load(Ordering::SeqCst) {
+                log::warn!("{}: {why}", action.terminal_command());
+            }
+        };
         let finish = |phase: Phase, failure: Option<RunFailure>| {
+            if let Some(failure) = &failure {
+                log_failure(failure.to_string());
+            }
             let mut inner = lock(&self.inner);
             if let Some(operation) = inner.state.operation.as_mut() {
                 operation.failure = failure;
@@ -717,11 +742,14 @@ impl Shared {
                     .runner
                     .stream(&brew, &action.argv(), &self.cancel, &mut on_line);
                 match result {
-                    Ok(Some(0)) => finish(Phase::Succeeded, None),
-                    Ok(code) => finish(Phase::Failed { code }, None),
+                    Ok(Exit { code: Some(0), .. }) => finish(Phase::Succeeded, None),
+                    Ok(Exit { code, signal }) => {
+                        log_failure(format!("failed ({})", ended_by(code, signal)));
+                        finish(Phase::Failed { code }, None);
+                    }
                     Err(error) => finish(
                         Phase::Failed { code: None },
-                        Some(RunFailure::Spawn(error.to_string())),
+                        Some(RunFailure::Spawn(Fault::of(&error.into()))),
                     ),
                 }
             }
@@ -854,8 +882,15 @@ impl Drop for Worker {
 pub(crate) mod tests {
     use super::*;
     use brew::Kind;
+    use std::io::ErrorKind;
     use std::path::Path;
     use std::sync::mpsc;
+
+    use toolcrab_core::fault::Cause;
+    use toolcrab_core::testing::{capture_logs, logged};
+
+    /// The text of the fake's OS errors.
+    pub(crate) const RAW: &str = "raw words (os error 13)";
 
     /// What the fake brew answers and what it was asked.
     pub(crate) struct FakeRunner {
@@ -865,6 +900,8 @@ pub(crate) mod tests {
         /// Lines an operation prints, then its exit code.
         pub lines: Mutex<Vec<String>>,
         pub code: Mutex<Option<i32>>,
+        /// The signal that ends an operation without an exit code.
+        pub signal: Mutex<Option<i32>>,
         /// An operation waits for a message here before it ends (or for the cancel).
         pub hold: Mutex<Option<mpsc::Receiver<()>>>,
         /// A read waits for a message here before it answers (or for the stop).
@@ -872,6 +909,10 @@ pub(crate) mod tests {
         pub reads: Mutex<Vec<Vec<String>>>,
         pub streams: Mutex<Vec<Vec<String>>>,
         pub cancelled: AtomicBool,
+        /// The error every check's read ends with.
+        pub read_error: Mutex<Option<ErrorKind>>,
+        /// The error every operation ends with, before it prints a line.
+        pub stream_error: Mutex<Option<ErrorKind>>,
         /// What `index_updated` says.
         pub index_at: Mutex<Option<SystemTime>>,
     }
@@ -892,11 +933,14 @@ pub(crate) mod tests {
                 installed: Mutex::new(ok(parse::tests::INFO)),
                 lines: Mutex::new(vec!["==> Upgrading".into(), "done".into()]),
                 code: Mutex::new(Some(0)),
+                signal: Mutex::default(),
                 hold: Mutex::new(None),
                 read_hold: Mutex::new(None),
                 reads: Mutex::default(),
                 streams: Mutex::default(),
                 cancelled: AtomicBool::new(false),
+                read_error: Mutex::default(),
+                stream_error: Mutex::default(),
                 index_at: Mutex::new(Some(SystemTime::now())),
             }
         }
@@ -923,6 +967,9 @@ pub(crate) mod tests {
                     }
                 }
             }
+            if let Some(kind) = *lock(&self.read_error) {
+                return Err(std::io::Error::new(kind, RAW));
+            }
             Ok(match args.first() {
                 Some(&"outdated") => lock(&self.outdated).clone(),
                 Some(&"update") => ok(""),
@@ -940,8 +987,11 @@ pub(crate) mod tests {
             args: &[String],
             cancel: &AtomicBool,
             line: &mut dyn FnMut(String),
-        ) -> std::io::Result<Option<i32>> {
+        ) -> std::io::Result<Exit> {
             lock(&self.streams).push(args.to_vec());
+            if let Some(kind) = *lock(&self.stream_error) {
+                return Err(std::io::Error::new(kind, RAW));
+            }
             for text in lock(&self.lines).clone() {
                 line(text);
             }
@@ -950,14 +1000,17 @@ pub(crate) mod tests {
                 loop {
                     if cancel.load(Ordering::SeqCst) {
                         self.cancelled.store(true, Ordering::SeqCst);
-                        return Ok(None);
+                        return Ok(Exit::default());
                     }
                     if hold.recv_timeout(Duration::from_millis(5)).is_ok() {
                         break;
                     }
                 }
             }
-            Ok(*lock(&self.code))
+            Ok(Exit {
+                code: *lock(&self.code),
+                signal: *lock(&self.signal),
+            })
         }
     }
 
@@ -1285,6 +1338,7 @@ pub(crate) mod tests {
             Some(CheckError::Failed {
                 command: "outdated".into(),
                 code: Some(1),
+                signal: None,
                 detail: "Error: no network line two line three".into(),
             })
         );
@@ -1312,6 +1366,139 @@ pub(crate) mod tests {
                 .check_error
                 .is_some_and(|error| error.to_string().contains("longer than 60 s"))
         });
+    }
+
+    fn times_logged(line: &str) -> usize {
+        logged().iter().filter(|logged| *logged == line).count()
+    }
+
+    #[test]
+    fn a_check_that_cannot_run_brew_keeps_the_cause_and_logs_the_raw_error_once() {
+        capture_logs();
+        for (kind, cause) in [
+            (ErrorKind::PermissionDenied, Cause::NoPermission),
+            (ErrorKind::NotFound, Cause::FileGone),
+            (ErrorKind::ExecutableFileBusy, Cause::Busy),
+            (ErrorKind::InvalidInput, Cause::Other),
+        ] {
+            let before = times_logged(&format!("Homebrew check: could not run brew: {RAW}"));
+            let (shared, runner) = shared();
+            *lock(&runner.read_error) = Some(kind);
+            shared.check();
+            let error = shared.state().check_error.expect("the check failed");
+            let reason = RAW.to_string();
+            assert_eq!(error, CheckError::Run(Fault { cause, reason }), "{kind:?}");
+            assert_eq!(error.to_string(), format!("could not run brew: {RAW}"));
+            shared.state();
+            assert_eq!(
+                times_logged(&format!("Homebrew check: {error}")),
+                before + 1,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_check_logs_what_brew_said_and_why_its_answer_is_unreadable() {
+        capture_logs();
+        let (shared, runner) = shared();
+        *lock(&runner.outdated) = Output {
+            code: Some(71),
+            stderr: "Error: only this test\n".into(),
+            ..Output::default()
+        };
+        shared.check();
+        let line = "Homebrew check: `brew outdated` failed (exit 71): Error: only this test";
+        assert_eq!(times_logged(line), 1);
+        *lock(&runner.outdated) = Output {
+            signal: Some(71),
+            ..Output::default()
+        };
+        shared.check();
+        let line = "Homebrew check: `brew outdated` failed (signal 71)";
+        assert_eq!(times_logged(line), 1);
+        let error = shared.state().check_error.expect("ended by a signal");
+        let shown = crate::ui::logic::check_error_text(&error);
+        assert!(!shown.contains("71"), "the number is for the log: {shown}");
+        *lock(&runner.outdated) = ok("{\"only this test\"");
+        shared.check();
+        let error = shared.state().check_error.expect("no JSON");
+        assert!(matches!(error, CheckError::Unreadable(_)), "{error:?}");
+        assert_eq!(times_logged(&format!("Homebrew check: {error}")), 1);
+    }
+
+    #[test]
+    fn a_check_ended_by_the_stop_logs_no_failure() {
+        capture_logs();
+        let (shared, runner) = shared();
+        *lock(&runner.outdated) = Output {
+            code: Some(72),
+            ..Output::default()
+        };
+        shared.halt.store(true, Ordering::SeqCst);
+        shared.check();
+        let line = "Homebrew check: `brew outdated` failed (exit 72)";
+        assert_eq!(times_logged(line), 0);
+    }
+
+    #[test]
+    fn a_failed_operation_keeps_the_cause_and_is_logged_once_unless_cancelled() {
+        capture_logs();
+        let ended = |name: &str, set: &dyn Fn(&FakeRunner), cancel: bool| {
+            let (shared, runner) = shared();
+            set(&runner);
+            shared.start(upgrade(name)).unwrap();
+            if cancel {
+                shared.cancel();
+            }
+            shared.run_operation();
+            shared.state().operation.unwrap()
+        };
+        let fails = |code| move |runner: &FakeRunner| *lock(&runner.code) = code;
+
+        let operation = ended(
+            "log-spawn",
+            &|runner| *lock(&runner.stream_error) = Some(ErrorKind::PermissionDenied),
+            false,
+        );
+        assert_eq!(
+            operation.failure,
+            Some(RunFailure::Spawn(Fault {
+                cause: Cause::NoPermission,
+                reason: RAW.into(),
+            }))
+        );
+        assert_eq!(operation.transcript(), format!("Could not run brew: {RAW}"));
+        let line = format!("brew upgrade --formula log-spawn: Could not run brew: {RAW}");
+        assert_eq!(times_logged(&line), 1);
+
+        ended("log-gone", &|runner| *lock(&runner.brew) = None, false);
+        let line = "brew upgrade --formula log-gone: brew was not found.";
+        assert_eq!(times_logged(line), 1);
+
+        ended("log-exit", &fails(Some(1)), false);
+        let line = "brew upgrade --formula log-exit: failed (exit 1)";
+        assert_eq!(times_logged(line), 1);
+
+        ended("log-signal", &fails(None), false);
+        let line = "brew upgrade --formula log-signal: failed (a signal)";
+        assert_eq!(times_logged(line), 1);
+
+        let killed = |runner: &FakeRunner| {
+            fails(None)(runner);
+            *lock(&runner.signal) = Some(9);
+        };
+        let operation = ended("log-killed", &killed, false);
+        let line = "brew upgrade --formula log-killed: failed (signal 9)";
+        assert_eq!(times_logged(line), 1);
+        assert_eq!(crate::ui::logic::result_text(&operation), "Failed");
+
+        let operation = ended("log-cancelled", &fails(None), true);
+        assert_eq!(operation.phase, Phase::Cancelled);
+        ended("log-done", &fails(Some(0)), false);
+        for quiet in ["log-cancelled", "log-done"] {
+            assert!(!logged().iter().any(|line| line.contains(quiet)), "{quiet}");
+        }
     }
 
     #[test]
@@ -1551,11 +1738,12 @@ pub(crate) mod tests {
         let failed = |code, detail: &str| CheckError::Failed {
             command: "outdated".into(),
             code,
+            signal: None,
             detail: detail.into(),
         };
         for (error, text) in [
             (
-                CheckError::Run("no such file".into()),
+                CheckError::Run(Fault::other("no such file")),
                 "could not run brew: no such file",
             ),
             (

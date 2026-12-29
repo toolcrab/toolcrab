@@ -40,6 +40,13 @@ ui:
     with_drag_hint: "%{tooltip}（ドラッグで並べ替え）"
   tabs:
     tooltip: "%{title}（%{ctrl}⇥で次へ。ドラッグ、または%{alt}%{shift}← / %{alt}%{shift}→で並べ替え）"
+  failure:
+    no_permission: "Toolcrabにはこの操作が許可されていません。アクセス権を確認してから、もう一度お試しください。"
+    disk_full: "ディスクがいっぱいです。空き容量を増やしてから、もう一度お試しください。"
+    file_gone: "ファイルまたはフォルダが見つかりません。元の場所にあるか確認してから、もう一度お試しください。"
+    busy: "ほかのアプリがファイルを使用しています。そのアプリを終了してから、もう一度お試しください。"
+    timed_out: "時間がかかりすぎました。もう一度お試しください。"
+    unexpected: "予期しないエラーが発生しました。もう一度お試しください。理由はログにあります。"
 
 features:
   agent_hub:
@@ -479,7 +486,10 @@ settings:
       off_in_startup_apps: "タスク マネージャー → スタートアップ アプリでオフになっています。ログイン時に再び起動するには、そこで Toolcrab をオンにしてください。"
       off_in_desktop_tool: "デスクトップのスタートアップ アプリの設定でオフになっています。ログイン時に再び起動するには、そこで Toolcrab をオンにしてください。"
       off_in_login_items: "「システム設定」→「一般」→「ログイン項目」でオフになっています。ログイン時にまた起動するには、そこでToolcrabをオンにしてください。"
-      failed: "ログイン時に Toolcrab をバックグラウンドで起動します。変更できませんでした: %{error}"
+      failed: "ログイン時に Toolcrab をバックグラウンドで起動します。変更できませんでした: %{reason}"
+      not_working: "ログイン時に Toolcrab をバックグラウンドで起動します。現在、この機能は使えません: %{reason}"
+      moved: "Toolcrab の実行中に、アプリが移動または置き換えられました。Toolcrab を終了して、開き直してください。"
+      temporary_copy: "Toolcrab は一時的なコピーから実行されています。「アプリケーション」フォルダに移動し、そこから開いてください。"
     language:
       description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、%{os}の言語リストのうちToolcrabが対応している最初の言語を使います。"
       system: "システム"
@@ -619,10 +629,8 @@ settings:
     failure:
       network: "インターネットに接続されていないか、接続が切れました。接続を確認してから、もう一度お試しください。"
       server: "サーバーがエラー %{status} を返しました。後でもう一度お試しください。"
-      disk_full: "ディスクがいっぱいです。空き容量を増やしてから、もう一度お試しください。"
       disk: "モデルのフォルダを読み書きできません。アクセス権を確認してから、もう一度お試しください。"
       corrupt: "ダウンロードしたファイルが壊れていたため、削除しました。もう一度お試しください。"
-      unexpected: "予期しないエラーが発生しました。もう一度お試しください。理由はログにあります。"
     download: "ダウンロード"
     cancel: "キャンセル"
     retry: "再試行"
@@ -636,7 +644,6 @@ settings:
     model_checking: "確認中…"
     licence: "非営利目的の利用のみ (CC BY-NC 4.0)"
     model_delete: "ファイルを削除してディスク容量を空けます。もう一度ダウンロードできます"
-    delete_failed: "ファイルを削除できませんでした"
     helper: "音声ヘルパー"
     helper_missing: "見つかりません。アプリを再インストールしてください"
     helper_failed: "起動できません。アプリを開き直してください"
@@ -961,24 +968,30 @@ settings:
       removes_then_command: "Toolcrabはまず%{path}から古いエントリを削除し、その後このコマンドが新しいエントリを書き込みます。"
       turns_on: "Toolcrabは%{path}にある自分のエントリを再びオンにします。エントリのほかの内容は変わりません。"
       error:
-        not_installed: "エージェントのプログラムが見つかりません。"
+        not_installed: "%{name}のプログラムが見つかりません。"
         cli_unknown: "接続するにはインストール済みのアプリが必要です。"
-        blocked: "エージェント側でToolcrabがオフにされています: %{reason}"
-        not_confirmed: "エージェントが接続を確認しませんでした。もう一度試すか、手動で接続してください。"
-        still_off: "Toolcrabは登録されていますが、エージェント側でオフのままです。管理者の設定ファイルなど、エージェントの別の設定ファイルが原因の可能性があります。"
-        not_removed: "削除後もToolcrabがエージェントに登録されたままです。もう一度試すか、手動で削除してください。"
-        entry_left: "エージェントのプログラムが見つからないため、Toolcrabは%{path}を変更できません。そのファイルから、テーブル[mcp_servers.toolcrab]と、名前がmcp_servers.toolcrabで始まるすべてのテーブルを手動で削除してください。"
-        may_be_left: "エージェントのプログラムが見つかりません。%{path}にはToolcrabの名前がありますが、Toolcrabはこの形式を読み取れません。mcp_serversの下にサーバーtoolcrabが残っている場合は、手動で削除してください。"
-        not_run: "%{program}を実行できませんでした: %{reason}。"
+        blocked: "%{name}側でToolcrabがオフにされています。"
+        said: "%{program}のメッセージ：「%{said}」"
+        not_confirmed: "%{name}が接続を確認しませんでした。もう一度試すか、手動で接続してください。"
+        still_off: "Toolcrabは登録されていますが、%{name}側でオフのままです。管理者の設定ファイルなど、%{name}の別の設定ファイルが原因の可能性があります。"
+        not_removed: "削除後もToolcrabが%{name}に登録されたままです。もう一度試すか、手動で削除してください。"
+        entry_left: "%{name}のプログラムが見つからず、%{path}のサーバーtoolcrabには起動するプログラムが書かれていないため、Toolcrabはそのまま残しました。そのファイルから、テーブル[mcp_servers.toolcrab]と、名前がmcp_servers.toolcrabで始まるすべてのテーブルを手動で削除してください。"
+        may_be_left: "%{name}のプログラムが見つかりません。%{path}にはToolcrabの名前がありますが、Toolcrabはこの形式を読み取れません。mcp_serversの下にサーバーtoolcrabが残っている場合は、手動で削除してください。"
+        not_run: "%{program}を実行できませんでした: %{reason}"
+        no_home: "ホームフォルダが不明です。コンピュータからログアウトし、ログインし直してから、もう一度お試しください。"
+        program_gone: "プログラム、またはその動作に必要なものが見つかりません。%{program}を再インストールしてから、もう一度お試しください。"
+        program_busy: "プログラムが使用中か、更新中です。少し待ってから、もう一度お試しください。"
+        timed_out: "%{program}が時間内に応答しませんでした。もう一度お試しください。"
         not_understood: "%{program}の応答を理解できませんでした。新しいバージョンの可能性があります。"
         too_old: "この%{program}は古すぎます。バージョン%{version}以降に更新してください。"
         failed: "%{program}が終了コード%{code}で失敗しました。"
         signal: "%{program}はシグナルで終了しました。"
       file:
         no_path: "設定ファイルが見つかりません: ホームフォルダが不明です。"
-        no_folder: "%{path}がありません。エージェントを一度起動してから、もう一度試してください。"
-        unreadable: "%{path}を読み取れません: %{reason}。アクセス権を確認してください。"
-        unwritable: "%{path}に書き込めません: %{reason}。アクセス権を確認してください。"
+        no_folder: "%{path}がありません。%{name}を一度起動してから、もう一度試してください。"
+        unreadable: "%{path}を読み取れません: %{reason}"
+        unwritable: "%{path}に書き込めません: %{reason}"
+        read_only: "ファイルが読み取り専用です。変更できるようにしてから、もう一度お試しください。"
         not_utf8: "%{path}はUTF-8テキストではありません。"
         syntax: "%{path}の%{line}行%{column}列に構文エラーがあります。"
         top_not_object: "%{path}の最上位がオブジェクトではありません。"
@@ -988,8 +1001,10 @@ settings:
         unsafe: "Toolcrabは%{path}の安全な変更を計画できませんでした。何も変更していません。"
         changed: "Toolcrabの編集中に%{path}が変更されました。何も書き込んでいません。もう一度試してください。"
         connect_by_hand: "修正するか、手動で接続してください。"
-        remove_by_hand: "修正してもう一度試すか、エージェントの設定ファイルからサーバーtoolcrabを手動で削除してください。"
+        remove_by_hand: "修正してもう一度試すか、%{name}の設定ファイルからサーバーtoolcrabを手動で削除してください。"
         bridge_by_hand: "修正してもう一度試すか、Claude Codeのsettings.jsonからToolcrabのステータスラインとフックを手動で削除してください。"
+        or_remove_by_hand: "または、%{name}の設定ファイルからサーバーtoolcrabを手動で削除してください。"
+        or_bridge_by_hand: "または、Claude Codeのsettings.jsonからToolcrabのステータスラインとフックを手動で削除してください。"
     # Claude Code's status line and hooks bridge, with Remove.
     bridge:
       title: "Claude Codeの使用量とセッション"
@@ -1129,6 +1144,7 @@ main_window:
   error:
     ok: "OK"
     feature_start: "機能を開始できませんでした"
+    feature_stays_off: "オフのままです: %{reason}"
 
 move_app:
   title: "Toolcrab を「アプリケーション」に移動しますか？"
@@ -1144,6 +1160,60 @@ move_app:
   copy_failed: "Toolcrab を %{folder} にコピーできませんでした。このコピーは実行を続けます。"
   stranded: "コピーを %{folder} に配置できず、そこにあったアプリも元に戻せませんでした。そのアプリは %{folder} に %{name} という隠し名で残っています。このコピーは実行を続けます。設定 → 情報 でやり直すか、Finder で隠れているアプリの名前を Toolcrab.app に変更してください（Cmd+Shift+. で隠しファイルを表示）。"
   start_failed: "Toolcrab を %{folder} にコピーしましたが、そこで起動できませんでした。そこから開いてください。"
+removal_question:
+  title: "Toolcrabが残した設定を削除しますか？"
+  in_trash: "Toolcrabはゴミ箱に入っています。"
+  gone: "Toolcrabはこのコンピュータから削除されました。"
+  left: "次の設定がまだ残っている可能性があります。AIエージェントのMCPサーバの項目、Claude Codeのステータスラインとフック、ログイン時の起動です。"
+  choices: "「%{remove}」を選ぶと、これらをすべて削除します。「%{keep}」を選ぶと何も変更せず、この質問は今後表示されません。"
+  remove: "残りを削除"
+  keep: "すべて残す"
+
+removal_result:
+  in_progress: "Toolcrabが残した設定を削除しています。数分かかることがあります。このウインドウは、処理が終わるまで開いたままです。"
+  done: "削除の処理が終わりました。"
+  some_left: "まだ残っているものがあります。手動でできることは一覧に書かれています。このウインドウは今後表示されません。"
+  nothing_tried: "Toolcrabが自分のフォルダを見つけられなかったため、何も削除していません。次のものは手動で削除できます。エージェントの設定ファイルにあるサーバtoolcrab、Claude Codeのsettings.jsonにあるToolcrabのステータスラインとフック、ログイン時にToolcrabを起動するファイル%{path}です。"
+  close: "閉じる"
+  bridge_removed: "%{agent}からステータスラインとフックを削除しました。"
+  entry_removed: "%{agent}からMCPサーバを削除しました。"
+  login_removed: "ログイン時の起動を削除しました。"
+  bridge_nothing: "%{agent}にToolcrabのステータスラインとフックはありませんでした。"
+  entry_nothing: "%{agent}にToolcrabのMCPサーバはありませんでした。"
+  login_nothing: "ログイン時の起動は設定されていませんでした。"
+  bridge_kept: "%{agent}のステータスラインとフックは、別のToolcrabのものなので残しました。"
+  entry_kept: "%{agent}のMCPサーバは、別のToolcrabのものなので残しました。"
+  login_other_program: "ログイン時の起動は、別のプログラムを起動するものなので残しました: %{path}"
+  login_not_understood: "ログイン時の起動は、どのプログラムを起動するのか判断できないため残しました。Toolcrabのものであれば、ファイル%{path}を手動で削除してください。"
+  line_back: "元のステータスラインに戻しました。"
+  line_lost: "元のステータスラインには戻せませんでした。"
+  line_lost_by_hand: "保存されていた内容は%{kept}にあります。%{settings}に手動で設定できます。"
+  other_copy_stays: "別のToolcrabが追加したものは残しました。"
+  bridge_failed: "%{agent}からステータスラインとフックを削除できませんでした。"
+  entry_failed: "%{agent}からMCPサーバを削除できませんでした。"
+  login_failed: "ログイン時の起動を削除できませんでした。"
+  bridge_by_hand: "%{agent}のsettings.jsonからToolcrabのステータスラインとフックを手動で削除してください。"
+  entry_by_hand: "%{agent}の設定ファイルからサーバtoolcrabを手動で削除してください。"
+  bridge_by_hand_in: "%{path}からToolcrabのステータスラインとフックを手動で削除してください。"
+  entry_by_hand_in: "%{path}からサーバtoolcrabを手動で削除してください。"
+  login_by_hand: "ファイル%{path}を手動で削除してください。"
+  not_run: "%{program}を実行できませんでした。"
+  too_slow: "%{program}は時間内に終わりませんでした。"
+  too_old: "この%{program}はToolcrabには古すぎます。"
+  still_listed: "削除後もToolcrabが%{agent}に登録されたままです。"
+  unreadable: "%{path}を読み取れません。"
+  unwritable: "%{path}に書き込めません。"
+  read_only: "ファイルが読み取り専用です。"
+  no_folder: "%{path}がありません。"
+  changed: "Toolcrabの編集中に%{path}が変更されました。何も書き込んでいません。"
+  no_permission: "Toolcrabにはこの操作が許可されていません。"
+  disk_full: "ディスクがいっぱいです。"
+  file_gone: "ファイルまたはフォルダが見つかりません。"
+  busy: "ほかのアプリがファイルを使用しています。"
+  timed_out: "時間がかかりすぎました。"
+  unexpected: "予期しないエラーが発生しました。"
+  unexpected_in_log: "予期しないエラーが発生しました。理由はログ%{path}にあります。"
+
 home:
   title: "ホーム"
   version: "Toolcrab %{version}"
@@ -1221,6 +1291,9 @@ attention:
       other: "音声入力%{count}件を文字起こしできませんでした: 音声認識でエラーが発生しました"
     copy_failed:
       other: "音声入力%{count}件をコピーもペーストもできませんでした"
+  awake:
+    failed: "「スリープさせない」をオンにできませんでした"
+    ended: "「スリープさせない」が自動的にオフになりました"
   launcher:
     open_failed: "%{file}を開けませんでした"
     file_failed: "ファイルを開けませんでした"
@@ -1409,6 +1482,8 @@ audio:
     widget_tooltip: "出力：%{name} — ミキサーを開いて切り替え"
     widget_none_tooltip: "出力：出力なし — ミキサーを開いて切り替え"
     plain_tooltip: "出力：%{name}"
+    unread: "出力不明"
+    unread_tooltip: "Toolcrabは音声出力を確認できませんでした。システムがエラーを返しました。システムのサウンド設定で出力装置を選んでください。それでも直らない場合は、Toolcrabを再起動してください。理由はログにあります。"
   device_controls:
     show: "装置のコントロールを表示"
     hide: "装置のコントロールを隠す"
@@ -1428,6 +1503,8 @@ audio:
     none: "入力なし"
     tooltip: "入力：%{name} — クリックして切り替え"
     none_tooltip: "入力：入力なし — クリックして切り替え"
+    unread: "入力不明"
+    unread_tooltip: "Toolcrabは音声入力を確認できませんでした。システムがエラーを返しました。システムのサウンド設定で入力装置を選んでください。それでも直らない場合は、Toolcrabを再起動してください。理由はログにあります。"
   reason:
     no_bundle: "バンドルIDがないため、音量を記憶できませんでした。"
     toolcrab: "Toolcrab自体です。"
@@ -1445,11 +1522,11 @@ audio:
       devices: "このアプリではイコライザーを使えません：複数の装置で同時に再生しています。イコライザーを使えるのは 1 つの装置だけです。"
       toolcrab: "このアプリではイコライザーを使えません：Toolcrab がこのアプリから起動されたため、Toolcrab 自身の音も取り込んでしまいます。"
       capture: "今はこのアプリでイコライザーを使えません：システムが音のコピーを止めました。Toolcrab は数秒ごとに再試行します。"
-    failed: "サウンドシステムが処理を完了できませんでした（%{step}、エラー %{status}）。"
+    failed: "Toolcrabはこのアプリの音を調整できませんでした。音量をもう一度設定してください。それでも直らない場合は、Toolcrabを再起動してください。理由はログにあります。"
     no_microphone_access: "Toolcrab にはマイクの使用が許可されていません。"
     refused:
-      macos: "macOSがオーディオタップを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
-      others: "%{os}がオーディオキャプチャを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。%{settings_app}でToolcrabを許可してください。"
+      macos: "macOSがオーディオタップを拒否しました。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
+      others: "%{os}がオーディオキャプチャを拒否しました。オーディオ収録の許可がない可能性があります。%{settings_app}でToolcrabを許可してください。"
   permission:
     text:
       macos: "Toolcrabはアプリの音量を変更できません。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」で許可してください。"
@@ -1485,6 +1562,8 @@ audio:
     mic_mute_tooltip: "マイクを消音"
     mic_unmute: "マイクの消音を解除"
     no_mic_control: "この入力装置には消音機能がありません"
+    unread_mute_control: "Toolcrabはこの出力装置の消音機能を確認できませんでした。理由はログにあります。"
+    unread_mic_control: "Toolcrabはこの入力装置の消音機能を確認できませんでした。理由はログにあります。"
 
 awake:
   quick:
@@ -1493,6 +1572,11 @@ awake:
       others: "%{computer}をスリープさせない"
     "on": "スリープさせない：オン"
     "off": "スリープさせない：オフ"
+  failure:
+    text: "「スリープさせない」をオンにできませんでした: %{reason}"
+    no_way: "このシステムにはその方法がありません。代わりにシステムの設定でスリープまでの時間を変更してください。"
+    refused: "システムが拒否したか、実行できませんでした。もう一度お試しください。"
+    ended: "「スリープさせない」が自動的にオフになりました: システムが終了させました。もう一度オンにしてください。"
 
 clipboard:
   saving_off: "再起動すると元に戻る場合があります（保存はオフ）"
@@ -1620,6 +1704,8 @@ color:
     pick: "色を取得"
     pick_tooltip: "画面上の任意の場所から色を取得（Escでキャンセル）"
     pick_failed: "色を取得できませんでした: %{reason}"
+    pick_no_picker: "このデスクトップにはカラーピッカーがありません。代わりに色を入力またはペーストしてください。"
+    pick_refused: "デスクトップが拒否したか、実行できませんでした。もう一度お試しください。"
     no_colour: "まだ色がありません"
     input_placeholder: "色を入力またはペースト（例：#1e90ff）"
   format:
@@ -1942,17 +2028,16 @@ homebrew:
       macos: "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。"
       others: "%{name}はピン留めされています。先に%{terminal}でピン留めを解除してください。"
   failure:
-    not_found: "brewが見つかりません。"
-    spawn: "brewを実行できませんでした：%{error}"
+    not_found: "Homebrewが見つかりません。brew.shからインストールしてから、もう一度お試しください。"
+    spawn: "brewを実行できませんでした：%{reason}"
   check_error:
-    run: "brewを実行できませんでした：%{error}"
     timed_out:
       other: "「brew %{command}」が%{count}秒以内に終わりませんでした。"
     failed_exit: "「brew %{command}」が終了コード%{code}で失敗しました。"
-    failed_exit_detail: "「brew %{command}」が終了コード%{code}で失敗しました：%{detail}"
+    failed_exit_detail: "「brew %{command}」が終了コード%{code}で失敗しました。Homebrewのメッセージ：「%{detail}」"
     failed_signal: "「brew %{command}」がシグナルで停止されました。"
-    failed_signal_detail: "「brew %{command}」がシグナルで停止されました：%{detail}"
-    unreadable: "Homebrewの応答を読み取れませんでした：%{detail}"
+    failed_signal_detail: "「brew %{command}」がシグナルで停止されました。Homebrewのメッセージ：「%{detail}」"
+    unreadable: "Homebrewの応答を読み取れませんでした。Homebrewを更新してから、もう一度お試しください。理由はログにあります。"
 
 island:
   panel:
@@ -2105,7 +2190,9 @@ processes:
     not_yours: "このプロセスはほかのユーザのものです。"
     protected: "%{name}は%{os}に必要なため、ここから停止することはありません。"
     ended: "このプロセスは終了しました。"
-    failed: "プロセスを停止できませんでした：%{error}"
+    failed: "プロセスを停止できませんでした：%{reason}"
+    no_permission: "Toolcrabにはこのプロセスの停止が許可されていません。ほかのユーザまたはシステムのプロセスか、より高い権限で実行されているプロセスです。"
+    parents_unknown: "このプロセスがToolcrabを起動したかどうかを確認できなかったため、何も停止しませんでした。しばらくしてから、もう一度お試しください。"
     force_needed: "終了を依頼できません。強制停止でのみ停止できます。"
     survived_force: "強制停止後もまだ実行中です。"
 
@@ -2147,7 +2234,7 @@ read_aloud:
   read:
     starting: "読み上げを起動しています。少し待ってからもう一度お試しください。"
     helper_missing: "音声ヘルパーが見つかりません。Toolcrab をインストールし直してください。"
-    engine_failed: "音声エンジンが起動しませんでした: %{reason}"
+    engine_failed: "音声エンジンが起動しませんでした。Toolcrab を終了して、開き直してください。理由はログにあります。"
     no_model: "音声モデルがダウンロードされていません。設定 → 読み上げ でダウンロードしてください。"
     downloading: "音声モデルはまだダウンロード中です。終わってからもう一度お試しください。"
     download_failed: "音声モデルのダウンロードに失敗しました。設定 → 読み上げ でもう一度ダウンロードしてください。"
@@ -2158,6 +2245,18 @@ read_aloud:
     recording: "音声入力の録音中は何も読み上げません。"
     focus_stayed: "Toolcrab がフォーカスを保ったままだったため、選択範囲は読み上げられませんでした。テキストのあるアプリをクリックしてから「選択範囲を読み上げ」を使ってください。"
     failed: "読み上げに失敗しました: %{reason}"
+    why:
+      not_running: "読み上げがオフになっています。設定 → モジュール でオンにしてから、もう一度お試しください。"
+      clipboard: "クリップボードを読み取れませんでした。テキストをコピーし直してから、もう一度お試しください。"
+      selection: "選択したテキストを読み取れませんでした。コピーしてから「クリップボードを読み上げ」を使ってください。"
+      needs_accessibility: "Toolcrab には選択したテキストの読み取りが許可されていません。「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で許可してから、もう一度お試しください。"
+      no_output: "オーディオ出力がありません。スピーカーかヘッドフォンを接続するか、サウンド設定で出力装置を選んでください。"
+      output: "オーディオ出力に失敗しました。システムのサウンド設定で出力装置を確認してください。"
+      helper_not_allowed: "システムが音声ヘルパーの実行を許可しませんでした。Toolcrab をインストールし直してから、もう一度お試しください。"
+      helper_not_started: "音声ヘルパーが起動しませんでした。Toolcrab を終了して、開き直してください。理由はログにあります。"
+      model_not_loaded: "音声モデルを読み込めませんでした。もう一度お試しください。それでも失敗する場合は、設定 → 読み上げ でモデルを削除し、ダウンロードし直してください。"
+      engine_stopped: "音声エンジンが停止しました。もう一度お試しください。理由はログにあります。"
+      text_refused: "音声エンジンがテキストの一部を読み上げられませんでした。テキストの別の部分でお試しください。"
 
 text:
   selection:

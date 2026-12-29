@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use toolcrab_core::fault::Fault;
+
 use super::list::Port;
 
 /// After SIGTERM, the row offers Force stop when the process still runs this long after.
@@ -31,7 +33,10 @@ pub struct Me {
     pub protected: &'static [&'static str],
 }
 
-/// Why a stop was refused or did not happen.
+/// Why a stop was refused or did not happen. Its `Display` is the English text for agents and the
+/// CLI, with the raw detail; the screen has its own texts.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     /// pid 0 or 1 (the kernel and launchd), or a negative pid (a process group).
@@ -43,7 +48,10 @@ pub enum Reason {
     Protected(String),
     /// No process has the pid any more, or another one has it now.
     Ended,
-    Failed(String),
+    /// The system refused, though the process still runs.
+    Failed(Fault),
+    /// [`Me::ancestors`] cannot be read, so the process may be one of them.
+    ParentsUnknown,
     /// The polite stop could not be sent ([`toolcrab_platform::ForceNeeded`]); only Force ends it.
     ForceNeeded,
     /// Still running after a SIGKILL.
@@ -69,7 +77,11 @@ impl std::fmt::Display for Reason {
                 )
             }
             Reason::Ended => f.write_str("this process has ended"),
-            Reason::Failed(error) => write!(f, "the process was not stopped: {error}"),
+            Reason::Failed(fault) => write!(f, "the process was not stopped: {}", fault.reason),
+            Reason::ParentsUnknown => f.write_str(
+                "the process was not stopped: the system did not tell whether it started \
+                 Toolcrab; try again in a moment",
+            ),
             Reason::ForceNeeded => write!(
                 f,
                 "the process was not stopped: {}",
@@ -217,6 +229,7 @@ impl StopFlow {
             && now.saturating_duration_since(since) >= FORCE_AFTER
         {
             self.phase = if force {
+                log::warn!("process {}: {}", self.pid, Reason::SurvivedForce);
                 Phase::Failed(Reason::SurvivedForce)
             } else {
                 Phase::StillRunning(None)
@@ -623,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_polite_stop_that_failed_for_another_reason_ends_in_an_error_without_force() {
-        let failed = Reason::Failed("Access is denied.".into());
+        let failed = Reason::Failed(Fault::other("Access is denied."));
         let fake = FakeStopper {
             refuse: Some(failed.clone()),
             ..stopper(false)

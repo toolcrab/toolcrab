@@ -25,8 +25,10 @@ use gpui::{
 use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, StyledExt, h_flex, v_flex};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::glass::{self, Place};
+use toolcrab_ui::scroll::ChainScroll;
 use toolcrab_ui::{
     APP_ICON_IMAGE, APP_ICON_TILE, CloseSection, Lucide, Presentation, Section, icon_button, tokens,
 };
@@ -552,14 +554,15 @@ impl MainWindow {
         let home_row = SidebarMenuItem::new(home::title())
             .icon(Icon::from(Lucide::House))
             .active(shown == Some(home::ID))
-            .on_click(self.on_go(Request::Tools(Some(home::ID)), cx));
+            .on_first_click(self.on_go(Request::Tools(Some(home::ID)), cx));
         let rows: Vec<SidebarMenuItem> = std::iter::once(home_row)
             .chain(self.tools.iter().map(|section| {
                 let row = SidebarMenuItem::new(toolcrab_ui::t!(section.title_key))
                     .icon(section.icon.clone())
                     .active(Some(section.id) == shown)
-                    .on_click(self.on_go(Request::Tools(Some(section.id)), cx));
-                let ui = cx.global::<UiRegistry>().get(section.id).cloned();
+                    .on_first_click(self.on_go(Request::Tools(Some(section.id)), cx));
+                let id = section.id;
+                let ui = cx.global::<UiRegistry>().get(id).cloned();
                 match ui {
                     Some(ui) if ui.has_badge() => {
                         row.suffix(move |_, cx| updates_badge(ui.badge(cx)))
@@ -568,7 +571,9 @@ impl MainWindow {
                         if ui.tab_mark(cx) {
                             toolcrab_ui::warning_mark(cx).into_any_element()
                         } else {
-                            div().into_any_element()
+                            div()
+                                .debug_selector(move || format!("main-window-tool-{id}"))
+                                .into_any_element()
                         }
                     }),
                     None => row,
@@ -619,7 +624,8 @@ impl MainWindow {
                 Lucide::Settings,
                 toolcrab_ui::t!("main_window.tool.settings_tooltip", title = title),
             )
-            .on_click(self.on_go(Request::Settings(Some(page)), cx))
+            .debug_selector(|| "main-window-tool-settings".into())
+            .on_first_click(self.on_go(Request::Settings(Some(page)), cx))
         });
         let launcher = (section.id == toolcrab_launcher::ID).then(|| {
             icon_button(
@@ -628,7 +634,7 @@ impl MainWindow {
                 toolcrab_launcher::ui::contract::window_tooltip(cx),
             )
             .debug_selector(|| "main-window-launcher".into())
-            .on_click(|_, _, cx| crate::launcher_window::open(cx))
+            .on_first_click(|_, _, cx| crate::launcher_window::open(cx))
         });
         let actions = h_flex().gap_1().children(launcher).children(gear);
         self.render_page(
@@ -669,10 +675,11 @@ impl MainWindow {
                     .p(px(tokens::WINDOW_PADDING))
                     .child(
                         div()
-                            .id("main-window-tool")
+                            .id(("main-window-tool", view.entity_id()))
+                            .debug_selector(|| "main-window-tool".into())
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .overflow_y_revealing()
                             .child(view),
                     ),
             )
@@ -864,11 +871,15 @@ fn pinned_row(
     cx: &mut App,
 ) -> AnyElement {
     let border = cx.theme().sidebar_border;
+    let item = SidebarMenuItem::new(label)
+        .icon(icon)
+        .on_first_click(on_click);
     let menu = SidebarMenu::new()
-        .child(SidebarMenuItem::new(label).icon(icon).on_click(on_click))
+        .child(item)
         .render(id, window, cx)
         .into_any_element();
     v_flex()
+        .debug_selector(move || id.into())
         .w_full()
         .pt_2()
         .border_t_1()
@@ -922,9 +933,11 @@ impl Render for MainWindow {
 mod tests {
     use super::*;
 
+    mod clicks;
     #[cfg(target_os = "macos")]
     mod focus;
     mod refused;
+    mod reveal;
 
     const ALL: [&str; 7] = [
         "clipboard",

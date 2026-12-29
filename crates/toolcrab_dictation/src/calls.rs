@@ -64,12 +64,10 @@ impl Reply {
 
 impl Drop for Reply {
     fn drop(&mut self) {
-        let answer = self.answer.take().unwrap_or_else(|| {
-            Err(Refused {
-                error: Error::Failed(Fault::other(NO_ANSWER)),
-                reason: NO_ANSWER.into(),
-            })
-        });
+        let answer = self
+            .answer
+            .take()
+            .unwrap_or_else(|| no_answer(Error::Failed));
         let mut answers = lock(&self.answers);
         answers.running.remove(&self.number);
         if let Some(waits) = answers.waiting.remove(&self.number) {
@@ -81,6 +79,24 @@ impl Drop for Reply {
             answers.done.pop_first();
         }
     }
+}
+
+/// The refusal of a call that never got to its answer: [`Error::Logged`] when the log has why, else
+/// [`Error::Failed`].
+fn no_answer(error: fn(Fault) -> Error) -> Result<Value, Refused> {
+    Err(Refused {
+        error: error(Fault::other(NO_ANSWER)),
+        reason: NO_ANSWER.into(),
+    })
+}
+
+/// What `work` gives; `None`, and a log line, when it panics.
+fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
+    let done = catch_unwind(AssertUnwindSafe(work));
+    if done.is_err() {
+        log::error!("a call of the dictation panicked");
+    }
+    done.ok()
 }
 
 pub struct Calls {
@@ -102,9 +118,7 @@ impl Calls {
             .name("toolcrab-dictation-calls".into())
             .spawn(move || {
                 for job in inbox {
-                    if catch_unwind(AssertUnwindSafe(job)).is_err() {
-                        log::error!("a call of the dictation panicked");
-                    }
+                    caught(job);
                 }
             })?;
         Ok(Self {
@@ -131,17 +145,31 @@ impl Calls {
             answer: None,
             answers: self.answers.clone(),
         };
-        self.run(move || reply.give(work()));
+        let queued = self.queue(move || {
+            reply.give(caught(work).unwrap_or_else(|| no_answer(Error::Logged)));
+        });
+        if !queued {
+            let answer = no_answer(Error::Logged);
+            lock(&self.answers).done.insert(number, answer);
+        }
         number
     }
 
     /// Queues `work`, whose answer nobody asks for.
     pub fn run(&self, work: impl FnOnce() + Send + 'static) {
-        if let Some(jobs) = &self.jobs
-            && jobs.send(Box::new(work)).is_err()
-        {
+        self.queue(work);
+    }
+
+    /// Whether `work` is queued; when it cannot be, the log says why.
+    fn queue(&self, work: impl FnOnce() + Send + 'static) -> bool {
+        let queued = self
+            .jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(Box::new(work)).is_ok());
+        if !queued {
             log::error!("the dictation's call thread has ended");
         }
+        queued
     }
 
     /// The answer of call `number`, handed out once.
@@ -185,8 +213,10 @@ impl Drop for Calls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::refusal_text;
     use serde_json::json;
     use std::sync::mpsc::channel;
+    use toolcrab_core::testing::{capture_logs, logged_here};
 
     #[test]
     fn calls_run_in_order_and_each_answer_is_handed_out_once() {
@@ -281,13 +311,6 @@ mod tests {
     /// Longer than any call here takes: a wait past it is one without end.
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
-    fn no_answer() -> Refused {
-        Refused {
-            error: Error::Failed(Fault::other(NO_ANSWER)),
-            reason: NO_ANSWER.into(),
-        }
-    }
-
     #[test]
     fn a_call_that_panics_is_refused_and_the_next_ones_still_run() {
         let calls = Calls::start().unwrap();
@@ -299,8 +322,8 @@ mod tests {
         let asked = calls.submit(|| panic!("a test's panic"));
         let waits = calls.wait(waited);
         gate.send(()).unwrap();
-        assert_eq!(waits.recv_timeout(DEADLINE), Ok(Err(no_answer())));
-        assert_eq!(calls_done(&calls, asked), Err(no_answer()));
+        assert_eq!(waits.recv_timeout(DEADLINE), Ok(no_answer(Error::Logged)));
+        assert_eq!(calls_done(&calls, asked), no_answer(Error::Logged));
         assert_eq!(calls.answer(waited), Answer::Unknown, "it runs no more");
         calls.run(|| panic!("a test's panic"));
         let next = calls.submit(|| Ok(json!("next")));
@@ -322,13 +345,129 @@ mod tests {
         let waits = calls.wait(left);
         assert_eq!(calls.answer(left), Answer::Running);
         drop(inbox);
-        assert_eq!(waits.recv_timeout(DEADLINE), Ok(Err(no_answer())));
+        assert_eq!(waits.recv_timeout(DEADLINE), Ok(no_answer(Error::Failed)));
         let late = calls.submit(|| Ok(json!("too late")));
         assert_eq!(
             calls.wait(late).recv_timeout(DEADLINE),
-            Ok(Err(no_answer()))
+            Ok(no_answer(Error::Logged))
         );
         assert_eq!(calls.answer(late), Answer::Unknown, "handed out once");
+    }
+
+    /// What the call thread logged so far.
+    fn thread_lines(calls: &Calls) -> Vec<String> {
+        let (sender, lines) = channel();
+        calls.run(move || sender.send(logged_here()).unwrap());
+        lines.recv_timeout(DEADLINE).unwrap()
+    }
+
+    /// The sentence a view shows for the refusal `answer`, and what is logged here meanwhile.
+    fn told(answer: Result<Value, Refused>) -> (String, Vec<String>) {
+        let refused = answer.unwrap_err();
+        let before = logged_here().len();
+        let text = refusal_text("en", &refused.error);
+        (text, logged_here().split_off(before))
+    }
+
+    const DID_NOT_WORK: &str = "That did not work. Try again; the log says why.";
+
+    #[test]
+    fn a_call_that_panics_leaves_one_log_line_and_one_that_works_none() {
+        capture_logs();
+        let calls = Calls::start().unwrap();
+        let works = calls.submit(|| Ok(json!(1)));
+        assert_eq!(calls_done(&calls, works), Ok(json!(1)));
+        assert_eq!(thread_lines(&calls), [""; 0]);
+
+        let panicked = "a call of the dictation panicked";
+        let (gate, held) = channel::<()>();
+        let waited = calls.submit(move || {
+            held.recv().unwrap();
+            panic!("a test's panic")
+        });
+        let waits = calls.wait(waited);
+        gate.send(()).unwrap();
+        let answer = waits.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(answer.as_ref().unwrap_err().reason, NO_ANSWER);
+        assert_eq!(told(answer), (DID_NOT_WORK.into(), vec![]));
+        assert_eq!(thread_lines(&calls), [panicked]);
+
+        let asked = calls.submit(|| panic!("a test's panic"));
+        assert_eq!(
+            told(calls_done(&calls, asked)),
+            (DID_NOT_WORK.into(), vec![]),
+            "the same when it is asked for"
+        );
+        assert_eq!(thread_lines(&calls), [panicked; 2]);
+        calls.run(|| panic!("a test's panic"));
+        assert_eq!(
+            thread_lines(&calls),
+            [panicked; 3],
+            "nobody asks for that one"
+        );
+    }
+
+    #[test]
+    fn a_call_that_cannot_run_leaves_one_log_line() {
+        capture_logs();
+        let (jobs, inbox) = channel::<Job>();
+        let calls = Calls {
+            jobs: Some(jobs),
+            answers: Arc::default(),
+            thread: None,
+        };
+        let before = logged_here().len();
+        let left = calls.submit(|| Ok(json!("left in the queue")));
+        drop(inbox);
+        assert_eq!(logged_here().len(), before);
+        assert_eq!(
+            told(calls_done(&calls, left)),
+            (
+                DID_NOT_WORK.into(),
+                vec![format!("a change was refused: {NO_ANSWER}")]
+            ),
+            "nobody logged that one"
+        );
+
+        let before = logged_here().len();
+        let late = calls.submit(|| Ok(json!("too late")));
+        let answer = calls_done(&calls, late);
+        assert_eq!(answer.as_ref().unwrap_err().reason, NO_ANSWER);
+        assert_eq!(told(answer), (DID_NOT_WORK.into(), vec![]));
+        let ended = "the dictation's call thread has ended";
+        assert_eq!(logged_here().split_off(before), [ended]);
+        calls.run(|| ());
+        assert_eq!(logged_here().split_off(before), [ended; 2]);
+    }
+
+    #[test]
+    fn a_shutdown_answers_what_is_queued_and_logs_nothing() {
+        capture_logs();
+        let calls = Calls::start().unwrap();
+        let (gate, held) = channel::<()>();
+        let first = calls.submit(move || {
+            held.recv().unwrap();
+            Ok(json!(1))
+        });
+        let stopped = calls.submit(|| {
+            Err(Refused {
+                error: Error::Stopped,
+                reason: "stopped".into(),
+            })
+        });
+        let (first, stopped) = (calls.wait(first), calls.wait(stopped));
+        let (sender, lines) = channel();
+        calls.run(move || sender.send(logged_here()).unwrap());
+        let before = logged_here().len();
+        gate.send(()).unwrap();
+        drop(calls);
+        assert_eq!(first.recv(), Ok(Ok(json!(1))));
+        assert_eq!(
+            told(stopped.recv().unwrap()),
+            ("Dictation is not running yet.".into(), vec![])
+        );
+        assert_eq!(lines.recv().unwrap(), [""; 0]);
+        assert_eq!(logged_here().len(), before);
     }
 
     fn calls_done(calls: &Calls, number: u64) -> Result<Value, Refused> {

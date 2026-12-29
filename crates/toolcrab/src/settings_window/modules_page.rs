@@ -4,9 +4,10 @@
 //! storing a setting.
 
 use gpui::App;
-use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use gpui_component::setting::{SettingGroup, SettingItem, SettingPage};
 use toolcrab_core::FeatureInfo;
 use toolcrab_platform::Capabilities;
+use toolcrab_ui::settings_page::switch_field;
 use toolcrab_ui::t;
 
 use crate::Features;
@@ -16,17 +17,17 @@ pub(super) fn modules_page(title: String, capabilities: &Capabilities, cx: &App)
         .into_iter()
         .map(|feature| {
             let id = feature.id;
-            let field = SettingField::switch(
+            let name = t!(&format!("features.{id}.name"));
+            let field = switch_field(
+                name.clone(),
                 move |cx| cx.global::<Features>().0.is_running(id),
                 move |enabled, cx| crate::toggle_feature(id, enabled, cx),
             );
             let description = t!(&format!("features.{}.description", feature.id));
-            SettingItem::new(t!(&format!("features.{}.name", feature.id)), field).description(
-                match feature.limit {
-                    Some(limit) => format!("{description} {}", t!(limit)),
-                    None => description,
-                },
-            )
+            SettingItem::new(name, field).description(match feature.limit {
+                Some(limit) => format!("{description} {}", t!(limit)),
+                None => description,
+            })
         });
     SettingPage::new(title).group(SettingGroup::new().items(items))
 }
@@ -38,3 +39,6 @@ pub(super) fn listed(features: Vec<FeatureInfo>, capabilities: &Capabilities) ->
         .filter(|feature| capabilities.offers(feature.needs))
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

@@ -98,7 +98,7 @@ impl FeatureUi for ColorFeatureUi {
     }
 
     fn first_height(&self, cx: &App) -> f32 {
-        cx.global::<ColorUi>().0.read(cx).wanted_height()
+        cx.global::<ColorUi>().0.read(cx).wanted_height(cx)
     }
 
     fn build_section(

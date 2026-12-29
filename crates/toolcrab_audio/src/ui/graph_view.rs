@@ -17,6 +17,7 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, ThemeStyled, h_flex, v_flex};
 use toolcrab_platform::equalizer::{BANDS, BandKind, EqBand, EqCurve, MAX_BAND_DB};
+use toolcrab_ui::clicks::{OnEachClick, OnEachPress, OnFirstClick};
 use toolcrab_ui::{t, tokens};
 
 use super::graph::{
@@ -632,12 +633,13 @@ impl GraphView {
                 this.open_controls(slot, window, cx)
             }))
             // Else any mouse button would focus this point, also where `press` takes another.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_each_press(None, |_, window, _| window.prevent_default())
             .when(focus.is_focused(window), |this| {
                 this.focus_ring_style(window, cx)
             })
     }
 
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     fn add_button(&self, cx: &Context<Self>) -> Button {
         let full = no_room(&self.curve);
         Button::new("eq-add-point")
@@ -651,9 +653,10 @@ impl GraphView {
             .when_some(full, |this, reason| {
                 this.tooltip(toolcrab_ui::tooltip::text(reason))
             })
-            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
+            .on_each_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
     }
 
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     fn remove_button(&self, cx: &Context<Self>) -> Button {
         let selected = self.selected();
         Button::new("eq-remove-point")
@@ -664,7 +667,7 @@ impl GraphView {
             .track_focus(&self.remove_focus)
             .disabled(self.disabled || selected.is_none())
             .map(|this| match selected {
-                Some(slot) => this.on_click(
+                Some(slot) => this.on_first_click(
                     cx.listener(move |this, _, window, cx| this.remove(slot, window, cx)),
                 ),
                 None => this.tooltip(toolcrab_ui::tooltip::text(t!(
@@ -696,7 +699,9 @@ impl GraphView {
                     .when_some(kind_name(&self.curve, slot, kind), |this, name| {
                         this.accessibility_label(name)
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_kind(slot, kind, cx))),
+                    .on_first_click(
+                        cx.listener(move |this, _, _, cx| this.set_kind(slot, kind, cx)),
+                    ),
                 None => button.tooltip(toolcrab_ui::tooltip::text(t!(
                     "audio.equalizer.select_point"
                 ))),
@@ -2311,7 +2316,20 @@ pub(super) mod tests {
                 click_count: clicks,
                 first_mouse: false,
             });
-            self.up((x, y), MouseButton::Left);
+            self.cx.simulate_event(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: clicks,
+            });
+        }
+
+        /// The `clicks`th click in a row on the button `id`.
+        fn click_button(&mut self, id: &'static str, clicks: usize) {
+            let at = self.cx.debug_bounds(id).expect(id).center();
+            self.click_at((f32::from(at.x), f32::from(at.y)), clicks);
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
         }
 
         fn double_click(&mut self, at: (f32, f32)) {
@@ -2384,6 +2402,50 @@ pub(super) mod tests {
                 .iter()
                 .any(|event| matches!(event, GraphEvent::DragEnded(_)))
         );
+    }
+
+    #[gpui::test]
+    fn add_point_takes_each_click_of_a_row_that_began_on_it(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        shown.start(filled(1));
+        let points = |shown: &mut Shown| shown.curve().bands.iter().flatten().count();
+        for (id, click_count, count) in [
+            ("eq-add-point", 2, 1),
+            ("eq-add-point", 1, 2),
+            ("eq-add-point", 2, 3),
+            ("eq-add-point", 3, 4),
+            ("eq-remove-point", 1, 3),
+            ("eq-add-point", 2, 3),
+            ("eq-add-point", 1, 4),
+        ] {
+            shown.click_button(id, click_count);
+            assert_eq!(points(&mut shown), count, "{id}: {click_count}");
+        }
+        for click_count in 2..=BANDS + 2 {
+            shown.click_button("eq-add-point", click_count);
+        }
+        assert_eq!(points(&mut shown), BANDS, "off once the curve is full");
+    }
+
+    #[gpui::test]
+    fn remove_point_and_the_kinds_take_the_first_click_only(cx: &mut TestAppContext) {
+        let mut shown = Shown::new(cx);
+        for id in ["eq-remove-point", "eq-kind-low-shelf"] {
+            let before = filled(3);
+            shown.start(before);
+            shown.set(|graph, cx| graph.set_selected(Some(0), cx));
+            for click_count in [2, 3] {
+                shown.click_button(id, click_count);
+                assert_eq!(shown.curve(), before, "{id}: {click_count}");
+            }
+            shown.click_button(id, 1);
+            let after = shown.curve();
+            assert_ne!(after, before, "{id}");
+            for click_count in [2, 3] {
+                shown.click_button(id, click_count);
+                assert_eq!(shown.curve(), after, "{id}: {click_count}");
+            }
+        }
     }
 
     #[gpui::test]

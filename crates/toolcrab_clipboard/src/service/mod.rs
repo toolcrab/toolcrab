@@ -1758,6 +1758,7 @@ mod tests {
     use std::time::Instant;
     use toolcrab_core::testing::{fake_private_key, fake_token};
     use toolcrab_core::{Command, as_agent};
+    use toolcrab_platform::owner_only::temp_path;
 
     const POLL: Duration = Duration::from_millis(5);
 
@@ -3559,11 +3560,11 @@ mod tests {
     /// Makes every save of `history.json` fail and leaves the file itself alone: its temp file
     /// is a folder.
     fn block_saves(dir: &std::path::Path) {
-        fs::create_dir_all(dir.join("history.json.tmp").join("blocked")).unwrap();
+        fs::create_dir_all(temp_path(&dir.join("history.json")).join("blocked")).unwrap();
     }
 
     fn unblock_saves(dir: &std::path::Path) {
-        fs::remove_dir_all(dir.join("history.json.tmp")).unwrap();
+        fs::remove_dir_all(temp_path(&dir.join("history.json"))).unwrap();
     }
 
     /// The files the entries of `history.json` on disk name.
@@ -4925,11 +4926,11 @@ mod tests {
                 fs::write(dir.join("images").join(name), b"x").unwrap();
             }
             for i in 0..orphans {
-                for name in [format!("gone{i}.html"), format!("gone{i}.rtf.tmp")] {
+                for name in [format!("gone{i}.html"), format!("gone{i}.rtf.toolcrab-tmp")] {
                     fs::write(dir.join("rich").join(name), b"x").unwrap();
                 }
                 fs::write(dir.join("rich").join(format!("gone{i}.html.tmp")), b"x").unwrap();
-                for name in [format!("gone{i}.png"), format!("gone{i}.png.tmp")] {
+                for name in [format!("gone{i}.png"), format!("gone{i}.png.toolcrab-tmp")] {
                     fs::write(dir.join("images").join(name), b"x").unwrap();
                 }
             }

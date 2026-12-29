@@ -8,6 +8,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Task, Window};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::{Lucide, QuickItem, QuickShape};
 
 use crate::AwakeHandle;
@@ -68,18 +69,66 @@ impl Render for AwakeButton {
         let on = self.handle.is_on();
         let dispatch = self.dispatch.clone();
         let entity = cx.entity();
-        toolcrab_ui::quick_toggle("quick-awake", Lucide::Coffee, on, false, tooltip(on)).on_click(
-            move |_, _, cx| {
+        toolcrab_ui::quick_toggle("quick-awake", Lucide::Coffee, on, false, tooltip(on))
+            .debug_selector(|| "quick-awake".into())
+            .on_first_click(move |_, _, cx| {
                 dispatch(Command::new(crate::SET, json!({})), cx);
                 entity.update(cx, |_, cx| cx.notify());
-            },
-        )
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext};
+
     use super::*;
+    use crate::AwakeFeature;
+    use crate::service::tests::FakeSpawner;
+
+    #[gpui::test]
+    fn a_double_click_on_the_button_switches_keep_awake_once(cx: &mut TestAppContext) {
+        let spawner = FakeSpawner::default();
+        let feature = AwakeFeature::with_spawner(Box::new(spawner.clone()));
+        let handle = feature.awake_handle();
+        let runner = handle.clone();
+        let dispatch: Dispatch = Rc::new(move |command, _| {
+            assert_eq!(command, Command::new(crate::SET, json!({})));
+            runner.set(None).is_ok()
+        });
+        cx.update(gpui_component::init);
+        let shown = handle.clone();
+        let (_, cx) = cx.add_window_view(|_, cx| AwakeButton::new(shown, dispatch, cx));
+        cx.run_until_parked();
+        let position = cx.debug_bounds("quick-awake").unwrap().center();
+        let button = MouseButton::Left;
+        for (row, on, failed) in [
+            (1, true, None),
+            (2, false, None),
+            (3, false, Some(1)),
+            (4, false, Some(2)),
+        ] {
+            spawner.0.lock().unwrap().fail = failed.is_some();
+            for click_count in [1, 2, 3] {
+                cx.simulate_event(MouseDownEvent {
+                    button,
+                    position,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.simulate_event(MouseUpEvent {
+                    button,
+                    position,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                assert_eq!(handle.is_on(), on, "row {row}, click {click_count}");
+                let failures = handle.failure().map(|failure| failure.number);
+                assert_eq!(failures, failed, "row {row}, click {click_count}");
+            }
+        }
+    }
 
     #[test]
     fn the_tooltip_says_the_state() {

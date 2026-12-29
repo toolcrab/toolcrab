@@ -13,7 +13,7 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::PanelPlace;
 use toolcrab_core::setting::SettingSpec;
@@ -22,6 +22,7 @@ use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Action, Item, Target, Tone};
+use toolcrab_ui::failure_line::failure_line;
 use toolcrab_ui::feature::{
     Done, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec,
 };
@@ -45,7 +46,7 @@ use crate::service::{
     AfterStop, AudioDays, Failure, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, MicGate, Shared};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::OnFirstClick;
 
 /// The texts of the service's notices and of its island activity; the service names them by
 /// these keys.
@@ -528,10 +529,11 @@ fn model_state_row(advice: Option<Advice>) -> Row {
                 .when_some(switch, |row, id| {
                     row.child(
                         Button::new("dictation-model-advice")
+                            .debug_selector(|| "dictation-model-advice".into())
                             .label(t!("settings.dictation.model_advice_use"))
                             .small()
                             .flex_none()
-                            .on_click(move |_, _, cx| {
+                            .on_first_click(move |_, _, cx| {
                                 host::store("dictation.model", json!(id), cx)
                             }),
                     )
@@ -551,6 +553,9 @@ fn other_models_field() -> Control {
         other_models(window, cx)
     })
 }
+
+/// The [`failure_line`] of a refused Delete of a model, under the list of models.
+const MODEL_DELETE_REFUSED: &str = "dictation-model-delete-refused";
 
 /// The Delete of a downloaded model.
 #[derive(Default)]
@@ -578,14 +583,14 @@ impl ModelDelete {
 fn other_models(window: &mut Window, cx: &mut App) -> AnyElement {
     let delete =
         window.use_keyed_state("dictation-model-delete", cx, |_, _| ModelDelete::default());
+    model_list(&delete, cx)
+}
+
+/// The list of [`other_models`]; under it, why the last `delete` was refused.
+fn model_list(delete: &Entity<ModelDelete>, cx: &App) -> AnyElement {
     let deleting = delete.read(cx).change.under_way();
-    let refused = delete.read(cx).refused.clone().map(|reason| {
-        div()
-            .debug_selector(|| "dictation-model-delete-refused".into())
-            .text_xs()
-            .text_color(cx.theme().danger)
-            .child(reason)
-    });
+    let refused = (delete.read(cx).refused.clone())
+        .map(|reason| failure_line(MODEL_DELETE_REFUSED, Tone::Error, reason, cx));
     let chosen = dictation_settings(cx).model().id;
     let others = cx
         .try_global::<DictationUi>()
@@ -615,9 +620,9 @@ fn other_models(window: &mut Window, cx: &mut App) -> AnyElement {
                 .debug_selector(move || format!("dictation-model-delete-{id}"))
                 .flex_none()
                 .disabled(deleting)
-                .on_click(first_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     delete.update(cx, |delete, cx| delete.send(id, cx));
-                })),
+                }),
             )
     });
     v_flex()
@@ -1144,12 +1149,16 @@ fn page_groups(
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext, Axis, Render, px};
+    use gpui_component::setting::RenderOptions;
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
     use toolcrab_ui::testing::{TestSettings, quiet_host};
 
     use super::super::sending::testing;
     use super::*;
+    use crate::commands::refusal_text;
     use crate::service::testing::{rig, wait_for};
-    use crate::service::{self, DownloadFailure, FailureCause};
+    use crate::service::{self, Cause, DownloadFailure, Error, FailureCause, Fault};
     use toolcrab_platform::Capabilities;
 
     #[test]
@@ -2353,6 +2362,39 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_double_click_on_the_advised_model_chooses_it_once(cx: &mut gpui::TestAppContext) {
+        testing::install(rig("ui-model-advice"), cx);
+        cx.update(|cx| {
+            cx.set_global(Sent::default());
+            cx.set_global(host::Host {
+                store: |name, value, cx| {
+                    let stored = Command::new(name, value);
+                    cx.global_mut::<Sent>().0.push(stored);
+                },
+                ..quiet_host()
+            });
+        });
+        let advice = Advice::Switch {
+            id: SMALL_Q5,
+            light: true,
+        };
+        let Control::Custom { draw, .. } = model_state_row(Some(advice)).control else {
+            panic!("the row draws itself");
+        };
+        let (_, cx) = cx.add_window_view(|_, _| {
+            testing::Page::new(move |window, cx| draw(&RenderOptions::new(), window, cx))
+        });
+        let chosen = [Command::new("dictation.model", json!(SMALL_Q5))];
+        for (click_count, acts) in [(2, false), (3, false), (1, true), (2, false), (3, false)] {
+            let at = testing::middle("dictation-model-advice", cx);
+            testing::click_at(at, click_count, cx);
+            let stored = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0));
+            let expected = if acts { &chosen[..] } else { &[] };
+            assert_eq!(stored, expected, "click {click_count}");
+        }
+    }
+
     /// The service has the model chosen that the page lists as another one, until its settings
     /// follow.
     #[gpui::test]
@@ -2397,5 +2439,96 @@ mod tests {
         assert!(cx.debug_bounds(TRASH).is_none(), "deleted on a retry");
         assert!(cx.debug_bounds(REFUSED).is_none());
         assert_eq!(shared.read_snapshot(|s| s.downloaded.len()), Some(0));
+    }
+
+    struct Deleting(Entity<ModelDelete>);
+
+    impl Global for Deleting {}
+
+    /// The settings page with only the row of the other models, over the [`Deleting`] global.
+    struct ModelsPage(Axis);
+
+    impl Render for ModelsPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let list = |_: &RenderOptions, _: &mut Window, cx: &mut App| {
+                model_list(&cx.global::<Deleting>().0, cx)
+            };
+            let page = PageSpec {
+                id: ID,
+                label_key: key!("settings.dictation.other_models"),
+                icon: Lucide::Mic,
+                rank: 0,
+                groups: Rc::new(move |_, _| {
+                    let label = Text::Key(key!("settings.dictation.other_models"));
+                    let row = Row::new(label, Control::custom("models", list)).vertical();
+                    vec![Group::new().row(row)]
+                }),
+            };
+            let page = page.render(self.0, &Settings::default(), &Capabilities::ALL);
+            div().size_full().child(
+                gpui_component::setting::Settings::new("settings")
+                    .sidebar_width(px(200.0))
+                    .page(page),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn why_a_model_was_not_deleted_is_whole_in_its_settings_row(cx: &mut gpui::TestAppContext) {
+        const TEXT: &str = "dictation-model-delete-refused-text";
+        const ROW: &str = "custom-row-control";
+        testing::install(rig("ui-model-why"), cx);
+        let delete = cx.update(|cx| {
+            let model = cx.global::<DictationUi>().0.clone();
+            model.update(cx, |model, _| model.downloaded = vec!["one"]);
+            let delete = cx.new(|_| ModelDelete::default());
+            cx.set_global(Deleting(delete.clone()));
+            delete
+        });
+        let error = Error::Failed(Fault {
+            cause: Cause::NoPermission,
+            reason: "raw".into(),
+        });
+        let longest = toolcrab_ui::i18n::available()
+            .into_iter()
+            .map(|locale| refusal_text(locale, &error))
+            .max_by_key(|text| text.chars().count())
+            .unwrap();
+        for (width, layout, wraps) in [
+            (480.0, Axis::Vertical, true),
+            (760.0, Axis::Horizontal, true),
+            (2_000.0, Axis::Horizontal, false),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| ModelsPage(layout));
+            cx.simulate_resize(gpui::size(px(width), px(600.0)));
+            let mut drawn = |reason: Option<&str>| {
+                let reason = reason.map(String::from);
+                cx.update(|_, cx| delete.update(cx, |delete, _| delete.refused = reason));
+                for _ in 0..2 {
+                    testing::draw(cx);
+                    cx.run_until_parked();
+                }
+                let row = cx.debug_bounds(ROW).expect(ROW);
+                let line = cx.debug_bounds(MODEL_DELETE_REFUSED);
+                (row, line, cx.debug_bounds(TEXT))
+            };
+            let (before, none, _) = drawn(None);
+            assert!(none.is_none());
+            let shown = ["Not done.", &longest].map(|text| (text, drawn(Some(text))));
+            assert_eq!(drawn(None), (before, None, None), "given back");
+            for (text, (row, line, words)) in shown {
+                let line = line.expect("the failure line");
+                let room = f32::from(before.size.width);
+                let whole = cx.update(|_, cx| failure_height(text, room, cx));
+                let at = format!("{width}: {text}");
+                assert_eq!(line.size, gpui::size(px(room), px(whole)), "{at}");
+                assert_eq!(words.expect(TEXT).size.height, line.size.height, "{at}");
+                assert!(line.right() <= px(width), "{at}");
+                assert_eq!(row.bottom(), line.bottom(), "{at}: the row holds it");
+                assert!(row.size.height >= before.size.height + px(whole), "{at}");
+                let long = text == longest;
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, long && wraps, "{at}");
+            }
+        }
     }
 }

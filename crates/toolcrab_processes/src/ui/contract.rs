@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::{App, Global, Window};
 use gpui_component::Sizable;
 use gpui_component::button::Button;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{FeatureUi, HasUi, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, Section, host, key, t};
@@ -57,6 +58,19 @@ fn live_for(key: &str) -> Option<fn(&mut App)> {
         "view" | "sort" => Some(apply),
         _ => None,
     }
+}
+
+/// The button that leads to the Agents page.
+fn open_agents() -> Control {
+    Control::custom("open-agents-page", |options, _, _| {
+        capped(Button::new("open-agents-page"), options.layout())
+            .label(t!("settings.processes.open_agents"))
+            .small()
+            .on_first_click(|_, _, cx| {
+                cx.defer(|cx| host::show_settings("agents", cx));
+            })
+            .into_any_element()
+    })
 }
 
 pub struct ProcessesFeatureUi {
@@ -119,18 +133,9 @@ impl FeatureUi for ProcessesFeatureUi {
             icon: Lucide::Cpu,
             rank: 90,
             groups: Rc::new(|_, _| {
-                let open = Control::custom("open-agents-page", |options, _, _| {
-                    capped(Button::new("open-agents-page"), options.layout())
-                        .label(t!("settings.processes.open_agents"))
-                        .small()
-                        .on_click(|_, _, cx| {
-                            cx.defer(|cx| host::show_settings("agents", cx));
-                        })
-                        .into_any_element()
-                });
                 vec![
                     Group::new().row(
-                        Row::new(Text::Key(key!("settings.processes.agents")), open)
+                        Row::new(Text::Key(key!("settings.processes.agents")), open_agents())
                             .description(Text::Key(key!("settings.processes.agents_description"))),
                     ),
                 ]
@@ -146,6 +151,66 @@ impl FeatureUi for ProcessesFeatureUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, point, px};
+    use gpui_component::setting::RenderOptions;
+    use toolcrab_ui::host::Host;
+    use toolcrab_ui::testing::quiet_host;
+
+    /// The settings pages that were opened.
+    #[derive(Default)]
+    struct Opened(Vec<&'static str>);
+
+    impl Global for Opened {}
+
+    struct AgentsButton(Control);
+
+    impl gpui::Render for AgentsButton {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let Control::Custom { draw, .. } = &self.0 else {
+                panic!("not a drawn control");
+            };
+            draw(&RenderOptions::new(), window, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_open_agents_opens_the_page_once(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Opened::default());
+            cx.set_global(Host {
+                show_settings: |page, cx| cx.global_mut::<Opened>().0.push(page),
+                ..quiet_host()
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| AgentsButton(open_agents()));
+        cx.run_until_parked();
+        let position = point(px(8.0), px(8.0));
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            cx.read_global(|opened: &Opened, _| opened.0.clone()),
+            ["agents"]
+        );
+    }
 
     #[test]
     fn only_the_known_keys_have_an_apply() {

@@ -9,11 +9,12 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Axis, Context, SharedString, Window, div, px};
+use gpui::{Anchor, AnyView, App, Axis, Context, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_island::ui::Panel;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
 use toolcrab_ui::feature::{UiRegistry, WidgetSpec};
 use toolcrab_ui::layout::{Row, Span, rows};
 use toolcrab_ui::sortable::{Sortable, merge_subset};
@@ -607,15 +608,19 @@ fn add_button(
         .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
             "widgets.panel.add_tooltip"
         )))
-        .dropdown_menu(move |menu, _, _| {
-            addable.iter().fold(menu, |menu, widget| {
-                let widget = *widget;
-                menu.item(
-                    PopupMenuItem::new(widget.label())
-                        .on_click(move |_, _, cx| add(place, widget, cx)),
-                )
-            })
+        .menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
+            add_menu(menu, place, &addable)
         })
+}
+
+/// `menu` with an item per widget of `addable` that adds it to `place`.
+fn add_menu(menu: PopupMenu, place: Place, addable: &[Widget]) -> PopupMenu {
+    addable.iter().fold(menu, |menu, &widget| {
+        menu.item(
+            PopupMenuItem::new(widget.label())
+                .on_first_click(move |_, _, cx| add(place, widget, cx)),
+        )
+    })
 }
 
 /// The "+" at the end of the island's quick strip while the panel is empty.
@@ -740,7 +745,8 @@ impl PanelView {
         .size(px(tokens::WIDGET_CONTROL))
         .tab_stop(true)
         .tooltip(toolcrab_ui::tooltip::text(remove_tooltip(widget)))
-        .on_click(move |_, _, cx| remove(place, widget, cx));
+        .debug_selector(move || format!("widget-remove-{}", widget.name()))
+        .on_first_click(move |_, _, cx| remove(place, widget, cx));
         let wide_button = Button::new(SharedString::from(format!("widget-wide-{}", widget.name())))
             .icon(if full {
                 Lucide::Minimize2
@@ -753,7 +759,8 @@ impl PanelView {
             .tab_stop(true)
             .disabled(!toggles)
             .tooltip(toolcrab_ui::tooltip::text(width_tooltip(full, toggles)))
-            .on_click(move |_, _, cx| set_wide(place, widget, !full, cx));
+            .debug_selector(move || format!("widget-wide-{}", widget.name()))
+            .on_first_click(move |_, _, cx| set_wide(place, widget, !full, cx));
         let controls = v_flex()
             .flex_none()
             .justify_between()
@@ -862,7 +869,10 @@ impl Render for PanelView {
     reason = "the widgets are written like the variants of `Span` that they are paired with"
 )]
 mod tests {
+    use gpui::{Entity, Pixels, Point, TestAppContext, VisualTestContext, point};
+
     use super::*;
+    use crate::settings_window::agents_page::tests::click;
     use Span::*;
 
     const Cpu: Widget = Widget("cpu");
@@ -1343,5 +1353,147 @@ mod tests {
             width_tooltip(false, false),
             "Full width (no room left in the panel)"
         );
+    }
+
+    fn start(ids: &[&str], cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::store_for_test(cx, Settings::default());
+            let place = Place::Home;
+            settings::update(cx, |settings| {
+                settings.set_key(place.section(), place.list_key(), list(ids));
+            });
+        });
+    }
+
+    /// Home's panel with every widget running, in a window.
+    fn home(cx: &mut TestAppContext) -> (Entity<PanelView>, &mut VisualTestContext) {
+        let (panel, window) = cx.add_window_view(|_, _| PanelView {
+            place: Place::Home,
+            shown: Vec::new(),
+            views: Vec::new(),
+            addable: Vec::new(),
+        });
+        redraw(&panel, window);
+        (panel, window)
+    }
+
+    /// Draws the panel as it is saved now.
+    fn redraw(panel: &Entity<PanelView>, window: &mut VisualTestContext) {
+        panel.update(window, |panel, cx| {
+            panel.shown = shown_in(Place::Home, settings::get(cx), &ALL);
+            panel.views = panel
+                .shown
+                .iter()
+                .map(|_| cx.new(|_| Unknown).into())
+                .collect();
+            cx.notify();
+        });
+        window.run_until_parked();
+    }
+
+    fn centre(window: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
+        window.debug_bounds(selector).expect(selector).center()
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_remove_keeps_the_widget_that_moves_under_the_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        start(&["cpu", "gpu", "memory"], cx);
+        let (panel, window) = home(cx);
+        let at = centre(window, "widget-remove-cpu");
+        for (click_count, left) in [
+            (1, vec![Gpu, Memory]),
+            (2, vec![Gpu, Memory]),
+            (3, vec![Gpu, Memory]),
+            (1, vec![Memory]),
+        ] {
+            click(window, at, click_count);
+            redraw(&panel, window);
+            assert_eq!(
+                window.update(|_, cx| list_now(Place::Home, cx)),
+                left,
+                "click {click_count}"
+            );
+            if left.len() == 2 {
+                assert_eq!(centre(window, "widget-remove-gpu"), at, "it took the place");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_width_widens_once_and_the_next_click_narrows(cx: &mut TestAppContext) {
+        start(&["cpu"], cx);
+        let (panel, window) = home(cx);
+        let at = centre(window, "widget-wide-cpu");
+        for (click_count, wide) in [(1, vec![Cpu]), (2, vec![Cpu]), (1, vec![]), (2, vec![])] {
+            click(window, at, click_count);
+            redraw(&panel, window);
+            assert_eq!(
+                window.update(|_, cx| wide_now(Place::Home, cx)),
+                wide,
+                "click {click_count}"
+            );
+            assert_eq!(centre(window, "widget-wide-cpu"), at, "it stays in place");
+        }
+    }
+
+    struct AddToHome;
+
+    impl Render for AddToHome {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let button = add_button("add", Place::Home, vec![Gpu, Memory], 20.0, cx);
+            div()
+                .flex()
+                .items_start()
+                .child(div().debug_selector(|| "widgets-add".into()).child(button))
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_plus_leaves_its_list_open(cx: &mut TestAppContext) {
+        start(&["cpu"], cx);
+        let (_, window) = cx.add_window_view(|_, _| AddToHome);
+        window.run_until_parked();
+        let plus = window.debug_bounds("widgets-add").unwrap();
+        let first_item = point(plus.left() + px(20.0), plus.bottom() + px(20.0));
+        for click_count in [1, 2] {
+            click(window, plus.center(), click_count);
+        }
+        click(window, first_item, 1);
+        assert_eq!(
+            window.update(|_, cx| list_now(Place::Home, cx)),
+            [Cpu, Gpu],
+            "the list was open"
+        );
+    }
+
+    struct AddList(Entity<PopupMenu>);
+
+    impl Render for AddList {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_second_click_of_a_row_that_opened_the_add_list_adds_nothing(cx: &mut TestAppContext) {
+        start(&["cpu"], cx);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            AddList(PopupMenu::build(window, cx, |menu, _, _| {
+                add_menu(menu, Place::Home, &[Gpu, Memory])
+            }))
+        });
+        window.run_until_parked();
+        let first_item = point(px(20.0), px(16.0));
+        for (click_count, shown) in [(2, vec![Cpu]), (3, vec![Cpu]), (1, vec![Cpu, Gpu])] {
+            click(window, first_item, click_count);
+            assert_eq!(
+                window.update(|_, cx| list_now(Place::Home, cx)),
+                shown,
+                "click {click_count}"
+            );
+        }
     }
 }

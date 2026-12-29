@@ -558,6 +558,88 @@ fn a_development_build_is_unmanaged_and_an_update_test_build_is_not_taken_for_on
     );
 }
 
+/// A temp folder, without links in its path, with a fake app bundle in it, and the program in the
+/// bundle.
+#[cfg(target_os = "macos")]
+fn fake_app(name: &str) -> (toolcrab_core::testing::TempDir, PathBuf, PathBuf) {
+    let temp = toolcrab_core::testing::TempDir::new(name);
+    let dir = std::fs::canonicalize(temp.join("")).unwrap();
+    let program = dir.join("Toolcrab.app/Contents/MacOS/toolcrab");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "x").unwrap();
+    (temp, dir, program)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_started_through_a_link_is_the_app_that_the_link_leads_to() {
+    use std::os::unix::fs::symlink;
+
+    let (_temp, dir, program) = fake_app("update-linked-app");
+    let bundle = dir.join("Toolcrab.app");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    symlink(&program, bin.join("toolcrab")).unwrap();
+    symlink("toolcrab", bin.join("again")).unwrap();
+    symlink(&bundle, bin.join("Linked.app")).unwrap();
+    let good = BundleFacts {
+        translocated: false,
+        read_only_volume: false,
+        folder_writable: true,
+        signed_by_us: true,
+    };
+    for started in [
+        program.clone(),
+        bin.join("toolcrab"),
+        bin.join("again"),
+        bin.join("Linked.app/Contents/MacOS/toolcrab"),
+    ] {
+        let seen = facts_of(started.clone(), true, |exe| {
+            assert_eq!(exe, program, "the probe looks at the program itself");
+            Some(good)
+        });
+        let app = MacApp {
+            bundle: bundle.clone(),
+            in_place: true,
+        };
+        assert_eq!(install::kind(&seen), Install::MacApp(app), "{started:?}");
+        let probed = facts_of(started.clone(), true, bundle_facts).bundle;
+        let unsigned = BundleFacts {
+            signed_by_us: false,
+            ..good
+        };
+        assert_eq!(probed, Some(unsigned), "{started:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_path_that_leads_to_no_app_is_taken_as_it_is() {
+    use std::os::unix::fs::symlink;
+
+    let (_temp, dir, program) = fake_app("update-dead-link");
+    let kind_of = |started: &Path| {
+        let seen = facts_of(started.to_path_buf(), true, bundle_facts);
+        install::kind(&seen)
+    };
+    let (dead, one, two) = (dir.join("dead"), dir.join("one"), dir.join("two"));
+    symlink(dir.join("nowhere"), &dead).unwrap();
+    symlink(&two, &one).unwrap();
+    symlink(&one, &two).unwrap();
+    let (loose, linked) = (dir.join("loose"), dir.join("linked"));
+    std::fs::write(&loose, "x").unwrap();
+    symlink(&loose, &linked).unwrap();
+    for started in [&dead, &one, &loose, &linked, Path::new("")] {
+        assert_eq!(kind_of(started), Install::Unmanaged, "{started:?}");
+    }
+    std::fs::remove_file(&program).unwrap();
+    let app = MacApp {
+        bundle: dir.join("Toolcrab.app"),
+        in_place: false,
+    };
+    assert_eq!(kind_of(&program), Install::MacApp(app), "gone since");
+}
+
 #[test]
 fn the_test_server_replaces_github_only_in_an_update_test_build() {
     let pointed =

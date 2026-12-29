@@ -14,6 +14,8 @@ use gpui_component::setting::RenderOptions;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::attention::Tone;
+use toolcrab_ui::failure_line::failure_line;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{Lucide, icon_button, t};
 
@@ -22,7 +24,7 @@ use super::logic::{replacement_label, replacement_to_add};
 use super::sending::{Change, send_and_wait, send_detached};
 use crate::commands::{REPLACEMENT_ADD, REPLACEMENT_REMOVE};
 use crate::service::replacements;
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::OnFirstClick;
 
 /// About eight rows of a list.
 const LIST_MAX_HEIGHT: f32 = 220.0;
@@ -33,6 +35,10 @@ const LINE_GAP: f32 = 4.0;
 const BOX_PADDING: f32 = 4.0;
 /// The user's pairs up to this many show without the scrolling box.
 const MINE_UNBOXED: usize = 6;
+/// The [`failure_line`] of a refused remove, under the list.
+const REMOVE_REFUSED: &str = "dictation-replacements-remove-refused";
+/// The [`failure_line`] of a refused Add, under the fields.
+const ADD_REFUSED: &str = "dictation-replacements-add-refused";
 
 /// The fields of a new pair, made on the first draw: an input needs the window.
 struct Form {
@@ -227,9 +233,9 @@ fn line(form: &Entity<Form>, i: usize, cx: &App) -> AnyElement {
             icon_button(id, Lucide::X, t!("settings.dictation.replacement_remove"))
                 .debug_selector(move || selector)
                 .flex_none()
-                .on_click(first_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     form.update(cx, |form, cx| form.remove(&heard, cx));
-                })),
+                }),
         )
         .into_any_element()
 }
@@ -242,7 +248,6 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
 }
 
 fn view(form: &Entity<Form>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
     let state = form.read(cx);
     let count = state.rows.len();
     let lines: Vec<AnyElement> = if count > MINE_UNBOXED {
@@ -270,28 +275,26 @@ fn view(form: &Entity<Form>, cx: &App) -> AnyElement {
         )
         .child(
             Button::new("dictation-replacement-add")
+                .debug_selector(|| "dictation-replacement-add".into())
                 .small()
                 .flex_none()
                 .label(t!("settings.dictation.replacement_add"))
                 .loading(busy)
                 .disabled(busy)
-                .on_click(first_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     adding.update(cx, |form, cx| form.add(window, cx));
-                })),
+                }),
         );
-    let danger = theme.danger;
-    let refused = |reason: &Option<String>| {
-        reason
-            .clone()
-            .map(|reason| div().text_xs().text_color(danger).child(reason))
+    let refused = |id: &'static str, reason: &Option<String>| {
+        (reason.clone()).map(|reason| failure_line(id, Tone::Error, reason, cx))
     };
     v_flex()
         .w_full()
         .gap_1()
         .children(lines)
-        .children(refused(&state.remove_error))
+        .children(refused(REMOVE_REFUSED, &state.remove_error))
         .child(add)
-        .children(refused(&state.error))
+        .children(refused(ADD_REFUSED, &state.error))
         .into_any_element()
 }
 
@@ -331,6 +334,7 @@ mod tests {
 
     use gpui::{TestAppContext, VisualTestContext};
     use toolcrab_core::{CommandError, ErrorCode};
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
     use toolcrab_ui::host::Host;
     use toolcrab_ui::testing::quiet_host;
 
@@ -340,7 +344,9 @@ mod tests {
     };
     use super::*;
     use crate::Shared;
+    use crate::commands::refusal_text;
     use crate::service::testing::{rig, wait_for};
+    use crate::service::{Cause, Error, Fault};
 
     const REMOVE_A: &str = "dictation-replacement-remove-pa";
     const REMOVE_B: &str = "dictation-replacement-remove-pb";
@@ -501,6 +507,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_double_click_on_add_sends_one_pair(cx: &mut TestAppContext) {
+        install(rig("ui-replacement-row-add"), cx);
+        cx.update(|cx| cx.set_global(quiet_host()));
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let form = cx.new(|cx| Form::new(window, cx));
+            form.update(cx, |form, cx| {
+                for (field, text) in [(&form.heard, "tool crab"), (&form.written, "Toolcrab")] {
+                    field.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+            });
+            made = Some(form.clone());
+            Page::new(move |_, cx| view(&form, cx))
+        });
+        let form = made.unwrap();
+        for (click_count, acts) in [(2, false), (3, false), (1, true), (2, false), (3, false)] {
+            form.update(cx, |form, _| form.error = None);
+            click_at(middle("dictation-replacement-add", cx), click_count, cx);
+            cx.run_until_parked();
+            let refused = form.read_with(cx, |form, _| form.error.is_some());
+            assert_eq!(refused, acts, "click {click_count}");
+        }
+    }
+
+    #[gpui::test]
     fn a_press_does_not_remove_the_pair_that_moved_under_it(cx: &mut TestAppContext) {
         let (shared, cx) = listed("ui-remove-moved", &["pa", "pb", "pc"], cx);
         let at = middle(REMOVE_B, cx);
@@ -559,5 +590,93 @@ mod tests {
         let empty = double_click_on_the_only_pair("ui-remove-add-empty", ["", ""], cx);
         let typed = double_click_on_the_only_pair("ui-remove-add-typed", ["tool", "Tool"], cx);
         assert_eq!([empty, typed], [(vec![], None), (vec![], None)]);
+    }
+
+    /// A refused remove and a refused Add, each with a short reason and with the longest one of
+    /// all languages, under a plain and under a scrolling list.
+    #[gpui::test]
+    fn why_a_change_was_refused_is_whole_and_the_row_grows_with_it(cx: &mut TestAppContext) {
+        const ROW: &str = "row";
+        const BUTTON: &str = "dictation-replacement-add";
+        const GAP: f32 = 4.0;
+        let error = Error::Failed(Fault {
+            cause: Cause::NoPermission,
+            reason: "raw".into(),
+        });
+        let longest = toolcrab_ui::i18n::available()
+            .into_iter()
+            .map(|locale| refusal_text(locale, &error))
+            .max_by_key(|text| text.chars().count())
+            .unwrap();
+        let all = ["pa", "pb", "pc", "pd", "pe", "pf", "pg", "ph"];
+        for (name, pairs, width) in [
+            ("ui-replacement-why-narrow", &all[..1], 276.0),
+            ("ui-replacement-why-boxed", &all[..], 276.0),
+            ("ui-replacement-why-wide", &all[..1], 1200.0),
+        ] {
+            let shared = install(rig(name), cx);
+            for heard in pairs {
+                add(heard, cx);
+            }
+            wait_for("the pairs", || heard(&shared).len() == pairs.len());
+            follow(&shared, cx);
+            let mut made = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let form = cx.new(|cx| Form::new(window, cx));
+                made = Some(form.clone());
+                Page::new(move |_, cx| {
+                    let row = div().w_full().debug_selector(|| ROW.into());
+                    div()
+                        .size_full()
+                        .child(row.child(view(&form, cx)))
+                        .into_any_element()
+                })
+            });
+            let form = made.unwrap();
+            cx.simulate_resize(gpui::size(px(width), px(900.0)));
+            let mut drawn = |remove: Option<&str>, add: Option<&str>| {
+                form.update(cx, |form, _| {
+                    form.remove_error = remove.map(String::from);
+                    form.error = add.map(String::from);
+                });
+                draw(cx);
+                let height = f32::from(cx.debug_bounds(ROW).expect(ROW).size.height);
+                let button = f32::from(cx.debug_bounds(BUTTON).expect(BUTTON).top());
+                let lines = [
+                    (REMOVE_REFUSED, "dictation-replacements-remove-refused-text"),
+                    (ADD_REFUSED, "dictation-replacements-add-refused-text"),
+                ]
+                .map(|(line, words)| {
+                    let line = cx.debug_bounds(line)?;
+                    Some((line.size, cx.debug_bounds(words).expect(words).size.height))
+                });
+                let whole = [remove, add].map(|text| {
+                    text.map(|text| cx.update(|_, cx| failure_height(text, width, cx)))
+                });
+                (height, button, lines, whole)
+            };
+            let before = drawn(None, None);
+            assert_eq!(before.2, [None, None]);
+            for text in ["Not done.", &longest] {
+                for (remove, add) in [
+                    (Some(text), None),
+                    (None, Some(text)),
+                    (Some(text), Some(text)),
+                ] {
+                    let at = format!("{name}: {remove:?}, {add:?}");
+                    let (height, button, lines, whole) = drawn(remove, add);
+                    let sizes = whole.map(|h| h.map(|h| (gpui::size(px(width), px(h)), px(h))));
+                    assert_eq!(lines, sizes, "{at}");
+                    let grown = whole.map(|h| h.map_or(0.0, |h| h + GAP));
+                    assert_eq!(height - before.0, grown[0] + grown[1], "{at}");
+                    assert_eq!(button - before.1, grown[0], "{at}: under the list");
+                    let wraps = text == longest && width < 1200.0;
+                    for whole in whole.into_iter().flatten() {
+                        assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{at}");
+                    }
+                }
+            }
+            assert_eq!(drawn(None, None), before, "{name}: given back");
+        }
     }
 }

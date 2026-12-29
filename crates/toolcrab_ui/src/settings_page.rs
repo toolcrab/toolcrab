@@ -6,10 +6,11 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, div, px};
+use gpui::{Anchor, AnyElement, App, Axis, Pixels, SharedString, Styled, Window, div, px};
 use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::label::Label;
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
@@ -19,8 +20,9 @@ use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_platform::{Capabilities, Capability};
 
-use crate::clicks::first_press;
-use crate::{Lucide, host, t};
+use crate::clicks::{MenuOnFirstClick, OnFirstClick};
+use crate::scroll::RevealingRows;
+use crate::{Lucide, host, t, tokens};
 
 /// Content width at or below which every row is stacked; mirrors gpui-component's private
 /// `STACKED_LAYOUT_MAX_WIDTH`, which it does not expose.
@@ -105,7 +107,7 @@ pub fn paste_permission(need: PermissionNeed) -> Control {
                     .tooltip(crate::tooltip::text(t!(
                         "settings.clipboard.allow_accessibility_tooltip"
                     )))
-                    .on_click(|_, _, cx| {
+                    .on_first_click(|_, _, cx| {
                         crate::permission::ask(crate::permission::Asked::Accessibility, cx);
                     }),
             )
@@ -543,10 +545,11 @@ impl PageSpec {
         settings: &Settings,
         capabilities: &Capabilities,
     ) -> SettingPage {
+        let rows = RevealingRows::default();
         self.offered(settings, capabilities)
             .into_iter()
             .fold(SettingPage::new(self.label()), |page, group| {
-                page.group(render_group(group, layout))
+                page.group(render_group(group, layout, &rows))
             })
     }
 
@@ -573,7 +576,7 @@ impl PageSpec {
     }
 }
 
-fn render_group(group: Group, layout: Axis) -> SettingGroup {
+fn render_group(group: Group, layout: Axis, rows: &RevealingRows) -> SettingGroup {
     let mut rendered = SettingGroup::new();
     if let Some(title) = group.title {
         rendered = rendered.title(title.text());
@@ -581,7 +584,8 @@ fn render_group(group: Group, layout: Axis) -> SettingGroup {
     if let Some(description) = group.description {
         rendered = rendered.description(description.text());
     }
-    rendered.items(group.rows.into_iter().map(|row| render_row(row, layout)))
+    let items = group.rows.into_iter();
+    rendered.items(items.map(|row| render_row(row, layout, rows)))
 }
 
 /// The muted text under `row`'s label: its description, then its control's note on a line of
@@ -614,15 +618,13 @@ pub fn switch_field(
     let (title, store) = (title.into(), Rc::new(store));
     SettingField::render(move |options, _, cx| {
         let store = store.clone();
-        first_press(
-            Switch::new("check")
-                .accessibility_label(title.clone())
-                .checked(read(cx))
-                .disabled(options.is_disabled())
-                .with_size(options.size())
-                .on_click(move |on, _, cx| store(*on, cx)),
-        )
-        .debug_selector(|| "switch-field".into())
+        Switch::new("check")
+            .accessibility_label(title.clone())
+            .checked(read(cx))
+            .disabled(options.is_disabled())
+            .with_size(options.size())
+            .on_first_click(move |on, _, cx| store(*on, cx))
+            .debug_selector(|| "switch-field".into())
     })
 }
 
@@ -635,19 +637,56 @@ pub fn checkbox_field(
     let (title, store) = (title.into(), Rc::new(store));
     SettingField::render(move |options, _, cx| {
         let store = store.clone();
-        first_press(
-            Checkbox::new("check")
-                .accessibility_label(title.clone())
-                .checked(read(cx))
-                .disabled(options.is_disabled())
-                .with_size(options.size())
-                .on_click(move |on, _, cx| store(*on, cx)),
-        )
-        .debug_selector(|| "checkbox-field".into())
+        Checkbox::new("check")
+            .accessibility_label(title.clone())
+            .checked(read(cx))
+            .disabled(options.is_disabled())
+            .with_size(options.size())
+            .on_first_click(move |on, _, cx| store(*on, cx))
+            .debug_selector(|| "checkbox-field".into())
     })
 }
 
-fn render_row(row: Row, layout: Axis) -> SettingItem {
+/// A menu of `options`, `(value, label)`, that opens or closes once for a row of clicks, and on
+/// Space and Enter; [`capped`] for `layout`. `title` begins its accessible name; `store` gets the
+/// chosen value.
+///
+/// Decision record: `docs/adr/0141-every-click-handler-says-first-or-each.md`.
+fn dropdown_field(
+    title: impl Into<SharedString>,
+    options: Vec<(SharedString, SharedString)>,
+    layout: Axis,
+    read: impl Fn(&App) -> SharedString + 'static,
+    store: impl Fn(&SharedString, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let (title, store) = (title.into(), Rc::new(store));
+    SettingField::render(move |row, _, cx| {
+        let current = read(cx);
+        let shown = options
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map_or_else(|| current.clone(), |(_, label)| label.clone());
+        let button = Button::new("btn")
+            .when(row.layout() == Axis::Vertical, |this| this.w_full())
+            .accessibility_label(format!("{title}: {shown}"))
+            .label(shown)
+            .dropdown_caret(true)
+            .outline()
+            .disabled(row.is_disabled())
+            .with_size(row.size())
+            .debug_selector(|| "dropdown-field".into());
+        let (options, store) = (options.clone(), store.clone());
+        capped(button, layout).menu_on_first_click(Anchor::TopRight, move |menu, _, _| {
+            options.iter().fold(menu, |menu, (value, label)| {
+                let line = PopupMenuItem::new(label.clone()).checked(*value == current);
+                let (value, store) = (value.clone(), store.clone());
+                menu.item(line.on_first_click(move |_, _, cx| store(&value, cx)))
+            })
+        })
+    })
+}
+
+fn render_row(row: Row, layout: Axis, rows: &RevealingRows) -> SettingItem {
     let label = row.label.text();
     let description = shown_description(&row);
     let mut item = match row.control {
@@ -680,21 +719,20 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
             options,
             read,
             write,
-        } => SettingItem::new(
-            label,
-            capped(
-                SettingField::dropdown(
-                    options,
-                    move |cx| read(cx),
-                    move |value, cx| {
-                        if let Some(value) = write(&value, cx) {
-                            host::store(setting, value, cx);
-                        }
-                    },
-                ),
+        } => {
+            let field = dropdown_field(
+                label.clone(),
+                options,
                 layout,
-            ),
-        ),
+                move |cx| read(cx),
+                move |value, cx| {
+                    if let Some(value) = write(value, cx) {
+                        host::store(setting, value, cx);
+                    }
+                },
+            );
+            SettingItem::new(label, field)
+        }
         Control::Number {
             setting,
             min,
@@ -731,7 +769,7 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
             ..
         } => {
             let live = live.map(|live| (live, note));
-            return custom_row(label, description, live, row.vertical, draw);
+            return custom_row(label, description, live, row.vertical, draw, rows.clone());
         }
     };
     if row.vertical {
@@ -746,14 +784,21 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
 /// A row with a custom control, drawn as gpui-component draws an item except that the control
 /// keeps its whole width and the text wraps in what is left. gpui-component's text column
 /// cannot shrink below its unwrapped line (up to 60 % of the row), so a wide control next to a
-/// long description was pushed past the window's edge. `description` is what the search finds
-/// and, without `live` (the control's description with its note), what shows under the label.
+/// long description was pushed past the window's edge. Beside the control the text takes at most
+/// 60 % of the row. The control goes under the text, at the right edge, when it leaves the text
+/// less than [`tokens::ROW_TEXT_MIN_WIDTH`]; the text then takes the whole row. `description` is
+/// what the search finds and, without `live` (the control's description with its note), what shows
+/// under the label. It is one of `rows`, so the page scrolls to a failure line that appears in the
+/// control. Tests find the text by `custom-row-text` and the control by `custom-row-control`.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
 fn custom_row(
     label: String,
     description: Option<String>,
     live: Option<(ReadDescription, Option<String>)>,
     vertical: bool,
     draw: Draw,
+    rows: RevealingRows,
 ) -> SettingItem {
     let keywords: Vec<String> = [Some(label.clone()), description.clone()]
         .into_iter()
@@ -772,9 +817,10 @@ fn custom_row(
             None => description.clone(),
         };
         let text = v_flex()
+            .debug_selector(|| "custom-row-text".into())
             .map(|this| {
                 if horizontal {
-                    this.flex_1().min_w_0().max_w_3_5()
+                    this.flex_1().min_w(px(tokens::ROW_TEXT_MIN_WIDTH))
                 } else {
                     this.w_full()
                 }
@@ -789,18 +835,30 @@ fn custom_row(
                         .child(description),
                 )
             });
-        div()
-            .w_full()
-            .map(|this| {
-                if horizontal {
-                    this.h_flex().justify_between().items_center()
-                } else {
-                    this.v_flex()
-                }
-            })
-            .gap_3()
-            .child(text)
-            .child(div().flex_none().child(field))
+        let control = div()
+            .debug_selector(|| "custom-row-control".into())
+            .flex_none()
+            .child(field);
+        let row = div().w_full().gap_3();
+        let row = if horizontal {
+            let control_column = div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .min_w_2_5()
+                .ml_neg_3()
+                .pl_3()
+                .child(control);
+            row.h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .child(text)
+                .child(control_column)
+        } else {
+            row.v_flex().child(text).child(control)
+        };
+        rows.row(SharedString::from(label.clone()), row)
     })
     .keywords(keywords)
 }
@@ -809,13 +867,11 @@ fn custom_row(
 mod tests {
     use std::cell::Cell;
 
-    use gpui::{
-        Context, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent,
-        Point, Render, TestAppContext, VisualTestContext,
-    };
+    use gpui::{Context, Render, TestAppContext};
 
     use super::*;
     use crate::i18n::{LANGUAGES, text_in};
+    use crate::testing::{click_at, press_key};
 
     #[test]
     fn the_permission_says_what_it_is_needed_for_and_no_need_has_no_row() {
@@ -964,7 +1020,8 @@ mod tests {
     impl Render for OneRow {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let row = Row::new(Text::Plain("Row".into()), self.0.clone());
-            let group = render_group(Group::new().row(row), Axis::Horizontal);
+            let rows = RevealingRows::default();
+            let group = render_group(Group::new().row(row), Axis::Horizontal, &rows);
             let page = SettingPage::new("page").group(group);
             div()
                 .size_full()
@@ -972,32 +1029,191 @@ mod tests {
         }
     }
 
-    fn click(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
-        let button = MouseButton::Left;
-        cx.simulate_event(MouseDownEvent {
-            button,
-            position,
-            click_count,
-            ..Default::default()
-        });
-        cx.simulate_event(MouseUpEvent {
-            button,
-            position,
-            click_count,
-            ..Default::default()
-        });
-        cx.run_until_parked();
+    const SIDEBAR: f32 = 200.0;
+
+    /// A custom row with this label, control and description on a page whose content is this wide.
+    struct CustomRow(String, Draw, f32, Option<String>);
+
+    impl Render for CustomRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let draw = self.1.clone();
+            let control =
+                Control::custom("test", move |options, window, cx| draw(options, window, cx));
+            let mut row = Row::new(Text::Plain(self.0.clone()), control);
+            if let Some(description) = &self.3 {
+                row = row.description(Text::Plain(description.clone()));
+            }
+            let rows = RevealingRows::default();
+            let group = render_group(Group::new().row(row), row_layout(px(self.2)), &rows);
+            let page = SettingPage::new("page").group(group);
+            div().w(px(self.2 + SIDEBAR)).h(px(600.0)).child(
+                gpui_component::setting::Settings::new("settings")
+                    .sidebar_width(px(SIDEBAR))
+                    .page(page),
+            )
+        }
     }
 
-    fn key(name: &'static str, cx: &mut VisualTestContext) {
-        let keystroke = Keystroke::parse(name).unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(KeyUpEvent { keystroke });
+    /// The bounds of the text and of the control of a [`CustomRow`].
+    fn custom_row_at(
+        label: &str,
+        draw: Draw,
+        width: f32,
+        cx: &mut TestAppContext,
+    ) -> [gpui::Bounds<Pixels>; 2] {
+        bounds_of(CustomRow(label.into(), draw, width, None), cx)
+    }
+
+    fn bounds_of(row: CustomRow, cx: &mut TestAppContext) -> [gpui::Bounds<Pixels>; 2] {
+        let width = row.2;
+        let (_, cx) = cx.add_window_view(|_, _| row);
+        cx.simulate_resize(gpui::size(px(width + SIDEBAR), px(600.0)));
         cx.run_until_parked();
+        ["custom-row-text", "custom-row-control"].map(|name| cx.debug_bounds(name).unwrap())
+    }
+
+    /// The control of Dictation's "Model file" row in German after a failed download, with the
+    /// button of the advised model.
+    fn failed_german_model() -> Draw {
+        use crate::attention::Tone;
+        use crate::model_block::{ModelView, state_row};
+        let text = |key| text_in("de", key, &[]);
+        let reason = text("settings.model.failure.network");
+        let failed = text_in("de", "settings.model.failed", &[("reason", &reason)]);
+        let (retry, advised) = (
+            text("settings.model.retry"),
+            text("settings.dictation.model_advice_use"),
+        );
+        Rc::new(move |_, _, cx| {
+            let view = ModelView {
+                text: failed.clone(),
+                fraction: None,
+                button: Some((retry.clone(), "test.model_download")),
+                alert: Some(Tone::Error),
+                shortens: false,
+                detail: None,
+            };
+            let row = gpui_component::h_flex().justify_end();
+            let on_button = Rc::new(|_: &'static str, _: &mut App| {});
+            state_row(row, view, true, ("model", 0), on_button, None, cx)
+                .child(
+                    Button::new("advice")
+                        .label(advised.clone())
+                        .small()
+                        .flex_none(),
+                )
+                .into_any_element()
+        })
+    }
+
+    #[gpui::test]
+    fn a_wide_control_goes_under_a_text_it_leaves_too_little_width(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let label = text_in("de", "settings.dictation.model_state", &[]);
+        let mut edge = None;
+        for (width, under) in [(481.0, true), (485.0, true), (486.0, false), (580.0, false)] {
+            let [text, control] = custom_row_at(&label, failed_german_model(), width, cx);
+            let at = format!("{width}: {text:?} {control:?}");
+            assert!(text.size.width >= px(tokens::ROW_TEXT_MIN_WIDTH), "{at}");
+            assert_eq!(control.top() >= text.bottom(), under, "{at}");
+            assert_eq!(control.left() >= text.right(), !under, "{at}");
+            let to_edge = px(width) - control.right();
+            assert_eq!(*edge.get_or_insert(to_edge), to_edge, "{at}: at the edge");
+        }
+    }
+
+    #[gpui::test]
+    fn a_custom_control_wraps_only_when_the_text_gets_less_than_its_minimum(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let wide = |width: f32| -> Draw {
+            Rc::new(move |_, _, _| div().w(px(width)).h_6().into_any_element())
+        };
+        let content = f32::from(STACKED_MAX_W) + 1.0;
+        let [text, small] = custom_row_at("Log", wide(80.0), content, cx);
+        assert!(small.left() >= text.right() && small.top() < text.bottom());
+        let row = f32::from(small.right() - text.left());
+        let widest = row - 12.0 - tokens::ROW_TEXT_MIN_WIDTH;
+        for (control, under) in [
+            (f32::from(FIELD_MAX_W), false),
+            (widest - 1.0, false),
+            (widest, false),
+            (widest + 1.0, true),
+            (row, true),
+        ] {
+            let [text, drawn] = custom_row_at("Log", wide(control), content, cx);
+            let at = format!("{control} of {row}: {text:?} {drawn:?}");
+            assert_eq!(drawn.top() >= text.bottom(), under, "{at}");
+            assert!(text.size.width >= px(tokens::ROW_TEXT_MIN_WIDTH), "{at}");
+            assert_eq!(drawn.right(), small.right(), "{at}: at the edge");
+            assert_eq!(text.left(), small.right() - px(row), "{at}");
+        }
+        let normal = crate::tokens::WINDOW_WIDTH - crate::tokens::WINDOW_SIDEBAR;
+        let long = "A label that needs several lines beside its control. ".repeat(6);
+        for (label, control) in [
+            ("Log", 24.0),
+            ("Log", 80.0),
+            ("Log", f32::from(FIELD_MAX_W)),
+            (long.as_str(), f32::from(FIELD_MAX_W)),
+        ] {
+            let [text, drawn] = custom_row_at(label, wide(control), normal, cx);
+            let at = format!("{label}, {control} at {normal}: {text:?} {drawn:?}");
+            assert!(drawn.left() >= text.right(), "{at}");
+            assert!(
+                drawn.top() < text.bottom() && text.top() < drawn.bottom(),
+                "{at}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_description_stops_at_60_percent_beside_its_control_and_fills_the_row_over_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let long = "What this row does, in more words than one line of it can hold. ".repeat(3);
+        let mut drawn = |content: f32, control: f32| {
+            let draw: Draw = Rc::new(move |_, _, _| div().w(px(control)).h_6().into_any_element());
+            bounds_of(
+                CustomRow("Log".into(), draw, content, Some(long.clone())),
+                cx,
+            )
+        };
+        let normal = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR;
+        for content in [f32::from(STACKED_MAX_W) + 1.0, normal, 1_200.0] {
+            let [text, small] = drawn(content, 24.0);
+            let row = f32::from(small.right() - text.left());
+            let share = 0.6 * row;
+            let at_share = row - 12.0 - share;
+            let widest = row - 12.0 - tokens::ROW_TEXT_MIN_WIDTH;
+            let mut tallest = px(0.0);
+            for (control, width, under) in [
+                (24.0, share, false),
+                (at_share - 1.0, share, false),
+                (at_share + 10.0, share - 10.0, false),
+                (widest - 1.0, tokens::ROW_TEXT_MIN_WIDTH + 1.0, false),
+                (widest, tokens::ROW_TEXT_MIN_WIDTH, false),
+                (widest + 1.0, row, true),
+                (row - 5.0, row, true),
+                (row, row, true),
+            ] {
+                let [text, drawn] = drawn(content, control);
+                let at = format!("{control} of {row}: {text:?} {drawn:?}");
+                let off = f32::from(text.size.width) - width;
+                assert!(off.abs() <= 1.0, "{at}: not {width}");
+                assert_eq!(drawn.size.width.round(), px(control).round(), "{at}");
+                assert_eq!(drawn.right(), small.right(), "{at}: at the edge");
+                if under {
+                    assert_eq!(drawn.top(), text.bottom() + px(12.0), "{at}");
+                    assert!(text.size.height < tallest, "{at}: fewer lines");
+                } else {
+                    assert!(drawn.left() >= text.right() + px(11.0), "{at}: the gap");
+                    assert!(drawn.top() < text.bottom(), "{at}");
+                    tallest = tallest.max(text.size.height);
+                }
+            }
+        }
     }
 
     #[gpui::test]
@@ -1037,27 +1253,65 @@ mod tests {
             cx.run_until_parked();
             let position = cx.debug_bounds(selector).unwrap().center();
             for click_count in [2, 3] {
-                click(position, click_count, cx);
+                click_at(position, click_count, cx);
                 assert!(
                     !on.get(),
                     "{selector}: a row begun elsewhere, {click_count}"
                 );
             }
             for click_count in [1, 2, 3] {
-                click(position, click_count, cx);
+                click_at(position, click_count, cx);
                 assert!(on.get(), "{selector}: a double click, {click_count}");
             }
-            click(position, 1, cx);
+            click_at(position, 1, cx);
             assert!(!on.get(), "{selector}: a click of its own");
             let by_space = (0..10).any(|_| {
                 cx.update(|window, cx| window.focus_next(cx));
                 cx.run_until_parked();
-                key("space", cx);
+                press_key("space", cx);
                 on.get()
             });
             assert!(by_space, "{selector}: Space on one of the tab stops");
-            key("enter", cx);
+            press_key("enter", cx);
             assert!(!on.get(), "{selector}: Enter");
+        }
+    }
+
+    #[gpui::test]
+    fn a_dropdown_opens_once_in_a_row_of_clicks_and_stores_the_chosen_line(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(host::Host {
+                store: |_, _, cx| cx.refresh_windows(),
+                ..crate::testing::quiet_host()
+            });
+        });
+        let chosen = Rc::new(Cell::new("a"));
+        let (shown, stored) = (chosen.clone(), chosen.clone());
+        let control = Control::Dropdown {
+            setting: "language",
+            options: vec![("a".into(), "First".into()), ("b".into(), "Second".into())],
+            read: Rc::new(move |_| shown.get().into()),
+            write: Rc::new(move |value, _| {
+                stored.set(if value == "b" { "b" } else { "a" });
+                Some(json!(value))
+            }),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| OneRow(control));
+        cx.run_until_parked();
+        let at = cx.debug_bounds("dropdown-field").unwrap().center();
+        let choose_last = |cx: &mut gpui::VisualTestContext| {
+            press_key("up", cx);
+            press_key("enter", cx);
+        };
+        for (clicks, after) in [(&[2][..], "a"), (&[1, 2], "b")] {
+            for click_count in clicks {
+                click_at(at, *click_count, cx);
+            }
+            choose_last(cx);
+            assert_eq!(chosen.get(), after, "{clicks:?}");
         }
     }
 }

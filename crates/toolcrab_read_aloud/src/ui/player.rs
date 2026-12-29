@@ -21,7 +21,7 @@ use gpui::{
     Role, ScrollHandle, SharedString, StyledText, Task, TextLayout, Window, canvas, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::spinner::Spinner;
@@ -29,6 +29,7 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{BlockKind, HotkeyRegistration, TextBlock};
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnEachClick, OnFirstClick, text_on_first_click};
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
@@ -646,6 +647,8 @@ impl PlayerView {
     /// The text area: every paragraph, the unit `spoken` marked, and a click on a unit going to
     /// it. When the mark moved, the area scrolls to it once its text is laid out.
     ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
+    ///
     /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn text_area(&mut self, bar: &Bar, cx: &App) -> impl IntoElement + use<> {
         if !Arc::ptr_eq(&self.texts, &bar.texts) {
@@ -681,12 +684,15 @@ impl PlayerView {
                 layouts.push(text.layout().clone());
                 let flow = self.flow.clone();
                 let seeks = !bar.ended;
-                let text = InteractiveText::new(("read-aloud-player-paragraph", at), text)
-                    .on_click(paragraph.ranges.clone(), move |range, _, cx| {
+                let text = text_on_first_click(
+                    InteractiveText::new(("read-aloud-player-paragraph", at), text),
+                    paragraph.ranges.clone(),
+                    move |range, _, cx| {
                         if let Some(unit) = flow.unit_at(at, range).filter(|_| seeks) {
                             run(Click::Seek(unit), cx);
                         }
-                    });
+                    },
+                );
                 match paragraph.kind {
                     BlockKind::Text => div().child(text),
                     BlockKind::Heading => div()
@@ -905,22 +911,30 @@ impl Render for PlayerView {
                     _ => button.outline().label(text),
                 };
                 let element = match click(control, bar.paused, bar.ended) {
+                    Some(clicked) if control == Control::Previous => button
+                        .on_each_click(move |_, _, cx| run(clicked, cx))
+                        .into_any_element(),
                     Some(clicked) => button
-                        .on_click(move |_, _, cx| run(clicked, cx))
+                        .on_first_click(move |_, _, cx| run(clicked, cx))
                         .into_any_element(),
                     None => button
                         .dropdown_caret(true)
-                        .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
-                            let menu = menu.max_h(px(MENU_ROOM as f32)).scrollable(true);
-                            SPEEDS.into_iter().fold(menu, |menu, offered| {
-                                menu.item(
-                                    PopupMenuItem::new(speed_label(offered))
-                                        .checked(offered == speed)
-                                        .on_click(move |_, _, cx| run(Click::Speed(offered), cx)),
-                                )
-                            })
-                        })
-                        .on_open_change(|open, _, cx| speed_menu(*open, cx))
+                        .told_menu_on_first_click(
+                            gpui::Anchor::BottomLeft,
+                            move |menu, _, _| {
+                                let menu = menu.max_h(px(MENU_ROOM as f32)).scrollable(true);
+                                SPEEDS.into_iter().fold(menu, |menu, offered| {
+                                    menu.item(
+                                        PopupMenuItem::new(speed_label(offered))
+                                            .checked(offered == speed)
+                                            .on_first_click(move |_, _, cx| {
+                                                run(Click::Speed(offered), cx);
+                                            }),
+                                    )
+                                })
+                            },
+                            |open, _, cx| speed_menu(*open, cx),
+                        )
                         .into_any_element(),
                 };
                 div()
@@ -937,7 +951,9 @@ impl Render for PlayerView {
                         .tooltip(toolcrab_ui::tooltip::text(close))
                         .when_some(
                             click(Control::Close, bar.paused, bar.ended),
-                            |button, clicked| button.on_click(move |_, _, cx| run(clicked, cx)),
+                            |button, clicked| {
+                                button.on_first_click(move |_, _, cx| run(clicked, cx))
+                            },
                         ),
                 ),
         );

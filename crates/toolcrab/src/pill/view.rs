@@ -25,6 +25,7 @@ use gpui_component::plot::shape::{Arc, ArcData};
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex};
 use toolcrab_clipboard::QuickAction;
 use toolcrab_core::selection::{Inbox, PressEngine};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::registered_actions;
 use toolcrab_ui::panel::PopupWindow;
 use toolcrab_ui::popup_tip::{PopupTips, Tip};
@@ -595,7 +596,7 @@ impl PillView {
                             }),
                     ),
             )
-            .on_click(move |_, _, cx| clicks.toggle(action, cx));
+            .on_first_click(move |_, _, cx| clicks.toggle(action, cx));
             div().debug_selector(move || holder).child(button)
         });
         menu_surface(&self.header, metrics, cx).children(rows)
@@ -635,14 +636,14 @@ impl PillView {
                                 .child(laid.title.clone()),
                         ),
                 )
-                .on_click(move |_, _, cx| clicks.click(&button, cx));
+                .on_first_click(move |_, _, cx| clicks.click(&button, cx));
             let (clicks, actions) = (self.clicks.clone(), actions.clone());
             let label = if pinned { &self.pin.1 } else { &self.pin.0 };
             let holder = format!("pill-pin-{id}");
             let pin = div().flex_none().debug_selector(move || holder).child(
                 square(format!("pill-pin-{id}"), Lucide::Pin, label, metrics)
                     .selected(pinned)
-                    .on_click(move |_, _, cx| clicks.pin(&actions, id, service, cx)),
+                    .on_first_click(move |_, _, cx| clicks.pin(&actions, id, service, cx)),
             );
             let row = format!("pill-menu-{id}");
             h_flex()
@@ -799,7 +800,7 @@ impl Render for PillView {
                         .child(
                             square(button.id().into(), button.icon(), &laid.title, metrics)
                                 .disabled(!button.enabled())
-                                .on_click(move |_, _, cx| clicks.click(&button, cx)),
+                                .on_first_click(move |_, _, cx| clicks.click(&button, cx)),
                         )
                         .into_any_element()
                 }
@@ -832,7 +833,7 @@ impl Render for PillView {
                                 .px(px(metrics.pad as f32))
                                 .accessibility_label(laid.title.clone())
                                 .child(content)
-                                .on_click(move |_, _, cx| clicks.click(&button, cx)),
+                                .on_first_click(move |_, _, cx| clicks.click(&button, cx)),
                         )
                         .into_any_element()
                 }
@@ -845,7 +846,9 @@ impl Render for PillView {
                     tipped(tip, &self.popup_tips)
                         .child(
                             square(tip.id.to_string(), Lucide::Ellipsis, &self.more, metrics)
-                                .on_click(move |_, _, _| clicks.menu((!open).then_some(kind))),
+                                .on_first_click(move |_, _, _| {
+                                    clicks.menu((!open).then_some(kind));
+                                }),
                         )
                         .into_any_element()
                 }
@@ -876,7 +879,7 @@ impl Render for PillView {
                                         .child(zap)
                                         .children(self.on.map(|action| icon(action.icon()))),
                                 )
-                                .on_click(move |_, _, _| {
+                                .on_first_click(move |_, _, _| {
                                     clicks.menu((!open).then_some(MenuKind::Quick));
                                 }),
                         )
@@ -915,7 +918,7 @@ impl Render for PillView {
                         .relative()
                         .child(
                             square(CLOSE.into(), Lucide::X, &self.close, metrics)
-                                .on_click(move |_, _, _| clicks.dismiss()),
+                                .on_first_click(move |_, _, _| clicks.dismiss()),
                         )
                         .child(ring)
                         .into_any_element()
@@ -1157,6 +1160,7 @@ mod tests {
         Runs, Writes, action, clicked, clicks, install_host, offer, origin, stored, text_source,
     };
     use super::*;
+    use crate::settings_window::agents_page::tests::click;
     use toolcrab_ui::feature::{Origin, SelectionAction, read_given};
 
     /// A window of the pill's size holding it.
@@ -3052,6 +3056,108 @@ mod tests {
         window.run_until_parked();
         assert!(clicked(&mut receiver));
         assert_eq!(board.written(), [("one two".into(), false, false)]);
+    }
+
+    /// Clicks the centre of the element drawn as `selector` as the clicks `counts` of a row.
+    fn clicks_on(window: &mut VisualTestContext, selector: &'static str, counts: &[usize]) {
+        for count in counts {
+            let at = window.debug_bounds(selector).expect(selector).center();
+            click(window, at, *count);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_menu_button_asks_for_its_menu_once(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        quick_host(&ready, &runs, false, cx);
+        for (selector, kind) in [
+            ("pill-pill.quick", MenuKind::Quick),
+            ("pill-pill.more.text", MORE_TEXT),
+        ] {
+            for (open, asked) in [(false, Some(kind)), (true, None)] {
+                let (clicks, mut receiver, _listener) =
+                    clicks(text_source("one two"), Writes::default().open());
+                let (_, window) = if kind == MenuKind::Quick {
+                    quick_pill(clicks, open, &ready, &runs, cx)
+                } else {
+                    more_pill(clicks, open, &[], &ready, &runs, cx)
+                };
+                clicks_on(window, selector, &[1, 2, 3]);
+                assert_eq!(menu_asked(&mut receiver), [asked], "{selector} {open}");
+                clicks_on(window, selector, &[1]);
+                assert_eq!(menu_asked(&mut receiver), [asked], "a click of its own");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_quick_row_switches_the_quick_action_once(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        quick_host(&ready, &runs, false, cx);
+        let (clicks, mut receiver, _listener) =
+            clicks(text_source("one two"), Writes::default().open());
+        let (_, window) = quick_pill(clicks, true, &ready, &runs, cx);
+        for on in [QuickAction::Copy, QuickAction::Nothing] {
+            clicks_on(window, "pill-menu-copy", &[1, 2]);
+            assert_eq!(selected_quick_action(window), on);
+            assert_eq!(menu_asked(&mut receiver), [None]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_pin_pins_once(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        quick_host(&ready, &runs, false, cx);
+        let (clicks, mut receiver, _listener) =
+            clicks(text_source("one two"), Writes::default().open());
+        let (_, window) = more_pill(clicks, true, &[], &ready, &runs, cx);
+        for pinned in [
+            vec!["text.translate", "text.summarize"],
+            vec!["text.translate"],
+        ] {
+            clicks_on(window, "pill-pin-text.summarize", &[1, 2]);
+            assert_eq!(window.update(|_, cx| settings::read(cx).pinned), pinned);
+            assert_eq!(menu_asked(&mut receiver), [Some(MORE_TEXT)]);
+        }
+        assert!(runs.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_later_click_of_a_row_that_began_elsewhere_acts_on_no_button(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        quick_host(&ready, &runs, false, cx);
+        for (selector, copied, ran) in [
+            ("pill-pill.copy", 1, 0),
+            ("pill-text.translate", 0, 1),
+            ("pill-menu-title-text.summarize", 0, 1),
+        ] {
+            let board = Writes::default();
+            runs.borrow_mut().clear();
+            let (clicks, mut receiver, _listener) = clicks(text_source("one two"), board.open());
+            let (_, window) = more_pill(clicks, true, &[], &ready, &runs, cx);
+            clicks_on(window, selector, &[2, 3]);
+            assert!(receiver.try_recv().is_err(), "{selector}: the pill stays");
+            assert!(board.written().is_empty() && runs.borrow().is_empty());
+            clicks_on(window, selector, &[1, 2]);
+            assert!(clicked(&mut receiver), "{selector}");
+            assert!(receiver.try_recv().is_err(), "{selector}: closed once");
+            let done = (board.written().len(), runs.borrow().len());
+            assert_eq!(done, (copied, ran), "{selector}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_close_dismisses_once(cx: &mut TestAppContext) {
+        let (ready, runs) = (Rc::new(Cell::new(true)), Runs::default());
+        quick_host(&ready, &runs, false, cx);
+        let (clicks, mut receiver, _listener) =
+            clicks(text_source("one two"), Writes::default().open());
+        let (_, window) = quick_pill(clicks, false, &ready, &runs, cx);
+        clicks_on(window, "pill-pill.close", &[1, 2]);
+        let got: Vec<bool> = std::iter::from_fn(|| receiver.try_recv().ok())
+            .map(|msg| matches!(msg, super::super::Msg::Dismissed))
+            .collect();
+        assert_eq!(got, [true]);
     }
 
     fn shown(source: PillSource) -> Shown {

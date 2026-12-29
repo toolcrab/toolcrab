@@ -160,6 +160,52 @@ fn the_button_stores_the_checked_folders_and_then_the_switch(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_check_box_takes_the_first_click_of_a_row_and_each_key(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-row", Presentation::Window, cx);
+    let is_checked = |rig: &mut Rig| {
+        let folder = Path::new(ROOT).join(NAMES[0]);
+        let view = rig.view.clone();
+        (rig.window).read(|cx| view.read(cx).checked_folders(cx).contains(&folder))
+    };
+    let center = drawn(&mut rig, BOXES[0]).unwrap().center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for click_count in [2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(is_checked(&mut rig), "begun elsewhere, {click_count}");
+    }
+    for click_count in [1, 2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(!is_checked(&mut rig), "a triple click, {click_count}");
+    }
+    rig.click_number(1, x, y);
+    assert!(is_checked(&mut rig), "a click of its own");
+    let to_first_box = "tab ".repeat(Filter::ALL.len() + 1);
+    rig.keys(&format!("{to_first_box}space"));
+    assert!(!is_checked(&mut rig), "Space");
+    rig.keys("enter");
+    assert!(is_checked(&mut rig), "Enter");
+}
+
+#[gpui::test]
+fn the_button_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-confirm-row", Presentation::Window, cx);
+    let center = drawn(&mut rig, CONFIRM).unwrap().center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for click_count in [2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(stored(&mut rig).is_empty(), "elsewhere, {click_count}");
+        assert!(has_card(&mut rig), "elsewhere, {click_count}");
+    }
+    for click_count in [1, 2, 3] {
+        rig.click_number(click_count, x, y);
+        let once = choice(Path::new(ROOT), &NAMES);
+        assert_eq!(stored(&mut rig), once, "a triple click, {click_count}");
+    }
+    assert!(!has_card(&mut rig) && pages(&mut rig).is_empty());
+    assert!(rig.launched().is_empty() && rig.ran().is_empty());
+}
+
+#[gpui::test]
 fn all_folders_are_checked_at_first_and_none_checked_stores_nothing(cx: &mut TestAppContext) {
     let mut rig = ready("launcher-card-none", Presentation::Window, cx);
     for folder in BOXES {
@@ -180,6 +226,21 @@ fn more_folders_opens_the_settings_page_and_stores_nothing(cx: &mut TestAppConte
     click(&mut rig, MORE);
     assert_eq!(pages(&mut rig), [crate::ID]);
     assert!(stored(&mut rig).is_empty() && has_card(&mut rig));
+}
+
+#[gpui::test]
+fn more_folders_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-more-row", Presentation::Window, cx);
+    let center = drawn(&mut rig, MORE).unwrap().center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for click_count in [2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(pages(&mut rig).is_empty(), "elsewhere, {click_count}");
+    }
+    for click_count in [1, 2, 3] {
+        rig.click_number(click_count, x, y);
+        assert_eq!(pages(&mut rig), [crate::ID], "{click_count}");
+    }
 }
 
 #[gpui::test]

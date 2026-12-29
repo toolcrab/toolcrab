@@ -7,6 +7,9 @@
 //!
 //! Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
 
+pub mod reader;
+pub mod trigger;
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

@@ -1,6 +1,7 @@
 //! Keep the computer awake ([`toolcrab_platform::keep_awake`]) while it is switched on (a
 //! quick-strip button, a command, the CLI and MCP).
-//! [`service`] holds the logic and must not import gpui; [`ui`] holds the quick-strip button.
+//! [`service`] holds the logic and must not import gpui; [`ui`] holds the quick-strip button and
+//! [`ui_contract`] the attention item of a switch-on that failed or did not last.
 
 pub mod service;
 pub mod ui;
@@ -9,13 +10,13 @@ pub mod ui_contract;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::{Value, json};
 use toolcrab_core::notice::{Activity, Glyph, Notifier, Priority};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs, Logged};
 
-use service::{Awake, Spawner, SystemAwake};
+use service::{Awake, Failure, Problem, Spawner, SystemAwake};
 
 pub const SET: &str = "awake.set";
 pub const STATUS: &str = "awake.status";
@@ -83,8 +84,7 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// Waits for the next change made through [`AwakeHandle::set`]; `None` once the signal is
-    /// closed.
+    /// Waits for the next change; `None` once the signal is closed.
     pub async fn next(&mut self) -> Option<()> {
         use futures::StreamExt;
         self.receiver.next().await
@@ -103,14 +103,30 @@ impl Drop for Changes {
 }
 
 impl AwakeHandle {
+    /// The real state. The call that notices an end by itself also fires [`Self::changes`].
     pub fn is_on(&self) -> bool {
-        let on = lock(&self.awake).is_on();
+        let mut awake = lock(&self.awake);
+        let was = awake.failure();
+        let on = awake.is_on();
+        let ended = awake.failure() != was;
+        drop(awake);
         self.show_activity(on);
+        if ended {
+            self.tell_observers();
+        }
         on
     }
 
-    /// A signal that fires once per [`Self::set`] that flipped keep awake, from any thread. A
-    /// process that ends by itself sends none: the observer looks again by itself while it is on.
+    /// Why the last switch-on failed or did not last, until one succeeds or keep awake is
+    /// switched off. An end by itself shows here once [`Self::is_on`] noticed it.
+    pub fn failure(&self) -> Option<Failure> {
+        lock(&self.awake).failure()
+    }
+
+    /// A signal that fires once per [`Self::set`] that flipped keep awake or changed
+    /// [`Self::failure`], and once per end by itself that [`Self::is_on`] noticed, from any
+    /// thread. Nothing fires at the end itself: the observer calls [`Self::is_on`] again while it
+    /// is on.
     pub fn changes(&self) -> Changes {
         let (sender, receiver) = unbounded();
         let id = self.observers.next_id.fetch_add(1, Ordering::Relaxed);
@@ -126,27 +142,32 @@ impl AwakeHandle {
         }
     }
 
-    fn set(&self, on: Option<bool>) -> std::io::Result<bool> {
+    fn set(&self, on: Option<bool>) -> Result<bool> {
         let mut awake = lock(&self.awake);
-        let was = awake.is_on();
+        let was = (awake.is_on(), awake.failure());
         let result = awake.set(on);
-        let now = match &result {
+        let on = match &result {
             Ok(on) => *on,
             Err(_) => awake.is_on(),
         };
+        let now = (on, awake.failure());
         drop(awake);
-        self.show_activity(now);
+        self.show_activity(on);
         if now != was {
-            let senders = self
-                .observers
-                .senders
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for (_, sender) in senders.iter() {
-                let _ = sender.unbounded_send(());
-            }
+            self.tell_observers();
         }
         result
+    }
+
+    fn tell_observers(&self) {
+        let senders = self
+            .observers
+            .senders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (_, sender) in senders.iter() {
+            let _ = sender.unbounded_send(());
+        }
     }
 
     /// Sends a glance only on a change: the buttons read the state every few seconds.
@@ -253,8 +274,21 @@ impl Feature for AwakeFeature {
                 let on = command.args["on"].as_bool();
                 let on = match self.handle.set(on) {
                     Ok(on) => on,
-                    Err(error) => bail!("cannot keep the machine awake: {error}"),
+                    Err(error) => {
+                        let error = anyhow!("cannot keep the machine awake: {error:#}");
+                        return Err(Logged::mark(error));
+                    }
                 };
+                let refused = self
+                    .handle
+                    .failure()
+                    .is_some_and(|failure| failure.problem == Problem::Refused);
+                if !on && refused {
+                    return Err(Logged::mark(anyhow!(
+                        "cannot keep the machine awake: the system refused it or ended it at \
+                         once (Toolcrab's log has the detail)"
+                    )));
+                }
                 Ok(json!({ "on": on }))
             }
             STATUS => Ok(json!({ "on": self.handle.is_on() })),
@@ -377,8 +411,9 @@ mod tests {
         let error = run(&mut feature, SET, json!({ "on": true })).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "cannot keep the machine awake: the inhibitor refused",
-            "names no OS tool"
+            "cannot keep the machine awake: the desktop refused to keep the machine awake: \
+             org.example.Error: denied (os error 13)",
+            "an agent gets the whole detail"
         );
         assert!(activity_ids(&notifier).is_empty());
     }
@@ -418,15 +453,22 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_ends_at_once_is_off_on_every_surface_and_each_click_starts_one() {
+    fn a_process_that_ends_at_once_is_an_error_off_on_every_surface_and_each_click_starts_one() {
         let (mut feature, spawner, notifier) = with_notifier();
         feature.start().unwrap();
         spawner.0.lock().unwrap().exit_at_once = true;
-        for click in 1..=3 {
+        for (click, args) in [(1, json!({})), (2, json!({ "on": true })), (3, json!({}))] {
             assert_eq!(
-                run(&mut feature, SET, json!({})).unwrap(),
-                json!({ "on": false }),
+                run(&mut feature, SET, args).unwrap_err().to_string(),
+                "cannot keep the machine awake: the system refused it or ended it at once \
+                 (Toolcrab's log has the detail)",
                 "click {click}"
+            );
+            let failure = feature.awake_handle().failure().unwrap();
+            assert_eq!(
+                (failure.problem, failure.number),
+                (Problem::Refused, click as u64),
+                "click {click}: the attention item"
             );
             assert!(activity_ids(&notifier).is_empty(), "click {click}: strip");
             assert!(!feature.awake_handle().is_on(), "click {click}: buttons");
@@ -437,6 +479,63 @@ mod tests {
             assert_eq!(spawner.0.lock().unwrap().spawned, click);
         }
         assert_eq!(spawner.0.lock().unwrap().stopped, 0);
+    }
+
+    #[test]
+    fn only_what_the_system_refused_is_marked_as_logged() {
+        let (mut feature, spawner) = feature();
+        let off = run(&mut feature, SET, json!({ "on": true })).unwrap_err();
+        assert!(!off.is::<Logged>(), "nobody has logged this one: {off}");
+        feature.start().unwrap();
+        spawner.0.lock().unwrap().fail = true;
+        let failed = run(&mut feature, SET, json!({ "on": true })).unwrap_err();
+        assert!(failed.is::<Logged>(), "{failed}");
+        spawner.0.lock().unwrap().fail = false;
+        spawner.0.lock().unwrap().exit_at_once = true;
+        let ended = run(&mut feature, SET, json!({ "on": true })).unwrap_err();
+        assert!(ended.is::<Logged>(), "{ended}");
+        let unknown = run(&mut feature, "awake.none", json!({})).unwrap_err();
+        assert!(!unknown.is::<Logged>(), "{unknown}");
+    }
+
+    #[test]
+    fn after_a_refusal_a_switch_off_and_a_good_switch_on_answer_as_ever() {
+        for (args, on) in [
+            (json!({ "on": false }), false),
+            (json!({ "on": true }), true),
+            (json!({}), true),
+        ] {
+            let (mut feature, spawner) = feature();
+            feature.start().unwrap();
+            spawner.0.lock().unwrap().exit_at_once = true;
+            run(&mut feature, SET, json!({ "on": true })).unwrap_err();
+            spawner.0.lock().unwrap().exit_at_once = false;
+            let answer = run(&mut feature, SET, args.clone()).unwrap();
+            assert_eq!(answer, json!({ "on": on }), "{args}");
+        }
+    }
+
+    #[test]
+    fn an_end_after_the_answer_makes_no_later_answer_an_error() {
+        for (args, on) in [
+            (json!({ "on": false }), false),
+            (json!({ "on": true }), true),
+            (json!({}), true),
+        ] {
+            for noticed in [false, true] {
+                let (mut feature, spawner) = feature();
+                feature.start().unwrap();
+                let answer = run(&mut feature, SET, json!({ "on": true })).unwrap();
+                assert_eq!(answer, json!({ "on": true }));
+                spawner.0.lock().unwrap().exit = true;
+                if noticed {
+                    let status = run(&mut feature, STATUS, json!({})).unwrap();
+                    assert_eq!(status, json!({ "on": false }));
+                }
+                let answer = run(&mut feature, SET, args.clone()).unwrap();
+                assert_eq!(answer, json!({ "on": on }), "{args}, noticed: {noticed}");
+            }
+        }
     }
 
     #[test]
@@ -486,6 +585,32 @@ mod tests {
         assert!(fired(&mut first), "the toggle off");
         drop(first);
         assert!(handle.observers.senders.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_end_by_itself_fires_each_observer_once_whoever_notices_it() {
+        let (mut feature, spawner) = feature();
+        feature.start().unwrap();
+        let handle = feature.awake_handle();
+        let mut changes = handle.changes();
+        let mut fired = || changes.receiver.try_recv().is_ok();
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        assert!(fired(), "on");
+        assert!(handle.is_on());
+        assert!(!fired(), "reading the state is silent");
+        spawner.0.lock().unwrap().exit = true;
+        assert_eq!(handle.failure(), None, "nobody looked yet");
+        assert_eq!(
+            run(&mut feature, STATUS, json!({})).unwrap(),
+            json!({ "on": false })
+        );
+        assert!(fired(), "the status command noticed it");
+        assert!(!handle.is_on());
+        assert!(!fired(), "once");
+        assert_eq!(
+            handle.failure().map(|failure| failure.problem),
+            Some(service::Problem::EndedByItself)
+        );
     }
 
     #[test]

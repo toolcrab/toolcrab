@@ -18,8 +18,9 @@ use ashpd::desktop::global_shortcuts::{
 };
 use ashpd::desktop::{CreateSessionOptions, Session};
 
+use super::awake::VersionUnread;
 use super::restart::Backoff;
-use super::shortcuts::{self, AfterSign, Failure, HotkeySetup, PortalSeen, PortalSign};
+use super::shortcuts::{self, AfterSign, Failure, HotkeySetup, PortalSign};
 use crate::{
     HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support, panic_text,
 };
@@ -65,12 +66,37 @@ pub(super) fn interface_on(
 ) -> super::awake::InterfaceSeen {
     use super::awake::InterfaceSeen as Seen;
     match portal_seen(connection) {
-        Ok(PortalSeen::Running { .. }) => {
-            Seen::Running(property(connection, interface, "version").ok())
+        Ok(PortalSeen::Running) => {
+            Seen::Running(zbus::block_on(version_of(connection.inner(), interface)))
         }
         Ok(PortalSeen::Startable) => Seen::Startable,
-        Ok(PortalSeen::Missing) | Err(_) => Seen::Missing,
+        Ok(PortalSeen::Missing) => Seen::Missing,
+        Err(_) => Seen::Unknown,
     }
+}
+
+/// The version of the portal's `interface`; a portal that is not running is started to ask.
+/// `ashpd` reports 1 for one it could not read.
+pub(super) async fn version_of(
+    connection: &zbus::Connection,
+    interface: &'static str,
+) -> Result<u32, VersionUnread> {
+    use zbus::DBusError;
+
+    let read = async || -> zbus::fdo::Result<zbus::zvariant::OwnedValue> {
+        let properties = zbus::fdo::PropertiesProxy::builder(connection)
+            .destination(DESKTOP)?
+            .path(DESKTOP_PATH)?
+            .build()
+            .await?;
+        let interface =
+            zbus::names::InterfaceName::from_static_str(interface).map_err(zbus::Error::from)?;
+        properties.get(interface, "version").await
+    };
+    let value = read().await.map_err(|error| {
+        VersionUnread::told(interface, Some(error.name().as_str()), error.to_string())
+    })?;
+    u32::try_from(value).map_err(|error| VersionUnread::told(interface, None, error.to_string()))
 }
 
 pub(super) fn has_owner(connection: &zbus::blocking::Connection, name: &'static str) -> bool {
@@ -87,7 +113,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(3);
 /// Whether the portal offers GlobalShortcuts, asked so that a portal not running yet is not
 /// started.
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
-    shortcuts::hotkeys_support(portal_seen(connection).unwrap_or(PortalSeen::Missing))
+    shortcuts::hotkeys_support(interface_on(connection, SHORTCUTS))
 }
 
 /// What the bus says of the portal's RemoteDesktop; a portal that is not running is not started
@@ -97,7 +123,7 @@ pub(super) fn remote_desktop_on(
 ) -> super::remote_desktop::PortalSeen {
     use super::remote_desktop::PortalSeen as Seen;
     match portal_seen(connection) {
-        Ok(PortalSeen::Running { .. }) => Seen::Running {
+        Ok(PortalSeen::Running) => Seen::Running {
             version: property(connection, REMOTE_DESKTOP, "version").ok(),
             device_types: property(connection, REMOTE_DESKTOP, "AvailableDeviceTypes").ok(),
         },
@@ -106,13 +132,19 @@ pub(super) fn remote_desktop_on(
     }
 }
 
+enum PortalSeen {
+    Running,
+    /// Not running, but the bus starts it on the first call.
+    Startable,
+    Missing,
+}
+
+/// What the bus says of the portal, asked without starting it.
 fn portal_seen(connection: &zbus::blocking::Connection) -> zbus::Result<PortalSeen> {
     let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
     let name = zbus::names::BusName::from_static_str(DESKTOP)?;
     if bus.name_has_owner(name)? {
-        return Ok(PortalSeen::Running {
-            shortcuts_version: property(connection, SHORTCUTS, "version").ok(),
-        });
+        return Ok(PortalSeen::Running);
     }
     let startable = bus
         .list_activatable_names()?

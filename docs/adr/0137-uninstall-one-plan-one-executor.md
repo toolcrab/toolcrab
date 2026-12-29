@@ -26,6 +26,10 @@ hooks in shared groups, entries of another copy), and a second copy of them woul
 - **For the files Toolcrab edits, the facts make the same change as the removal and do not write it.** So
   they also know what is left in the file, and that decides about its backup. The user's own status line is
   read too: when it cannot be read, the backup of Claude Code's settings stays.
+- **What a removal tells besides is in the plan too.** Another copy's part that stays beside the removed one,
+  and the user's status line that comes back or is lost, are the same `Note` in the plan and in the outcome,
+  and `report.rs` has one text for both. Whether Toolcrab's status line goes shows in the planned change: it
+  is another one with a line to put back than without.
 - **Where an agent's CLI answers, its config file counts only when nothing else has a say.** The preview says
   "would be checked" in these cases:
   - Claude Code: an administrator's `managed-mcp.json`, a `.mcp.json` that names Toolcrab in the home folder
@@ -38,7 +42,14 @@ hooks in shared groups, entries of another copy), and a second copy of them woul
   Hermes that is an item that only the user can remove (`Expect::ByHand`).
 - **A step gives the outcomes of the items it met.** Removing an entry makes a backup, so the backups that
   the last step meets are not all known when the plan is made.
-- **A failure is an outcome.** It never stops the steps after it. The exit code comes from the outcomes.
+- **A failure is an outcome.** It stops no step after it, with the two exceptions of
+  [0138](0138-uninstall-quits-the-app-first.md): an app that still runs, and the program itself, which stays after
+  a failure. The exit code comes from the outcomes.
+- **Lines are printed as each step ends.** `run` gives the outcomes of a step to its caller before the next
+  step starts, and `Report` writes and flushes each line at once. The reset of the macOS permissions and the
+  removal of the program can end or hang the process. What was done before them is then already told. The
+  items left after a failed quit come the same way. The lines that ask the user to do something are repeated
+  on stderr after the last step, as one list. When the process ends before that, they are only on stdout.
 - `--dry-run` prints the plan. It runs no agent's CLI, so it is quick and cannot change an agent.
 
 ## Options considered
@@ -60,9 +71,9 @@ hooks in shared groups, entries of another copy), and a second copy of them woul
 
 ## Code
 
-- `crates/toolcrab/src/uninstall/plan.rs`: `plan`, `Plan`, `Work`, `Item`.
+- `crates/toolcrab/src/uninstall/plan.rs`: `plan`, `Plan`, `Work`, `Item`, `Note`.
 - `crates/toolcrab/src/uninstall/facts.rs`: `look`, `in_file`, `entry`.
 - `crates/toolcrab/src/agents/connect.rs`: `cli_may_differ`.
 - `crates/toolcrab/src/uninstall/run.rs`: `run`, `Actions`, `Real`.
-- `crates/toolcrab/src/uninstall/report.rs`: `line`, `write`, `write_plan`.
-- `crates/toolcrab/src/uninstall.rs`: `remove`, `dry_run`.
+- `crates/toolcrab/src/uninstall/report.rs`: `line`, `Report`, `write_plan`.
+- `crates/toolcrab/src/uninstall.rs`: `remove`, `reported`, `dry_run`.

@@ -30,6 +30,7 @@ use toolcrab_platform::{
     is_unsupported,
 };
 use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, glass, opener,
@@ -1334,7 +1335,8 @@ impl IslandView {
     ///
     /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     fn wanted_content_height(&self, cx: &App) -> f32 {
-        let quick = error_rows_height(self.error_rows.len())
+        let inner = island_inner_width(self.wanted_width(cx));
+        let quick = error_rows_height(&self.error_rows, inner, cx)
             + self.quick_height(cx)
             + self.panel.as_ref().map_or(0.0, |panel| panel.height);
         if self.sections.is_empty() {
@@ -1488,7 +1490,8 @@ impl IslandView {
                             gpui_component::button::Button::new("island-choose")
                                 .label(toolcrab_ui::t!("island.panel.choose"))
                                 .small()
-                                .on_click(move |_, _, cx| open_settings(cx)),
+                                .debug_selector(|| "island-choose".into())
+                                .on_first_click(move |_, _, cx| open_settings(cx)),
                         ),
                 )
                 .into_any_element();
@@ -1522,7 +1525,8 @@ impl IslandView {
                 Lucide::AppWindow,
                 toolcrab_ui::t!("island.panel.open_in_window"),
             )
-            .on_click(move |_, window, cx| {
+            .debug_selector(|| "island-open-in-window".into())
+            .on_first_click(move |_, window, cx| {
                 open(id, cx);
                 entity.update(cx, |view, cx| {
                     let before = view.machine.phase();
@@ -1735,13 +1739,17 @@ fn row_click(target: Target, shown: &[&str]) -> RowClick {
     tab.map_or(RowClick::Run(target), RowClick::ShowTab)
 }
 
-/// The height of `rows` error rows, with the gap below them (none without rows).
-fn error_rows_height(rows: usize) -> f32 {
-    if rows == 0 {
+/// The height of the error rows of `items`, `width` points wide, with the gap below them (none
+/// without items).
+fn error_rows_height(items: &[AttentionItem], width: f32, cx: &App) -> f32 {
+    if items.is_empty() {
         return 0.0;
     }
-    let rows = rows as f32;
-    rows * tokens::ICON_BUTTON + (rows - 1.0) * tokens::ROW_GAP + tokens::GAP
+    let rows: f32 = items
+        .iter()
+        .map(|item| toolcrab_ui::attention::row_height(item, width, cx))
+        .sum();
+    rows + (items.len() - 1) as f32 * tokens::ROW_GAP + tokens::GAP
 }
 
 impl Render for IslandView {
@@ -2054,7 +2062,8 @@ impl Render for IslandView {
                                 .hover(gpui::white().opacity(0.2))
                                 .active(gpui::white().opacity(0.3)),
                         )
-                        .on_click(move |_, window, cx| {
+                        .debug_selector(|| "island-close".into())
+                        .on_first_click(move |_, window, cx| {
                             entity.update(cx, |view, cx| {
                                 let before = view.machine.phase();
                                 let effect = view.machine.close();
@@ -2959,6 +2968,16 @@ mod tests {
                 tab("probe", cx.new(|_| Probe(record.clone())).into()),
             ]
         });
+        let island = island(build, Rc::new(|_| {}), cx);
+        Probed { island, drawn }
+    }
+
+    /// An island on a screen where it closes to a strip.
+    fn island(
+        build: BuildSections,
+        open_settings: OpenSettings,
+        cx: &mut gpui::TestAppContext,
+    ) -> Island {
         let screen = screen_from(
             toolcrab_platform::TopOfScreen {
                 screen: toolcrab_platform::ScreenRect {
@@ -2979,16 +2998,122 @@ mod tests {
         let window = cx.add_window(|window, cx| {
             let view = cx.new(|cx| {
                 let hidden: CaptureHidden = Rc::new(|_, _| false);
-                IslandView::new(screen, build, Rc::new(|_| {}), false, hidden, window, cx)
+                IslandView::new(screen, build, open_settings, false, hidden, window, cx)
             });
             made = Some(view.downgrade());
             Root::new(view, window, cx)
         });
-        let island = Island {
+        Island {
             window,
             view: made.unwrap(),
-        };
-        Probed { island, drawn }
+        }
+    }
+
+    /// Opens `island` and waits, by the real clock, until it has grown; the centre of its button
+    /// `selector`.
+    #[track_caller]
+    fn opened_at(
+        island: &Island,
+        selector: &'static str,
+        cx: &mut gpui::VisualTestContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        cx.cx.update(|cx| island.open_on(None, cx));
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let grown = cx.update(|_, cx| {
+                let view = island.view.upgrade().unwrap();
+                let view = view.read(cx);
+                let now = view.now();
+                view.progress.target() == 1.0
+                    && [&view.progress, &view.content_width, &view.content_height]
+                        .iter()
+                        .all(|size| size.settled(now))
+            });
+            cx.cx.update(|cx| island.redraw(cx));
+            cx.run_until_parked();
+            if grown {
+                return cx.debug_bounds(selector).expect(selector).center();
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "it never grew");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The click number `click_count` of a row of clicks at `position`.
+    fn click_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let button = gpui::MouseButton::Left;
+        cx.simulate_event(gpui::MouseDownEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    fn is_open(island: &Island, cx: &mut gpui::VisualTestContext) -> bool {
+        let phase = cx.update(|_, cx| island.state(cx).unwrap().0);
+        matches!(phase, Phase::Expanded { .. })
+    }
+
+    #[gpui::test]
+    fn the_close_button_takes_no_later_click_of_a_row_begun_elsewhere(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let island = probed(cx).island;
+        let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+        let close = opened_at(&island, "island-close", &mut window);
+        for (click_count, open) in [(2, true), (3, true), (1, false)] {
+            click_at(close, click_count, &mut window);
+            assert_eq!(is_open(&island, &mut window), open, "{click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_open_in_window_opens_once(cx: &mut gpui::TestAppContext) {
+        let island = probed(cx).island;
+        let opened: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let record = opened.clone();
+        cx.update(|cx| {
+            let open: OpenInWindow = Rc::new(move |id, _| record.borrow_mut().push(id));
+            island.set_open_in_window(open, cx);
+        });
+        let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+        let button = opened_at(&island, "island-open-in-window", &mut window);
+        for (click_count, times) in [(2, 0), (1, 1), (2, 1), (3, 1)] {
+            click_at(button, click_count, &mut window);
+            assert_eq!(opened.borrow().len(), times, "{click_count}");
+            assert_eq!(is_open(&island, &mut window), times == 0, "{click_count}");
+        }
+        assert_eq!(*opened.borrow(), ["other"]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_choose_opens_the_settings_once(cx: &mut gpui::TestAppContext) {
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let count = opened.clone();
+        let island = island(
+            Rc::new(|_, _, _, _| Vec::new()),
+            Rc::new(move |_| count.set(count.get() + 1)),
+            cx,
+        );
+        let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+        let button = opened_at(&island, "island-choose", &mut window);
+        for (click_count, times) in [(2, 0), (1, 1), (2, 1), (3, 1), (1, 2)] {
+            click_at(button, click_count, &mut window);
+            assert_eq!(opened.get(), times, "{click_count}");
+        }
     }
 
     impl Probed {
@@ -3363,14 +3488,42 @@ mod tests {
         assert_eq!(raised_attentions(&board, now).len(), 1, "the notice went");
     }
 
-    #[test]
-    fn the_error_rows_take_their_height_and_none_take_none() {
-        assert_eq!(error_rows_height(0), 0.0);
-        assert_eq!(error_rows_height(1), tokens::ICON_BUTTON + tokens::GAP);
-        assert_eq!(
-            error_rows_height(4),
-            4.0 * tokens::ICON_BUTTON + 3.0 * tokens::ROW_GAP + tokens::GAP
-        );
+    #[gpui::test]
+    fn the_error_rows_take_their_height_and_none_take_none(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let item = |text: &str| AttentionItem {
+            source: "a",
+            id: "1",
+            count: None,
+            file: None,
+            agent: None,
+            tone: Tone::Error,
+            text: text.into(),
+            target: Target::Tool("a"),
+            activity: None,
+            action: None,
+            dismissible: true,
+            version: None,
+        };
+        let (short, long) = (item("Disk full"), item(&"it failed ".repeat(40)));
+        let inner = island_inner_width(EXPANDED_WIDTH);
+        cx.update(|cx| {
+            let height = |items: &[AttentionItem]| error_rows_height(items, inner, cx);
+            let row = tokens::ICON_BUTTON;
+            assert_eq!(height(&[]), 0.0);
+            assert_eq!(height(std::slice::from_ref(&short)), row + tokens::GAP);
+            let four = [&short, &short, &short, &short].map(Clone::clone);
+            assert_eq!(
+                height(&four),
+                4.0 * row + 3.0 * tokens::ROW_GAP + tokens::GAP
+            );
+            let whole = toolcrab_ui::attention::row_height(&long, inner, cx);
+            assert!(whole > 3.0 * row, "{whole}");
+            assert_eq!(
+                height(&[short.clone(), long.clone()]),
+                row + tokens::ROW_GAP + whole + tokens::GAP
+            );
+        });
     }
 
     #[test]

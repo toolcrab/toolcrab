@@ -16,6 +16,7 @@ use toolcrab_llm::ModelKind;
 use toolcrab_text_service::catalog::{self, TEXT_MODELS, offered, text_model};
 use toolcrab_text_service::service::{self, TextModels, TextService};
 use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SelectionAction};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
@@ -287,6 +288,14 @@ fn choose(kind: ModelKind, cx: &mut App) {
     host::store("text.model", json!(kind.id()), cx);
 }
 
+/// The button that takes the advice to switch to `kind`.
+fn advice_button(kind: ModelKind) -> Button {
+    Button::new("text-model-advice")
+        .label(t!("settings.dictation.model_advice_use"))
+        .small()
+        .on_first_click(move |_, _, cx| choose(kind, cx))
+}
+
 /// The model files' group: the advice for a machine with `memory` bytes (none when unknown) when
 /// `chosen` is chosen, and one row per model the machine is offered.
 fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
@@ -300,11 +309,7 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
                     let Some(kind) = switch else {
                         return div().into_any_element();
                     };
-                    Button::new("text-model-advice")
-                        .label(t!("settings.dictation.model_advice_use"))
-                        .small()
-                        .on_click(move |_, _, cx| choose(kind, cx))
-                        .into_any_element()
+                    advice_button(kind).into_any_element()
                 }),
             )
             .description(Text::Plain(text)),
@@ -358,7 +363,6 @@ fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView
     if let Some((_, why)) = text.delete_error.as_ref().filter(|(of, _)| *of == kind) {
         view.text = model_block::delete_failed(why.cause);
         view.alert = Some(Tone::Error);
-        view.shortens = true;
     }
     if !runs {
         view = ModelView {
@@ -615,6 +619,51 @@ mod tests {
         });
     }
 
+    struct Advice;
+
+    impl gpui::Render for Advice {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            advice_button(E2B).debug_selector(|| "advice".into())
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_advice_button_stores_once(cx: &mut gpui::TestAppContext) {
+        let host = Host {
+            store: |name, value, cx| {
+                cx.default_global::<Stored>().0.push((name.into(), value));
+            },
+            ..quiet_host()
+        };
+        install(&unstarted(), host, cx);
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| Advice);
+        cx.run_until_parked();
+        let position = cx.debug_bounds("advice").unwrap().center();
+        let button = gpui::MouseButton::Left;
+        for (click_count, stored) in [(2, 0), (1, 1), (2, 1), (3, 1)] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let count = cx.update(|_, cx| cx.default_global::<Stored>().0.len());
+            assert_eq!(count, stored, "{click_count}");
+        }
+    }
+
     /// What the test host stored, in order.
     #[derive(Default)]
     struct Stored(Vec<(String, serde_json::Value)>);
@@ -688,7 +737,7 @@ mod tests {
              permissions, then try again."
         );
         assert_eq!(view.alert, Some(Tone::Error));
-        assert!(view.shortens);
+        assert!(!view.shortens, "the text is whole");
         assert_eq!(view.detail, None, "the system's words are in the log");
         let (other, _) = text_model_view(&text, E4B, true);
         assert_ne!(other.text, view.text);

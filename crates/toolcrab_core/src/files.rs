@@ -113,6 +113,7 @@ mod tests {
     use super::*;
     use crate::test_dir;
     use crate::testing::{assert_mode_no_follow as assert_mode, set_mode};
+    use toolcrab_platform::owner_only::temp_path;
 
     #[test]
     fn creates_missing_parent_directories() {
@@ -151,7 +152,10 @@ mod tests {
         fs::create_dir(dir.join("file.txt")).unwrap();
         let error = write_atomically(&dir.join("file.txt"), b"x").unwrap_err();
         assert!(error.to_string().starts_with("cannot replace"), "{error:#}");
-        assert!(!dir.join("file.txt.tmp").exists(), "temp file left behind");
+        assert!(
+            !temp_path(&dir.join("file.txt")).exists(),
+            "temp file left behind"
+        );
     }
 
     #[test]
@@ -163,7 +167,7 @@ mod tests {
         let large: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
         write_atomically(&path, &large).unwrap();
         assert_eq!(fs::read(&path).unwrap(), large);
-        assert!(!dir.join("file.bin.tmp").exists());
+        assert!(!temp_path(&path).exists());
     }
 
     #[test]
@@ -171,13 +175,13 @@ mod tests {
         let dir = test_dir("atomic-stale-temp");
         let path = dir.join("file.txt");
         fs::write(
-            dir.join("file.txt.tmp"),
+            temp_path(&path),
             b"left by a crash, longer than the new one",
         )
         .unwrap();
         write_atomically(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert!(!dir.join("file.txt.tmp").exists());
+        assert!(!temp_path(&path).exists());
     }
 
     #[test]
@@ -185,7 +189,7 @@ mod tests {
         let dir = test_dir("atomic-temp-blocked");
         let path = dir.join("file.txt");
         fs::write(&path, b"old").unwrap();
-        fs::create_dir(dir.join("file.txt.tmp")).unwrap();
+        fs::create_dir(temp_path(&path)).unwrap();
         let error = write_atomically(&path, b"new").unwrap_err();
         assert!(error.to_string().starts_with("cannot write"), "{error:#}");
         assert_eq!(fs::read(&path).unwrap(), b"old");
@@ -440,7 +444,7 @@ mod tests {
         set_mode(&path, 0o644);
         write_atomically(&path, b"new").unwrap();
         assert_mode(&path, 0o600);
-        let temp = dir.join("history.json.tmp");
+        let temp = temp_path(&path);
         fs::write(&temp, b"left by a crash").unwrap();
         set_mode(&temp, 0o666);
         write_atomically(&path, b"newer").unwrap();
@@ -455,7 +459,7 @@ mod tests {
         let elsewhere = test_dir("private-temp-link-outside");
         let outside = elsewhere.join("target");
         fs::write(&outside, b"untouched").unwrap();
-        crate::testing::symlink(&outside, dir.join("history.json.tmp"));
+        crate::testing::symlink(&outside, temp_path(&dir.join("history.json")));
         write_atomically(&dir.join("history.json"), b"new").unwrap();
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
         assert_eq!(fs::read(dir.join("history.json")).unwrap(), b"new");

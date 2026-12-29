@@ -69,6 +69,54 @@ fn a_double_click_does_not_press_the_button_that_replaced_the_first(cx: &mut Tes
     }
 }
 
+type Folding = fn(bool, Box<dyn Fn(&mut App)>) -> Button;
+
+#[gpui::test]
+fn a_double_click_opens_or_closes_a_part_once(cx: &mut TestAppContext) {
+    let cases: [(&'static str, Folding); 2] = [
+        ("agent-hub-claude-preview", |open, toggle| {
+            preview_button(open, toggle)
+        }),
+        ("agent-hub-more", |open, toggle| more_button(open, toggle)),
+    ];
+    for (id, button) in cases {
+        let open = Rc::new(Cell::new(false));
+        let shared = open.clone();
+        let window = draw(cx, move |_| {
+            let toggled = shared.clone();
+            let toggle = Box::new(move |cx: &mut App| {
+                toggled.set(!toggled.get());
+                cx.refresh_windows();
+            });
+            h_flex()
+                .child(button(shared.get(), toggle))
+                .into_any_element()
+        });
+        let place = window.debug_bounds(id).expect(id).center();
+        for expected in [true, false] {
+            for count in [1, 2, 3] {
+                click(window, place, count);
+                assert_eq!(open.get(), expected, "{id}, click {count}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_double_click_on_an_example_copies_once(cx: &mut TestAppContext) {
+    let window = draw(cx, |cx| try_block(&card(0, true), cx));
+    let place = window.debug_bounds("agent-hub-try-0-1").unwrap().center();
+    let copied = |window: &mut gpui::VisualTestContext| {
+        let item = window.read_from_clipboard();
+        item.and_then(|item| item.text())
+    };
+    click(window, place, 1);
+    assert_eq!(copied(window).as_deref(), Some("two"));
+    window.write_to_clipboard(ClipboardItem::new_string("later".into()));
+    click(window, place, 2);
+    assert_eq!(copied(window).as_deref(), Some("later"));
+}
+
 fn card(index: usize, try_open: bool) -> Card {
     Card {
         entry: Entry {

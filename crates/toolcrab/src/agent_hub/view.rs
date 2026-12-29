@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
@@ -261,21 +261,12 @@ impl AgentHubView {
                 let button = install_button(*update, usage.busy, move |cx| {
                     install.update(cx, |link, cx| link.run(true, cx));
                 });
-                let preview_button = Button::new("agent-hub-claude-preview")
-                    .label(t!("settings.agents.connect.show"))
-                    .icon(Icon::from(if open {
-                        Lucide::ChevronUp
-                    } else {
-                        Lucide::ChevronDown
-                    }))
-                    .ghost()
-                    .small()
-                    .on_click(move |_, _, cx| {
-                        toggle.update(cx, |link, cx| {
-                            link.preview_open = !link.preview_open;
-                            cx.notify();
-                        });
+                let preview_button = preview_button(open, move |cx| {
+                    toggle.update(cx, |link, cx| {
+                        link.preview_open = !link.preview_open;
+                        cx.notify();
                     });
+                });
                 block
                     .child(with_controls(
                         small(t!("agent_hub.claude.offer"), muted, false),
@@ -352,6 +343,42 @@ fn remove_button(busy: bool, run: impl Fn(&mut App) + 'static) -> Button {
     .disabled(busy)
 }
 
+/// "Show what will change" of the usage bridge, `open` or closed; `toggle` changes that.
+fn preview_button(open: bool, toggle: impl Fn(&mut App) + 'static) -> Button {
+    let label = t!("settings.agents.connect.show");
+    fold_button("agent-hub-claude-preview", label, open, toggle)
+}
+
+/// "Show more", or "Show less" when `open`; `toggle` changes that.
+fn more_button(open: bool, toggle: impl Fn(&mut App) + 'static) -> Button {
+    let label = if open {
+        t!("agent_hub.show_less")
+    } else {
+        t!("agent_hub.show_more")
+    };
+    fold_button("agent-hub-more", label, open, toggle)
+}
+
+/// A button with the arrow of a part that is `open` or closed; `toggle` changes that.
+fn fold_button(
+    id: &'static str,
+    label: String,
+    open: bool,
+    toggle: impl Fn(&mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .icon(Icon::from(if open {
+            Lucide::ChevronUp
+        } else {
+            Lucide::ChevronDown
+        }))
+        .ghost()
+        .small()
+        .debug_selector(move || id.into())
+        .on_first_click(move |_, _, cx| toggle(cx))
+}
+
 /// "Try asking": a header that opens and closes the block on every card, and when open
 /// example requests and the tour line, each copied by a click.
 fn try_block(card: &Card, cx: &App) -> AnyElement {
@@ -376,7 +403,7 @@ fn try_block(card: &Card, cx: &App) -> AnyElement {
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .debug_selector(move || format!("agent-hub-try-{index}"))
-        .on_click(first_click(move |_, _, cx| super::set_try_open(!open, cx)))
+        .on_first_click(move |_, _, cx| super::set_try_open(!open, cx))
         .child(
             Icon::from(if open {
                 Lucide::ChevronUp
@@ -398,9 +425,9 @@ fn try_block(card: &Card, cx: &App) -> AnyElement {
                 Tooltip::new(toolcrab_ui::tooltip::text(t!("settings.agents.copy")))
                     .build(window, cx)
             })
-            .on_click(first_click(move |_, _, cx| {
+            .on_first_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-            }))
+            })
             .child(
                 Icon::from(Lucide::Copy)
                     .xsmall()
@@ -509,7 +536,7 @@ fn waiting_line() -> AnyElement {
             .label(t!("agent_hub.answer"))
             .small()
             .warning()
-            .on_click(|_, _, cx| main_window::show_settings(SettingsPage::AGENTS, cx))
+            .on_first_click(|_, _, cx| main_window::show_settings(SettingsPage::AGENTS, cx))
             .into_any_element()],
     )
     .into_any_element()
@@ -528,23 +555,13 @@ impl Render for AgentHubView {
             t!("agent_hub.intro")
         };
         let toggle = (!page.more.is_empty()).then(|| {
-            Button::new("agent-hub-more")
-                .label(if open {
-                    t!("agent_hub.show_less")
-                } else {
-                    t!("agent_hub.show_more")
-                })
-                .icon(Icon::from(if open {
-                    Lucide::ChevronUp
-                } else {
-                    Lucide::ChevronDown
-                }))
-                .ghost()
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
+            let view = cx.entity();
+            more_button(open, move |cx| {
+                view.update(cx, |this, cx| {
                     this.more_open.set(!this.more_open.get());
                     cx.notify();
-                }))
+                });
+            })
         });
         let footer = compact.then(|| {
             h_flex()
@@ -555,14 +572,16 @@ impl Render for AgentHubView {
                         .label(t!("agent_hub.open_window"))
                         .ghost()
                         .small()
-                        .on_click(|_, _, cx| main_window::show_tool(super::ID, cx)),
+                        .on_first_click(|_, _, cx| main_window::show_tool(super::ID, cx)),
                 )
                 .child(
                     Button::new("agent-hub-settings")
                         .label(t!("agent_hub.settings"))
                         .ghost()
                         .small()
-                        .on_click(|_, _, cx| main_window::show_settings(SettingsPage::AGENTS, cx)),
+                        .on_first_click(|_, _, cx| {
+                            main_window::show_settings(SettingsPage::AGENTS, cx);
+                        }),
                 )
         });
         v_flex()

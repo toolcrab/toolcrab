@@ -447,7 +447,7 @@ mod tests {
         .unwrap();
         Settings::default().save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
-        assert!(!path.with_extension("toml.tmp").exists());
+        assert!(!path.with_extension("toml.toolcrab-tmp").exists());
     }
 
     #[test]

@@ -97,7 +97,7 @@ impl PhraseSource for ProbeSource {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui::{ClickEvent, TestAppContext};
+    use gpui::TestAppContext;
     use toolcrab_fetch::DownloadError;
     use toolcrab_platform::Permission;
     use toolcrab_speech::models::{MODELS, TURBO_Q5, VAD};
@@ -163,7 +163,7 @@ mod tests {
         }
 
         fn press(&self, button: SetupButton, cx: &mut App) {
-            button.click(&ClickEvent::default(), cx);
+            button.click(cx);
             self.settle(cx);
         }
 
@@ -402,7 +402,7 @@ mod tests {
             assert_eq!((offered(cx), phrase.mic(cx)), (Offer::Absent, Mic::Absent));
             assert_eq!(phrase.line(cx), None, "the open line goes too");
             assert_eq!(phrase.click(cx), Ok(()));
-            SetupButton::Download.click(&ClickEvent::default(), cx);
+            SetupButton::Download.click(cx);
             assert_eq!(phrase.line(cx), None);
             assert_eq!(service.handle.snapshot().model, ModelState::Missing);
             service.handle.shutdown();
@@ -422,7 +422,7 @@ mod tests {
             assert_eq!((offered(cx), phrase.mic(cx)), (Offer::Absent, Mic::Absent));
             assert_eq!(phrase.line(cx), None);
             assert_eq!(phrase.click(cx), Ok(()));
-            SetupButton::Download.click(&ClickEvent::default(), cx);
+            SetupButton::Download.click(cx);
             assert_eq!(service.handle.snapshot().model, ModelState::Missing);
         });
     }

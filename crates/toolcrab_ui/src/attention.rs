@@ -5,14 +5,15 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, SharedString, Window, div, px};
+use gpui::{App, Div, SharedString, Stateful, Window, WindowTextSystem, px};
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Sizable, h_flex};
 
 pub use toolcrab_core::notice::{Target, Tone};
 
-use crate::clicks::first_click;
-use crate::{Lucide, key, t, tokens};
+use crate::clicks::OnFirstClick;
+use crate::failure_line::{failure_height, failure_line};
+use crate::{Lucide, key, line_width_in, t, tokens};
 
 /// The key of the label of an item without an action of its own: it opens its [`Item::target`].
 pub const OPEN: &str = key!("attention.action.open");
@@ -174,51 +175,91 @@ pub enum Choice {
 /// Takes the clicks of a row.
 pub type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
-/// One item as a row, [`tokens::ICON_BUTTON`] tall: its tone's icon and its text in the tone's
-/// colour, then its action as a button and, when it is dismissible, Dismiss at the edge. `prefix`
-/// keeps the element ids apart between views, and `index` is its place in the list.
-pub fn row(prefix: &'static str, index: usize, item: &Item, on: OnChoice, cx: &App) -> gpui::Div {
-    let tone = colour(item.tone, cx);
+/// Between the text and the buttons, and between the buttons.
+const ROW_GAP: f32 = 4.0;
+
+/// The width of the action button of a row with this `label`: the label on one line and the
+/// paddings and borders of a gpui-component `xsmall` button.
+fn action_width(label: &str, cx: &App) -> f32 {
+    let rem = f32::from(cx.theme().font_size);
+    let font = gpui::font(cx.theme().font_family.clone());
+    let text_system = WindowTextSystem::new(cx.text_system().clone());
+    let label = line_width_in(label, font, px(0.75 * rem), &text_system);
+    (label + 0.5 * rem + 2.0).ceil()
+}
+
+/// The height of [`row`] with `item` when it is `width` points wide.
+pub fn row_height(item: &Item, width: f32, cx: &App) -> f32 {
+    let dismiss = if item.dismissible {
+        ROW_GAP + tokens::ICON_BUTTON
+    } else {
+        0.0
+    };
+    let beside = width - ROW_GAP - action_width(&t!(item.action().label), cx) - dismiss;
+    if beside >= tokens::ROW_TEXT_MIN_WIDTH {
+        failure_height(&item.text, beside, cx).max(tokens::ICON_BUTTON)
+    } else {
+        failure_height(&item.text, width, cx) + ROW_GAP + tokens::ICON_BUTTON
+    }
+}
+
+/// One item as a row, at least [`tokens::ICON_BUTTON`] tall: its text whole beside its tone's icon
+/// ([`failure_line`]), then its action as a button and, when it is dismissible, Dismiss at the
+/// edge. The buttons stand beside the text, or under it when they leave it too little width.
+/// `prefix` keeps the element ids apart between views, and `index` is its place in the list.
+/// [`row_height`] is its height.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+pub fn row(
+    prefix: &'static str,
+    index: usize,
+    item: &Item,
+    on: OnChoice,
+    cx: &App,
+) -> Stateful<Div> {
     let id =
         |part: &str| SharedString::from(format!("{prefix}-{part}-{}-{}", item.source, item.id));
     let act = on.clone();
-    h_flex()
-        .w_full()
+    let label = t!(item.action().label);
+    let buttons = h_flex()
+        .flex_none()
         .h(px(tokens::ICON_BUTTON))
-        .gap_1()
-        .child(Icon::from(icon(item.tone)).small().text_color(tone))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(tone)
-                .child(item.text.clone()),
-        )
+        .gap(px(ROW_GAP))
         .child(
             Button::new(id("act"))
-                .label(t!(item.action().label))
+                .w(px(action_width(&label, cx)))
+                .label(label)
                 .outline()
                 .xsmall()
                 .flex_none()
                 .tab_stop(true)
                 .debug_selector(move || format!("{prefix}-act-{index}"))
-                .on_click(first_click(move |_, window, cx| {
-                    act(Choice::Act, window, cx)
-                })),
+                .on_first_click(move |_, window, cx| act(Choice::Act, window, cx)),
         )
-        .when(item.dismissible, |row| {
-            row.child(
+        .when(item.dismissible, |buttons| {
+            buttons.child(
                 crate::icon_button(id("dismiss"), Lucide::X, t!("attention.action.dismiss"))
                     .debug_selector(move || format!("{prefix}-dismiss-{index}"))
                     .flex_none()
                     .tab_stop(true)
-                    .on_click(first_click(move |_, window, cx| {
-                        on(Choice::Dismiss, window, cx)
-                    })),
+                    .on_first_click(move |_, window, cx| on(Choice::Dismiss, window, cx)),
             )
-        })
+        });
+    h_flex()
+        .id(id("row"))
+        .debug_selector(move || format!("{prefix}-row-{index}"))
+        .w_full()
+        .flex_none()
+        .min_h(px(tokens::ICON_BUTTON))
+        .gap(px(ROW_GAP))
+        .flex_wrap()
+        .justify_end()
+        .child(
+            failure_line("attention-item", item.tone, item.text.clone(), cx)
+                .flex_1()
+                .min_w(px(tokens::ROW_TEXT_MIN_WIDTH)),
+        )
+        .child(buttons)
 }
 
 #[cfg(test)]
@@ -227,10 +268,101 @@ mod tests {
 
     use gpui::{
         Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-        VisualTestContext,
+        VisualTestContext, div,
     };
 
     use super::*;
+    use crate::failure_line::FAILURE_LINE_HEIGHT;
+
+    /// One item in a list this wide.
+    struct OneRow(Item, f32);
+
+    impl Render for OneRow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let row = row("rows", 0, &self.0, Rc::new(|_, _, _| {}), cx);
+            div().flex().flex_col().w(px(self.1)).child(row)
+        }
+    }
+
+    /// An item that says `text`, whose button has this label.
+    fn telling(text: &str, label: &'static str, dismissible: bool) -> Item {
+        Item {
+            text: text.into(),
+            action: Some(Action {
+                label,
+                command: None,
+            }),
+            dismissible,
+            ..item("a", "1", Tone::Error)
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_is_as_tall_as_measured_at_every_width(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let text = "The recording could not be read. Try again later.";
+        for (label, dismissible) in [
+            (OPEN, false),
+            (OPEN, true),
+            ("attention.action.copy_and_save", true),
+        ] {
+            let item = telling(text, label, dismissible);
+            let (view, cx) = cx.add_window_view(|_, _| OneRow(item.clone(), 120.0));
+            let mut under = 0;
+            for width in 120..440 {
+                view.update(cx, |view, cx| {
+                    view.1 = width as f32;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let row = cx.debug_bounds("rows-row-0").unwrap();
+                let line = cx.debug_bounds("attention-item").unwrap();
+                let act = cx.debug_bounds("rows-act-0").unwrap();
+                let measured = cx.update(|_, cx| row_height(&item, width as f32, cx));
+                let at = format!("{label} {dismissible} at {width}");
+                assert_eq!(f32::from(row.size.height), measured, "{at}");
+                under += usize::from(act.top() >= line.bottom());
+            }
+            assert!(0 < under && under < 320, "{label}: both ways, {under}");
+        }
+    }
+
+    #[gpui::test]
+    fn an_items_text_is_drawn_whole_and_its_row_grows_with_it(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let long = t!(
+            "attention.clipboard.history_reset",
+            file = "/Users/me/Library/Application Support/toolcrab/history.broken"
+        );
+        for (text, action, width, under) in [
+            ("Disk full", OPEN, 280.0, false),
+            (long.as_str(), OPEN, 280.0, false),
+            (long.as_str(), OPEN, 160.0, true),
+            (long.as_str(), "attention.action.copy_and_save", 200.0, true),
+            (long.as_str(), OPEN, 4_000.0, false),
+        ] {
+            let row = OneRow(telling(text, action, true), width);
+            let (_, cx) = cx.add_window_view(|_, _| row);
+            cx.run_until_parked();
+            let row = cx.debug_bounds("rows-row-0").unwrap();
+            let line = cx.debug_bounds("attention-item").unwrap();
+            let act = cx.debug_bounds("rows-act-0").unwrap();
+            let dismiss = cx.debug_bounds(DISMISS).unwrap();
+            let measured = cx.update(|_, cx| failure_height(text, line.size.width.into(), cx));
+            let at = format!("{text:?} at {width}");
+            assert_eq!(f32::from(line.size.height), measured, "{at}");
+            let least = px(tokens::ROW_TEXT_MIN_WIDTH);
+            assert!(line.size.width >= least, "{at}: {line:?}");
+            assert!(row.bottom() >= line.bottom() && row.bottom() >= act.bottom());
+            assert_eq!(act.top() >= line.bottom(), under, "{at}: {act:?}");
+            assert_eq!(dismiss.right(), px(width), "{at}: Dismiss at the edge");
+            let one_line = measured == FAILURE_LINE_HEIGHT;
+            assert_eq!(one_line, text == "Disk full" || width == 4_000.0, "{at}");
+            if one_line {
+                assert_eq!(row.size.height, px(tokens::ICON_BUTTON), "{at}");
+            }
+        }
+    }
 
     /// The items as rows, and the choices made; each choice takes its item away.
     struct Rows(Rc<RefCell<Vec<Item>>>, Rc<RefCell<Vec<Choice>>>);

@@ -280,7 +280,8 @@ const EXIT_POLL: Duration = Duration::from_millis(10);
 
 /// Runs `command` (stdout and stderr piped, both read as they come) and gives its output once
 /// the child exits, with what its pipes gave until shortly after; past `timeout` the child is
-/// killed and reaped and this is an error (a timeout too long for the clock: no limit). A reader
+/// killed and reaped and this is an [`std::io::Error`] of the kind `TimedOut` (a timeout too long
+/// for the clock: no limit). A start that fails keeps the system's error in the chain. A reader
 /// of a pipe still held open by another process is left behind and drains it.
 pub fn output_within(mut command: Command, timeout: Duration) -> anyhow::Result<Output> {
     use anyhow::Context;
@@ -294,20 +295,21 @@ pub fn output_within(mut command: Command, timeout: Duration) -> anyhow::Result<
         .with_context(|| format!("cannot start `{name}`"))?;
     let readers = read_in_background(child.stdout.take(), &name)
         .and_then(|stdout| Ok((stdout, read_in_background(child.stderr.take(), &name)?)));
-    let mut guard = ChildGuard(child);
+    let mut guard = ChildGuard::new(child);
     let Ok((stdout, stderr)) = readers else {
         guard.end();
         anyhow::bail!("cannot start the reader of `{name}`");
     };
     let status = loop {
-        match guard.0.try_wait() {
+        match guard.child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if deadline.is_none_or(|deadline| Instant::now() < deadline) => {
                 std::thread::sleep(EXIT_POLL)
             }
             Ok(None) => {
                 guard.end();
-                anyhow::bail!("`{name}` did not end within {timeout:?}");
+                let late = format!("`{name}` did not end within {timeout:?}");
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, late).into());
             }
             Err(error) => {
                 guard.end();
@@ -385,17 +387,48 @@ fn program_name(command: &Command) -> String {
 }
 
 /// A child process this app started, kept for as long as it runs; [`AwakeGuard::end`] kills exactly
-/// this child and waits for it.
-pub struct ChildGuard(pub Child);
+/// this child and waits for it. An end by itself is logged once, by the first
+/// [`AwakeGuard::has_ended`] that sees it.
+pub struct ChildGuard {
+    child: Child,
+    ended: bool,
+}
+
+impl ChildGuard {
+    pub fn new(child: Child) -> Self {
+        Self {
+            child,
+            ended: false,
+        }
+    }
+
+    /// How the child ended by itself: once, and never after [`AwakeGuard::end`].
+    fn new_end(&mut self) -> Option<String> {
+        if self.ended {
+            return None;
+        }
+        let how = match self.child.try_wait() {
+            Ok(None) => return None,
+            Ok(Some(status)) => format!("its process ended with {status}"),
+            Err(error) => format!("cannot wait for its process: {:?}", error.kind()),
+        };
+        self.ended = true;
+        Some(how)
+    }
+}
 
 impl AwakeGuard for ChildGuard {
     fn has_ended(&mut self) -> bool {
-        !matches!(self.0.try_wait(), Ok(None))
+        if let Some(how) = self.new_end() {
+            log::warn!("keep awake ended by itself: {how}");
+        }
+        self.ended
     }
 
     fn end(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.ended = true;
     }
 }
 
@@ -717,10 +750,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_running_child_is_not_ended_until_end_kills_it() {
-        let mut guard = ChildGuard(Command::new("sleep").arg("30").spawn().unwrap());
+        let mut guard = ChildGuard::new(Command::new("sleep").arg("30").spawn().unwrap());
         assert!(!guard.has_ended());
         assert!(!guard.has_ended(), "asking twice does not end it");
+        assert_eq!(guard.new_end(), None, "it still runs");
         guard.end();
+        assert_eq!(guard.new_end(), None, "an end that was asked for");
         assert!(guard.has_ended());
         guard.end();
         assert!(guard.has_ended(), "ending twice is harmless");
@@ -753,8 +788,15 @@ mod tests {
             shell("echo early; exec sleep 30"),
             std::time::Duration::from_millis(200),
         );
-        assert!(late.unwrap_err().to_string().contains("did not end"));
+        let late = late.unwrap_err();
+        assert_eq!(format!("{late:#}"), "`sh` did not end within 200ms");
+        assert_eq!(kind(&late), Some(std::io::ErrorKind::TimedOut));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// The kind of the first OS error in the chain of `error`.
+    fn kind(error: &anyhow::Error) -> Option<std::io::ErrorKind> {
+        error.chain().find_map(crate::error_kind::error_kind)
     }
 
     #[cfg(unix)]
@@ -828,12 +870,13 @@ mod tests {
         let missing = Command::new("/nonexistent/toolcrab-test-no-such-program");
         let error = output_within(missing, std::time::Duration::from_secs(30)).unwrap_err();
         assert!(error.to_string().contains("cannot start"), "{error}");
+        assert_eq!(kind(&error), Some(std::io::ErrorKind::NotFound));
     }
 
     #[cfg(unix)]
     #[test]
     fn a_child_that_exited_by_itself_has_ended() {
-        let mut guard = ChildGuard(Command::new("true").spawn().unwrap());
+        let mut guard = ChildGuard::new(Command::new("true").spawn().unwrap());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !guard.has_ended() {
             assert!(std::time::Instant::now() < deadline, "`true` did not exit");
@@ -841,6 +884,31 @@ mod tests {
         }
         guard.end();
         assert!(guard.has_ended());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_end_by_itself_gives_its_status_once() {
+        for (script, how) in [
+            ("exit 0", "its process ended with exit status: 0"),
+            ("exit 3", "its process ended with exit status: 3"),
+            ("kill -9 $$", "its process ended with signal: 9 (SIGKILL)"),
+        ] {
+            let mut guard = ChildGuard::new(shell(script).spawn().unwrap());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let told = loop {
+                if let Some(told) = guard.new_end() {
+                    break told;
+                }
+                assert!(Instant::now() < deadline, "`{script}` did not exit");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(told, how);
+            assert_eq!(guard.new_end(), None, "{script}: told once");
+            assert!(guard.has_ended(), "{script}");
+            guard.end();
+            assert_eq!(guard.new_end(), None, "{script}: nor after an end");
+        }
     }
 
     fn only(existing: &[&str]) -> impl Fn(&Path) -> bool {

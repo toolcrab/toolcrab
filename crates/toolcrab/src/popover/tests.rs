@@ -4,6 +4,8 @@ use crate::panel_closing::press_closes;
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_ui::QuickShape;
 
+pub(crate) mod reveal;
+
 fn icon_at(x: f64) -> ScreenRect {
     ScreenRect {
         x,

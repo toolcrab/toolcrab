@@ -1176,9 +1176,9 @@ pub fn section_height(
     has_strip: bool,
     phrase: PhraseSize,
 ) -> f32 {
-    let phrase = match phrase.lines {
-        0 => 0.0,
-        _ => phrase_height(phrase) + tokens::GAP,
+    let phrase = match phrase == PhraseSize::default() {
+        true => 0.0,
+        false => phrase_height(phrase) + tokens::GAP,
     };
     let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
     let understood = match has_understood {
@@ -1194,32 +1194,35 @@ pub fn section_height(
 }
 
 /// What gives the line of the microphone under the search field its height.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PhraseSize {
-    /// The lines of its text; 0 while it does not show.
-    pub lines: usize,
+    /// The height of its text; 0 while it does not show.
+    pub text: f32,
     pub has_button: bool,
 }
 
 impl PhraseSize {
     /// That of a text which `wrapped` lines hold (`usize::MAX`: it cannot be shaped). Beside a
-    /// button none of it is cut: it says what the button is for.
+    /// button none of it is cut: it says what the button is for. A failure is not measured here:
+    /// [`toolcrab_ui::failure_line::failure_height`].
     pub fn new(wrapped: usize, has_button: bool) -> Self {
         let lines = match (wrapped, has_button) {
             (usize::MAX, true) => 1,
             (lines, true) => lines.max(1),
             (lines, false) => lines.clamp(1, PHRASE_LINES),
         };
-        Self { lines, has_button }
+        Self {
+            text: lines as f32 * PHRASE_LINE_HEIGHT,
+            has_button,
+        }
     }
 }
 
 /// The height of the line of the microphone, without the gap under it.
 pub fn phrase_height(size: PhraseSize) -> f32 {
-    let text = size.lines as f32 * PHRASE_LINE_HEIGHT;
     match size.has_button {
-        true => text.max(PHRASE_BUTTON_HEIGHT),
-        false => text,
+        true => size.text.max(PHRASE_BUTTON_HEIGHT),
+        false => size.text,
     }
 }
 
@@ -2529,7 +2532,8 @@ mod tests {
                 (2, true, 2.0 * PHRASE_LINE_HEIGHT),
                 (5, true, 5.0 * PHRASE_LINE_HEIGHT),
             ] {
-                let size = PhraseSize { lines, has_button };
+                let text = lines as f32 * PHRASE_LINE_HEIGHT;
+                let size = PhraseSize { text, has_button };
                 let more = height(size) - height(PhraseSize::default());
                 assert_eq!(more, expected + tokens::GAP, "{size:?}");
             }
@@ -2545,12 +2549,10 @@ mod tests {
             (3, 2, 3),
             (usize::MAX, 2, 1),
         ] {
-            assert_eq!(PhraseSize::new(wrapped, false).lines, alone, "{wrapped}");
-            assert_eq!(
-                PhraseSize::new(wrapped, true).lines,
-                beside_button,
-                "{wrapped}"
-            );
+            for (has_button, lines) in [(false, alone), (true, beside_button)] {
+                let text = PhraseSize::new(wrapped, has_button).text;
+                assert_eq!(text, lines as f32 * PHRASE_LINE_HEIGHT, "{wrapped}");
+            }
         }
     }
 

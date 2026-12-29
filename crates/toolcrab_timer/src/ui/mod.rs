@@ -23,7 +23,7 @@ use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_core::notice::{Detail, Notice};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::{OnEachClick, OnFirstClick};
 use toolcrab_ui::i18n::label_text;
 use toolcrab_ui::permission::AskNotifications;
 use toolcrab_ui::scroll::ChainScroll as _;
@@ -339,10 +339,10 @@ impl TimerSection {
             let button = icon_button(element, icon, tooltip)
                 .debug_selector(move || selector)
                 .tab_stop(true);
-            if [crate::CANCEL, crate::DISMISS].contains(&action) {
-                button.on_click(first_click(run))
+            if action == crate::ADD {
+                button.on_each_click(run)
             } else {
-                button.on_click(run)
+                button.on_first_click(run)
             }
         };
         let target = json!({ "id": id });
@@ -453,8 +453,9 @@ impl TimerSection {
             pin_icon,
             pin_tooltip(timer.pinned),
         )
+        .debug_selector(move || format!("timer-pin-{id}"))
         .tab_stop(true)
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             dispatch(command(pin_command, json!({ "id": id })), cx);
         });
         buttons.insert(buttons.len() - 1, pin.into_any_element());
@@ -551,6 +552,7 @@ impl Render for TimerSection {
             .children(presets.into_iter().map(|minutes| {
                 let entity = entity.clone();
                 Button::new(SharedString::from(format!("timer-preset-{minutes}")))
+                    .debug_selector(move || format!("timer-preset-{minutes}"))
                     .label(toolcrab_ui::i18n::minutes(minutes))
                     .small()
                     .tab_stop(true)
@@ -558,7 +560,7 @@ impl Render for TimerSection {
                         "timer.section.preset_tooltip",
                         minutes
                     )))
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.start(Duration::from_secs(minutes * 60), None, cx)
                         });
@@ -572,11 +574,12 @@ impl Render for TimerSection {
                     .child(div().flex_1().child(Input::new(&self.input).small()))
                     .child(
                         Button::new("timer-start")
+                            .debug_selector(|| "timer-start".into())
                             .label(t!("timer.section.start"))
                             .primary()
                             .small()
                             .tab_stop(true)
-                            .on_click(move |_, _, cx| {
+                            .on_first_click(move |_, _, cx| {
                                 start_entity.update(cx, |this, cx| this.start_typed(cx))
                             }),
                     ),
@@ -709,6 +712,7 @@ impl Render for QuickTimer {
             QuickView::NoTimer => {
                 let show_section = self.show_section.clone();
                 let none = Button::new("widget-timer-none")
+                    .debug_selector(|| "widget-timer-none".into())
                     .icon(Lucide::Timer)
                     .label(t!("timer.widget.none"))
                     .ghost()
@@ -716,7 +720,7 @@ impl Render for QuickTimer {
                     .tab_stop(true)
                     .text_color(cx.theme().muted_foreground)
                     .tooltip(toolcrab_ui::tooltip::text(t!("timer.widget.none_tooltip")))
-                    .on_click(move |_, window, cx| {
+                    .on_first_click(move |_, window, cx| {
                         show_section(crate::ID, window, cx);
                     });
                 return h_flex().size_full().child(none).into_any_element();
@@ -738,12 +742,12 @@ impl Render for QuickTimer {
                 toolcrab_ui::sortable::with_drag_hint(&tooltip),
             ))
             .when(!text.is_empty(), |this| this.label(text))
-            .on_click(first_click(move |_, window, cx| {
+            .on_first_click(move |_, window, cx| {
                 if opens_tab && show_section(crate::ID, window, cx) {
                     return;
                 }
                 dispatch(action_command(action, default), cx);
-            }));
+            });
         let buttons = group.map(|group| {
             let target = json!({ "id": group.id });
             let toggle = group.toggle.map(|toggle| {
@@ -755,9 +759,9 @@ impl Render for QuickTimer {
                 let toggle_id = SharedString::from(format!("quick-timer-toggle-{}", group.id));
                 toolcrab_ui::quick_toggle(toggle_id, icon, false, false, tip)
                     .debug_selector(|| "quick-timer-toggle".into())
-                    .on_click(first_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         dispatch(action_command(toggle, default), cx);
-                    }))
+                    })
             });
             let (name, tip) = match group.close {
                 QuickClose::Cancel => (crate::CANCEL, t!("timer.action.cancel")),
@@ -767,9 +771,9 @@ impl Render for QuickTimer {
             let close_id = SharedString::from(format!("quick-timer-close-{}", group.id));
             let close = toolcrab_ui::quick_toggle(close_id, Lucide::X, false, false, tip)
                 .debug_selector(|| "quick-timer-close".into())
-                .on_click(first_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     dispatch(command(name, target.clone()), cx);
-                }));
+                });
             (toggle, close)
         });
         let buttons = buttons.map(|(toggle, close)| {
@@ -801,6 +805,7 @@ impl Render for QuickTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -1000,6 +1005,164 @@ mod tests {
         }
         click_at(position, 1, cx);
         assert_eq!(running(), 1);
+    }
+
+    /// The section over `rig`, with the names of the commands it sent, which change the timers.
+    fn section_over<'a>(
+        rig: &crate::service::tests::Rig,
+        dir: &TempDir,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<TimerSection>,
+        Rc<RefCell<Vec<String>>>,
+        &'a mut VisualTestContext,
+    ) {
+        rig.shared.load(Store::new(dir.path().to_path_buf()));
+        let handle = TimerHandle {
+            shared: rig.shared.clone(),
+        };
+        let sent = Rc::<RefCell<Vec<String>>>::default();
+        let (log, shared) = (sent.clone(), rig.shared.clone());
+        let dispatch: Dispatch = Rc::new(move |command, _| {
+            let id = command.args["id"].as_u64().unwrap_or_default() as u32;
+            let changed = shared.change(|timers, now| match command.name.as_str() {
+                crate::START => timers.start(Duration::from_secs(300), None, now).map(drop),
+                crate::PAUSE => timers.pause(id, now),
+                crate::RESUME => timers.resume(id, now),
+                crate::RESTART => timers.restart(id, now),
+                crate::PIN => timers.set_pinned(id, true, now),
+                crate::UNPIN => timers.set_pinned(id, false, now),
+                crate::ADD => {
+                    assert_eq!(command.args["duration"], "1m");
+                    timers.add(id, 60_000, now)
+                }
+                other => Err(format!("unexpected {other}")),
+            });
+            changed.unwrap();
+            log.borrow_mut().push(command.name);
+            true
+        });
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            TimerModel::with_permission(handle, false, |answer| answer(true, None), cx)
+        });
+        let (section, cx) =
+            cx.add_window_view(|window, cx| TimerSection::new(model, dispatch, window, cx));
+        cx.run_until_parked();
+        (section, sent, cx)
+    }
+
+    fn center(selector: String, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let selector: &'static str = selector.leak();
+        cx.debug_bounds(selector).expect(selector).center()
+    }
+
+    #[gpui::test]
+    fn each_fast_click_on_add_gives_its_timer_a_minute(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-add-clicks");
+        let rig = rig();
+        let (_, _, cx) = section_over(&rig, &dir, cx);
+        let start = |timers: &mut crate::service::timers::Timers, now| {
+            timers.start(Duration::from_secs(60), None, now)
+        };
+        let one = rig.shared.change(start).unwrap();
+        let two = rig.shared.change(start).unwrap();
+        cx.run_until_parked();
+        let minutes = || {
+            let timers = rig.shared.timers();
+            [one, two].map(|id| {
+                let timer = timers.iter().find(|timer| timer.id == id).unwrap();
+                timer.remaining(rig.shared.now()).as_secs() / 60
+            })
+        };
+        let [add_one, add_two] = [one, two].map(|id| center(format!("timer-add-{id}"), cx));
+        for click_count in [1, 2, 3] {
+            click_at(add_one, click_count, cx);
+            assert_eq!(minutes(), [1 + click_count as u64, 1]);
+        }
+        click_at(add_two, 4, cx);
+        assert_eq!(minutes(), [4, 1], "the row began on the other timer");
+        click_at(add_two, 1, cx);
+        assert_eq!(minutes(), [4, 2]);
+
+        click_at(center(format!("timer-pause-{one}"), cx), 1, cx);
+        click_at(add_one, 2, cx);
+        assert_eq!(minutes(), [4, 2], "the row began on Pause");
+        for click_count in [1, 2] {
+            click_at(add_one, click_count, cx);
+            assert_eq!(minutes(), [4 + click_count as u64, 2], "a paused timer");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_a_row_acts_once(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-row-clicks");
+        let rig = rig();
+        let (_, sent, cx) = section_over(&rig, &dir, cx);
+        let id = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(60), None, now))
+            .unwrap();
+        cx.run_until_parked();
+        for (button, command) in [
+            ("pause", crate::PAUSE),
+            ("resume", crate::RESUME),
+            ("restart", crate::RESTART),
+            ("pin", crate::PIN),
+            ("pin", crate::UNPIN),
+        ] {
+            let position = center(format!("timer-{button}-{id}"), cx);
+            for click_count in [1, 2, 3] {
+                click_at(position, click_count, cx);
+                assert_eq!(*sent.borrow(), [command], "click {click_count}");
+            }
+            sent.borrow_mut().clear();
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_preset_or_on_start_starts_one_timer(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-start-clicks");
+        let rig = rig();
+        let (section, _, cx) = section_over(&rig, &dir, cx);
+        section.update_in(cx, |section, window, cx| {
+            section
+                .input
+                .update(cx, |input, cx| input.set_value("5m", window, cx));
+        });
+        for (count, button) in [(1, "timer-preset-5"), (2, "timer-start")] {
+            let position = center(button.into(), cx);
+            for click_count in [1, 2, 3] {
+                click_at(position, click_count, cx);
+                assert_eq!(rig.shared.timers().len(), count, "{button}, {click_count}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_no_timer_opens_the_tab_once(cx: &mut TestAppContext) {
+        let handle = TimerHandle {
+            shared: rig().shared,
+        };
+        let opened = Rc::new(RefCell::new(0));
+        let count = opened.clone();
+        let show: ShowSection = Rc::new(move |id, _, _| {
+            assert_eq!(id, crate::ID);
+            *count.borrow_mut() += 1;
+            true
+        });
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            TimerModel::with_permission(handle, false, |answer| answer(true, None), cx)
+        });
+        let (_, cx) =
+            cx.add_window_view(|_, cx| Shown(widget(model, Rc::new(|_, _| false), show, cx)));
+        cx.run_until_parked();
+        let position = center("widget-timer-none".into(), cx);
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert_eq!(*opened.borrow(), 1, "{click_count}");
+        }
     }
 
     #[gpui::test]

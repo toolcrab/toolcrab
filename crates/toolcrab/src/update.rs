@@ -3,7 +3,7 @@
 //! `update.*` commands, and the quit once a restart into the new version has begun. A development
 //! or source build ([`Install::Unmanaged`]) gets a worker that makes no request.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -391,7 +391,27 @@ fn stranded_of(install: &Install, applications: &[PathBuf]) -> Option<Stranded> 
 /// feature) does not count a debug or `cargo run` build as a development copy, so a test AppImage
 /// or installer build updates for the kind of install it is.
 fn facts(test_build: bool) -> ProgramFacts {
-    let exe = std::env::current_exe().unwrap_or_default();
+    static PROBE: std::sync::OnceLock<Option<BundleFacts>> = std::sync::OnceLock::new();
+    let started = std::env::current_exe().unwrap_or_default();
+    facts_of(started, test_build, |exe| {
+        *PROBE.get_or_init(|| bundle_facts(exe))
+    })
+}
+
+/// [`facts`] for the program that was `started` by this path. On macOS its links are followed, so a
+/// link into an app bundle counts as that bundle; a path that cannot be followed stays as it is.
+/// `probe` gets the path of the program inside the bundle.
+///
+/// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+fn facts_of(
+    started: PathBuf,
+    test_build: bool,
+    probe: impl FnOnce(&Path) -> Option<BundleFacts>,
+) -> ProgramFacts {
+    let exe = match OS {
+        Os::MacOs => std::fs::canonicalize(&started).unwrap_or(started),
+        Os::Windows | Os::Linux => started,
+    };
     let uninstaller_beside_exe = exe
         .parent()
         .is_some_and(|folder| folder.join("unins000.exe").is_file());
@@ -401,28 +421,29 @@ fn facts(test_build: bool) -> ProgramFacts {
         os: OS,
         debug_build,
         cargo_run,
+        bundle: (!debug_build && !cargo_run).then(|| probe(&exe)).flatten(),
         exe,
         appimage: toolcrab_platform::own_appimage(),
         uninstaller_beside_exe,
-        bundle: (!debug_build && !cargo_run).then(bundle_facts).flatten(),
     }
 }
 
-/// What the running macOS app bundle allows, probed once per run (it runs `codesign`); `None`
-/// outside an app bundle and on other systems.
-fn bundle_facts() -> Option<BundleFacts> {
-    static PROBE: std::sync::OnceLock<Option<BundleFacts>> = std::sync::OnceLock::new();
-    *PROBE.get_or_init(|| {
-        let running = toolcrab_platform::running_bundle()?;
-        let facts = BundleFacts {
-            translocated: running.translocated,
-            read_only_volume: running.read_only_volume,
-            folder_writable: running.path.parent().is_some_and(service::writable),
-            signed_by_us: bundle::signed_by_us(&RealTools, &running.path),
-        };
-        log::info!("update: app bundle {facts:?}");
-        Some(facts)
-    })
+/// What the macOS app bundle of the running program `exe`, a path without links, allows; `None`
+/// outside an app bundle and on other systems. Runs `codesign`.
+fn bundle_facts(exe: &Path) -> Option<BundleFacts> {
+    if OS != Os::MacOs {
+        return None;
+    }
+    let app = toolcrab_platform::bundle_of(exe)?;
+    let facts = BundleFacts {
+        translocated: toolcrab_platform::running_bundle()
+            .is_some_and(|running| running.translocated),
+        read_only_volume: toolcrab_platform::read_only_volume(&app),
+        folder_writable: app.parent().is_some_and(service::writable),
+        signed_by_us: bundle::signed_by_us(&RealTools, &app),
+    };
+    log::info!("update: app bundle {facts:?}");
+    Some(facts)
 }
 
 /// The release server an `update-test` build was pointed at with `TOOLCRAB_UPDATE_URL`, read

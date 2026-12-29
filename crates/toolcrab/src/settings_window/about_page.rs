@@ -12,6 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_core::Settings;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
@@ -120,13 +121,13 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
                 .label(t!("settings.about.error.report"))
                 .small()
                 .primary()
-                .on_click(move |_, _, cx| file(&reported.issue_filing(&app_log::tail()), cx)),
+                .on_first_click(move |_, _, cx| file(&reported.issue_filing(&app_log::tail()), cx)),
         )
         .child(
             Button::new("about-error-dismiss")
                 .label(notice.dismiss_label())
                 .small()
-                .on_click(|_, _, cx| {
+                .on_first_click(|_, _, cx| {
                     if let Err(error) = crash::dismiss_shown() {
                         log::warn!("error report: not deleted: {error}");
                     }
@@ -139,7 +140,7 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
             Button::new("about-error-show")
                 .label(t!("settings.about.error.show"))
                 .small()
-                .on_click(move |_, _, _| {
+                .on_first_click(move |_, _, _| {
                     if let Err(error) = toolcrab_platform::reveal_in_file_manager(&path) {
                         log::warn!("{error:#}");
                     }
@@ -172,7 +173,7 @@ fn app_row(reach: Reach) -> Row {
         capped(Button::new("about-release-notes"), options.layout())
             .label(t!("settings.about.release_notes"))
             .small()
-            .on_click(|_, _, _| open(RELEASES_URL))
+            .on_first_click(|_, _, _| open(RELEASES_URL))
             .into_any_element()
     })
     .live_description(move |_| {
@@ -224,11 +225,11 @@ fn log_row() -> Row {
                     LogButton::Reveal => Button::new("about-show-log")
                         .label(t!("settings.about.log.show"))
                         .small()
-                        .on_click(|_, _, _| show_log(LogButton::Reveal)),
+                        .on_first_click(|_, _, _| show_log(LogButton::Reveal)),
                     LogButton::OpenFolder => Button::new("about-open-log-folder")
                         .label(t!("settings.about.log.open_folder"))
                         .small()
-                        .on_click(|_, _, _| show_log(LogButton::OpenFolder)),
+                        .on_first_click(|_, _, _| show_log(LogButton::OpenFolder)),
                 }
             }))
             .into_any_element()
@@ -244,7 +245,7 @@ fn report_row() -> Row {
         capped(Button::new("about-report-problem"), options.layout())
             .label(t!("settings.about.report.open"))
             .small()
-            .on_click(|_, _, cx| file(&crash::bug_page(doctor::AppState::Running), cx))
+            .on_first_click(|_, _, cx| file(&crash::bug_page(doctor::AppState::Running), cx))
             .into_any_element()
     });
     Row::new(Text::Key(key!("settings.about.report.title")), button)
@@ -257,7 +258,7 @@ fn support_row() -> Row {
         capped(Button::new("about-support"), options.layout())
             .label(t!("settings.about.support.open"))
             .small()
-            .on_click(|_, _, _| open(DONATE_URL))
+            .on_first_click(|_, _, _| open(DONATE_URL))
             .into_any_element()
     });
     Row::new(Text::Key(key!("settings.about.support.title")), button)
@@ -279,7 +280,7 @@ fn copy_log_button(window: &mut Window, cx: &mut App) -> Button {
         })
         .icon(if done { Lucide::Check } else { Lucide::Copy })
         .small()
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             if *copied.read(cx) {
                 return;
             }
@@ -381,7 +382,8 @@ fn update_panel(window: &mut Window, cx: &mut App) -> AnyElement {
             let folder = folder.to_path_buf();
             Box::new(move |cx: &mut App| move_app::repair(folder.clone(), cx)) as Repair
         });
-    draw_panel(panel, warns_agents, repair, cx)
+    let check_now = |cx: &mut App| ask(Request::CheckNow, cx);
+    draw_panel(panel, warns_agents, repair, check_now, cx)
 }
 
 /// What the button "Move to Applications" of the stranded app's notice does.
@@ -408,8 +410,17 @@ fn can_repair(folder: &Path, window: &mut Window, cx: &mut App) -> bool {
 }
 
 /// `warns_agents`: the state line is followed by [`view::AGENTS_WARNING`]. `repair`: the stranded
-/// app's notice has the button "Move to Applications", which runs it.
-fn draw_panel(panel: Panel, warns_agents: bool, repair: Option<Repair>, cx: &App) -> AnyElement {
+/// app's notice has the button "Move to Applications", which runs it. `check_now`: what "Check now"
+/// does, once for a row of fast clicks.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
+fn draw_panel(
+    panel: Panel,
+    warns_agents: bool,
+    repair: Option<Repair>,
+    check_now: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let failed = matches!(panel.detail, Some(view::Detail::Failure(_)));
     let state = v_flex()
@@ -437,7 +448,7 @@ fn draw_panel(panel: Panel, warns_agents: bool, repair: Option<Repair>, cx: &App
                                 .label(t!("move_app.move"))
                                 .small()
                                 .disabled(move_app::moving(cx))
-                                .on_click(move |_, _, cx| repair(cx)),
+                                .on_first_click(move |_, _, cx| repair(cx)),
                         ),
                     ),
                 )
@@ -458,11 +469,8 @@ fn draw_panel(panel: Panel, warns_agents: bool, repair: Option<Repair>, cx: &App
             this.child(div().text_xs().text_color(muted).child(checked))
         })
         .child(
-            Button::new("about-check-now")
-                .label(t!("settings.about.check_now"))
-                .small()
-                .disabled(!panel.check_now)
-                .on_click(|_, _, cx| ask(Request::CheckNow, cx)),
+            row_button("about-check-now", t!("settings.about.check_now"), check_now)
+                .disabled(!panel.check_now),
         );
     let mut body = v_flex().w_full().gap_3().child(
         h_flex()
@@ -589,6 +597,7 @@ mod tests {
     struct Shown {
         stranded: bool,
         repairs: bool,
+        /// How often "Move to Applications" or "Check now" ran.
         clicks: Rc<Cell<usize>>,
     }
 
@@ -607,14 +616,15 @@ mod tests {
                 hidden: "/Users/me/Applications/.toolcrab-old-Toolcrab".into(),
                 own: false,
             });
-            let clicks = self.clicks.clone();
-            let repair = self
-                .repairs
-                .then(|| Box::new(move |_: &mut App| clicks.set(clicks.get() + 1)) as Repair);
+            let count = || {
+                let clicks = self.clicks.clone();
+                move |_: &mut App| clicks.set(clicks.get() + 1)
+            };
+            let repair = self.repairs.then(|| Box::new(count()) as Repair);
             let panel = view::panel(&status, true, 0, stranded);
             div()
                 .size_full()
-                .child(draw_panel(panel, false, repair, cx))
+                .child(draw_panel(panel, false, repair, count(), cx))
         }
     }
 
@@ -642,6 +652,22 @@ mod tests {
         let button = window.debug_bounds("about-stranded-move").expect("drawn");
         window.simulate_click(button.center(), Modifiers::default());
         assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_double_click_starts_one_check_and_one_move(cx: &mut TestAppContext) {
+        for id in ["about-check-now", "about-stranded-move"] {
+            let (clicks, window) = show(true, true, cx);
+            let place = window.debug_bounds(id).expect("drawn").center();
+            click(window, place, 2);
+            assert_eq!(clicks.get(), 0, "{id}: begun elsewhere");
+            for click_count in [1, 2, 3] {
+                click(window, place, click_count);
+                assert_eq!(clicks.get(), 1, "{id}: click {click_count}");
+            }
+            click(window, place, 1);
+            assert_eq!(clicks.get(), 2, "{id}: a click of its own");
+        }
     }
 
     #[gpui::test]

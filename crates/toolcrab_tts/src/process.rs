@@ -561,7 +561,10 @@ impl Engine for ProcessEngine {
             .spawn()
             .map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => Error::HelperMissing(self.helper.clone()),
-                _ => Error::Io(format!("cannot start {}: {e}", self.helper.display())),
+                kind => Error::Io {
+                    kind,
+                    reason: format!("cannot start {}: {e}", self.helper.display()),
+                },
             })?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -590,7 +593,10 @@ impl Engine for ProcessEngine {
                     read_frames(stdout, frames_tx, &dead);
                 })
             })
-            .map_err(|e| Error::Io(format!("cannot start a thread: {e}")))?;
+            .map_err(|e| Error::Io {
+                kind: e.kind(),
+                reason: format!("cannot start a thread: {e}"),
+            })?;
         loaded.ready(self.load_timeout)?;
         Ok(loaded)
     }

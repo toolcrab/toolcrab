@@ -18,6 +18,22 @@ be another one. The system can also refuse a tap, and the change the user made d
   what is heard. There are two exceptions where the setting stays: a tap for a chosen device
   ([ADR 0029](0029-audio-command-answers.md)), and a tap that is needed only for the ducking. The
   user changed nothing there, so it is tried again after a wait and shows no error.
+- A start that failed because the audio system did not answer (`TapError::Failed`) is tried again
+  after a wait, like gone processes and a missing device, unless the failure says that a retry
+  cannot help (`TapError::NoAudioThread`: Toolcrab's own audio thread is not running). That holds
+  for the ducking, a chosen device and the level meters too. A missing permission waits for the
+  user. On Linux each tap and each level starts a thread of its own, so a thread that the system
+  refused is `TapError::Failed`: a later start asks for a new one.
+- "No device", "the app's processes are gone" and "this device has no mute, volume or balance
+  control" are said only when the system's answer says so. Any other error keeps its code. For a
+  control that answer is `kAudioHardwareUnknownPropertyError` or "cannot be set" on macOS, and
+  `E_NOINTERFACE` on Windows (and for the balance fewer than two channels). `AudioObjectHasProperty` is not asked before a change, because it
+  also says no for a device that is gone. A snapshot has a state of its own for a default device that could
+  not be looked up (`DefaultDevice::Failed`), and the rest of the snapshot stays. The service logs
+  such a failure once, until the lookup works again or fails in another way. The mute and the volume
+  in a snapshot have the same third state (`ControlState::Failed`). It keeps the device's error when
+  the device could not be looked up, because then its controls are not known either. When the lookup of one
+  process of an app fails, the tap fails too, because it would cover only a part of the app.
 - The error of a refusal that undid a change is shown under the settings lock, and `change_app`
   clears an app's error under the same lock. So a later change always clears it, and a change
   never clears the error of the refusal that undid it.
@@ -39,4 +55,10 @@ be another one. The system can also refuse a tap, and the change the user made d
 
 - `toolcrab_audio/src/service/mod.rs`: `Shared::change_app`, `Shared::sync_gain`,
   `Shared::forget_overtaken_errors`, `Shared::show_error`, `Controller::run`,
-  `Controller::reconcile`, `Controller::create`, `AudioApp::master_left_out`.
+  `Controller::reconcile`, `Controller::create`, `AudioApp::master_left_out`,
+  `lookup_failure_line`, `LookupRetries`, `control_failure_line`.
+- `toolcrab_audio/src/service/volume.rs`: `remedy`, `can_heal`.
+- `toolcrab_platform/src/audio.rs`: `DefaultDevice`, `ControlState`,
+  `DeviceControl::found`.
+- `toolcrab_platform/src/macos/audio.rs`: `object_in`, `processes_there`, `control_in`.
+- `toolcrab_platform/src/windows/audio.rs`: `named`, `control_in`.

@@ -25,7 +25,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use ::windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, HMODULE, PROPERTYKEY};
+use ::windows::Win32::Foundation::{
+    E_ACCESSDENIED, E_NOINTERFACE, ERROR_NOT_FOUND, HMODULE, PROPERTYKEY,
+};
 use ::windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     IAudioMeterInformation,
@@ -67,11 +69,12 @@ use super::session_model::{
     Lowering, Original, Playing, Restored, Written,
 };
 use crate::audio::{
-    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
-    TapError, TapGain, TapMeter, VolumeTap, peak_of,
+    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, ControlState,
+    DefaultDevice, DeviceControl, OnAudioUpdate, TapError, TapGain, TapMeter, VolumeTap,
+    control_of, device_there, find_step, output_there, peak_of,
 };
 use crate::equalizer::EqCurve;
-use crate::{Capability, Support, Unsupported};
+use crate::{Capability, Support, Unsupported, VolumesBack};
 
 /// How long a caller waits for the worker's answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -190,21 +193,33 @@ pub(crate) fn source() -> Result<Box<dyn AudioSource>> {
     Ok(Box::new(WindowsAudioSource))
 }
 
-/// Starts the worker when an earlier run left changed app volumes, so they are given back
-/// without anything asking for the sound.
+/// Whether changed sessions are listed.
+pub(crate) fn volumes_left() -> bool {
+    ledger_file().is_some_and(|path| path.exists())
+}
+
+/// Starts the worker when an earlier run left changed app volumes, whose first look gives them back
+/// to the apps with an open session, and tells which apps no tap holds are still listed after it.
 ///
 /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
-pub(crate) fn give_back_at_start() {
-    let _ = thread::Builder::new()
-        .name("toolcrab-audio-start".into())
-        .spawn(|| {
-            if usable()
-                && ledger_file().is_some_and(|path| path.exists())
-                && let Err(error) = worker()
-            {
-                log::error!("cannot give back the changed app volumes: {error:#}");
-            }
-        });
+pub(crate) fn give_back_at_start() -> Result<VolumesBack> {
+    let Some(file) = ledger_file().filter(|file| file.exists()) else {
+        return Ok(VolumesBack::NothingLeft);
+    };
+    let text = std::fs::read_to_string(file).context("cannot read the changed app volumes")?;
+    if Ledger::decode(&text).is_empty() {
+        return Ok(VolumesBack::NothingLeft);
+    }
+    if !usable() {
+        return Err(Unsupported("audio").into());
+    }
+    ask(|state| {
+        let waiting = state.ledger.waiting(
+            |session| !state.holds_app(session),
+            |exe| !state.routes.contains_key(exe),
+        );
+        Ok(VolumesBack::except(waiting))
+    })
 }
 
 /// Where the changed sessions are listed.
@@ -214,14 +229,26 @@ fn ledger_file() -> Option<PathBuf> {
         .map(|dirs| dirs.state.join("audio").join("changed-sessions.json"))
 }
 
-/// The mute of the default device of `side`; `None` without a device or a mute control.
-pub(crate) fn current_mute(side: AudioSide) -> Option<bool> {
+/// The mute of the default device of `side`; absent in a test build, which never asks Windows.
+pub(crate) fn current_mute(side: AudioSide) -> ControlState<bool> {
     if !usable() {
-        return None;
+        return ControlState::Absent;
     }
-    ask(move |state| state.default_volume(side).map(|volume| mute_of(&volume)))
-        .ok()
-        .flatten()
+    mute_answered(ask(move |state| {
+        let found = found_device(side, state.default_endpoint(side));
+        Ok(control_of(&found, |device| {
+            let muted = endpoint_volume(device).and_then(|volume| mute_of(&volume));
+            control_in(DeviceControl::Mute, muted)
+        }))
+    }))
+}
+
+/// The mute the worker `answered` with; a failure, with its cause logged, when it gave no answer.
+fn mute_answered(answered: Result<ControlState<bool>>) -> ControlState<bool> {
+    answered.unwrap_or_else(|error| {
+        log::warn!("no answer from the audio thread: {error:#}");
+        ControlState::Failed(unanswered(&error))
+    })
 }
 
 /// Decision record: `docs/adr/0027-windows-undocumented-audio-policy.md`.
@@ -553,7 +580,44 @@ fn worker() -> Result<&'static mpsc::Sender<Message>> {
     WORKER
         .get_or_init(start_worker)
         .as_ref()
-        .map_err(|error| anyhow!("{error}"))
+        .map_err(|error| NoAnswer::NotRunning(error.clone()).into())
+}
+
+/// Why the worker did not answer a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoAnswer {
+    /// It could not start or has ended, and is never started again in this run.
+    NotRunning(String),
+    /// It is still busy.
+    Late,
+}
+
+impl NoAnswer {
+    fn ended() -> Self {
+        Self::NotRunning("the audio thread has ended".into())
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRunning(why) => f.write_str(why),
+            Self::Late => f.write_str("the audio system did not answer in time"),
+        }
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// Why a tap does not start or a mute is not known when the worker gave no answer for it.
+fn unanswered(error: &anyhow::Error) -> TapError {
+    match error.downcast_ref::<NoAnswer>() {
+        Some(NoAnswer::NotRunning(_)) => TapError::NoAudioThread,
+        Some(NoAnswer::Late) | None => TapError::Failed {
+            step: "reach the audio thread",
+            status: 0,
+        },
+    }
 }
 
 fn start_worker() -> Result<mpsc::Sender<Message>, String> {
@@ -616,13 +680,24 @@ fn ask_or_undo<T: Send + 'static>(
                 let _ = reply.send(result);
             }
         })))
-        .map_err(|_| anyhow!("the audio thread has ended"))?;
-    match answer.recv_timeout(ANSWER_TIMEOUT) {
+        .map_err(|_| NoAnswer::ended())?;
+    wait_for_answer(&answer, &settled, ANSWER_TIMEOUT)
+}
+
+/// The worker's answer to a job; the first side to set `settled` decides whether it still counts.
+/// A dropped sender means that the worker ended with the job.
+fn wait_for_answer<T>(
+    answer: &mpsc::Receiver<Result<T>>,
+    settled: &AtomicBool,
+    limit: Duration,
+) -> Result<T> {
+    match answer.recv_timeout(limit) {
         Ok(result) => result,
-        Err(_) if settled.swap(true, Ordering::SeqCst) => answer
-            .recv()
-            .map_err(|_| anyhow!("the audio thread has ended"))?,
-        Err(_) => bail!("the audio system did not answer in time"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(NoAnswer::ended().into()),
+        Err(mpsc::RecvTimeoutError::Timeout) if settled.swap(true, Ordering::SeqCst) => {
+            answer.recv().map_err(|_| NoAnswer::ended())?
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(NoAnswer::Late.into()),
     }
 }
 
@@ -639,10 +714,10 @@ fn ask_tap(
             }
         },
     )
-    .unwrap_or(Err(TapError::Failed {
-        step: "reach the audio thread",
-        status: 0,
-    }))
+    .unwrap_or_else(|error| {
+        log::warn!("no answer from the audio thread: {error:#}");
+        Err(unanswered(&error))
+    })
 }
 
 /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
@@ -984,8 +1059,10 @@ struct Hold {
     last_played: LastPlayed,
     /// The captures that only feed the spectrum while not boosted.
     sampling: Option<Sampling>,
-    /// When those last failed to start.
+    /// When those last failed to start or were found ended.
     sampling_failed: Option<Instant>,
+    /// The failure to start them that is in the log ([`sessions::sampling_failure_line`]).
+    sampling_logged: Option<TapError>,
 }
 
 impl Hold {
@@ -1006,6 +1083,7 @@ impl Hold {
             last_played: LastPlayed::default(),
             sampling: None,
             sampling_failed: None,
+            sampling_logged: None,
         }
     }
 
@@ -1092,22 +1170,11 @@ impl Drop for InputCapture {
 
 impl InputCapture {
     fn start(device: &IMMDevice) -> Result<Self, TapError> {
-        let refused = |step: &'static str| {
-            move |error: ::windows::core::Error| {
-                if error.code() == E_ACCESSDENIED {
-                    TapError::NoMicrophoneAccess
-                } else {
-                    TapError::Failed {
-                        step,
-                        status: error.code().0,
-                    }
-                }
-            }
-        };
+        const OPEN: &str = "open the microphone";
         let format = audio_boost::format();
         // SAFETY: plain values.
         let client: IAudioClient =
-            unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(refused("open the microphone"))?;
+            unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(no_capture(OPEN))?;
         // SAFETY: a live client; the format outlives the call.
         unsafe {
             client.Initialize(
@@ -1119,12 +1186,12 @@ impl InputCapture {
                 None,
             )
         }
-        .map_err(refused("open the microphone"))?;
+        .map_err(no_capture(OPEN))?;
         // SAFETY: a live, initialised client.
         let capture: IAudioCaptureClient =
-            unsafe { client.GetService() }.map_err(refused("open the microphone"))?;
+            unsafe { client.GetService() }.map_err(no_capture(OPEN))?;
         // SAFETY: as above.
-        unsafe { client.Start() }.map_err(refused("start the microphone"))?;
+        unsafe { client.Start() }.map_err(no_capture("start the microphone"))?;
         Ok(Self { client, capture })
     }
 
@@ -1229,29 +1296,47 @@ impl State {
         }
     }
 
-    fn default_device(&self, side: AudioSide) -> Result<IMMDevice> {
+    fn default_endpoint(&self, side: AudioSide) -> ::windows::core::Result<IMMDevice> {
         // SAFETY: plain values.
         unsafe {
             self.enumerator
                 .GetDefaultAudioEndpoint(flow(side), eConsole)
         }
-        .map_err(|_| anyhow!("there is no audio {} device", side_word(side)))
     }
 
-    fn default_volume(&self, side: AudioSide) -> Result<IAudioEndpointVolume> {
-        endpoint_volume(&self.default_device(side)?)
-            .with_context(|| format!("this {} device has no volume control", side_word(side)))
+    fn default_device(&self, side: AudioSide) -> Result<IMMDevice> {
+        device_there(side, found_device(side, self.default_endpoint(side)))
     }
 
-    fn records(&self, side: AudioSide) -> Result<Vec<DeviceRecord>> {
-        let default = self.default_device(side).ok().as_ref().and_then(device_id);
+    /// The endpoint volume of the default device of `side`, which holds its `control`.
+    fn default_volume(
+        &self,
+        side: AudioSide,
+        control: DeviceControl,
+    ) -> Result<IAudioEndpointVolume> {
+        let device = self.default_device(side)?;
+        control.there(side, control_in(control, endpoint_volume(&device)))
+    }
+
+    /// The default device of `side` as a snapshot names it.
+    fn default_named(&self, side: AudioSide) -> DefaultDevice {
+        let found = found_device(side, self.default_endpoint(side));
+        named(side, found, |device| {
+            // SAFETY: a live device; the string it returns is taken (and freed) at once.
+            unsafe { device.GetId() }.map(take)
+        })
+    }
+
+    /// The active devices of `side`, and its default one.
+    fn records(&self, side: AudioSide) -> Result<(Vec<DeviceRecord>, DefaultDevice)> {
+        let default = self.default_named(side);
         let mut records = Vec::new();
         for device in self.active(flow(side))? {
             let Some(id) = device_id(&device) else {
                 continue;
             };
-            let is_default = default.as_deref() == Some(id.as_str());
-            let volume = is_default.then(|| endpoint_volume(&device).ok()).flatten();
+            let is_default = default.uid() == Some(id.as_str());
+            let endpoint = is_default.then(|| endpoint_volume(&device));
             // SAFETY: plain values.
             let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok();
             records.push(DeviceRecord {
@@ -1264,14 +1349,14 @@ impl State {
                     .as_ref()
                     .and_then(|store| property(store, &PKEY_AudioEndpoint_FormFactor, number_of)),
                 is_default,
-                // SAFETY: a live endpoint volume.
-                volume: volume
-                    .as_ref()
-                    .and_then(|volume| unsafe { volume.GetMasterVolumeLevelScalar() }.ok()),
-                muted: volume.as_ref().and_then(mute_of),
+                volume: control_state(DeviceControl::Volume, endpoint.as_ref(), |volume| {
+                    // SAFETY: a live endpoint volume.
+                    unsafe { volume.GetMasterVolumeLevelScalar() }
+                }),
+                muted: control_state(DeviceControl::Mute, endpoint.as_ref(), mute_of),
             });
         }
-        Ok(records)
+        Ok((records, default))
     }
 
     fn active(&self, flow: EDataFlow) -> Result<Vec<IMMDevice>> {
@@ -1394,9 +1479,11 @@ impl State {
     }
 
     fn snapshot(&self) -> Result<AudioSnapshot> {
+        let (outputs, output) = self.records(AudioSide::Output)?;
+        let (inputs, input) = self.records(AudioSide::Input)?;
         Ok(model::snapshot(
-            &self.records(AudioSide::Output)?,
-            &self.records(AudioSide::Input)?,
+            (&outputs, output),
+            (&inputs, input),
             self.processes(),
         ))
     }
@@ -1487,12 +1574,11 @@ impl State {
         let Some(listening) = &mut self.listening else {
             return;
         };
-        let wanted = [&snapshot.default_output, &snapshot.default_input];
+        let wanted = [snapshot.default_output.uid(), snapshot.default_input.uid()];
         for (followed, wanted) in listening.volumes.iter_mut().zip(wanted) {
-            if followed.as_ref().map(|followed| &followed.id) != wanted.as_ref() {
-                *followed = wanted
-                    .as_ref()
-                    .and_then(|id| Followed::start(&self.enumerator, id, &self.events));
+            if followed.as_ref().map(|followed| followed.id.as_str()) != wanted {
+                *followed =
+                    wanted.and_then(|id| Followed::start(&self.enumerator, id, &self.events));
             }
         }
     }
@@ -2149,16 +2235,18 @@ impl State {
             return;
         }
         let streams_run = self.streams_run(id, now);
-        let Some(hold) = self.holds.get(&id) else {
+        let Some(hold) = self.holds.get_mut(&id) else {
             return;
         };
         if hold.boost.is_some() {
             return;
         }
-        let running = hold
+        let ended = hold
             .sampling
-            .as_ref()
-            .is_some_and(|sampling| sampling.links.iter().all(Link::alive));
+            .take_if(|sampling| !sampling.links.iter().all(Link::alive))
+            .is_some();
+        hold.sampling_failed = sessions::sampling_failure(ended, hold.sampling_failed, now);
+        let running = hold.sampling.is_some();
         let listed = self
             .sessions
             .values()
@@ -2178,17 +2266,15 @@ impl State {
             return;
         };
         hold.sampling = None;
-        match started {
-            Some(Ok(sampling)) => {
-                hold.sampling = Some(sampling);
-                hold.sampling_failed = None;
-            }
-            Some(Err(error)) => {
-                log::warn!("no spectrum for this app for now: {error}");
-                hold.sampling_failed = Some(Instant::now());
-            }
-            None => {}
+        let Some(started) = started else {
+            return;
+        };
+        let failure = started.as_ref().err();
+        if let Some(line) = sessions::sampling_failure_line(&mut hold.sampling_logged, failure) {
+            log::warn!("{line}");
         }
+        hold.sampling_failed = failure.map(|_| Instant::now());
+        hold.sampling = started.ok();
     }
 
     /// Starts captures of hold `id`'s process trees that only keep the spectrum's samples. Any
@@ -2280,9 +2366,11 @@ impl State {
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
         self.take_hush();
-        self.read_sessions().map_err(|_| TapError::Failed {
+        self.read_sessions().map_err(|error| TapError::Failed {
             step: "read the app's sessions",
-            status: 0,
+            status: error
+                .downcast_ref::<::windows::core::Error>()
+                .map_or(0, |error| error.code().0),
         })?;
         let pids: Vec<u32> = pids.iter().map(|pid| pid.0).collect();
         if !self
@@ -2631,22 +2719,12 @@ impl State {
     }
 
     fn start_level(&mut self, side: AudioSide) -> Result<(u64, Arc<TapMeter>), TapError> {
-        let device = self.default_device(side).map_err(|_| match side {
-            AudioSide::Output => TapError::NoOutputDevice,
-            AudioSide::Input => TapError::Failed {
-                step: "find a microphone",
-                status: 0,
-            },
-        })?;
+        let device = level_device(side, self.default_endpoint(side))?;
         let level = match side {
             // SAFETY: plain values.
             AudioSide::Output => DeviceLevel::Output(
-                unsafe { device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) }.map_err(
-                    |error| TapError::Failed {
-                        step: "read the output level",
-                        status: error.code().0,
-                    },
-                )?,
+                unsafe { device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) }
+                    .map_err(failed("read the output level"))?,
             ),
             AudioSide::Input => DeviceLevel::Input(InputCapture::start(&device)?),
         };
@@ -2724,47 +2802,35 @@ impl State {
     }
 
     fn set_mute(&self, side: AudioSide, muted: bool) -> Result<()> {
-        let volume = self.default_volume(side)?;
+        let volume = self.default_volume(side, DeviceControl::Mute)?;
         // SAFETY: a live endpoint volume; no event context.
         unsafe { volume.SetMute(muted, std::ptr::null()) }
             .with_context(|| format!("could not change the {} mute", side_word(side)))
     }
 
     fn set_volume(&self, side: AudioSide, level: f32) -> Result<()> {
-        let volume = self.default_volume(side)?;
+        let volume = self.default_volume(side, DeviceControl::Volume)?;
         // SAFETY: a live endpoint volume; no event context.
         unsafe { volume.SetMasterVolumeLevelScalar(crate::clamp_volume(level), std::ptr::null()) }
             .with_context(|| format!("could not change the {} volume", side_word(side)))
     }
 
-    /// The default output's channel scalars; `None` without a device.
-    fn output_channels(&self) -> Result<Option<(IAudioEndpointVolume, Vec<f32>)>> {
-        let Ok(device) = self.default_device(AudioSide::Output) else {
+    fn balance(&self) -> Result<Option<f32>> {
+        let side = AudioSide::Output;
+        let Some(device) = found_device(side, self.default_endpoint(side))? else {
             return Ok(None);
         };
-        let volume = endpoint_volume(&device)?;
-        // SAFETY: a live endpoint volume; each channel is below its count.
-        let count = unsafe { volume.GetChannelCount() }?;
-        let channels = (0..count)
-            .map(|channel| unsafe { volume.GetChannelVolumeLevelScalar(channel) })
-            .collect::<::windows::core::Result<Vec<f32>>>()
-            .context("the channel volumes cannot be read")?;
-        Ok(Some((volume, channels)))
-    }
-
-    fn balance(&self) -> Result<Option<f32>> {
-        Ok(self
-            .output_channels()?
-            .and_then(|(_, channels)| model::balance(&channels)))
+        let Some(volume) = control_in(DeviceControl::Balance, endpoint_volume(&device))? else {
+            return Ok(None);
+        };
+        Ok(model::balance(&channels_of(&volume)?))
     }
 
     fn set_balance(&self, balance: f32) -> Result<()> {
-        let Some((volume, channels)) = self.output_channels()? else {
-            bail!("there is no audio output device");
-        };
-        let Some(levels) = model::with_balance(&channels, balance) else {
-            bail!("this output device has no balance control");
-        };
+        let (side, control) = (AudioSide::Output, DeviceControl::Balance);
+        let volume = self.default_volume(side, control)?;
+        let channels = channels_of(&volume)?;
+        let levels = control.there(side, Ok(model::with_balance(&channels, balance)))?;
         for (channel, (level, now)) in levels.into_iter().zip(channels).enumerate() {
             if level != now {
                 // SAFETY: a live endpoint volume; the channel is below its count.
@@ -2828,16 +2894,113 @@ fn side_word(side: AudioSide) -> &'static str {
     }
 }
 
-fn endpoint_volume(device: &IMMDevice) -> Result<IAudioEndpointVolume> {
-    // SAFETY: plain values.
-    Ok(unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }?)
+/// The default device of `side` from what the system `found`; `None` when it answered that there
+/// is none.
+fn found_device<T>(
+    side: AudioSide,
+    found: ::windows::core::Result<T>,
+) -> Result<Option<T>, TapError> {
+    none_if_absent(found).map_err(failed(find_step(side)))
 }
 
-fn mute_of(volume: &IAudioEndpointVolume) -> Option<bool> {
+/// The default device of `side` that was `found`, by the unique id that `id_of` reads (`None`: a
+/// text that cannot be read).
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+fn named<T>(
+    side: AudioSide,
+    found: Result<Option<T>, TapError>,
+    id_of: impl FnOnce(T) -> ::windows::core::Result<Option<String>>,
+) -> DefaultDevice {
+    let step = find_step(side);
+    let id = |device| {
+        id_of(device)
+            .map_err(failed(step))?
+            .ok_or(TapError::Failed { step, status: 0 })
+    };
+    found.and_then(|device| device.map(id).transpose()).into()
+}
+
+/// The default device of `side` to read the level of, from what the system `found`.
+fn level_device<T>(side: AudioSide, found: ::windows::core::Result<T>) -> Result<T, TapError> {
+    match side {
+        AudioSide::Output => {
+            output_there(none_if_absent(found).map_err(failed("read the output level")))
+        }
+        AudioSide::Input => found.map_err(failed("find a microphone")),
+    }
+}
+
+/// `None` when the system answered that there is no such device; any other error stays.
+pub(super) fn none_if_absent<T>(
+    found: ::windows::core::Result<T>,
+) -> ::windows::core::Result<Option<T>> {
+    match found {
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
+        found => found.map(Some),
+    }
+}
+
+/// A `step` that failed with a system error, with its code.
+fn failed(step: &'static str) -> impl Fn(::windows::core::Error) -> TapError {
+    move |error| TapError::Failed {
+        step,
+        status: error.code().0,
+    }
+}
+
+/// Why a `step` of the microphone's capture failed: no permission when Windows denied access,
+/// else [`failed`].
+fn no_capture(step: &'static str) -> impl Fn(::windows::core::Error) -> TapError {
+    move |error| match error.code() {
+        E_ACCESSDENIED => TapError::NoMicrophoneAccess,
+        _ => failed(step)(error),
+    }
+}
+
+/// `control` of a device from the interface that holds it, as Windows `answered`; `None` when the
+/// device does not support that interface.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+fn control_in<T>(
+    control: DeviceControl,
+    answered: ::windows::core::Result<T>,
+) -> Result<Option<T>, TapError> {
+    let answered = answered.map(Some).map_err(|error| error.code().0);
+    control.found(E_NOINTERFACE.0, answered)
+}
+
+fn endpoint_volume(device: &IMMDevice) -> ::windows::core::Result<IAudioEndpointVolume> {
+    // SAFETY: plain values.
+    unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
+}
+
+/// The volume of each channel of `volume`.
+fn channels_of(volume: &IAudioEndpointVolume) -> Result<Vec<f32>> {
+    // SAFETY: a live endpoint volume; each channel is below its count.
+    let count = unsafe { volume.GetChannelCount() }?;
+    (0..count)
+        .map(|channel| unsafe { volume.GetChannelVolumeLevelScalar(channel) })
+        .collect::<::windows::core::Result<Vec<f32>>>()
+        .context("the channel volumes cannot be read")
+}
+
+fn mute_of(volume: &IAudioEndpointVolume) -> ::windows::core::Result<bool> {
     // SAFETY: a live endpoint volume.
-    unsafe { volume.GetMute() }
-        .ok()
-        .map(|muted| muted.as_bool())
+    unsafe { volume.GetMute() }.map(|muted| muted.as_bool())
+}
+
+/// The state a snapshot gives `control`, `read` from the interface that holds it, as Windows
+/// `answered` for it; absent when it was not asked for (`None`).
+fn control_state<V, T>(
+    control: DeviceControl,
+    answered: Option<&::windows::core::Result<V>>,
+    read: impl FnOnce(&V) -> ::windows::core::Result<T>,
+) -> ControlState<T> {
+    answered.map_or(ControlState::Absent, |answered| {
+        let value = answered.as_ref().map_err(Clone::clone).and_then(read);
+        control_in(control, value).into()
+    })
 }
 
 fn device_id(device: &IMMDevice) -> Option<String> {
@@ -3376,6 +3539,233 @@ mod tests {
         fn applied_again(&self, pid: u32) -> bool {
             self.state.holds[&u64::from(pid)].applied.is_none()
         }
+    }
+
+    #[test]
+    fn only_a_worker_that_does_not_run_says_there_is_no_audio_thread() {
+        const SHORT: Duration = Duration::from_millis(20);
+        let told = |settled: bool, answer: &mpsc::Receiver<Result<u32>>| {
+            wait_for_answer(answer, &AtomicBool::new(settled), SHORT)
+                .map_err(|error| unanswered(&error))
+        };
+        let late = TapError::Failed {
+            step: "reach the audio thread",
+            status: 0,
+        };
+
+        let (reply, answer) = mpsc::channel();
+        assert_eq!(told(false, &answer), Err(late.clone()), "still busy");
+        reply.send(Ok(7)).unwrap();
+        assert_eq!(told(false, &answer), Ok(7));
+        drop(reply);
+        for settled in [false, true] {
+            assert_eq!(told(settled, &answer), Err(TapError::NoAudioThread));
+        }
+
+        let (reply, answer) = mpsc::channel();
+        let answers = thread::spawn(move || {
+            thread::sleep(SHORT * 5);
+            reply.send(Ok(8)).unwrap();
+        });
+        assert_eq!(told(true, &answer), Ok(8), "the answer is on its way");
+        answers.join().unwrap();
+
+        let never_started = NoAnswer::NotRunning("the audio devices cannot be read".into());
+        assert_eq!(unanswered(&never_started.into()), TapError::NoAudioThread);
+        assert_eq!(unanswered(&anyhow!("another error")), late);
+    }
+
+    #[test]
+    fn a_mute_without_an_answer_of_the_worker_is_a_failure_not_an_absent_mute() {
+        let known = [
+            ControlState::Present(true),
+            ControlState::Present(false),
+            ControlState::Absent,
+            ControlState::Failed(DeviceControl::Mute.failed(E_FAIL.0)),
+        ];
+        for state in known {
+            assert_eq!(mute_answered(Ok(state.clone())), state);
+        }
+        for error in [NoAnswer::Late, NoAnswer::ended()] {
+            let error = anyhow::Error::from(error);
+            let failed = ControlState::Failed(unanswered(&error));
+            assert_eq!(mute_answered(Err(error)), failed);
+        }
+    }
+
+    #[test]
+    fn a_level_has_no_output_device_only_when_windows_answers_with_none() {
+        use AudioSide::{Input, Output};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        let failed = |step, code: HRESULT| {
+            let status = code.0;
+            Err(TapError::Failed { step, status })
+        };
+
+        for side in [Output, Input] {
+            assert_eq!(level_device(side, Ok(7)), Ok(7));
+        }
+        let answer = |side, code: HRESULT| level_device::<u32>(side, Err(code.into()));
+        assert_eq!(answer(Output, NONE), Err(TapError::NoOutputDevice));
+        assert_eq!(answer(Input, NONE), failed("find a microphone", NONE));
+        for code in [E_FAIL, E_ACCESSDENIED, SERVICE_NOT_RUNNING] {
+            let output = failed("read the output level", code);
+            assert_eq!(answer(Output, code), output);
+            assert_eq!(answer(Input, code), failed("find a microphone", code));
+        }
+    }
+
+    #[test]
+    fn a_change_finds_no_device_only_when_windows_answers_with_none() {
+        use AudioSide::{Input, Output};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        for (side, word) in [(Output, "output"), (Input, "input")] {
+            assert_eq!(device_there(side, found_device(side, Ok(7))).unwrap(), 7);
+            assert_eq!(found_device(side, Ok(7)), Ok(Some(7)));
+            assert_eq!(found_device::<u32>(side, Err(NONE.into())), Ok(None));
+            let told = |code: HRESULT| {
+                let found = found_device::<u32>(side, Err(code.into()));
+                let error = device_there(side, found).unwrap_err();
+                format!("{error:#}")
+            };
+            assert_eq!(told(NONE), format!("there is no audio {word} device"));
+            for code in [E_FAIL, E_ACCESSDENIED, SERVICE_NOT_RUNNING] {
+                assert_eq!(
+                    told(code),
+                    format!(
+                        "the audio system could not find the default {word} device (error \
+                         0x{:08x})",
+                        code.0
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_is_absent_only_when_windows_does_not_support_its_interface() {
+        const DEVICE_INVALIDATED: HRESULT = HRESULT(0x8889_0004_u32 as i32);
+        const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        for (control, name) in [
+            (DeviceControl::Mute, "mute"),
+            (DeviceControl::Volume, "volume"),
+            (DeviceControl::Balance, "balance"),
+        ] {
+            assert_eq!(control_in(control, Ok(7)), Ok(Some(7)));
+            let unsupported = control_in::<u32>(control, Err(E_NOINTERFACE.into()));
+            assert_eq!(unsupported, Ok(None));
+            for code in [E_FAIL, E_ACCESSDENIED, DEVICE_INVALIDATED, NOT_FOUND] {
+                let found = control_in::<u32>(control, Err(code.into()));
+                let told = control.there(AudioSide::Output, found).unwrap_err();
+                assert_eq!(
+                    told.to_string(),
+                    format!(
+                        "the audio system could not look up the device's {name} control (error \
+                         0x{:08x})",
+                        code.0
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_says_no_control_only_when_windows_does_not_support_its_interface() {
+        const DEVICE_INVALIDATED: HRESULT = HRESULT(0x8889_0004_u32 as i32);
+        for control in [DeviceControl::Mute, DeviceControl::Volume] {
+            let read = |value: &u32| Ok(value + 1);
+            assert_eq!(
+                control_state(control, Some(&Ok(7)), read),
+                ControlState::Present(8)
+            );
+            assert_eq!(
+                control_state::<u32, u32>(control, None, read),
+                ControlState::Absent,
+                "not the default device"
+            );
+            assert_eq!(
+                control_state(control, Some(&Err(E_NOINTERFACE.into())), read),
+                ControlState::Absent
+            );
+            for code in [E_FAIL, E_ACCESSDENIED, DEVICE_INVALIDATED] {
+                let failed = ControlState::Failed(control.failed(code.0));
+                let no_interface = Err(code.into());
+                assert_eq!(control_state(control, Some(&no_interface), read), failed);
+                let unread = |_: &u32| -> ::windows::core::Result<u32> { Err(code.into()) };
+                assert_eq!(control_state(control, Some(&Ok(7)), unread), failed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_has_no_default_device_only_when_windows_answers_with_none() {
+        use AudioSide::{Input, Output};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        for side in [Output, Input] {
+            let step = find_step(side);
+            let failed = |status| DefaultDevice::Failed(TapError::Failed { step, status });
+            let answer = |answered| {
+                named(side, found_device::<u32>(side, answered), |_| {
+                    Ok(Some("device".into()))
+                })
+            };
+            assert_eq!(answer(Ok(7)), DefaultDevice::Present("device".into()));
+            assert_eq!(answer(Err(NONE.into())), DefaultDevice::Missing);
+            for code in [E_FAIL, E_ACCESSDENIED, SERVICE_NOT_RUNNING] {
+                assert_eq!(answer(Err(code.into())), failed(code.0));
+            }
+            for code in [E_FAIL, NONE] {
+                let nameless = named(side, Ok(Some(7)), |_| Err(code.into()));
+                assert_eq!(nameless, failed(code.0), "a device whose id cannot be read");
+            }
+            assert_eq!(named(side, Ok(Some(7)), |_| Ok(None)), failed(0));
+            assert_eq!(Worker::new().state.default_named(side), failed(E_FAIL.0));
+        }
+    }
+
+    #[test]
+    fn mute_volume_and_balance_say_the_systems_error() {
+        let worker = Worker::new();
+        let state = &worker.state;
+        let told = |outcome: Result<()>| format!("{:#}", outcome.unwrap_err());
+        let failed = |word: &str| {
+            format!("the audio system could not find the default {word} device (error 0x80004005)")
+        };
+        for (side, word) in [(AudioSide::Output, "output"), (AudioSide::Input, "input")] {
+            assert_eq!(told(state.set_mute(side, true)), failed(word));
+            assert_eq!(told(state.set_volume(side, 0.5)), failed(word));
+        }
+        assert_eq!(told(state.set_balance(0.5)), failed("output"));
+        assert_eq!(told(state.balance().map(|_| ())), failed("output"));
+    }
+
+    #[test]
+    fn a_capture_step_says_no_permission_only_when_windows_denies_access() {
+        let step = "open the microphone";
+        const DEVICE_IN_USE: HRESULT = HRESULT(0x8889_000a_u32 as i32);
+        let told = |code: HRESULT| no_capture(step)(code.into());
+        assert_eq!(told(E_ACCESSDENIED), TapError::NoMicrophoneAccess);
+        for code in [E_FAIL, DEVICE_IN_USE] {
+            let status = code.0;
+            assert_eq!(told(code), TapError::Failed { step, status });
+        }
+    }
+
+    #[test]
+    fn a_level_that_cannot_read_the_default_device_fails_with_its_error() {
+        let mut worker = Worker::new();
+        for (side, step) in [
+            (AudioSide::Output, "read the output level"),
+            (AudioSide::Input, "find a microphone"),
+        ] {
+            let status = E_FAIL.0;
+            let error = worker.state.start_level(side).err();
+            assert_eq!(error, Some(TapError::Failed { step, status }));
+        }
+        assert!(worker.state.levels.is_empty());
     }
 
     #[test]

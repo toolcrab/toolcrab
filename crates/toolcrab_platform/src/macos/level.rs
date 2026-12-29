@@ -29,8 +29,8 @@ use objc2_core_audio_types::{
 };
 use objc2_foundation::NSString;
 
-use super::audio::default_input;
-use crate::audio::{SampleFormat, TapError, TapMeter, VolumeTap, peak_of_bytes};
+use super::audio::default_device;
+use crate::audio::{AudioSide, SampleFormat, TapError, TapMeter, VolumeTap, peak_of_bytes};
 use crate::{Answer, Permission};
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -148,6 +148,31 @@ fn refused(step: &'static str, status: i32) -> TapError {
     TapError::Refused { step, status }
 }
 
+/// The microphone the system `answered` with. The code is 0 when it answered that there is none.
+fn microphone_there(
+    answered: Result<Option<AudioObjectID>, TapError>,
+) -> Result<AudioObjectID, TapError> {
+    answered?.ok_or(TapError::Failed {
+        step: "find a microphone",
+        status: 0,
+    })
+}
+
+/// The sample format of the stream the system `answered` with, or its error code. The code is 0
+/// for a device without a stream and for a format the level cannot read.
+fn readable_format(
+    answered: Result<Option<AudioStreamBasicDescription>, i32>,
+) -> Result<SampleFormat, TapError> {
+    let failed = |status| TapError::Failed {
+        step: "read the input format",
+        status,
+    };
+    answered
+        .map_err(failed)?
+        .and_then(|format| sample_format(&format))
+        .ok_or_else(|| failed(0))
+}
+
 /// Starts the level of the default input device, after the microphone permission.
 pub(crate) fn start_input() -> Result<Box<dyn VolumeTap>, TapError> {
     autoreleasepool(|_| {
@@ -160,10 +185,8 @@ pub(crate) fn start_input() -> Result<Box<dyn VolumeTap>, TapError> {
             MicStart::Wait => return Err(TapError::MicrophoneAccessPending),
             MicStart::Refuse => return Err(TapError::NoMicrophoneAccess),
         }
-        let device = default_input().ok_or(refused("find the input device", 0))?;
-        let format = input_format(device)
-            .and_then(|format| sample_format(&format))
-            .ok_or(refused("read the input format", 0))?;
+        let device = microphone_there(default_device(AudioSide::Input))?;
+        let format = readable_format(input_format(device))?;
         let mut level = MacLevel {
             device,
             io_proc: None,
@@ -228,8 +251,9 @@ fn show_microphone_prompt() {
     }
 }
 
-/// The virtual format of the device's first input stream (what the IO proc receives).
-fn input_format(device: AudioObjectID) -> Option<AudioStreamBasicDescription> {
+/// The virtual format of the device's first input stream (what the IO proc receives), or the
+/// HAL's error code; `None` when the device has no input stream.
+fn input_format(device: AudioObjectID) -> Result<Option<AudioStreamBasicDescription>, i32> {
     let streams = AudioObjectPropertyAddress {
         mSelector: kAudioDevicePropertyStreams,
         mScope: kAudioObjectPropertyScopeInput,
@@ -239,7 +263,7 @@ fn input_format(device: AudioObjectID) -> Option<AudioStreamBasicDescription> {
     read(device, streams, &mut ids)?;
     let stream = ids[0];
     if stream == 0 {
-        return None;
+        return Ok(None);
     }
     let virtual_format = AudioObjectPropertyAddress {
         mSelector: kAudioStreamPropertyVirtualFormat,
@@ -258,15 +282,15 @@ fn input_format(device: AudioObjectID) -> Option<AudioStreamBasicDescription> {
         mReserved: 0,
     };
     read(stream, virtual_format, &mut format)?;
-    Some(format)
+    Ok(Some(format))
 }
 
-/// Reads a fixed-size property into `value`; `None` when the HAL refuses.
+/// Reads a fixed-size property into `value`, or gives the HAL's error code.
 fn read<T: Copy>(
     object: AudioObjectID,
     address: AudioObjectPropertyAddress,
     value: &mut T,
-) -> Option<()> {
+) -> Result<(), i32> {
     let mut size = size_of::<T>() as u32;
     // SAFETY: `value` is a writable buffer of exactly `size` bytes; the address is valid.
     let status = unsafe {
@@ -279,7 +303,7 @@ fn read<T: Copy>(
             NonNull::from(value).cast(),
         )
     };
-    (status == 0).then_some(())
+    if status == 0 { Ok(()) } else { Err(status) }
 }
 
 /// # Safety
@@ -390,6 +414,32 @@ mod tests {
             sample_format(&pcm(int | kAudioFormatFlagIsNonInterleaved, 16)),
             Some(SampleFormat::I16)
         );
+    }
+
+    #[test]
+    fn a_level_without_a_microphone_or_a_format_keeps_the_systems_code() {
+        let failed = |step, status| TapError::Failed { step, status };
+        assert_eq!(microphone_there(Ok(Some(7))), Ok(7));
+        assert_eq!(
+            microphone_there(Ok(None)),
+            Err(failed("find a microphone", 0))
+        );
+        let lookup = failed("find the default input device", 0x7374_6f70);
+        assert_eq!(microphone_there(Err(lookup.clone())), Err(lookup));
+
+        let float = pcm(kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, 32);
+        assert_eq!(readable_format(Ok(Some(float))), Ok(SampleFormat::F32));
+        let unreadable = pcm(kAudioFormatFlagIsPacked, 16);
+        for (answered, status) in [
+            (Ok(None), 0),
+            (Ok(Some(unreadable)), 0),
+            (Err(0x216f_626a), 0x216f_626a),
+        ] {
+            assert_eq!(
+                readable_format(answered),
+                Err(failed("read the input format", status))
+            );
+        }
     }
 
     #[test]

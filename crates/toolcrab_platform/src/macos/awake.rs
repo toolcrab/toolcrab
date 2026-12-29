@@ -13,5 +13,5 @@ pub(crate) fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
         .arg("-w")
         .arg(std::process::id().to_string())
         .spawn()?;
-    Ok(Box::new(ChildGuard(child)))
+    Ok(Box::new(ChildGuard::new(child)))
 }

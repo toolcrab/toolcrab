@@ -7,7 +7,6 @@
 //! and shows its text, and removal puts it back byte for byte. Pure but for [`check`], [`install`],
 //! [`remove`] and [`remove_with`], which go through [`System`] and block.
 
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::Error as _;
@@ -666,10 +665,7 @@ pub fn install(os: Os, system: &dyn System, cli: &str, saved: &Path) -> Result<(
     if let Some(keep) = &plan.keep {
         system
             .write_backup(saved, saved_text(keep.as_deref()).as_bytes())
-            .map_err(|error: io::Error| FileError::Unwritable {
-                path: saved.into(),
-                reason: error.to_string(),
-            })?;
+            .map_err(|error| FileError::not_written(saved, error))?;
     }
     config_file::apply(system, &plan.change)
 }

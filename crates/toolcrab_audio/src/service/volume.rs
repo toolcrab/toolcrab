@@ -873,11 +873,37 @@ pub fn bundle_denial(bundle_id: &str, allow_calls: bool) -> Option<Denial> {
         .filter(|denial| !(allow_calls && *denial == Denial::CallApp))
 }
 
-/// True for failures that can go away by themselves (the app's processes come back, an output
-/// device appears), which are retried with a backoff. A refusal (usually a missing permission)
-/// is not: it waits for the user's next change.
+/// What can make a failed start succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// Time: the app's processes come back, an output device appears, the audio system answers
+    /// again.
+    Wait,
+    /// The user, usually with a permission.
+    User,
+    /// Nothing in this run of Toolcrab.
+    Nothing,
+}
+
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn remedy(error: &TapError) -> Remedy {
+    match error {
+        TapError::ProcessesGone | TapError::NoOutputDevice | TapError::Failed { .. } => {
+            Remedy::Wait
+        }
+        TapError::Refused { .. }
+        | TapError::NoMicrophoneAccess
+        | TapError::MicrophoneAccessPending => Remedy::User,
+        TapError::NoAudioThread => Remedy::Nothing,
+    }
+}
+
+/// True for failures that can go away by themselves, which are retried with a backoff. The others
+/// wait for the user's next change.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
 pub fn can_heal(error: &TapError) -> bool {
-    matches!(error, TapError::ProcessesGone | TapError::NoOutputDevice)
+    remedy(error) == Remedy::Wait
 }
 
 /// The row an `app` argument means: an app id ([`AppRow::key`]) or an exact app name, both
@@ -1637,13 +1663,23 @@ mod tests {
     }
 
     #[test]
-    fn only_gone_processes_and_a_missing_device_can_heal() {
-        assert!(can_heal(&TapError::ProcessesGone));
-        assert!(can_heal(&TapError::NoOutputDevice));
-        assert!(!can_heal(&TapError::Refused {
-            step: "create the tap",
-            status: 1
-        }));
+    fn a_failure_heals_unless_it_needs_the_user_or_a_restart() {
+        let mut cases = vec![
+            (TapError::ProcessesGone, Remedy::Wait),
+            (TapError::NoOutputDevice, Remedy::Wait),
+            (TapError::NoMicrophoneAccess, Remedy::User),
+            (TapError::MicrophoneAccessPending, Remedy::User),
+            (TapError::NoAudioThread, Remedy::Nothing),
+        ];
+        for status in [0, 1, 111, i32::MIN] {
+            let step = "read the app's streams";
+            cases.push((TapError::Failed { step, status }, Remedy::Wait));
+            cases.push((TapError::Refused { step, status }, Remedy::User));
+        }
+        for (error, wanted) in cases {
+            assert_eq!(remedy(&error), wanted, "{error:?}");
+            assert_eq!(can_heal(&error), wanted == Remedy::Wait, "{error:?}");
+        }
     }
 
     #[test]
@@ -2980,7 +3016,11 @@ mod tests {
     ) -> BTreeMap<String, FailedStart> {
         let mut failed = failed
             .iter()
-            .map(|(app, target)| (app.to_string(), record_failure(None, target.clone(), now)))
+            .map(|(app, target)| {
+                let error = TapError::ProcessesGone;
+                let failure = record_failure(None, target.clone(), &error, now);
+                (app.to_string(), failure)
+            })
             .collect();
         let wanted = wanted_taps(
             apps,

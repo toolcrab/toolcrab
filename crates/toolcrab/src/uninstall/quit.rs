@@ -1,6 +1,7 @@
 //! Ends the running app and this program's other processes, and what an uninstall sees and changes
 //! outside the config files.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8,14 +9,24 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use toolcrab_core::ErrorCode;
 use toolcrab_ipc::{AlreadyRunning, Endpoint, NotRunning, Request, Response};
-use toolcrab_platform::{APP_ID, EntryProgram, EntryRemoval, Pid, ProcessSample, StopMode};
+use toolcrab_platform::{
+    APP_ID, EntryProgram, EntryRemoval, PermissionsReset, Pid, ProcessSample, StopMode, VolumesBack,
+};
+use toolcrab_update::bundle;
+use toolcrab_update::install::Install;
 
 use super::facts::{Running, Seen};
 use super::plan::OsEntry;
 use super::run::{Outcome, sentence};
 use crate::agents::connect::Owner;
 use crate::agents::{Os, RealSystem, System};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::removal_watcher::upkeep;
 use crate::ui_commands::APP_QUIT;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+const NO_WATCHER: toolcrab_platform::Unsupported =
+    toolcrab_platform::Unsupported("the removal watcher");
 
 /// How long the app may take to answer the request to quit.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -31,9 +42,10 @@ pub const ASKED_WAIT: Duration = Duration::from_secs(3);
 pub const FORCED_WAIT: Duration = Duration::from_secs(2);
 
 /// The file name of the speech helper beside the program, without the extension.
-const SPEECH_HELPER: &str = "toolcrab-tts";
+pub(super) const SPEECH_HELPER: &str = "toolcrab-tts";
 
-/// The running app, the processes, the time and the entries in the OS, as an uninstall sees them.
+/// The running app, the processes, the time, the volumes of other apps, the entries in the OS, the
+/// app bundles, the permissions, the files of the app and beside it, as an uninstall sees them.
 pub trait Outside {
     /// Sends `request` to the app; the error is a [`NotRunning`] when none listens.
     fn send(&self, request: &Request, timeout: Duration) -> anyhow::Result<Response>;
@@ -46,12 +58,35 @@ pub trait Outside {
     fn stop(&self, pid: Pid, mode: StopMode) -> anyhow::Result<()>;
     fn now(&self) -> Instant;
     fn pause(&self, time: Duration);
+    /// Whether Toolcrab left volumes of other apps changed.
+    fn volumes_left(&self) -> bool;
+    /// Gives them back; an error when the sound system does not answer.
+    fn give_volumes_back(&self) -> anyhow::Result<VolumesBack>;
     /// The path of this program that the entries in the OS are written with.
     fn program(&self) -> io::Result<PathBuf>;
     /// The program that `entry` starts; `None` when there is no entry.
     fn entry_program(&self, entry: OsEntry) -> anyhow::Result<Option<EntryProgram>>;
-    /// Removes `entry` when it starts `program` or one that is gone.
+    /// Whether the icon of [`OsEntry::Menu`] is there, also without the entry.
+    fn menu_icon_there(&self) -> anyhow::Result<bool>;
+    /// The paths of the job files of [`OsEntry::Watcher`] and of its folder, there or not; empty when
+    /// they cannot be told. `None` for a build without a watcher.
+    fn watcher_parts(&self) -> Option<Vec<PathBuf>>;
+    /// Removes `entry` when it starts `program` or one that is gone, and an icon without its entry.
     fn remove_entry(&self, entry: OsEntry, program: &Path) -> EntryRemoval;
+    /// The folders that macOS keeps apps in.
+    fn app_folders(&self) -> Vec<PathBuf>;
+    /// The id of the app bundle at `app`; `None` when it cannot be read.
+    fn bundle_id(&self, app: &Path) -> Option<String>;
+    /// Takes back what the user allowed every copy of this app; its bundle must still be there.
+    fn reset_permissions(&self) -> PermissionsReset;
+    /// The names of all files and folders right in `folder`, hidden ones too.
+    fn names_in(&self, folder: &Path) -> io::Result<Vec<OsString>>;
+    /// Moves the file or folder at `path` to the Trash.
+    fn trash(&self, path: &Path) -> anyhow::Result<()>;
+    /// Deletes the file, the link itself or the folder with all in it at `path`; none there is fine.
+    fn delete(&self, path: &Path) -> io::Result<()>;
+    /// How this copy was installed.
+    fn install(&self) -> Install;
 }
 
 /// This computer, with the app that listens on `endpoint`.
@@ -88,22 +123,92 @@ impl Outside for Here {
         std::thread::sleep(time);
     }
 
+    fn volumes_left(&self) -> bool {
+        toolcrab_platform::app_volumes_left()
+    }
+
+    fn give_volumes_back(&self) -> anyhow::Result<VolumesBack> {
+        toolcrab_platform::give_back_app_volumes()
+    }
+
     fn program(&self) -> io::Result<PathBuf> {
         toolcrab_platform::lasting_program()
     }
 
     fn entry_program(&self, entry: OsEntry) -> anyhow::Result<Option<EntryProgram>> {
         match entry {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            OsEntry::Watcher => upkeep::watched_program(&self.program()?),
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            OsEntry::Watcher => Err(NO_WATCHER.into()),
             OsEntry::Login => toolcrab_platform::login_entry_program(),
             OsEntry::Menu => toolcrab_platform::menu_entry_program(APP_ID),
         }
     }
 
+    fn menu_icon_there(&self) -> anyhow::Result<bool> {
+        toolcrab_platform::menu_icon_there(APP_ID)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn watcher_parts(&self) -> Option<Vec<PathBuf>> {
+        upkeep::parts()
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn watcher_parts(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
+
     fn remove_entry(&self, entry: OsEntry, program: &Path) -> EntryRemoval {
         match entry {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            OsEntry::Watcher => upkeep::remove(program),
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            OsEntry::Watcher => EntryRemoval::Failed(NO_WATCHER.into()),
             OsEntry::Login => toolcrab_platform::remove_login_entry(program),
             OsEntry::Menu => toolcrab_platform::remove_menu_entry(APP_ID, program),
         }
+    }
+
+    fn app_folders(&self) -> Vec<PathBuf> {
+        crate::move_app::applications_folders()
+    }
+
+    fn bundle_id(&self, app: &Path) -> Option<String> {
+        bundle::bundle_id(&bundle::RealTools, app)
+    }
+
+    fn reset_permissions(&self) -> PermissionsReset {
+        toolcrab_platform::reset_permissions()
+    }
+
+    fn names_in(&self, folder: &Path) -> io::Result<Vec<OsString>> {
+        std::fs::read_dir(folder)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
+    fn trash(&self, path: &Path) -> anyhow::Result<()> {
+        toolcrab_platform::move_to_trash(path)
+    }
+
+    fn delete(&self, path: &Path) -> io::Result<()> {
+        let deleted = std::fs::symlink_metadata(path).and_then(|found| {
+            if found.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            }
+        });
+        match deleted {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
+    }
+
+    fn install(&self) -> Install {
+        crate::update::this_install()
     }
 }
 
@@ -116,6 +221,16 @@ pub fn look(os: Os, system: &dyn System, outside: &dyn Outside, cli: &Path) -> R
         helpers: processes(os, system, outside, cli).map_or(Seen::Unsure, |found| {
             seen(found.iter().any(|process| !may_be_app(outside, process)))
         }),
+    }
+}
+
+/// What the app left changed of other apps' volumes; `None` on an `os` that keeps no volume when
+/// the process that set it ends.
+pub fn look_at_volumes(os: Os, outside: &dyn Outside) -> Option<Seen> {
+    match os {
+        Os::Mac => None,
+        Os::Linux | Os::Windows if outside.volumes_left() => Some(Seen::Unsure),
+        Os::Linux | Os::Windows => Some(Seen::Nothing),
     }
 }
 
@@ -141,6 +256,7 @@ pub fn app(outside: &dyn Outside) -> Outcome {
     Outcome::Failed {
         why: Some(refused.unwrap_or_else(late)),
         by_hand: "Quit Toolcrab yourself, then run this again.".into(),
+        cause: None,
     }
 }
 
@@ -218,6 +334,45 @@ pub fn helpers(os: Os, system: &dyn System, outside: &dyn Outside, cli: &Path) -
     Outcome::Failed {
         why: Some(why),
         by_hand: format!("End {them} yourself, then run this again."),
+        cause: None,
+    }
+}
+
+/// Gives other apps the volumes back that the app left changed, unless a process of the app may
+/// still hold them. Blocking.
+///
+/// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+pub fn volumes(os: Os, system: &dyn System, outside: &dyn Outside, cli: &Path) -> Outcome {
+    const BY_HAND: &str = "set their volume and output device yourself in the system's sound \
+                           settings.";
+    if !outside.volumes_left() {
+        return Outcome::NothingThere;
+    }
+    let app_runs = processes(os, system, outside, cli)
+        .is_none_or(|left| left.iter().any(|process| may_be_app(outside, process)));
+    if app_runs {
+        return Outcome::Failed {
+            why: Some("Toolcrab's own process may still be running and change them again.".into()),
+            by_hand: "End it yourself, then run this again.".into(),
+            cause: None,
+        };
+    }
+    match outside.give_volumes_back() {
+        Ok(VolumesBack::NothingLeft) => Outcome::NothingThere,
+        Ok(VolumesBack::All) => Outcome::Removed(Vec::new()),
+        Ok(VolumesBack::Except(apps)) => Outcome::Failed {
+            why: Some(format!(
+                "These apps could not be reached: {}.",
+                apps.join(", ")
+            )),
+            by_hand: format!("Start them, let them play a sound and run this again, or {BY_HAND}"),
+            cause: None,
+        },
+        Err(error) => Outcome::Failed {
+            why: Some(sentence(&format!("{error:#}"))),
+            by_hand: format!("Run this again, or look at your apps and {BY_HAND}"),
+            cause: None,
+        },
     }
 }
 

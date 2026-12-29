@@ -58,6 +58,8 @@ mod paste;
 mod pasteboard;
 pub(crate) mod permissions;
 mod processes;
+pub(crate) mod removal_facts;
+pub(crate) mod removal_job;
 mod selection;
 mod sound;
 mod tap;

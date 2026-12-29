@@ -7,6 +7,7 @@ pub mod calendar;
 pub mod choice;
 mod commands;
 pub mod duck;
+pub mod fault;
 mod files;
 pub mod lease;
 mod migrate;
@@ -21,7 +22,7 @@ mod versioned;
 
 pub use commands::{
     AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate,
-    LogArgs, Rules, When, acting_agent, as_agent, validate_args,
+    LogArgs, Logged, Rules, When, acting_agent, as_agent, validate_args,
 };
 pub use files::{
     has_broken_copy, keep_bytes_as, keep_copy, keep_copy_as, kept_copies, move_aside,
@@ -111,7 +112,8 @@ pub trait Feature {
     }
 
     /// Runs one of [`Feature::commands`]. The registry has already checked the name and validated
-    /// the arguments against the spec.
+    /// the arguments against the spec. An error whose detail the feature has logged is
+    /// [`Logged::mark`]ed.
     fn handle(&mut self, command: Command) -> Result<Value> {
         anyhow::bail!("unknown command `{}`", command.name)
     }
@@ -288,17 +290,7 @@ impl Registry {
         entry
             .feature
             .handle(command)
-            .map_err(|error| CommandError::new(error_code(&error), format!("{error:#}")))
-    }
-}
-
-/// [`ErrorCode::Internal`] for a feature error caused by an IO error (a file or system call
-/// failed), else [`ErrorCode::Failed`].
-fn error_code(error: &anyhow::Error) -> ErrorCode {
-    if error.chain().any(|cause| cause.is::<std::io::Error>()) {
-        ErrorCode::Internal
-    } else {
-        ErrorCode::Failed
+            .map_err(|error| CommandError::of_feature(&error))
     }
 }
 

@@ -34,6 +34,8 @@ pub mod capture;
 pub mod clicks;
 pub mod copy;
 pub mod escape;
+pub mod failure_line;
+pub mod fault;
 pub mod feature;
 pub mod follow;
 pub mod glass;
@@ -69,6 +71,8 @@ use gpui_component::Icon;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, h_flex, v_flex};
+
+use crate::clicks::OnFirstClick;
 /// The full Lucide icon set (gpui-component's `IconName` has only a few of them).
 pub use gpui_kit_assets::IconName as Lucide;
 
@@ -85,6 +89,11 @@ pub mod tokens {
     pub const ROW_GAP: f32 = 2.0;
     /// Height of one list row (gpui-component's medium row height).
     pub const ROW_HEIGHT: f32 = 32.0;
+    /// The least width of a row's text beside its controls: when they leave it less, they go
+    /// under it.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+    pub const ROW_TEXT_MIN_WIDTH: f32 = 100.0;
     /// Height of the search field (gpui-component's small input).
     pub const SEARCH_HEIGHT: f32 = 24.0;
     /// Height of the "nothing here" text block.
@@ -671,7 +680,7 @@ pub fn tab_strip(
                     "ui.tabs.tooltip",
                     title = title
                 )))
-                .on_click(move |_, window, cx| on_select(index, window, cx));
+                .on_first_click(move |_, window, cx| on_select(index, window, cx));
             let marked = cx
                 .try_global::<feature::UiRegistry>()
                 .and_then(|uis| uis.get(section.id))

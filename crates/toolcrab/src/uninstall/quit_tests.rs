@@ -1,17 +1,22 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use toolcrab_ipc::{NotRunning, Request, Response};
-use toolcrab_platform::{EntryProgram, EntryRemoval, Pid, ProcessSample, StopMode};
+use toolcrab_platform::{
+    EntryProgram, EntryRemoval, PermissionsReset, Pid, ProcessSample, StopMode, VolumesBack,
+};
+use toolcrab_update::install::Install;
 
 use super::facts::{Facts, Running, Seen};
 use super::plan::{Expect, Item, OsEntry, Work, plan};
+use super::plan_tests::written;
 use super::quit::{
     ANSWER_WAIT, ASKED_WAIT, EXIT_WAIT, FORCED_WAIT, Outside, PROBE_WAIT, QUIT_WAIT, app, helpers,
-    look,
+    look, look_at_volumes,
 };
 use super::report;
 use super::run::{Actions, Outcome};
@@ -58,6 +63,14 @@ impl Outside for Untouched {
         unreachable!()
     }
 
+    fn volumes_left(&self) -> bool {
+        panic!("the volumes were looked at")
+    }
+
+    fn give_volumes_back(&self) -> anyhow::Result<VolumesBack> {
+        unreachable!()
+    }
+
     fn program(&self) -> io::Result<PathBuf> {
         panic!("the entries were looked at")
     }
@@ -66,7 +79,43 @@ impl Outside for Untouched {
         unreachable!()
     }
 
+    fn menu_icon_there(&self) -> anyhow::Result<bool> {
+        unreachable!()
+    }
+
+    fn watcher_parts(&self) -> Option<Vec<PathBuf>> {
+        panic!("the watcher was looked at")
+    }
+
     fn remove_entry(&self, _: OsEntry, _: &Path) -> EntryRemoval {
+        unreachable!()
+    }
+
+    fn app_folders(&self) -> Vec<PathBuf> {
+        unreachable!()
+    }
+
+    fn bundle_id(&self, _: &Path) -> Option<String> {
+        unreachable!()
+    }
+
+    fn reset_permissions(&self) -> PermissionsReset {
+        panic!("the permissions were reset")
+    }
+
+    fn names_in(&self, _: &Path) -> io::Result<Vec<OsString>> {
+        unreachable!()
+    }
+
+    fn trash(&self, _: &Path) -> anyhow::Result<()> {
+        unreachable!()
+    }
+
+    fn delete(&self, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+
+    fn install(&self) -> Install {
         unreachable!()
     }
 }
@@ -120,6 +169,10 @@ struct Fake {
     listed: bool,
     processes: RefCell<Vec<Process>>,
     stops: RefCell<Vec<(u32, StopMode)>>,
+    /// Volumes of other apps are left changed; an app that quits itself gives them back.
+    changed: Cell<bool>,
+    gives: fn() -> anyhow::Result<VolumesBack>,
+    gave: Cell<usize>,
 }
 
 impl Fake {
@@ -134,6 +187,9 @@ impl Fake {
             listed: true,
             processes: RefCell::new(processes),
             stops: RefCell::default(),
+            changed: Cell::default(),
+            gives: || panic!("volumes were given back"),
+            gave: Cell::default(),
         }
     }
 
@@ -177,6 +233,9 @@ impl Outside for Fake {
         }
         assert_eq!(timeout, ANSWER_WAIT);
         self.asked_at.set(Some(self.clock.get()));
+        if self.quits_after.is_some() {
+            self.changed.set(false);
+        }
         match self.says {
             Says::Yes => Ok(Response::success(Value::Null)),
             Says::Error(code, message) => Ok(Response::failure(code, message)),
@@ -235,6 +294,15 @@ impl Outside for Fake {
         self.clock.set(self.clock.get() + time);
     }
 
+    fn volumes_left(&self) -> bool {
+        self.changed.get()
+    }
+
+    fn give_volumes_back(&self) -> anyhow::Result<VolumesBack> {
+        self.gave.set(self.gave.get() + 1);
+        (self.gives)()
+    }
+
     fn program(&self) -> io::Result<PathBuf> {
         Ok(CLI.into())
     }
@@ -243,8 +311,46 @@ impl Outside for Fake {
         Ok(None)
     }
 
+    fn menu_icon_there(&self) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    /// As in a build without a watcher.
+    fn watcher_parts(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
+
     fn remove_entry(&self, _: OsEntry, _: &Path) -> EntryRemoval {
         panic!("an entry was removed")
+    }
+
+    fn app_folders(&self) -> Vec<PathBuf> {
+        unreachable!()
+    }
+
+    fn bundle_id(&self, _: &Path) -> Option<String> {
+        unreachable!()
+    }
+
+    fn reset_permissions(&self) -> PermissionsReset {
+        panic!("the permissions were reset")
+    }
+
+    fn names_in(&self, _: &Path) -> io::Result<Vec<OsString>> {
+        unreachable!()
+    }
+
+    fn trash(&self, _: &Path) -> anyhow::Result<()> {
+        unreachable!()
+    }
+
+    fn delete(&self, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+
+    /// The one kind that has no line of its own.
+    fn install(&self) -> Install {
+        Install::WindowsInstaller
     }
 }
 
@@ -568,6 +674,7 @@ fn a_dry_run_tells_the_quit_and_asks_nothing() {
         "Dry run, nothing is changed.\n\
          Toolcrab: would be asked to quit\n\
          Toolcrab's helper processes: none running\n\
+         Volumes of other apps: nothing to give back\n\
          Login entry: nothing there\n\
          Apps menu entry and icon: nothing there\n"
     );
@@ -576,6 +683,7 @@ fn a_dry_run_tells_the_quit_and_asks_nothing() {
         "Dry run, nothing is changed.\n\
          Toolcrab: not running\n\
          Toolcrab's helper processes: would be ended\n\
+         Volumes of other apps: nothing to give back\n\
          Login entry: nothing there\n\
          Apps menu entry and icon: nothing there\n"
     );
@@ -583,12 +691,6 @@ fn a_dry_run_tells_the_quit_and_asks_nothing() {
 
 #[test]
 fn the_quit_has_its_words_in_the_report() {
-    let written = |results: &[(Item, Outcome)]| {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let exit = report::write(results, &mut out, &mut err);
-        let text = |bytes| String::from_utf8(bytes).unwrap();
-        (exit, text(out), text(err))
-    };
     let system = system();
     let good = Fake::new(true, vec![this(CLI), process(2, CLI, &["mcp"])]);
     let out = "Toolcrab: quit\nToolcrab's helper processes: ended\n";
@@ -618,6 +720,160 @@ fn the_quit_has_its_words_in_the_report() {
             format!("Toolcrab: not running\n{line}"),
             line.into()
         )
+    );
+}
+
+/// What the preview and then the run say of the other apps' volumes on `os`, and the exit code of
+/// the run. Each has one line or, both, none.
+fn volumes_told(os: Os, fake: &Fake) -> Option<(String, String, i32)> {
+    let system = system();
+    let mut real = Real {
+        os,
+        ..real(&system, fake)
+    };
+    let facts = Facts {
+        running: look(os, &system, fake, Path::new(CLI)),
+        volumes: look_at_volumes(os, fake),
+        ..Facts::default()
+    };
+    let plan = plan(&facts, Scope::Everything);
+    let (mut told, mut out, mut err) = (Vec::new(), Vec::new(), Vec::new());
+    report::write_plan(&plan, &mut told);
+    assert_eq!(fake.gave.get(), 0, "a preview changes nothing");
+    let exit = reported(&plan, &mut real, &mut out, &mut err);
+    let line = |bytes: Vec<u8>| {
+        let text = String::from_utf8(bytes).unwrap();
+        let mut lines = text.lines().filter_map(|line| {
+            let line = line.strip_prefix("Volumes of other apps: ")?;
+            Some(line.to_string())
+        });
+        let line = lines.next();
+        assert_eq!(lines.next(), None);
+        line
+    };
+    let (told, out, err) = (line(told), line(out), line(err));
+    assert_eq!(told.is_some(), out.is_some());
+    let failed = out.clone().filter(|line| line.starts_with("not given"));
+    assert_eq!(err, failed);
+    assert!(failed.is_none() || exit != EXIT_OK);
+    Some((told?, out?, exit))
+}
+
+/// An app without a socket that only a forced end stops, with volumes left changed.
+fn hung(gives: fn() -> anyhow::Result<VolumesBack>) -> Fake {
+    let app = Process {
+        asked: None,
+        ..process(2, CLI, &[])
+    };
+    Fake {
+        changed: Cell::new(true),
+        gives,
+        ..Fake::new(false, vec![this(CLI), app])
+    }
+}
+
+const WOULD: &str = "would be given back, and the apps named where that cannot be done";
+
+#[test]
+fn after_a_forced_end_the_volumes_are_given_back_and_each_outcome_is_told() {
+    type Case = (fn() -> anyhow::Result<VolumesBack>, &'static str, i32);
+    let cases: [Case; 4] = [
+        (|| Ok(VolumesBack::All), "given back", EXIT_OK),
+        (
+            || Ok(VolumesBack::NothingLeft),
+            "nothing to give back",
+            EXIT_OK,
+        ),
+        (
+            || Ok(VolumesBack::except(["b".into(), "a".into(), "b".into()])),
+            "not given back. These apps could not be reached: a, b. Start them, let them play a \
+             sound and run this again, or set their volume and output device yourself in the \
+             system's sound settings.",
+            EXIT_COMMAND_ERROR,
+        ),
+        (
+            || Err(anyhow::anyhow!("no answer").context("the sound server")),
+            "not given back. the sound server: no answer. Run this again, or look at your apps and \
+             set their volume and output device yourself in the system's sound settings.",
+            EXIT_COMMAND_ERROR,
+        ),
+    ];
+    for (gives, text, exit) in cases {
+        for os in [Os::Linux, Os::Windows] {
+            let fake = hung(gives);
+            let told = volumes_told(os, &fake);
+            assert_eq!(told, Some((WOULD.into(), text.into(), exit)));
+            assert_eq!(fake.gave.get(), 1);
+            assert_eq!(fake.stopped().last(), Some(&(2, StopMode::Force)));
+        }
+    }
+}
+
+#[test]
+fn volumes_are_given_back_only_where_some_are_left() {
+    let quits = Fake {
+        changed: Cell::new(true),
+        ..Fake::app(Says::Yes, Some(Duration::ZERO))
+    };
+    let nothing = "nothing to give back".to_string();
+    assert_eq!(
+        volumes_told(Os::Linux, &quits),
+        Some((WOULD.into(), nothing.clone(), EXIT_OK)),
+        "the app gave them back as it quit"
+    );
+    let unchanged = Fake::new(false, vec![this(CLI)]);
+    assert_eq!(
+        volumes_told(Os::Windows, &unchanged),
+        Some((nothing.clone(), nothing, EXIT_OK))
+    );
+    assert_eq!((quits.gave.get(), unchanged.gave.get()), (0, 0));
+
+    let crashed_before = Fake {
+        changed: Cell::new(true),
+        gives: || Ok(VolumesBack::All),
+        ..Fake::new(false, vec![this(CLI)])
+    };
+    assert_eq!(
+        volumes_told(Os::Linux, &crashed_before),
+        Some((WOULD.into(), "given back".into(), EXIT_OK)),
+        "no forced end, but an earlier run left them"
+    );
+    assert_eq!(volumes_told(Os::Mac, &hung(|| panic!("on macOS"))), None);
+}
+
+#[test]
+fn volumes_an_app_may_still_hold_are_not_given_back() {
+    let still = "not given back. Toolcrab's own process may still be running and change them again. \
+                 End it yourself, then run this again.";
+    let mut stuck = hung(|| panic!("beside the app"));
+    stuck.processes.get_mut()[1].forced = None;
+    let mut unlisted = hung(|| panic!("beside an unknown process"));
+    unlisted.listed = false;
+    for fake in [stuck, unlisted] {
+        assert_eq!(
+            volumes_told(Os::Linux, &fake),
+            Some((WOULD.into(), still.into(), EXIT_COMMAND_ERROR))
+        );
+    }
+    let mut server = hung(|| Ok(VolumesBack::All));
+    server.processes.get_mut()[1].args = vec![CLI, "mcp"];
+    server.processes.get_mut()[1].forced = None;
+    assert_eq!(
+        volumes_told(Os::Linux, &server),
+        Some((WOULD.into(), "given back".into(), EXIT_COMMAND_ERROR)),
+        "a server that stays holds no volumes"
+    );
+    let stays = Fake {
+        changed: Cell::new(true),
+        ..Fake::app(Says::Yes, None)
+    };
+    assert_eq!(
+        volumes_told(Os::Linux, &stays),
+        Some((
+            WOULD.into(),
+            "not given back: Toolcrab is still running".into(),
+            EXIT_COMMAND_ERROR
+        ))
     );
 }
 

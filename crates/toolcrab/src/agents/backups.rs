@@ -1,7 +1,10 @@
 //! The copies [`config_file::apply`] keeps beside the config files of other programs
-//! (`<file>.toolcrab-backup`): [`clear`] removes them when Toolcrab is uninstalled.
+//! (`<file>.toolcrab-backup`): [`clear`] removes them when Toolcrab is uninstalled. [`left_temps`]
+//! finds what a crash left beside these files.
 
 use std::path::{Path, PathBuf};
+
+use toolcrab_platform::owner_only::OLD_TEMP_SUFFIX;
 
 use super::config_file::{self, FileError};
 use super::connect::Owner;
@@ -9,8 +12,9 @@ use super::status_bridge;
 use super::{AgentId, Os, System};
 
 /// The agents whose config files Toolcrab edits.
-pub(crate) const EDITED: [AgentId; 3] = [
+pub(crate) const EDITED: [AgentId; 4] = [
     AgentId::ClaudeCode,
+    AgentId::Codex,
     AgentId::ClaudeDesktop,
     AgentId::OpenCode,
 ];
@@ -40,9 +44,8 @@ pub enum Outcome {
 }
 
 /// Removes the backup of each config file and of Claude Code's settings in which nothing of
-/// Toolcrab's is left, and any half-written one. `owner` tells this copy's entries from another's;
-/// `saved` is the file that keeps the user's status line. Lists only the backups that were there.
-/// Blocking.
+/// Toolcrab's is left. `owner` tells this copy's entries from another's; `saved` is the file that
+/// keeps the user's status line. Lists only the backups that were there. Blocking.
 ///
 /// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
 pub fn clear(os: Os, system: &dyn System, saved: &Path, owner: Owner) -> Vec<Backup> {
@@ -72,10 +75,54 @@ pub fn clear(os: Os, system: &dyn System, saved: &Path, owner: Owner) -> Vec<Bac
     found
 }
 
-/// The path a `backup` has while it is written.
-pub(crate) fn half_written(backup: &Path) -> PathBuf {
+/// A place where a cut-off write of Toolcrab left something, or may have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftTemp {
+    /// A temp file.
+    File(PathBuf),
+    /// A folder that cannot be listed, and why.
+    Unlisted(PathBuf, String),
+}
+
+/// What cut-off writes left beside the config files that Toolcrab edits and beside their backups,
+/// each once. Changes nothing. Blocking.
+///
+/// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+pub(crate) fn left_temps(os: Os, system: &dyn System) -> Vec<LeftTemp> {
+    let configs = EDITED
+        .into_iter()
+        .flat_map(|id| id.agent().config_files(os, system))
+        .chain(status_bridge::settings_file(os, system));
+    let mut found = Vec::new();
+    for file in configs {
+        let backup = config_file::backup_path(&file);
+        for written in [&file, &backup] {
+            match system.left_temps(written) {
+                Ok(temps) => found.extend(temps.into_iter().map(LeftTemp::File)),
+                Err(error) => {
+                    let folder = written.parent().unwrap_or(written);
+                    found.push(LeftTemp::Unlisted(folder.into(), error.to_string()));
+                }
+            }
+        }
+        let old = old_half_written(&backup);
+        if system.exists(&old) {
+            found.push(LeftTemp::File(old));
+        }
+    }
+    let mut each = Vec::new();
+    for one in found {
+        if !each.contains(&one) {
+            each.push(one);
+        }
+    }
+    each
+}
+
+/// The path a `backup` had while a release up to 0.5.0 wrote it.
+fn old_half_written(backup: &Path) -> PathBuf {
     let mut name = backup.as_os_str().to_owned();
-    name.push(".tmp");
+    name.push(OLD_TEMP_SUFFIX);
     name.into()
 }
 
@@ -95,7 +142,6 @@ fn clear_one(
         };
         found.push(Backup { path, outcome });
     };
-    remove(half_written(&backup));
     if !system.exists(&backup) {
         return;
     }

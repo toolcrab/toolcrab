@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use toolcrab_core::duck::DuckHold;
+use toolcrab_core::fault::{Cause, Fault};
 use toolcrab_engine_kit::{Clock, NoRoom};
 use toolcrab_platform::{BlockKind, TextBlock};
 use toolcrab_speech::arbiter::{Arbiter, Era, Floor, Refused, Voice};
@@ -46,13 +47,10 @@ const AHEAD: usize = 2;
 const LOOK: Duration = Duration::from_millis(50);
 /// The folder in the model's folder the voices' `.rvq` files are written to.
 const VOICES_DIR: &str = "voices";
-const NOT_RUNNING: &str = "Read aloud is not running";
 /// The failure of a reading whose thread panicked.
 const BROKE: &str = "the reading broke off";
 /// How long a reading may stay paused in one stretch before it ends by itself.
 pub const PAUSE_LIMIT: Duration = Duration::from_secs(5 * 60);
-/// The failure of a unit the engine refused: its own reason would tell the text's length.
-const REFUSED: &str = "the speech engine refused a part of the text";
 /// Characters per second of speech of a unit without a time budget, to judge its voicing.
 const CHARS_PER_SECOND: f64 = 14.0;
 
@@ -126,16 +124,16 @@ pub enum Found {
 
 /// The clipboard and the selection; both may block, so they are read on the reading's thread.
 pub trait Sources: Send + Sync {
-    /// The clipboard's text; an error as written.
-    fn clipboard(&self) -> Result<Found, String>;
-    /// The selected text; an error as written (macOS: without Accessibility).
-    fn selection(&self) -> Result<Found, String>;
+    /// The clipboard's text.
+    fn clipboard(&self) -> Result<Found, Failure>;
+    /// The selected text; [`Failure::NeedsAccessibility`] without that permission (macOS).
+    fn selection(&self) -> Result<Found, Failure>;
 }
 
 /// What the user hears and is told of a reading besides its speech.
 pub trait Sounds: Send + Sync {
-    /// The output a reading's speech plays on; an error as written.
-    fn output(&self) -> Result<Box<dyn Output>, String>;
+    /// The output a reading's speech plays on.
+    fn output(&self) -> Result<Box<dyn Output>, Failure>;
     /// Plays `cue` and returns at once, from any thread (the main one too), under the service's
     /// lock too: it never calls the service.
     fn cue(&self, cue: Cue);
@@ -178,8 +176,89 @@ pub enum ReadError {
     Recording,
     /// Toolcrab kept the focus after its panels closed, so the selection asked would be its own.
     FocusStayed,
-    /// Anything else, as written (a source or the output that failed, the engine).
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a reading that could start broke off, or a source gave no text.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The user turned Read aloud off.
+    NotRunning,
+    /// The clipboard could not be read.
+    Clipboard(Fault),
+    /// The selection could not be read.
+    Selection(Fault),
+    /// Reading the selection needs the Accessibility permission (macOS).
+    NeedsAccessibility,
+    /// The computer has no output device.
+    NoOutput,
+    /// The output device did not open, did not start or stopped.
+    Output(Fault),
+    /// The voice's file could not be written.
+    VoiceFile(Fault),
+    /// The system did not start the speech helper.
+    EngineNotStarted(Fault),
+    /// The engine did not load the voice model.
+    ModelNotLoaded(Fault),
+    /// The engine stopped while the reading used it.
+    EngineStopped(Fault),
+    /// The engine refused a part of the text. Its own reason is dropped: it would tell the text's
+    /// length.
+    Refused,
+    /// Nothing the user can act on: a panic, no thread, a broken sample.
+    Internal(Fault),
+}
+
+impl Failure {
+    /// The raw detail for the log, the CLI and agents, never for the screen: in English, with the
+    /// system's own words.
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::NotRunning => "Read aloud is not running",
+            Self::NeedsAccessibility => "reading the selection needs the Accessibility permission",
+            Self::NoOutput => "no audio output",
+            Self::Refused => "the speech engine refused a part of the text",
+            Self::Clipboard(fault)
+            | Self::Selection(fault)
+            | Self::Output(fault)
+            | Self::VoiceFile(fault)
+            | Self::EngineNotStarted(fault)
+            | Self::ModelNotLoaded(fault)
+            | Self::EngineStopped(fault)
+            | Self::Internal(fault) => &fault.reason,
+        }
+    }
+
+    fn internal(reason: impl Into<String>) -> ReadError {
+        ReadError::Failed(Self::Internal(Fault::other(reason)))
+    }
+
+    fn output(reason: impl Into<String>) -> ReadError {
+        ReadError::Failed(Self::Output(Fault::other(reason)))
+    }
+}
+
+/// Why a reading ended by `error` of the engine; `None` when it was cancelled.
+fn engine_error(error: Error) -> Option<ReadError> {
+    let reason = error.to_string();
+    Some(ReadError::Failed(match error {
+        Error::Cancelled => return None,
+        Error::NoRoom(why) => return Some(ReadError::NoRoom(why)),
+        Error::HelperMissing(path) => {
+            return Some(ReadError::Unready(Reason::HelperMissing(path)));
+        }
+        Error::BadRequest(_) => Failure::Refused,
+        Error::LoadFailed(_) => Failure::ModelNotLoaded(Fault::other(reason)),
+        Error::NotLoaded | Error::HelperDied(_) | Error::GivenUpDied(_) => {
+            Failure::EngineStopped(Fault::other(reason))
+        }
+        Error::Io { kind, .. } => Failure::EngineNotStarted(Fault {
+            cause: Cause::from(kind),
+            reason,
+        }),
+    }))
 }
 
 impl ReadError {
@@ -879,7 +958,7 @@ impl Job {
                 return Ok(false);
             }
             if let Some(PlayEnd::Failed(why)) = &played.end {
-                return Err(ReadError::Failed(why.clone()));
+                return Err(Failure::output(why.clone()));
             }
             if let Some(since) = played.paused_since {
                 let now = self.clock.now_ms();
@@ -981,6 +1060,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
     ) -> Result<u64, ReadError> {
         let begun = self.begin_job(reading, given);
         if let Err(error) = &begun {
+            if let ReadError::Failed(why) = error {
+                log::info!("read aloud: a reading did not start: {why:?}");
+            }
             self.tell(error);
         }
         begun
@@ -1012,7 +1094,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let old = Self::halt_reading(&mut inner);
         inner.no_room = None;
         let refusal = if self.is_stopped() {
-            Some(ReadError::Failed(NOT_RUNNING.into()))
+            Some(ReadError::Failed(Failure::NotRunning))
         } else if inner.deleting {
             Some(ReadError::Unready(Reason::NoModel))
         } else {
@@ -1039,9 +1121,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     .name("toolcrab-read-aloud".into())
                     .spawn(move || me.run(&run, &holder, reading, given))
                     .map(|_| job)
-                    .map_err(|error| ReadError::Failed(format!("cannot start reading: {error}")))
+                    .map_err(|error| Failure::internal(format!("cannot start reading: {error}")))
             }
-            (None, _, _) => Err(ReadError::Failed(NOT_RUNNING.into())),
+            (None, _, _) => Err(ReadError::Failed(Failure::NotRunning)),
         };
         let answer = started.map(|job| {
             inner.jobs = job.id;
@@ -1197,7 +1279,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             ),
             Source::Sample(text) => (
                 Ok(Found::Text(text.into(), Vec::new())),
-                ReadError::Failed("the sample is empty".into()),
+                Failure::internal("the sample is empty"),
             ),
         };
         let (pieces, shapes) = match (found.map_err(ReadError::Failed)?, reading.source) {
@@ -1222,10 +1304,10 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let mut recorded = Vec::new();
         if let Source::Sample(_) = reading.source {
             let voice = self.chosen(reading.language, &reading)?;
-            recorded = samples::decode(voice.sample).map_err(ReadError::Failed)?;
+            recorded = samples::decode(voice.sample).map_err(Failure::internal)?;
             if recorded.len() != pieces.len() {
-                return Err(ReadError::Failed(
-                    "the sample's recording does not match its text".into(),
+                return Err(Failure::internal(
+                    "the sample's recording does not match its text",
                 ));
             }
         }
@@ -1279,7 +1361,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     started = false;
                 }
                 Turn::End(PlayEnd::Finished) => return Ok(Ended::Finished),
-                Turn::End(PlayEnd::Failed(why)) => return Err(ReadError::Failed(why)),
+                Turn::End(PlayEnd::Failed(why)) => return Err(Failure::output(why)),
             }
             let mut n = lock(&job.progress.played).next;
             if !started {
@@ -1320,10 +1402,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     &job.cancel,
                 ) {
                     Ok(_) => {}
-                    Err(Error::Cancelled) => return Ok(Ended::Stopped),
-                    Err(Error::NoRoom(why)) => return Err(ReadError::NoRoom(why)),
-                    Err(Error::BadRequest(_)) => return Err(ReadError::Failed(REFUSED.into())),
-                    Err(error) => return Err(ReadError::Failed(error.to_string())),
+                    Err(error) => return engine_error(error).map_or(Ok(Ended::Stopped), Err),
                 }
                 if job.cancelled() {
                     return Ok(Ended::Stopped);
@@ -1410,7 +1489,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         )
         .map_err(|refused| match refused {
             Refused::Recording => ReadError::Recording,
-            Refused::Failed(why) => ReadError::Failed(why.to_string()),
+            Refused::Failed(why) => Failure::output(why.to_string()),
         })?;
         if floor.is_some()
             && std::mem::replace(&mut *lock(&grant), Grant::Granted) == Grant::Dropped
@@ -1443,7 +1522,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .find(|voice| voice.language == spoken)
             .copied()
             .or_else(|| recommended_voice(spoken))
-            .ok_or_else(|| ReadError::Failed("no voice is shipped".into()))
+            .ok_or_else(|| Failure::internal("no voice is shipped"))
     }
 
     /// The voice [`Self::chosen`] for a piece in `language`, written to the voices' folder once per
@@ -1460,7 +1539,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
         let engine_voice = voice
             .write_to(&self.dir.join(VOICES_DIR))
-            .map_err(|error| ReadError::Failed(format!("cannot write the voice file: {error}")))?;
+            .map_err(|error| {
+                ReadError::Failed(Failure::VoiceFile(Fault {
+                    cause: Cause::from(error.kind()),
+                    reason: format!("cannot write the voice file: {error}"),
+                }))
+            })?;
         written.insert(voice.id, engine_voice.clone());
         Ok(engine_voice)
     }
@@ -1482,7 +1566,7 @@ impl<E: Engine + 'static> Drop for Ending<'_, E> {
         let result = self
             .result
             .take()
-            .unwrap_or_else(|| Err(ReadError::Failed(BROKE.into())));
+            .unwrap_or_else(|| Err(Failure::internal(BROKE)));
         self.model.end_job(self.job, result, self.cut);
     }
 }

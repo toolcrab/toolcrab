@@ -164,6 +164,37 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
 }
 
 #[test]
+fn the_keep_awake_is_checked_every_check_of_a_recording_and_only_then() {
+    let rig = rig("awake-check");
+    let handle = rig.start();
+    let settle = || handle.note_close().unwrap();
+    let checks = || rig.awake.1.load(Ordering::SeqCst);
+    rig.clock.advance(10 * KEEP_AWAKE_CHECK_MS);
+    settle();
+    assert_eq!(checks(), 0, "nothing records");
+    handle.start_recording().unwrap();
+    rig.clock.advance(KEEP_AWAKE_CHECK_MS - 1);
+    settle();
+    settle();
+    assert_eq!(checks(), 0, "not yet due");
+    rig.clock.advance(1);
+    wait_for("the first check", || checks() == 1);
+    settle();
+    settle();
+    assert_eq!(checks(), 1, "a message is no reason to check");
+    handle.pause().unwrap();
+    rig.clock.advance(KEEP_AWAKE_CHECK_MS);
+    wait_for("a check while paused", || checks() == 2);
+    handle.stop().unwrap();
+    rig.clock.advance(10 * KEEP_AWAKE_CHECK_MS);
+    settle();
+    settle();
+    assert_eq!(checks(), 2, "the recording is over");
+    assert_eq!(*lock(&rig.awake.0), [true, false]);
+    handle.shutdown();
+}
+
+#[test]
 fn a_start_without_a_microphone_leaves_nothing_behind() {
     let rig = rig("no-device");
     let handle = rig.start();

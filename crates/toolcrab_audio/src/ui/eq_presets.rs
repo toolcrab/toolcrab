@@ -14,8 +14,8 @@ use gpui_component::input::{Enter, Input, InputEvent, InputState};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
-use toolcrab_ui::clicks::{first_click, is_first};
-use toolcrab_ui::scroll::ChainScroll;
+use toolcrab_ui::clicks::{OnFirstClick, TriggerOnFirstClick, is_first};
+use toolcrab_ui::scroll::{ChainScroll, POPOVER_PADDING, popover_room};
 use toolcrab_ui::{t, tokens, tooltip};
 
 use super::eq_mode;
@@ -31,9 +31,6 @@ use crate::service::{
 const POPOVER_WIDTH: f32 = 260.0;
 /// The list needs room for a name beside the buttons, and must fit the narrowest panel.
 const LIST_WIDTH: f32 = 300.0;
-/// The component's space between a popover and its content, and between it and the window's edge.
-const POPOVER_PADDING: f32 = 12.0;
-const POPOVER_MARGIN: f32 = 4.0;
 /// Room for the focus ring of a control in the list, which its scroll area would cut.
 const RING_SPACE: f32 = 4.0;
 /// The list of "Edit presets" while one of its lines is in a [`LineState`].
@@ -516,20 +513,15 @@ impl MixerSection {
         }
     }
 
-    /// "Save" or "Replace" under the name field was pressed while `drawn` stood there.
+    /// "Save" or "Replace" under the name field got the first click of a row while `drawn` stood
+    /// there. A question that is not the drawn one stays unanswered.
     ///
     /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
-    fn press_confirm(
-        &mut self,
-        drawn: Option<&Note>,
-        event: &gpui::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn press_confirm(&mut self, drawn: Option<&Note>, window: &mut Window, cx: &mut Context<Self>) {
         self.eq_presets.answered = true;
         let note = self.eq_presets.note();
         let asks = matches!(note, Some(Note::Replace { .. }));
-        if !asks || (note == drawn && is_first(event.click_count())) {
+        if !asks || note == drawn {
             self.confirm_name(window, cx);
         }
     }
@@ -651,7 +643,7 @@ impl MixerSection {
             move |this, _, cx| this.open_edit(&target, cx),
             Self::close_edit,
             |this, window, cx| {
-                this.render_edit_list(list_height_limit(window), cx)
+                this.render_edit_list(popover_room(window), cx)
                     .into_any_element()
             },
             cx,
@@ -735,16 +727,16 @@ impl MixerSection {
             .line_button(("eq-rename", id), (id, LineButton::Rename))
             .label(t!("audio.equalizer.presets.rename"))
             .accessibility_label(rename_name(preset))
-            .on_click(first_click(cx.listener(move |this, _, window, cx| {
-                this.open_rename(id, window, cx)
-            })));
+            .on_first_click(
+                cx.listener(move |this, _, window, cx| this.open_rename(id, window, cx)),
+            );
         let delete = self
             .line_button(("eq-delete", id), (id, LineButton::Delete))
             .label(t!("audio.equalizer.presets.delete"))
             .accessibility_label(delete_name(preset))
-            .on_click(first_click(cx.listener(move |this, _, window, cx| {
-                this.ask_delete(id, window, cx)
-            })));
+            .on_first_click(
+                cx.listener(move |this, _, window, cx| this.ask_delete(id, window, cx)),
+            );
         frame.child(
             h_flex()
                 .h(px(BALANCE_ROW_HEIGHT))
@@ -811,7 +803,7 @@ impl MixerSection {
                             .ghost()
                             .track_focus(&self.eq_presets.keep_button)
                             .label(t!("audio.equalizer.presets.cancel"))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_first_click(cx.listener(|this, _, window, cx| {
                                 this.eq_presets.answered = true;
                                 this.close_line(window, cx)
                             })),
@@ -823,9 +815,9 @@ impl MixerSection {
                             .danger()
                             .label(t!("audio.equalizer.presets.delete"))
                             .accessibility_label(delete_name(preset))
-                            .on_click(first_click(cx.listener(move |this, _, window, cx| {
+                            .on_first_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_preset(id, window, cx)
-                            }))),
+                            })),
                     ),
             )
     }
@@ -915,7 +907,7 @@ impl MixerSection {
                             .small()
                             .ghost()
                             .label(t!("audio.equalizer.presets.cancel"))
-                            .on_click(
+                            .on_first_click(
                                 cx.listener(|this, _, window, cx| this.cancel_name(window, cx)),
                             ),
                     )
@@ -927,11 +919,9 @@ impl MixerSection {
                             .track_focus(&self.eq_presets.confirm)
                             .label(label)
                             .accessibility_label(name)
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.press_confirm(drawn.as_ref(), event, window, cx)
-                                },
-                            )),
+                            .on_first_click(cx.listener(move |this, _, window, cx| {
+                                this.press_confirm(drawn.as_ref(), window, cx)
+                            })),
                     ),
             )
     }
@@ -963,7 +953,7 @@ fn cell_popover(
     let (changed, shown) = (cx.entity().downgrade(), cx.entity().downgrade());
     Popover::new(id)
         .anchor(Anchor::TopLeft)
-        .trigger(button)
+        .trigger_on_first_click(button)
         .trigger_style(StyleRefinement::default().w_full())
         .on_open_change(move |opens, window, cx| {
             let _ = changed.update(cx, |this, cx| {
@@ -980,13 +970,6 @@ fn cell_popover(
                 .update(cx, |this, cx| content(this, window, cx))
                 .unwrap_or_else(|_| div().into_any_element())
         })
-}
-
-/// The most height the list of "Edit presets" takes: its popover fits in `window`.
-fn list_height_limit(window: &Window) -> f32 {
-    let frame = window.client_inset().unwrap_or_default();
-    let room = f32::from(window.viewport_size().height - frame * 2.0);
-    room - 2.0 * (POPOVER_PADDING + POPOVER_MARGIN)
 }
 
 /// The frame of the line of `preset` in the list of "Edit presets", open or not.

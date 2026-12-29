@@ -258,13 +258,13 @@ pub fn snapshot(lists: &Lists, apps: &dyn Fn(&str) -> Option<DesktopEntry>) -> A
     let input = default_input(&lists.info, &lists.sources);
     AudioSnapshot {
         processes: processes(&lists.streams, apps),
-        default_output: output.map(|sink| sink.name.clone()),
-        output_muted: output.and_then(|sink| sink.mute),
-        input_muted: input.and_then(|source| source.mute),
-        output_volume: output.and_then(output_volume),
+        default_output: output.map(|sink| sink.name.clone()).into(),
+        output_muted: output.and_then(|sink| sink.mute).into(),
+        input_muted: input.and_then(|source| source.mute).into(),
+        output_volume: output.and_then(output_volume).into(),
         outputs: outputs(&lists.sinks),
-        default_input: input.map(|source| source.name.clone()),
-        input_volume: input.and_then(|source| volume(&source.channels)),
+        default_input: input.map(|source| source.name.clone()).into(),
+        input_volume: input.and_then(|source| volume(&source.channels)).into(),
         inputs: inputs(&lists.sources),
     }
 }
@@ -274,6 +274,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::audio::{ControlState, DefaultDevice};
     use crate::linux::audio::server::tests::{pipewire_sinks, pulse_sinks};
     use crate::linux::audio::server::{Channel, Port, identity_pid};
 
@@ -391,14 +392,19 @@ mod tests {
             "by name, no monitor"
         );
         assert_eq!(shot.inputs[1].name, "nameless", "no description: the name");
-        assert_eq!(shot.default_input.as_deref(), Some("usb-mic"));
-        assert_eq!(shot.input_volume, Some(0.5));
-        assert_eq!(shot.input_muted, Some(false));
+        assert_eq!(shot.default_input.uid(), Some("usb-mic"));
+        assert_eq!(shot.input_volume, ControlState::Present(0.5));
+        assert_eq!(shot.input_muted, ControlState::Present(false));
 
         lists.info.default_source = Some("speakers.monitor".into());
         let shot = snapshot(&lists, &none);
-        assert_eq!(shot.default_input, None, "a monitor is no microphone");
-        assert_eq!((shot.input_volume, shot.input_muted), (None, None));
+        assert_eq!(
+            shot.default_input,
+            DefaultDevice::Missing,
+            "a monitor is no microphone"
+        );
+        assert_eq!(shot.input_volume, ControlState::Absent);
+        assert_eq!(shot.input_muted, ControlState::Absent);
         assert_eq!(shot.inputs.len(), 3);
 
         lists.sources.retain(|source| source.monitor);
@@ -763,12 +769,13 @@ mod tests {
         };
         let snapshot = snapshot(&lists, &none);
         assert_eq!(
-            snapshot.default_output.as_deref(),
+            snapshot.default_output.uid(),
             Some("alsa_output.pci-0000_00_1f.3.analog-stereo")
         );
-        assert_eq!(snapshot.output_muted, Some(false));
-        assert_eq!(snapshot.input_muted, Some(true));
-        assert_eq!(snapshot.output_volume, Some(0.5));
+        assert_eq!(snapshot.output_muted, ControlState::Present(false));
+        assert_eq!(snapshot.input_muted, ControlState::Present(true));
+        assert_eq!(snapshot.output_volume, ControlState::Present(0.5));
+        assert_eq!(snapshot.input_volume, ControlState::Absent, "no channels");
         assert_eq!(snapshot.outputs.len(), 3);
         assert_eq!(snapshot.processes.len(), 1);
     }
@@ -791,10 +798,10 @@ mod tests {
             streams: Vec::new(),
         };
         let snapshot = snapshot(&lists, &none);
-        assert_eq!(snapshot.default_output, None);
-        assert_eq!(snapshot.output_muted, None);
-        assert_eq!(snapshot.output_volume, None);
-        assert_eq!(snapshot.input_muted, None);
+        assert_eq!(snapshot.default_output, DefaultDevice::Missing);
+        assert_eq!(snapshot.output_muted, ControlState::Absent);
+        assert_eq!(snapshot.output_volume, ControlState::Absent);
+        assert_eq!(snapshot.input_muted, ControlState::Absent);
         assert_eq!(
             super::snapshot(&Lists::default(), &none),
             AudioSnapshot::default()

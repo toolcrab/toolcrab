@@ -7,8 +7,8 @@ use toolcrab_core::{Command, ErrorCode};
 use toolcrab_ui::host;
 
 use super::contract::{DictationUi, shared};
-use crate::commands::refusal_text;
-use crate::service::{Error, Fault};
+use crate::commands::{FAILED, NOT_RUNNING, refusal_text};
+use crate::service::Error;
 
 /// A change that was sent, until the view was told its outcome; by default there is none.
 #[derive(Default)]
@@ -110,9 +110,11 @@ fn catch_up(cx: &mut App) {
 }
 
 /// Runs `command` and waits, off the main thread, for its outcome: the error is the sentence to
-/// show, "not running" only while the service does not run.
+/// show, "not running" only while the service does not run. What [`host::ask`] refused is in the
+/// log already; [`refusal_text`] logs a later refusal that its sentence does not explain.
 ///
 /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 fn send(command: Command, cx: &mut App) -> Task<Result<(), String>> {
     let refused = |error: &Error| refusal_text(&toolcrab_ui::i18n::locale(), error);
     let answer = match host::ask(command, cx) {
@@ -120,11 +122,8 @@ fn send(command: Command, cx: &mut App) -> Task<Result<(), String>> {
         Err(error) => {
             let runs = error.code != ErrorCode::FeatureNotRunning
                 && shared(cx).is_some_and(|shared| shared.model().is_some());
-            let error = match runs {
-                true => Error::Failed(Fault::other(error.message)),
-                false => Error::Stopped,
-            };
-            return Task::ready(Err(refused(&error)));
+            let key = if runs { FAILED } else { NOT_RUNNING };
+            return Task::ready(Err(toolcrab_ui::i18n::text(key, &[])));
         }
     };
     let waits = answer["call"]
@@ -361,7 +360,7 @@ mod tests {
     use crate::commands::*;
     use crate::service::actions::{AS_PROMPT, ActionError, CLEAN_UP, SUMMARIZE};
     use crate::service::testing::{rig, saved, wait_for};
-    use crate::service::{self, Keep, ModelKind, PhraseError, Refusal, State};
+    use crate::service::{self, Fault, Keep, ModelKind, PhraseError, Refusal, State};
 
     const DONE: &str = "20261120T000000-0001";
     const PENDING: &str = "20261121T000000-0002";
@@ -517,6 +516,133 @@ mod tests {
             outcome(EDIT, json!({}), cx).await,
             says(Error::Failed(Fault::other("disk full")))
         );
+    }
+
+    #[gpui::test]
+    async fn a_refused_change_leaves_one_log_line_whoever_refused_it(cx: &mut TestAppContext) {
+        use toolcrab_core::testing::{capture_logs, logged_here};
+        capture_logs();
+        install(rig("ui-send-one-line"), cx);
+        let sent = async |command: Command| {
+            let before = logged_here().len();
+            let outcome = cx.update(|cx| send(command, cx)).await;
+            (outcome, logged_here().split_off(before))
+        };
+        let builtin = "a change was refused: The Prompt tag is built in; \
+                       it cannot be renamed or deleted.";
+        assert_eq!(
+            sent(rename("prompt")).await,
+            (Err(t!("dictation.refusal.failed")), vec![builtin.into()]),
+            "the service refused it later: `ask` saw no error"
+        );
+        assert_eq!(
+            sent(rename("gone")).await,
+            (gone("gone"), vec![]),
+            "the sentence says it all"
+        );
+
+        cx.update(|cx| {
+            cx.set_global(Host {
+                ask: |command, _| {
+                    log::error!("{}: disk full", command.name);
+                    Err(CommandError::new(ErrorCode::Internal, "disk full"))
+                },
+                ..quiet_host()
+            });
+        });
+        assert_eq!(
+            sent(rename("work")).await,
+            (
+                Err(t!("dictation.refusal.failed")),
+                vec![format!("{TAG_RENAME}: disk full")]
+            ),
+            "refused at once: `ask` logged it"
+        );
+    }
+
+    #[gpui::test]
+    fn a_failure_the_service_has_logged_is_told_the_same_and_not_logged_again(
+        _: &mut TestAppContext,
+    ) {
+        use toolcrab_core::testing::{capture_logs, logged_here};
+        capture_logs();
+        for cause in service::Cause::ALL {
+            let before = logged_here().len();
+            let reason = "cannot remove it: os error 13".to_string();
+            let fault = Fault { cause, reason };
+            let logged = says(Error::Logged(fault.clone()));
+            assert_eq!(logged_here().len(), before, "{cause:?}");
+            assert_eq!(logged, says(Error::Failed(fault)), "{cause:?}");
+            assert_eq!(
+                logged_here().split_off(before),
+                ["a change was refused: cannot remove it: os error 13"],
+                "{cause:?}: nobody logged that one"
+            );
+        }
+    }
+
+    /// The folders of the dictations are made read-only, so their files cannot be removed. Only the
+    /// lines about that are counted: the recording that stays cannot be saved there either.
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_failed_delete_leaves_one_log_line_with_its_cause(cx: &mut TestAppContext) {
+        use std::fs::{Permissions, set_permissions};
+        use std::os::unix::fs::PermissionsExt;
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        let rig = rig("ui-send-undeleted");
+        let store = rig.store();
+        let mut prompt = saved(&store, DONE, State::Done, None);
+        prompt.labels.push(service::tags::PROMPT.into());
+        store.save(&prompt).unwrap();
+        let sessions = store.session_dir(DONE).unwrap();
+        let root = format!("cannot remove {}", sessions.parent().unwrap().display());
+        let shared = install(rig, cx);
+        assert_eq!(outcome(TOGGLE, json!({}), cx).await, Ok(()));
+        let recording = shared.read_snapshot(|s| s.recording.clone());
+        let recording = recording.flatten().expect("it records");
+        let set = |id: &str, mode| {
+            let dir = store.session_dir(id).unwrap();
+            set_permissions(dir, Permissions::from_mode(mode)).unwrap();
+        };
+        let lines = || {
+            let mut lines = logged();
+            lines.retain(|line| line.contains(&root));
+            lines
+        };
+        let told = || Err(t!(service::Cause::NoPermission.text()));
+
+        for (name, args, id, by) in [
+            (
+                DELETE_PROMPTS,
+                json!({}),
+                DONE,
+                format!("cannot delete dictation {DONE}: "),
+            ),
+            (
+                DELETE,
+                json!({ "id": recording }),
+                recording.as_str(),
+                format!("{}: ", service::DELETE_FAILED),
+            ),
+            (
+                DELETE,
+                json!({ "id": DONE }),
+                DONE,
+                "a change was refused: ".into(),
+            ),
+        ] {
+            let before = lines().len();
+            set(id, 0o500);
+            let refused = outcome(name, args, cx).await;
+            set(id, 0o700);
+            assert_eq!(refused, told(), "{name}");
+            let new = lines().split_off(before);
+            assert_eq!(new.len(), 1, "{name}: {new:?}");
+            let reason = new[0].strip_prefix(&by).expect(&new[0]);
+            assert!(reason.starts_with("cannot remove "), "{name}: {reason}");
+            assert!(reason.contains("os error 13"), "{name}: {reason}");
+        }
     }
 
     /// A view that sends both ways and keeps what it is told.

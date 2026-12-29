@@ -19,6 +19,35 @@ pub const ENTRY_NAME: &str = "Toolcrab";
 /// in every build, for the same reason as [`ENTRY_NAME`].
 pub const ENTRY_ID: &str = "org.toolcrab.Toolcrab";
 
+/// Why the running program cannot be put into an entry; the person can put it right. Carried inside
+/// `anyhow::Error`, so callers can `downcast_ref` it.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramProblem {
+    /// Its file is no longer at this path: moved, replaced or deleted while it runs.
+    Gone(PathBuf),
+    /// macOS runs it from a copy that is gone after a restart.
+    TemporaryCopy,
+}
+
+impl std::fmt::Display for ProgramProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gone(program) => write!(
+                f,
+                "{} is no longer there; start Toolcrab again from where it is now",
+                program.display()
+            ),
+            Self::TemporaryCopy => f.write_str(
+                "Toolcrab runs from a temporary copy; move it to the Applications folder first",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProgramProblem {}
+
 /// What the OS starts at login: a program and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCommand {
@@ -42,14 +71,11 @@ impl LoginCommand {
             .with_context(|| format!("the path {} is not Unicode", self.program.display()))
     }
 
-    /// An error unless the program is a file now (`is_file`): this program's path goes stale
-    /// when it is replaced or moved while it runs, and an entry must never start nothing.
+    /// [`ProgramProblem::Gone`] unless the program is a file now (`is_file`): this program's path
+    /// goes stale when it is replaced or moved while it runs, and an entry must never start nothing.
     pub fn check_program(&self, is_file: impl Fn(&Path) -> bool) -> Result<()> {
         if !is_file(&self.program) {
-            anyhow::bail!(
-                "{} is no longer there; start Toolcrab again from where it is now",
-                self.program.display()
-            );
+            return Err(ProgramProblem::Gone(self.program.clone()).into());
         }
         Ok(())
     }
@@ -153,14 +179,33 @@ impl SystemSwitch {
     }
 }
 
-/// Always there, but never in a test build (this crate's tests or feature `test-support`), so
-/// no test writes the user's login items.
-pub(crate) fn support() -> Support {
-    if cfg!(any(test, feature = "test-support")) {
-        Support::Absent
-    } else {
+/// The value of [`crate::Capabilities::launch_at_login`], without probing the session: it is fixed
+/// per build, never blocks and starts no thread. Available on macOS, Linux and Windows, but never in
+/// a test build (this crate's tests or feature `test-support`), so no test writes the user's login
+/// items.
+pub fn support() -> Support {
+    let has_backend = cfg!(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    ));
+    if has_backend && !cfg!(any(test, feature = "test-support")) {
         Support::Available
+    } else {
+        Support::Absent
     }
+}
+
+/// The file of the entry that starts the app at login, whether it exists or not; `None` on an OS
+/// that keeps the entry in no file (Windows: a `Run` value in the registry). An error when the home
+/// folder is unknown. Reads only the environment, also in a test build.
+pub fn entry_file() -> Result<Option<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    return crate::macos::login_item::path().map(Some);
+    #[cfg(target_os = "linux")]
+    return crate::linux::login_item::path().map(Some);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Ok(None)
 }
 
 /// The entry in the file `path`, read with `parse`; `None` when there is no file. A file that
@@ -286,8 +331,13 @@ mod tests {
     fn only_a_program_that_is_a_file_now_may_be_written() {
         let command = command(APP);
         assert!(command.check_program(|path| path == Path::new(APP)).is_ok());
-        let error = command.check_program(|_| false).unwrap_err().to_string();
-        assert!(error.starts_with(APP), "{error}");
+        let error = command.check_program(|_| false).unwrap_err();
+        assert!(error.to_string().starts_with(APP), "{error}");
+        assert_eq!(
+            error.context("not written").downcast_ref(),
+            Some(&ProgramProblem::Gone(APP.into())),
+            "the kind is found under a context"
+        );
         let replaced = LoginCommand {
             program: "/usr/bin/toolcrab (deleted)".into(),
             args: vec![],
@@ -311,6 +361,21 @@ mod tests {
             args: vec![],
         };
         assert!(folder.check_program(Path::is_file).is_err(), "a folder");
+    }
+
+    #[test]
+    fn the_entry_has_a_file_only_where_the_os_keeps_one() {
+        let file = entry_file().unwrap();
+        assert_eq!(
+            file.is_some(),
+            cfg!(any(target_os = "macos", target_os = "linux")),
+            "Windows keeps a registry value"
+        );
+        if let Some(file) = file {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(ENTRY_ID), "{name}");
+            assert!(file.is_absolute(), "{}", file.display());
+        }
     }
 
     #[test]
@@ -403,5 +468,10 @@ mod tests {
     #[test]
     fn a_test_build_never_offers_launch_at_login() {
         assert_eq!(support(), Support::Absent);
+    }
+
+    #[test]
+    fn the_support_is_the_one_of_the_capabilities() {
+        assert_eq!(support(), crate::capabilities().launch_at_login);
     }
 }

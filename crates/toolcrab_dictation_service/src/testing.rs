@@ -549,8 +549,9 @@ impl FakeGlances {
     }
 }
 
+/// Every hold and release, and how many checks came.
 #[derive(Clone, Default)]
-struct FakeAwake(Arc<Mutex<Vec<bool>>>);
+struct FakeAwake(Arc<Mutex<Vec<bool>>>, Arc<AtomicUsize>);
 
 /// The device id of every `MicCapture`.
 pub(crate) const FAKE_MIC: &str = "fake-mic";
@@ -594,6 +595,10 @@ impl FakeSounder {
 impl KeepAwake for FakeAwake {
     fn hold(&self, on: bool) {
         lock(&self.0).push(on);
+    }
+
+    fn check(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -695,6 +700,11 @@ impl Rig {
     /// The held downloads that a cancel has ended so far; such a one writes nothing any more.
     pub fn stopped_downloads(&self) -> usize {
         self.fetch.stopped.load(Ordering::SeqCst)
+    }
+
+    /// While this is set, each copy and paste fails.
+    pub fn failing_outlet(&self) -> Arc<Mutex<bool>> {
+        self.outlet.failing.clone()
     }
 
     /// The next file fetched, or the one held, fails with `error`.

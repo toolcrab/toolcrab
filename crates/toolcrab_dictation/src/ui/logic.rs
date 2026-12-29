@@ -1286,7 +1286,7 @@ pub const DAY_HEIGHT: f32 = 22.0;
 /// The chips row (extra-small buttons); more chips wrap into the list's room.
 pub const CHIPS_HEIGHT: f32 = 22.0;
 /// The list is sized for this many rows; more scroll.
-const VISIBLE_ROWS: usize = 5;
+pub const VISIBLE_ROWS: usize = 5;
 /// An open row's text scrolls past this height (about eight lines), so one open row leaves
 /// room for others in a full list; the section's height does not change when a row opens.
 pub const OPEN_TEXT_MAX_HEIGHT: f32 = 136.0;
@@ -1318,11 +1318,11 @@ pub const LANGUAGE_HINT_BUTTONS: f32 = 24.0;
 pub const LANGUAGE_HINT_HEIGHT: f32 =
     2.0 * LANGUAGE_HINT_LINE + 6.0 + LANGUAGE_HINT_BUTTONS + 2.0 * 8.0 + 2.0;
 
-/// The height the section wants with `steps` open setup steps, `notes` lines of reasons under
-/// the button, and `rows` dictations in `days` day runs (the visible part), with the search
-/// field over any rows and the chips row while `chips`. It does not follow a search, so the
-/// section keeps its size while one is typed.
-pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, chips: bool) -> f32 {
+/// The height the section wants with `steps` open setup steps and `rows` dictations in `days` day
+/// runs (the visible part), with the search field over any rows and the chips row while `chips`;
+/// without any failure sentence. It does not follow a search, so the section keeps its size while
+/// one is typed.
+pub fn section_height(steps: &[Step], rows: usize, days: usize, chips: bool) -> f32 {
     let setup = if steps.is_empty() {
         0.0
     } else {
@@ -1334,7 +1334,7 @@ pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, ch
             + if model { MODEL_STATE_HEIGHT } else { 0.0 }
             + tokens::GAP
     };
-    let top = BUTTON_HEIGHT + tokens::GAP + 2.0 * LINE_HEIGHT + notes as f32 * 2.0 * LINE_HEIGHT;
+    let top = BUTTON_HEIGHT + tokens::GAP + 2.0 * LINE_HEIGHT;
     let list = match rows {
         0 => tokens::EMPTY_STATE_HEIGHT,
         rows => {
@@ -2361,36 +2361,31 @@ mod tests {
 
     #[test]
     fn the_height_grows_with_the_open_steps_and_the_visible_rows_only() {
-        let ready = section_height(&[], 0, 0, 0, false);
+        let ready = section_height(&[], 0, 0, false);
         assert_eq!(
-            section_height(&[model(false)], 0, 0, 0, false),
-            section_height(&[model(true)], 0, 0, 0, false) + MODEL_STATE_HEIGHT,
+            section_height(&[model(false)], 0, 0, false),
+            section_height(&[model(true)], 0, 0, false) + MODEL_STATE_HEIGHT,
             "the model's state row"
         );
-        assert!(section_height(&[model(true), mic(false, true)], 0, 0, 0, false) > ready);
-        assert!(section_height(&[], 1, 0, 0, false) > ready, "a reason line");
-        let five = section_height(&[], 0, 5, 1, false);
+        assert!(section_height(&[model(true), mic(false, true)], 0, 0, false) > ready);
+        let five = section_height(&[], 5, 1, false);
+        assert_eq!(section_height(&[], 50, 1, false), five, "more rows scroll");
         assert_eq!(
-            section_height(&[], 0, 50, 1, false),
-            five,
-            "more rows scroll"
+            section_height(&[], 5, 9, false),
+            section_height(&[], 5, 5, false)
         );
-        assert_eq!(
-            section_height(&[], 0, 5, 9, false),
-            section_height(&[], 0, 5, 5, false)
-        );
-        assert!(section_height(&[], 0, 1, 1, false) > ready - tokens::EMPTY_STATE_HEIGHT);
+        assert!(section_height(&[], 1, 1, false) > ready - tokens::EMPTY_STATE_HEIGHT);
     }
 
     #[test]
     fn the_search_and_the_chips_add_their_rows_only_over_a_list() {
-        let none = section_height(&[], 0, 0, 0, false);
+        let none = section_height(&[], 0, 0, false);
         assert_eq!(
-            section_height(&[], 0, 0, 0, true),
+            section_height(&[], 0, 0, true),
             none,
             "no dictations: no search field and no chips"
         );
-        let list = section_height(&[], 0, 3, 1, false);
+        let list = section_height(&[], 3, 1, false);
         let bare = 3.0 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
         assert_eq!(
             list - none,
@@ -2398,7 +2393,7 @@ mod tests {
             "the search field over the rows"
         );
         assert_eq!(
-            section_height(&[], 0, 3, 1, true) - list,
+            section_height(&[], 3, 1, true) - list,
             CHIPS_HEIGHT + tokens::GAP,
             "one chips row"
         );

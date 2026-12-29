@@ -11,6 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use toolcrab_core::fault::Fault;
 use toolcrab_platform::ProcessSample;
 
 use super::config_file::{self, Change, FileError, Held, Reads, Release};
@@ -169,8 +170,10 @@ pub struct RunError {
 /// How a run went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
-    /// It did not start or did not end in time, or there is no home folder to run it in.
-    NotRun(String),
+    /// There is no home folder to run it in; nothing was started.
+    NoHome,
+    /// It did not start, or did not end in time (`TimedOut`), as [`System::run_or_fault`] tells.
+    NotRun(Fault),
     /// It ended without an error but its answer was not understood.
     NotUnderstood,
     /// It lacks a command Toolcrab uses; `needs` is the first version that has it.
@@ -184,11 +187,22 @@ pub enum Problem {
     },
 }
 
+impl RunError {
+    /// Logs the raw detail of a run that did not start or end; nothing for the other problems, whose
+    /// text for the screen says all. For the operations of a screen, as [`FileError::log`].
+    fn log(&self) {
+        if matches!(self.problem, Problem::NotRun(_)) {
+            log::warn!("{self}");
+        }
+    }
+}
+
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let program = self.program.display();
         match &self.problem {
-            Problem::NotRun(reason) => write!(f, "`{program}`: {reason}"),
+            Problem::NoHome => write!(f, "`{program}`: the home folder is unknown"),
+            Problem::NotRun(fault) => write!(f, "`{program}`: {}", fault.reason),
             Problem::NotUnderstood => write!(
                 f,
                 "the answer of `{program}` was not understood; it may be a newer version"
@@ -214,6 +228,14 @@ impl fmt::Display for RunError {
     }
 }
 
+/// The own reason of `agent`, trimmed and capped at a few hundred characters; `words` is empty when
+/// it gave none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub agent: AgentId,
+    pub words: String,
+}
+
 /// Why an operation did not end as asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -228,24 +250,30 @@ pub enum Error {
     Removal(FileError),
     /// A removal did not read or change Claude Code's settings: its usage bridge may still be there.
     Bridge(FileError),
-    /// The agent's CLI was not found, and this config file, which Toolcrab does not edit, still holds
-    /// the entry.
+    /// The agent's CLI was not found, and the entry in this config file names no program, so Toolcrab
+    /// left it.
     EntryLeft(PathBuf),
     /// The agent's CLI was not found, and this config file, which Toolcrab cannot read, names
     /// Toolcrab: the entry may still be there.
     MayBeLeft(PathBuf),
     /// The agent keeps the entry off, as [`Status::Blocked`] with this reason; Connect cannot
     /// change that.
-    Blocked(String),
+    Blocked(Said),
     /// The add ended without an error but the agent then reported `status`.
     NotConfirmed {
         status: Status,
-        /// The agent's own reason, one line capped at a few hundred characters; empty when it
-        /// gave none.
-        said: String,
+        said: Said,
     },
     /// The removal ended without an error but the agent still has the entry.
     NotRemoved,
+}
+
+impl Error {
+    fn log_run(&self) {
+        if let Error::Run(error) = self {
+            error.log();
+        }
+    }
 }
 
 impl From<Reason> for Error {
@@ -620,8 +648,8 @@ pub fn status(
 }
 
 /// [`status`], and for an OpenCode that Connect or Update would add the server to
-/// ([`Status::NotConnected`], [`Status::Stale`]) how it does that, else why it cannot. Blocking, as
-/// [`status`].
+/// ([`Status::NotConnected`], [`Status::Stale`]) how it does that, else why it cannot. Logs a run that
+/// did not start or end. Blocking, as [`status`].
 pub fn check(
     os: Os,
     system: &dyn System,
@@ -633,6 +661,14 @@ pub fn check(
     let adds = detection.id == AgentId::OpenCode
         && matches!(status, Ok(Status::NotConnected | Status::Stale));
     let add = adds.then(|| version.read(opencode_add));
+    match &status {
+        Ok(Status::Unknown(Reason::Run(error))) => error.log(),
+        Ok(_) => {}
+        Err(error) => error.log_run(),
+    }
+    if let Some(Err(error)) = &add {
+        error.log_run();
+    }
     (status, add)
 }
 
@@ -756,9 +792,19 @@ pub fn plan(id: AgentId, status: &Status) -> Option<Plan> {
 /// replaced in the scope Claude Code uses it from, other scopes kept; one from a file Toolcrab does
 /// not change stays ([`Error::NotConfirmed`]). OpenCode's is replaced in the place OpenCode takes it
 /// from; in the other place of that file an entry goes only when [`Owner::This`] of `cli` takes it. All but
-/// Claude Desktop's is confirmed by a status.
+/// Claude Desktop's is confirmed by a status. Logs a run that did not start or end.
 /// Blocking (up to four runs, or file reads and writes): never on the UI thread.
 pub fn connect(
+    os: Os,
+    system: &dyn System,
+    detection: &Detection,
+    cli: &Path,
+) -> Result<(), Error> {
+    add_or_update(os, system, detection, cli).inspect_err(Error::log_run)
+}
+
+/// [`connect`] without its log line.
+fn add_or_update(
     os: Os,
     system: &dyn System,
     detection: &Detection,
@@ -774,6 +820,10 @@ pub fn connect(
     if detection.program.is_none() {
         return Err(Error::NotInstalled);
     }
+    let said = |words| Said {
+        agent: detection.id,
+        words,
+    };
     let version = Version::of(os, system, detection);
     let status = || registration(os, system, detection, cli, &version);
     let (before, program) = status()?;
@@ -786,17 +836,17 @@ pub fn connect(
                 .map(|(scope, _)| scope)
                 .ok_or_else(|| Error::NotConfirmed {
                     status: before.clone(),
-                    said: String::new(),
+                    said: said(String::new()),
                 })?
         }
         _ => Scope::User,
     };
     match before {
         Status::Unknown(reason) => return Err(reason.into()),
-        Status::Blocked(reason) => return Err(Error::Blocked(reason)),
+        Status::Blocked(reason) => return Err(Error::Blocked(said(reason))),
         Status::NotConnected | Status::Connected | Status::Stale | Status::Disabled => {}
     }
-    let said = match plan {
+    let refusal = match plan {
         None => return Ok(()),
         Some(Plan::TurnOn) => {
             turn_on(os, system, detection, cli, &version)?;
@@ -832,8 +882,11 @@ pub fn connect(
     match status()?.0 {
         Status::Connected => Ok(()),
         Status::Unknown(reason) => Err(reason.into()),
-        Status::Blocked(reason) => Err(Error::Blocked(reason)),
-        status => Err(Error::NotConfirmed { status, said }),
+        Status::Blocked(reason) => Err(Error::Blocked(said(reason))),
+        status => Err(Error::NotConfirmed {
+            status,
+            said: said(refusal),
+        }),
     }
 }
 
@@ -858,7 +911,8 @@ fn turn_on(
 /// Removes the server from the agent, idempotently: nothing more happens when it is not there. For
 /// Hermes, whose removal ends without an error whatever it did, a status confirms it. Without the
 /// agent's CLI its config file is looked at: Claude Code's entries, of the user scope and of the home
-/// folder's local scope, are taken out of it, Codex' or Hermes' is an error that names the file, and [`Error::NotInstalled`] means that none is there.
+/// folder's local scope, and Codex' are taken out of it, Hermes' is an error that names the file, and
+/// [`Error::NotInstalled`] means that none is there.
 /// Of several entries of one agent, those [`Owner::This`] of `cli` takes go and another copy's stay;
 /// another copy's goes only when there is no such entry.
 /// Blocking (up to three runs, or file reads and a write): never on the UI thread.
@@ -954,9 +1008,9 @@ fn claude_entries(
     Ok(entries)
 }
 
-/// Removes the entries `owner` takes from Claude Code, each by its CLI from its own scope. When
-/// `owner` takes the one that Claude Code has `shown` but no scope here holds it:
-/// [`Error::NotRemoved`]. A run that fails does not stop the rest; the first error is given.
+/// Removes the entries `owner` takes from Claude Code, each by its CLI from its own scope. The one
+/// that Claude Code has `shown` counts also when no scope here holds it: [`Error::NotRemoved`] when
+/// `owner` takes it, else an entry that stays. A run that fails does not stop the rest; the first error is given.
 fn disconnect_claude(
     os: Os,
     system: &dyn System,
@@ -969,22 +1023,28 @@ fn disconnect_claude(
     let entries = claude_entries(os, system, shown.as_deref()).map_err(Error::Removal)?;
     let results: Vec<_> = entries
         .iter()
-        .filter(|(_, program)| takes(program))
-        .map(|(scope, _)| remove(os, system, detection, cli, *scope))
+        .map(|(scope, program)| {
+            if takes(program) {
+                remove(os, system, detection, cli, *scope)
+            } else {
+                Ok(Entry::OtherCopy)
+            }
+        })
         .collect();
-    let removed = results
-        .into_iter()
-        .try_fold(Entry::OtherCopy, |_, one| one)?;
-    if takes(&shown) && entries.iter().all(|(_, program)| *program != shown) {
+    let done = Entry::of_all(results)?;
+    if entries.iter().any(|(_, program)| *program == shown) {
+        return Ok(done);
+    }
+    if takes(&shown) {
         return Err(Error::NotRemoved);
     }
-    Ok(removed)
+    Ok(done.and(Entry::OtherCopy))
 }
 
 /// [`disconnect`], then for Claude Code the removal of its usage bridge
 /// ([`status_bridge::remove`] with `saved`). `Ok(Some(error))`: the agent is
 /// disconnected, but the bridge could not be read or removed, so it may still be in Claude Code's
-/// settings. Blocking.
+/// settings. Logs a run that did not start or end. Blocking.
 pub fn disconnect_with_bridge(
     os: Os,
     system: &dyn System,
@@ -992,7 +1052,7 @@ pub fn disconnect_with_bridge(
     cli: &Path,
     saved: Result<PathBuf, FileError>,
 ) -> Result<Option<FileError>, Error> {
-    disconnect(os, system, detection, cli)?;
+    disconnect(os, system, detection, cli).inspect_err(Error::log_run)?;
     if detection.id != AgentId::ClaudeCode {
         return Ok(None);
     }
@@ -1007,6 +1067,26 @@ pub enum Entry {
     Removed,
     /// It runs a program that the [`Owner`] does not take, so it stays.
     OtherCopy,
+    /// One was removed, and another stays as in [`Entry::OtherCopy`].
+    RemovedBesideOther,
+}
+
+impl Entry {
+    /// What was found in two places together.
+    fn and(self, other: Entry) -> Entry {
+        match (self, other) {
+            (Entry::NotThere, one) | (one, Entry::NotThere) => one,
+            (one, same) if one == same => one,
+            _ => Entry::RemovedBesideOther,
+        }
+    }
+
+    /// What was found in all places together, or the first error.
+    fn of_all<E>(results: Vec<Result<Entry, E>>) -> Result<Entry, E> {
+        results
+            .into_iter()
+            .try_fold(Entry::NotThere, |all, one| Ok(all.and(one?)))
+    }
 }
 
 /// [`disconnect`] of the entries `owner` takes; another entry stays.
@@ -1059,53 +1139,40 @@ fn disconnect_owned(
     }
 }
 
-/// Takes the entries `owner` takes out of every config file of `id`, or for a format Toolcrab does
-/// not edit only looks. A file that fails does not stop the rest; the first error is given.
+/// Takes the entries `owner` takes out of every config file of `id`, or for Hermes only looks. A file
+/// that fails does not stop the rest; the first error is given.
 fn take_from_files(os: Os, system: &dyn System, id: AgentId, owner: Owner) -> Result<Entry, Error> {
     let files = id.agent().config_files(os, system);
     if files.is_empty() {
         return Err(Error::Removal(FileError::NoPath));
     }
     let take = |path: &PathBuf| match id {
-        AgentId::Codex | AgentId::Hermes => look(os, system, id, path, owner),
-        AgentId::ClaudeCode | AgentId::ClaudeDesktop | AgentId::OpenCode => {
+        AgentId::Hermes => look(system, path),
+        AgentId::Codex if names_no_program(system, path).map_err(Error::Removal)? => {
+            Err(Error::EntryLeft(path.into()))
+        }
+        AgentId::Codex | AgentId::ClaudeCode | AgentId::ClaudeDesktop | AgentId::OpenCode => {
             remove_from(os, system, id, path, owner).map_err(Error::Removal)
         }
     };
-    let results: Vec<_> = files.iter().map(take).collect();
-    results.into_iter().try_fold(Entry::NotThere, |all, one| {
-        let one = one?;
-        Ok(if all == Entry::Removed || one == Entry::NotThere {
-            all
-        } else {
-            one
-        })
-    })
+    Entry::of_all(files.iter().map(take).collect())
 }
 
-/// Whether the config file of `id` at `path`, which Toolcrab does not edit, holds an entry; one that
-/// `owner` takes is an error.
-fn look(
-    os: Os,
-    system: &dyn System,
-    id: AgentId,
-    path: &Path,
-    owner: Owner,
-) -> Result<Entry, Error> {
-    let Some(text) = config_file::read(system, path).map_err(Error::Removal)? else {
-        return Ok(Entry::NotThere);
-    };
-    let held = match id {
-        AgentId::Codex => config_file::codex_held(path, &text).map_err(Error::Removal)?,
-        _ => config_file::hermes_held(&text),
-    };
-    match held {
+/// Whether Codex' config file at `path` holds an entry that names no program: no removal edits it.
+///
+/// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+pub fn names_no_program(system: &dyn System, path: &Path) -> Result<bool, FileError> {
+    let text = config_file::read(system, path)?.unwrap_or_default();
+    Ok(config_file::codex_held(path, &text)? == Held::Entry(None))
+}
+
+/// Whether Hermes' config file at `path`, which Toolcrab does not edit, may hold an entry: that is
+/// an error.
+fn look(system: &dyn System, path: &Path) -> Result<Entry, Error> {
+    let text = config_file::read(system, path).map_err(Error::Removal)?;
+    match config_file::hermes_held(&text.unwrap_or_default()) {
         Held::No => Ok(Entry::NotThere),
-        Held::Entry(program) if owner.takes(os, system, program.as_deref()) => {
-            Err(Error::EntryLeft(path.into()))
-        }
-        Held::Entry(_) => Ok(Entry::OtherCopy),
-        Held::Named => Err(Error::MayBeLeft(path.into())),
+        Held::Entry(_) | Held::Named => Err(Error::MayBeLeft(path.into())),
     }
 }
 
@@ -1272,7 +1339,7 @@ fn remove(
     change(os, system, &step).map(|_| Entry::Removed)
 }
 
-/// Removes the entries `owner` takes from `id`'s JSON config file at `path`.
+/// Removes the entries `owner` takes from `id`'s config file at `path`.
 fn remove_from(
     os: Os,
     system: &dyn System,
@@ -1285,11 +1352,15 @@ fn remove_from(
         return Ok(Entry::NotThere);
     };
     let places = config_file::removal_places(os, system, id)?;
-    let any = config_file::holds_entry_at(id, path, &before, &places, &|_| true)?;
+    let stays = |program: Option<&str>| !takes(program);
+    let left = if config_file::holds_entry_at(id, path, &before, &places, &stays)? {
+        Entry::OtherCopy
+    } else {
+        Entry::NotThere
+    };
     match config_file::plan_remove_at(id, path, Some(before), &places, &takes)? {
-        Some(change) => config_file::apply(system, &change).map(|()| Entry::Removed),
-        None if any => Ok(Entry::OtherCopy),
-        None => Ok(Entry::NotThere),
+        Some(change) => config_file::apply(system, &change).map(|()| left.and(Entry::Removed)),
+        None => Ok(left),
     }
 }
 
@@ -1398,14 +1469,14 @@ fn prepare<'a>(detection: &'a Detection, op: Op, cli: &Path) -> Result<Step<'a>,
 
 /// Runs `step` in the user's home folder.
 fn run(os: Os, system: &dyn System, step: &Step) -> Result<Ran, RunError> {
-    let not_run = |reason: String| RunError {
+    let not_run = |problem| RunError {
         program: step.program.to_path_buf(),
-        problem: Problem::NotRun(reason),
+        problem,
     };
-    let home = home(system, os).ok_or_else(|| not_run("the home folder is unknown".into()))?;
+    let home = home(system, os).ok_or_else(|| not_run(Problem::NoHome))?;
     system
-        .run(step.program, &step.args, &home, step.input, step.timeout)
-        .map_err(not_run)
+        .run_or_fault(step.program, &step.args, &home, step.input, step.timeout)
+        .map_err(|fault| not_run(Problem::NotRun(fault)))
 }
 
 /// Runs an add or remove; a non-zero exit is an error.
@@ -1435,13 +1506,37 @@ fn failed(program: &Path, ran: &Ran) -> RunError {
     }
 }
 
-/// `text` trimmed, cut after [`OUTPUT_CAP`] characters.
+/// `text` trimmed, its line breaks kept. Of a text longer than [`OUTPUT_CAP`] characters, the whole
+/// words within them and "…"; when the last of these words ends in the first half, or there is no
+/// space, as many characters as fit, none cut off from its accents or emoji parts.
 fn capped(text: &str) -> String {
     let text = text.trim();
-    match text.char_indices().nth(OUTPUT_CAP) {
-        Some((cut, _)) => format!("{}…", &text[..cut]),
-        None => text.to_string(),
-    }
+    let Some((limit, _)) = text.char_indices().nth(OUTPUT_CAP) else {
+        return text.to_string();
+    };
+    let starts = || text.char_indices().take(OUTPUT_CAP + 1);
+    let cut = starts()
+        .skip(OUTPUT_CAP / 2)
+        .filter(|(at, c)| c.is_whitespace() && !text[..*at].ends_with(char::is_whitespace))
+        .last()
+        .or_else(|| starts().filter(|(at, _)| !splits(text, *at)).last())
+        .map_or(limit, |(at, _)| at);
+    format!("{}…", text[..cut].trim_end())
+}
+
+/// Whether a cut of `text` at the character boundary `at` takes an accent, an emoji part or half a
+/// flag off the character before it; true at the start.
+fn splits(text: &str, at: usize) -> bool {
+    const JOINER: char = '\u{200D}';
+    let is_flag_half = |c: &char| ('\u{1F1E6}'..='\u{1F1FF}').contains(c);
+    let (before, after) = text.split_at(at);
+    let (Some(last), Some(next)) = (before.chars().next_back(), after.chars().next()) else {
+        return at == 0;
+    };
+    let is_skin_tone = ('\u{1F3FB}'..='\u{1F3FF}').contains(&next);
+    let is_mark = next.escape_debug().to_string().starts_with("\\u");
+    let flag_halves = before.chars().rev().take_while(is_flag_half).count();
+    last == JOINER || is_skin_tone || is_mark || (is_flag_half(&next) && flag_halves % 2 == 1)
 }
 
 #[cfg(test)]
@@ -1449,6 +1544,13 @@ mod tests {
     use super::super::detect::{Found, Source};
     use super::super::tests::{CLI, FakeSystem, unix_home, windows_home};
     use super::*;
+
+    use toolcrab_core::testing::{capture_logs, logged_here};
+    #[cfg(unix)]
+    use toolcrab_core::{
+        fault::Cause,
+        testing::{TempDir, set_mode},
+    };
 
     const CLAUDE: &str = "/opt/homebrew/bin/claude";
 
@@ -1772,7 +1874,7 @@ mod tests {
             connect(Os::Linux, &still_off, &codex, cli),
             Err(Error::NotConfirmed {
                 status: Status::Disabled,
-                said: String::new(),
+                said: said(AgentId::Codex, ""),
             })
         );
         assert_eq!(still_off.runs.borrow().len(), 4, "tried once");
@@ -1806,6 +1908,13 @@ mod tests {
 "#;
 
     const RULE: &str = "requirements (/etc/codex/requirements.toml)";
+
+    fn said(agent: AgentId, words: &str) -> Said {
+        Said {
+            agent,
+            words: words.into(),
+        }
+    }
 
     /// [`CODEX_BLOCKED`] with another command, member `enabled` and JSON of `disabled_reason`.
     fn codex_blocked(command: &str, enabled: &str, reason: &str) -> Ran {
@@ -1877,7 +1986,7 @@ mod tests {
         let system = machine(vec![Ok(blocked)]);
         assert_eq!(
             connect(Os::Linux, &system, &codex, Path::new(CLI)),
-            Err(Error::Blocked(RULE.into()))
+            Err(Error::Blocked(said(AgentId::Codex, RULE)))
         );
         assert_eq!(system.runs.borrow().len(), 1, "only the status ran");
     }
@@ -1891,7 +2000,7 @@ mod tests {
             (codex_blocked(CLI, CODEX_ON, "null"), Ok(())),
             (
                 codex_blocked(CLI, CODEX_OFF, &rule_json()),
-                Err(Error::Blocked(RULE.into())),
+                Err(Error::Blocked(said(AgentId::Codex, RULE))),
             ),
         ] {
             let system = machine(vec![
@@ -1923,7 +2032,7 @@ mod tests {
         ]);
         assert_eq!(
             connect(Os::Linux, &system, &codex, Path::new(CLI)),
-            Err(Error::Blocked(RULE.into()))
+            Err(Error::Blocked(said(AgentId::Codex, RULE)))
         );
     }
 
@@ -2282,7 +2391,10 @@ mod tests {
                 connect(Os::Mac, &system, &hermes(), Path::new(CLI)),
                 Err(Error::NotConfirmed {
                     status: Status::NotConnected,
-                    said,
+                    said: Said {
+                        agent: AgentId::Hermes,
+                        words: said,
+                    },
                 }),
                 "{stdout:?}"
             );
@@ -2326,7 +2438,11 @@ mod tests {
                 panic!("the add did not save");
             };
             assert_eq!(status, Status::NotConnected);
-            assert!(said.starts_with("Failed to connect: missing executable"));
+            assert_eq!(said.agent, AgentId::Hermes);
+            assert!(
+                said.words
+                    .starts_with("Failed to connect: missing executable")
+            );
             assert_eq!(system.runs.borrow().len(), 4);
         }
     }
@@ -2368,7 +2484,7 @@ mod tests {
         let unread = [
             (
                 Err("timed out after 20 s".to_string()),
-                Problem::NotRun("timed out after 20 s".into()),
+                Problem::NotRun(Fault::other("timed out after 20 s")),
             ),
             (Ok(ran(0, "{}", "")), Problem::NotUnderstood),
             (
@@ -2509,7 +2625,7 @@ mod tests {
             status(Os::Mac, &system, &claude, Path::new(CLI)),
             Ok(Status::Unknown(Reason::Run(RunError {
                 program: CLAUDE.into(),
-                problem: Problem::NotRun(timeout),
+                problem: Problem::NotRun(Fault::other(timeout)),
             })))
         );
         let system = machine(vec![Ok(ran(3, "secret config", "  bad config\n"))]);
@@ -2607,6 +2723,126 @@ mod tests {
     }
 
     #[test]
+    fn a_text_up_to_the_cap_stays_whole_and_a_longer_one_ends_after_a_whole_word() {
+        let words = |count: usize| "word ".repeat(count);
+        let exact = format!("{}words", words(59));
+        assert_eq!(exact.chars().count(), OUTPUT_CAP);
+        for whole in ["", "a", &exact[1..], &exact, "one\ntwo\r\n\r\nthree"] {
+            assert_eq!(capped(whole), whole);
+            assert_eq!(capped(&format!(" \n{whole}\r\n ")), whole, "trimmed first");
+        }
+        let kept = |text: &str| capped(text).strip_suffix('…').map(str::to_string);
+        let before_the_last = words(59).trim_end().to_string();
+        assert_eq!(
+            kept(&format!("{exact}s")),
+            Some(before_the_last.clone()),
+            "301 characters, the cap inside the last word"
+        );
+        assert_eq!(kept(&format!("{exact} s")), Some(exact.clone()));
+        assert_eq!(kept(&format!("{exact}\nnext line")), Some(exact));
+        assert_eq!(
+            kept(&format!("{before_the_last} \r\n\t {}", "x".repeat(400))),
+            Some(before_the_last),
+            "no space before the mark"
+        );
+        assert_eq!(
+            kept(&"é日 ".repeat(150)),
+            Some("é日 ".repeat(100).trim_end().to_string())
+        );
+        assert_eq!(
+            kept(&"one\ntwo ".repeat(50)),
+            Some(format!("{}one", "one\ntwo ".repeat(37))),
+            "line breaks stay"
+        );
+    }
+
+    #[test]
+    fn a_long_text_whose_last_space_is_in_the_first_half_is_cut_at_the_cap() {
+        const HALF: usize = OUTPUT_CAP / 2;
+        for c in ["x", "日", "🦀"] {
+            let text = |before: usize, all: usize| {
+                format!("{} {}", c.repeat(before), c.repeat(all - before - 1))
+            };
+            let at_the_cap = |before| format!("{}…", text(before, OUTPUT_CAP));
+            for all in [OUTPUT_CAP + 1, 700] {
+                for before in [1, 4, HALF - 1] {
+                    assert_eq!(capped(&text(before, all)), at_the_cap(before), "{before}");
+                }
+                for before in [HALF, HALF + 1] {
+                    let word = format!("{}…", c.repeat(before));
+                    assert_eq!(capped(&text(before, all)), word, "{before}");
+                }
+            }
+            for before in [1, HALF - 1, HALF, HALF + 1] {
+                let whole = text(before, OUTPUT_CAP);
+                assert_eq!(capped(&whole), whole, "{before}");
+            }
+        }
+        let wide = format!("a{}", " ".repeat(HALF + 10));
+        let rest = OUTPUT_CAP - wide.len();
+        assert_eq!(
+            capped(&format!("{wide}{}", "x".repeat(400))),
+            format!("{wide}{}…", "x".repeat(rest)),
+            "a wide gap that starts in the first half"
+        );
+        for joined in ["🇺🇦", "👩\u{200D}🚀", "e\u{301}"] {
+            let length = joined.chars().count();
+            for inside in 1..length {
+                let head = format!("one {}", "x".repeat(OUTPUT_CAP - 4 - inside));
+                let cut = capped(&format!("{head}{joined}{joined}"));
+                assert_eq!(cut, format!("{head}…"), "{inside} of {joined:?}");
+            }
+            let fits = format!("one {}{joined}", "x".repeat(OUTPUT_CAP - 4 - length));
+            assert_eq!(capped(&format!("{fits}{joined}")), format!("{fits}…"));
+        }
+    }
+
+    #[test]
+    fn a_long_text_without_a_space_is_cut_at_the_cap_between_whole_characters() {
+        for c in ["x", "é", "日", "。", "🦀"] {
+            assert_eq!(capped(&c.repeat(OUTPUT_CAP - 1)), c.repeat(OUTPUT_CAP - 1));
+            assert_eq!(capped(&c.repeat(OUTPUT_CAP)), c.repeat(OUTPUT_CAP));
+            for count in [OUTPUT_CAP + 1, 400] {
+                let cut = format!("{}…", c.repeat(OUTPUT_CAP));
+                assert_eq!(capped(&c.repeat(count)), cut, "{count} {c}");
+            }
+        }
+        for joined in [
+            "👍\u{1F3FD}",
+            "❤\u{FE0F}",
+            "1\u{FE0F}\u{20E3}",
+            "👩\u{200D}🚀",
+            "👩\u{1F3FD}\u{200D}🚀",
+            "🇺🇦",
+            "e\u{301}",
+            "e\u{301}\u{323}",
+            "か\u{3099}",
+            "ก\u{E34}",
+        ] {
+            let length = joined.chars().count();
+            for inside in 1..length {
+                let head = "x".repeat(OUTPUT_CAP - inside);
+                let cut = capped(&format!("{head}{joined}"));
+                assert_eq!(cut, format!("{head}…"), "{inside} of {joined:?}");
+            }
+            let head = "x".repeat(OUTPUT_CAP - length);
+            let fits = format!("{head}{joined}");
+            assert_eq!(capped(&fits), fits);
+            assert_eq!(capped(&format!("{fits}x")), format!("{fits}…"));
+        }
+        let flags = "🇺🇦".repeat(200);
+        assert_eq!(capped(&flags), format!("{}…", "🇺🇦".repeat(150)));
+        let odd = capped(&format!("x{flags}"));
+        assert_eq!(odd, format!("x{}…", "🇺🇦".repeat(149)));
+        let one = format!("e{}", "\u{301}".repeat(400));
+        assert_eq!(
+            capped(&one).chars().count(),
+            OUTPUT_CAP + 1,
+            "one endless character is cut at the cap"
+        );
+    }
+
+    #[test]
     fn connect_fails_when_the_add_does_not_show_up() {
         let system = machine(vec![
             Ok(assumed_claude_missing()),
@@ -2618,7 +2854,7 @@ mod tests {
             connect(Os::Mac, &system, &claude, Path::new(CLI)),
             Err(Error::NotConfirmed {
                 status: Status::NotConnected,
-                said: String::new(),
+                said: said(AgentId::ClaudeCode, ""),
             })
         );
     }
@@ -2949,9 +3185,10 @@ mod tests {
         let cli = Path::new(CLI);
         let (ours, other, gone) = (Some(CLI), Some(OTHER_COPY), Some(GONE_COPY));
         let own = Ok(Entry::Removed);
+        let both = Ok(Entry::RemovedBesideOther);
         for (local, user, scopes, entry, button) in [
-            (ours, other, &["local"][..], own.clone(), &["local"][..]),
-            (other, ours, &["user"], own.clone(), &["user"]),
+            (ours, other, &["local"][..], both.clone(), &["local"][..]),
+            (other, ours, &["user"], both.clone(), &["user"]),
             (
                 ours,
                 ours,
@@ -2960,9 +3197,9 @@ mod tests {
                 &["local", "user"],
             ),
             (ours, None, &["local"], own.clone(), &["local"]),
-            (None, ours, &["user"], own.clone(), &["user"]),
-            (gone, other, &["local"], own.clone(), &["local"]),
-            (other, gone, &["user"], own, &["user"]),
+            (None, ours, &["user"], own, &["user"]),
+            (gone, other, &["local"], both.clone(), &["local"]),
+            (other, gone, &["user"], both, &["user"]),
             (other, None, &[], Ok(Entry::OtherCopy), &["local"]),
             (None, other, &[], Ok(Entry::OtherCopy), &["user"]),
             (other, other, &[], Ok(Entry::OtherCopy), &["local", "user"]),
@@ -3012,6 +3249,44 @@ mod tests {
             );
         }
         assert!(removed_scopes(&system).is_empty());
+    }
+
+    #[test]
+    fn another_copys_entry_that_only_claude_code_shows_is_told_beside_our_removed_one() {
+        let cli = Path::new(CLI);
+        let replies = vec![assumed_claude_get(OTHER_COPY), ok()];
+        let (system, claude) = scoped_claude(None, Some(CLI), replies);
+        assert_eq!(
+            disconnect_owned(Os::Mac, &system, &claude, cli, Owner::This(cli)),
+            Ok(Entry::RemovedBesideOther),
+            "the other one is in a project's file"
+        );
+        assert_eq!(removed_scopes(&system), ["user"]);
+    }
+
+    #[test]
+    fn what_was_found_in_several_places_tells_the_removed_and_the_kept() {
+        use Entry::{NotThere, OtherCopy, Removed, RemovedBesideOther};
+        for (places, all) in [
+            (&[][..], NotThere),
+            (&[NotThere, NotThere], NotThere),
+            (&[NotThere, Removed, NotThere], Removed),
+            (&[Removed, Removed], Removed),
+            (&[NotThere, OtherCopy, NotThere], OtherCopy),
+            (&[OtherCopy, OtherCopy], OtherCopy),
+            (&[Removed, OtherCopy], RemovedBesideOther),
+            (&[OtherCopy, Removed], RemovedBesideOther),
+            (&[Removed, NotThere, OtherCopy], RemovedBesideOther),
+            (&[OtherCopy, NotThere, Removed], RemovedBesideOther),
+            (&[RemovedBesideOther, NotThere], RemovedBesideOther),
+            (&[Removed, OtherCopy, Removed], RemovedBesideOther),
+            (&[OtherCopy, Removed, OtherCopy], RemovedBesideOther),
+        ] {
+            let results = places.iter().copied().map(Ok::<_, ()>).collect();
+            assert_eq!(Entry::of_all(results), Ok(all), "{places:?}");
+        }
+        let failed = vec![Ok(Removed), Err("first"), Ok(OtherCopy), Err("second")];
+        assert_eq!(Entry::of_all(failed), Err("first"));
     }
 
     #[test]
@@ -3070,14 +3345,15 @@ mod tests {
         let cli = Path::new(CLI);
         let (ours, other, gone) = (Some(CLI), Some(OTHER_COPY), Some(GONE_COPY));
         let removed = Ok(Entry::Removed);
+        let both = Ok(Entry::RemovedBesideOther);
         let kept = Ok(Entry::OtherCopy);
         for (local, user, entry, left, button_left) in [
             (ours, None, &removed, [None, None], [None, None]),
             (None, ours, &removed, [None, None], [None, None]),
             (ours, ours, &removed, [None, None], [None, None]),
-            (ours, other, &removed, [None, other], [None, other]),
-            (other, ours, &removed, [other, None], [other, None]),
-            (gone, other, &removed, [None, other], [None, other]),
+            (ours, other, &both, [None, other], [None, other]),
+            (other, ours, &both, [other, None], [other, None]),
+            (gone, other, &both, [None, other], [None, other]),
             (other, None, &kept, [other, None], [None, None]),
             (None, other, &kept, [None, other], [None, None]),
             (other, other, &kept, [other, other], [None, None]),
@@ -3135,7 +3411,7 @@ mod tests {
         let absent = detection(AgentId::ClaudeCode, None);
         assert_eq!(
             disconnect_owned(Os::Mac, &system, &absent, cli, Owner::This(cli)),
-            Ok(Entry::Removed)
+            Ok(Entry::RemovedBesideOther)
         );
         assert_eq!(system.text(Path::new(path)), Some(text("")));
         assert_eq!(
@@ -3297,7 +3573,7 @@ mod tests {
             connect(Os::Mac, &system, &claude, cli),
             Err(Error::NotConfirmed {
                 status: Status::Stale,
-                said: String::new(),
+                said: said(AgentId::ClaudeCode, ""),
             }),
             "a project's file wins"
         );
@@ -3574,7 +3850,10 @@ mod tests {
             let release = config_file::release(version).ok_or(Problem::NotUnderstood);
             assert_eq!(opencode_add(&release), expected, "{version}");
         }
-        for unknown in [Problem::NotUnderstood, Problem::NotRun("timed out".into())] {
+        for unknown in [
+            Problem::NotUnderstood,
+            Problem::NotRun(Fault::other("timed out")),
+        ] {
             assert_eq!(opencode_add(&Err(unknown.clone())), Err(unknown));
         }
     }
@@ -3640,7 +3919,10 @@ mod tests {
             (Ok(ran(0, "1.16.2\n", "")), too_old("1.17.0")),
             (Ok(ran(0, "local\n", "")), Problem::NotUnderstood),
             (Ok(ran(0, "", "")), Problem::NotUnderstood),
-            (Err("timed out".into()), Problem::NotRun("timed out".into())),
+            (
+                Err("timed out".into()),
+                Problem::NotRun(Fault::other("timed out")),
+            ),
             (
                 Ok(ran(1, "1.19.6\n", "broken")),
                 Problem::Failed {
@@ -3837,7 +4119,7 @@ mod tests {
             connect(Os::Mac, &system, &opencode, Path::new(CLI)),
             Err(Error::NotConfirmed {
                 status: Status::NotConnected,
-                said: String::new(),
+                said: said(AgentId::OpenCode, ""),
             })
         );
     }
@@ -3892,13 +4174,185 @@ mod tests {
             Err(Error::CliUnknown)
         );
         let homeless = FakeSystem::default();
-        assert!(matches!(
+        let no_home = RunError {
+            program: "/usr/local/bin/codex".into(),
+            problem: Problem::NoHome,
+        };
+        assert_eq!(
+            no_home.to_string(),
+            "`/usr/local/bin/codex`: the home folder is unknown"
+        );
+        assert_eq!(
             status(Os::Linux, &homeless, &codex, Path::new(CLI)),
-            Ok(Status::Unknown(Reason::Run(RunError {
-                problem: Problem::NotRun(_),
-                ..
-            })))
-        ));
+            Ok(Status::Unknown(Reason::Run(no_home)))
+        );
+    }
+
+    /// A computer whose home is `home` and that starts the programs the test made there.
+    #[cfg(unix)]
+    fn starting(home: &TempDir) -> FakeSystem {
+        let mut system = FakeSystem::default().env("HOME", home.path().to_str().unwrap());
+        system.starts_programs = true;
+        system
+    }
+
+    /// The program `name` in `home`, made of `script`. `cp` writes it, so this process never holds
+    /// it open for writing and no start finds it busy.
+    #[cfg(unix)]
+    fn program(home: &TempDir, name: &str, script: &str) -> PathBuf {
+        let (draft, program) = (home.join("draft"), home.join(name));
+        std::fs::write(&draft, script).unwrap();
+        let copied = std::process::Command::new("/bin/cp")
+            .args([&draft, &program])
+            .status();
+        assert!(copied.unwrap().success());
+        set_mode(&program, 0o755);
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_did_not_start_or_end_names_its_cause() {
+        let home = TempDir::new("agent-run-causes");
+        let system = starting(&home);
+        let locked = program(&home, "locked", "#!/bin/sh\n");
+        set_mode(&locked, 0o644);
+        let quick = program(&home, "quick", "#!/bin/sh\n");
+        let slow = program(&home, "slow", "#!/bin/sh\nexec sleep 30\n");
+        let orphan = program(&home, "orphan", "#!/nonexistent/interpreter\n");
+        let long = Duration::from_secs(20);
+        for (program, arg, timeout, cause, detail) in [
+            (home.join("gone"), "", long, Cause::FileGone, "os error 2"),
+            (orphan, "", long, Cause::FileGone, "os error 2"),
+            (locked, "", long, Cause::NoPermission, "os error 13"),
+            (quick, "a\0b", long, Cause::Other, "cannot start"),
+            (
+                slow,
+                "",
+                Duration::from_millis(200),
+                Cause::TimedOut,
+                "`slow` did not end within 200ms",
+            ),
+        ] {
+            let step = Step {
+                program: &program,
+                args: os_args(&[arg]),
+                input: b"",
+                timeout,
+            };
+            let error = run(Os::CURRENT, &system, &step).unwrap_err();
+            assert_eq!(error.program, program);
+            let text = error.to_string();
+            let Problem::NotRun(fault) = error.problem else {
+                panic!("{text}");
+            };
+            assert_eq!(fault.cause, cause, "{text}");
+            assert!(fault.reason.contains(detail), "{text}");
+            assert!(text.ends_with(&fault.reason), "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_ends_with_an_error_keeps_the_words_of_the_program() {
+        let home = TempDir::new("agent-run-words");
+        let system = starting(&home);
+        for (script, code, said) in [
+            (
+                "echo secret; echo ' bad config' >&2; exit 3",
+                Some(3),
+                "bad config",
+            ),
+            ("exit 4", Some(4), ""),
+            ("echo dying >&2; kill -9 $$", None, "dying"),
+        ] {
+            let codex = program(&home, "codex", &format!("#!/bin/sh\n{script}\n"));
+            let found = detection(AgentId::Codex, codex.to_str());
+            assert_eq!(
+                status(Os::CURRENT, &system, &found, Path::new(CLI)),
+                Ok(Status::Unknown(Reason::Run(RunError {
+                    program: codex,
+                    problem: Problem::Failed {
+                        code,
+                        stderr: said.into(),
+                    },
+                })))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_screen_logs_a_run_that_did_not_start_once_and_a_terminal_command_does_not() {
+        let home = TempDir::new("agent-run-logged");
+        let system = starting(&home);
+        let cli = Path::new(CLI);
+        capture_logs();
+        let logged_by = |act: &dyn Fn()| {
+            let before = logged_here().len();
+            act();
+            logged_here().split_off(before)
+        };
+        let saved = || Ok(home.join("saved.json"));
+        let screens = |system: &FakeSystem, found: &Detection| {
+            [
+                logged_by(&|| drop(check(Os::CURRENT, system, found, cli))),
+                logged_by(&|| {
+                    connect(Os::CURRENT, system, found, cli).unwrap_err();
+                }),
+                logged_by(&|| {
+                    disconnect_with_bridge(Os::CURRENT, system, found, cli, saved()).unwrap_err();
+                }),
+            ]
+        };
+
+        let gone = home.join("gone");
+        let missing = detection(AgentId::Codex, gone.to_str());
+        for lines in screens(&system, &missing) {
+            let [line] = lines.as_slice() else {
+                panic!("{lines:?}");
+            };
+            let start = format!("`{}`: cannot start `gone`: ", gone.display());
+            assert!(line.starts_with(&start), "{line}");
+            assert!(line.contains("os error 2"), "{line}");
+        }
+        let terminal = logged_by(&|| {
+            let results = disconnect_all(
+                Os::CURRENT,
+                &system,
+                std::slice::from_ref(&missing),
+                cli,
+                &home.join("saved.json"),
+            );
+            let Err(Error::Run(error)) = &results[0].1 else {
+                panic!("{results:?}");
+            };
+            assert!(error.to_string().contains("os error 2"), "{error}");
+        });
+        assert_eq!(terminal, [""; 0]);
+
+        let failing = program(&home, "codex", "#!/bin/sh\necho a secret >&2; exit 3\n");
+        let failing = detection(AgentId::Codex, failing.to_str());
+        assert_eq!(screens(&system, &failing).concat(), [""; 0]);
+        let homeless = FakeSystem {
+            starts_programs: true,
+            ..FakeSystem::default()
+        };
+        assert_eq!(screens(&homeless, &missing).concat(), [""; 0]);
+    }
+
+    #[test]
+    fn an_opencode_version_that_was_not_told_is_logged_once() {
+        let opencode = detection(AgentId::OpenCode, Some(OPENCODE));
+        let mut system = machine(Vec::new()).file(opencode_file(), "{}");
+        system.version = Some(Err("raw detail".into()));
+        capture_logs();
+        let before = logged_here().len();
+        let (status, add) = check(Os::Mac, &system, &opencode, Path::new(CLI));
+        assert_eq!(status, Ok(Status::NotConnected));
+        assert!(matches!(add, Some(Err(Error::Run(_)))), "{add:?}");
+        let expected = format!("`{OPENCODE}`: raw detail");
+        assert_eq!(logged_here().split_off(before), [expected]);
     }
 
     #[test]

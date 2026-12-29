@@ -78,7 +78,8 @@ pub use toolcrab_text_service::service::{TextModelState, TextModels, TextService
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 pub use worker::Failure;
 
-use std::collections::{HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -136,6 +137,9 @@ pub const LIVE_CHECK_MS: u64 = 1_000;
 /// How often a recording looks again whether a headset plays in its call mode ([`CallMode`]), by
 /// the clock: the default output can change while it records.
 pub const CALL_MODE_CHECK_MS: u64 = 2_000;
+/// How often a recording looks whether its keep-awake still holds ([`KeepAwake::check`]), by the
+/// clock.
+pub const KEEP_AWAKE_CHECK_MS: u64 = 2_000;
 /// Retention runs at the start and this often after it, by the clock.
 pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// From putting the text on the pasteboard to sending the paste keys:
@@ -327,6 +331,9 @@ impl Glances for Notifier {
 pub trait KeepAwake: Send {
     /// `true` at the start of a recording, `false` at its end; never twice in a row the same.
     fn hold(&self, on: bool);
+    /// Called every [`KEEP_AWAKE_CHECK_MS`] of a recording: a keep-awake that ended by itself is
+    /// logged and taken again.
+    fn check(&self);
 }
 
 /// Tells whether the Bluetooth headset that plays is in its call mode because its own
@@ -655,6 +662,8 @@ pub enum Error {
     },
     /// The system refused (a file, the pasteboard).
     Failed(Fault),
+    /// [`Self::Failed`] whose reason is in the log already: who gets it does not log it again.
+    Logged(Fault),
     /// A probe while a dictation records or is being decoded, or while another probe runs.
     Busy,
     /// A probe without the speech model.
@@ -763,7 +772,7 @@ impl fmt::Display for Error {
             Self::PastEnd { duration_ms } => {
                 write!(f, "the recording is only {duration_ms} ms long")
             }
-            Self::Failed(fault) => fault.fmt(f),
+            Self::Failed(fault) | Self::Logged(fault) => fault.fmt(f),
             Self::Busy => f.write_str("a dictation or another probe is under way"),
             Self::NoModel => f.write_str("the speech model is not there"),
             Self::NoReview(id) => write!(f, "dictation {id} is not in review"),
@@ -782,6 +791,19 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// [`Self::Failed`] as [`Self::Logged`], once its reason is in the log; any other error as it
+    /// is.
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+    fn logged(self) -> Self {
+        match self {
+            Self::Failed(fault) => Self::Logged(fault),
+            other => other,
+        }
+    }
+}
 
 impl From<Refusal> for Error {
     fn from(refusal: Refusal) -> Self {
@@ -1094,6 +1116,7 @@ impl DictationHandle {
             review_on_screen: true,
             saved_note: None,
             notes_closed: HashSet::new(),
+            unsaved: RefCell::default(),
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1198,7 +1221,7 @@ impl DictationHandle {
     }
 
     /// Stops the recording and deletes the dictation with its folder; of a continuation only the
-    /// new part goes. What cannot be deleted is [`Error::Failed`] and shows [`DELETE_FAILED`]: the
+    /// new part goes. What cannot be deleted is [`Error::Logged`] and shows [`DELETE_FAILED`]: the
     /// recording has ended all the same, and its dictation is as the next start would make it
     /// ([`recovery::decide`]), to be deleted again.
     pub fn discard(&self) -> Result<(), Error> {
@@ -1219,7 +1242,7 @@ impl DictationHandle {
 
     /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
     /// aborted. When its folder cannot be deleted, both end as [`Self::discard`] says; only one that
-    /// recorded shows the notice.
+    /// recorded shows the notice, any other is [`Error::Failed`].
     pub fn delete(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Delete(id.into(), reply))
     }
@@ -1659,6 +1682,8 @@ struct Recording {
     call_mode: bool,
     /// When [`CallMode`] was last asked, Unix ms.
     call_checked_at: u64,
+    /// When [`KeepAwake`] was last taken or checked, Unix ms.
+    awake_checked_at: u64,
     /// The arbiter's recording, ended right after the recorder.
     on_air: RecordingOn,
 }
@@ -1828,6 +1853,8 @@ struct Controller {
     /// The dictations whose note the user closed, each until it is decoded or removed: nothing
     /// more is said about them.
     notes_closed: HashSet<String>,
+    /// The dictations whose last write failed, each with the reason in the log.
+    unsaved: RefCell<HashMap<String, String>>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -2057,9 +2084,23 @@ impl Controller {
         self.refresh_model();
     }
 
+    /// Writes the file of a dictation; every write of one that is listed goes through here.
+    fn write(&self, d: &Dictation) -> anyhow::Result<()> {
+        self.store.save(d)?;
+        self.unsaved.borrow_mut().remove(&d.id);
+        Ok(())
+    }
+
+    /// [`Self::write`] whose failure is only logged: one that repeats for the same reason only
+    /// once until a write works.
     fn save(&self, d: &Dictation) {
-        if let Err(error) = self.store.save(d) {
-            log::error!("cannot save dictation {}: {error:#}", d.id);
+        if let Err(error) = self.write(d) {
+            let why = format!("{error:#}");
+            let mut unsaved = self.unsaved.borrow_mut();
+            if unsaved.get(&d.id) != Some(&why) {
+                log::error!("cannot save dictation {}: {why}", d.id);
+                unsaved.insert(d.id.clone(), why);
+            }
         }
     }
 
@@ -2077,8 +2118,7 @@ impl Controller {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
         let mut next = self.list[i].clone();
         change(&mut next)?;
-        self.store
-            .save(&next)
+        self.write(&next)
             .with_context(|| format!("cannot save dictation {id}"))
             .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.list[i] = next;
@@ -2521,6 +2561,7 @@ impl Controller {
             input,
             call_mode: false,
             call_checked_at: 0,
+            awake_checked_at: self.clock.now_ms(),
             on_air,
         });
         self.hold_ducking();
@@ -2749,15 +2790,18 @@ impl Controller {
             None => self.remove(&id),
         };
         self.not_deleted(&dropped);
-        dropped
+        dropped.map_err(Error::logged)
     }
 
-    /// Shows [`DELETE_FAILED`] when `dropped`, the end of a recording to be deleted, failed.
+    /// Shows [`DELETE_FAILED`] when `dropped`, the end of a recording to be deleted, failed; its
+    /// reason is in the log then.
     fn not_deleted(&self, dropped: &Result<(), Error>) {
-        if let Err(Error::Failed(fault)) = dropped {
-            let notice = failure_notice(DELETE_FAILED, fault);
-            self.glances.notice(notice);
-        }
+        let notice = match dropped {
+            Err(Error::Failed(fault)) => failure_notice(DELETE_FAILED, fault),
+            Err(Error::Logged(fault)) => error_notice(DELETE_FAILED, fault),
+            _ => return,
+        };
+        self.glances.notice(notice);
     }
 
     /// The microphone's capture; a failure stands in [`Snapshot::mic`].
@@ -3086,7 +3130,7 @@ impl Controller {
                 Ok(()) => removed += 1,
                 Err(error) => {
                     log::error!("cannot delete dictation {id}: {error}");
-                    failed.get_or_insert(error);
+                    failed.get_or_insert(error.logged());
                 }
             }
         }
@@ -3098,7 +3142,7 @@ impl Controller {
             self.end_recording();
             let removed = self.remove(id);
             self.not_deleted(&removed);
-            return removed;
+            return removed.map_err(Error::logged);
         }
         if self.index(id).is_none() {
             return Err(Error::Unknown(id.into()));
@@ -3125,6 +3169,7 @@ impl Controller {
         self.list.retain(|d| d.id != id);
         self.troubles.retain(|t| t.id != id);
         self.notes_closed.remove(id);
+        self.unsaved.get_mut().remove(id);
         self.queue.retain(|queued| queued != id);
         self.resume.take_if(|r| r.id == id);
         if self.review.as_ref().is_some_and(|r| r.id == id) {
@@ -3530,8 +3575,7 @@ impl Controller {
         let mut d = self.list[i].clone();
         d.labels = labels;
         tags::prune(&self.tags, &mut d);
-        self.store
-            .save(&d)
+        self.write(&d)
             .map_err(|error| Error::Failed(Fault::of(error)))?;
         self.list[i] = d;
         self.dirty = true;
@@ -4321,6 +4365,12 @@ impl Controller {
         self.preview_ended(now);
         self.note_due(now);
         self.remind_paused(now);
+        if let Some(recording) = &mut self.recording
+            && now.abs_diff(recording.awake_checked_at) >= KEEP_AWAKE_CHECK_MS
+        {
+            recording.awake_checked_at = now;
+            self.keep_awake.check();
+        }
         if self.settings.duck_level().is_some()
             && self
                 .recording
@@ -4350,7 +4400,7 @@ impl Controller {
             d.labels.push(tags::PROMPT.into());
             tags::prune(&self.tags, &mut d);
         }
-        if let Err(error) = self.store.save(&d) {
+        if let Err(error) = self.write(&d) {
             log::error!("dictation {id}: {error:#}");
             return;
         }
@@ -4523,6 +4573,11 @@ fn recording_activity(paused: Option<bool>) -> Activity {
 /// reason goes to the log.
 fn failure_notice(key: &'static str, fault: &Fault) -> Notice {
     log::warn!("{key}: {fault}");
+    error_notice(key, fault)
+}
+
+/// [`failure_notice`] of a `fault` that is in the log already.
+fn error_notice(key: &'static str, fault: &Fault) -> Notice {
     Notice::new(NOTICE, Glyph::Dictation, Label::key(key))
         .detail(Label::key(fault.cause.text()))
         .tone(Tone::Error)

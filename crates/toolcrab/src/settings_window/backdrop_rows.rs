@@ -8,11 +8,12 @@ use gpui::{
     Orientation, Role, Stateful, Subscription, Window, div, px,
 };
 use gpui_component::button::Button;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, Size, ThemeStyled, h_flex};
 use serde_json::json;
 use toolcrab_platform::Capability;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
 use toolcrab_ui::glass::{Backdrop, MAX_OPACITY, MIN_OPACITY, OPACITY_STEP, System, held_opacity};
 use toolcrab_ui::settings_page::{
     Control, FIELD_MAX_W, Row, Text, capped, setting_description, setting_label,
@@ -96,18 +97,23 @@ fn kind_field(layout: Axis, size: Size, cx: &App) -> AnyElement {
         .outline()
         .with_size(size)
         .disabled(kind_locked(system).is_some())
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            kinds(system, current).fold(menu, |menu, (kind, checked)| {
-                menu.item(
-                    PopupMenuItem::new(kind_label(kind))
-                        .checked(checked)
-                        .on_click(move |_, _, cx| {
-                            host::store(KIND, json!(kind.as_config()), cx);
-                        }),
-                )
-            })
+        .menu_on_first_click(Anchor::TopRight, move |menu, _, _| {
+            kind_menu(menu, system, current)
         })
         .into_any_element()
+}
+
+/// `menu` with [`kinds`]; a chosen one is stored.
+fn kind_menu(menu: PopupMenu, system: System, current: Backdrop) -> PopupMenu {
+    kinds(system, current).fold(menu, |menu, (kind, checked)| {
+        menu.item(
+            PopupMenuItem::new(kind_label(kind))
+                .checked(checked)
+                .on_first_click(move |_, _, cx| {
+                    host::store(KIND, json!(kind.as_config()), cx);
+                }),
+        )
+    })
 }
 
 /// What the slider keeps between draws.
@@ -271,6 +277,7 @@ fn opacity_field(layout: Axis, window: &mut Window, cx: &mut App) -> AnyElement 
 
 #[cfg(test)]
 mod tests {
+    use super::super::agents_page::tests::click;
     use super::*;
     use crate::backdrop::tests::MAC;
     use gpui::{Element, Modifiers, TestAppContext, VisualTestContext, accesskit, point, size};
@@ -401,7 +408,7 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
-                .child(kind_field(Axis::Horizontal, Size::Small, cx))
+                .child(h_flex().child(kind_field(Axis::Horizontal, Size::Small, cx)))
                 .child(opacity_field(Axis::Horizontal, window, cx))
         }
     }
@@ -423,6 +430,50 @@ mod tests {
     fn stored(cx: &mut VisualTestContext) -> (Backdrop, u8) {
         cx.run_until_parked();
         cx.update(|_, cx| crate::backdrop::chosen(settings::get(cx)))
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_kind_leaves_its_list_open(cx: &mut TestAppContext) {
+        let cx = open(MAC, cx);
+        cx.update(|_, cx| host::store(KIND, json!(Backdrop::Blur.as_config()), cx));
+        assert_eq!(stored(cx).0, Backdrop::Blur);
+        let button = cx.debug_bounds("window-background").unwrap();
+        for click_count in [1, 2] {
+            click(cx, button.center(), click_count);
+        }
+        let first_kind = point(button.right() - px(20.0), button.bottom() + px(20.0));
+        click(cx, first_kind, 1);
+        assert_eq!(stored(cx).0, Backdrop::Solid, "the list was open");
+    }
+
+    struct KindList(Entity<PopupMenu>);
+
+    impl Render for KindList {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_second_click_of_a_row_that_opened_the_list_chooses_no_kind(cx: &mut TestAppContext) {
+        let cx = open(MAC, cx);
+        cx.update(|_, cx| host::store(KIND, json!(Backdrop::Blur.as_config()), cx));
+        assert_eq!(stored(cx).0, Backdrop::Blur);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            KindList(PopupMenu::build(window, cx, |menu, _, _| {
+                kind_menu(menu, MAC, Backdrop::Blur)
+            }))
+        });
+        cx.run_until_parked();
+        let first_kind = point(px(20.0), px(16.0));
+        for (click_count, kind) in [
+            (2, Backdrop::Blur),
+            (3, Backdrop::Blur),
+            (1, Backdrop::Solid),
+        ] {
+            click(cx, first_kind, click_count);
+            assert_eq!(stored(cx).0, kind, "click {click_count}");
+        }
     }
 
     /// Presses the slider at `share` of its width.

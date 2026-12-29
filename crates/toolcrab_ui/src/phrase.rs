@@ -7,10 +7,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, ClickEvent, Global, Subscription, Task};
+use gpui::{App, Global, Subscription, Task};
 pub use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
 
-use crate::clicks::is_first;
 use crate::i18n::{bytes, percent};
 use crate::model_block::{failure_reason, share};
 use crate::t;
@@ -127,12 +126,10 @@ impl SetupButton {
         }
     }
 
-    /// Does what the button drawn with this label says, whatever the state is by now. The second
-    /// click of a double click does nothing: Cancel may stand under it by then.
-    pub fn click(self, event: &ClickEvent, cx: &mut App) {
-        if !is_first(event.click_count()) {
-            return;
-        }
+    /// Does what the button drawn with this label says, whatever the state is by now. Attach it
+    /// with [`OnFirstClick`](crate::clicks::OnFirstClick): Cancel may stand under the second click
+    /// of a double click.
+    pub fn click(self, cx: &mut App) {
         let Some(source) = source(cx) else {
             return;
         };
@@ -358,7 +355,7 @@ impl Phrase {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{MouseUpEvent, TestAppContext};
+    use gpui::TestAppContext;
 
     use super::*;
     use crate::testing::FakePhrases;
@@ -408,16 +405,6 @@ mod tests {
             widest: Some(text(100)),
             spoken: Some(text(spoken)),
             ..line
-        })
-    }
-
-    fn mouse(click_count: usize) -> ClickEvent {
-        ClickEvent::Mouse(gpui::MouseClickEvent {
-            up: MouseUpEvent {
-                click_count,
-                ..Default::default()
-            },
-            ..Default::default()
         })
     }
 
@@ -584,9 +571,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_button_does_what_it_says_once_for_a_double_click(cx: &mut TestAppContext) {
+    fn a_button_does_what_it_says(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            SetupButton::Download.click(&mouse(1), cx);
+            SetupButton::Download.click(cx);
             let fake = FakePhrases::install(cx);
             for (button, label, call) in [
                 (SetupButton::Download, "Download", "set up"),
@@ -594,16 +581,8 @@ mod tests {
                 (SetupButton::Retry, "Try again", "set up"),
             ] {
                 assert_eq!(button.label(), label);
-                // macOS counts 0 for the release of a long press.
-                for click_count in [0, 1] {
-                    button.click(&mouse(click_count), cx);
-                    assert_eq!(fake.calls(), [call], "{button:?}");
-                }
-                button.click(&mouse(2), cx);
-                button.click(&mouse(3), cx);
-                assert_eq!(fake.calls(), [] as [&str; 0], "{button:?}");
-                button.click(&ClickEvent::Keyboard(Default::default()), cx);
-                assert_eq!(fake.calls(), [call], "{button:?}: a key");
+                button.click(cx);
+                assert_eq!(fake.calls(), [call], "{button:?}");
             }
         });
     }

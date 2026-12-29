@@ -4,7 +4,7 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -123,11 +123,35 @@ pub const INDEX_FILE: &str = "api/formula.jws.json";
 pub const OUTDATED_ARGS: [&str; 2] = ["outdated", "--json=v2"];
 pub const INSTALLED_ARGS: [&str; 3] = ["info", "--json=v2", "--installed"];
 
+/// How a `brew` ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Exit {
+    /// `None` when ended by a signal.
+    pub code: Option<i32>,
+    /// The number of that signal; always `None` on Windows.
+    pub signal: Option<i32>,
+}
+
+impl From<ExitStatus> for Exit {
+    fn from(status: ExitStatus) -> Self {
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        #[cfg(not(unix))]
+        let signal = None;
+        Self {
+            code: status.code(),
+            signal,
+        }
+    }
+}
+
 /// A finished read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
     /// `None` when ended by a signal (also after a timeout).
     pub code: Option<i32>,
+    /// As [`Exit::signal`].
+    pub signal: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
@@ -152,14 +176,13 @@ pub trait Runner: Send + Sync {
     fn index_updated(&self, brew: &Path, stop: &AtomicBool) -> Option<SystemTime>;
     /// Runs `brew args`, handing each output line (stdout and stderr) to `line` as it comes.
     /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after [`CANCEL_GRACE`].
-    /// Returns the exit code (`None` when ended by a signal).
     fn stream(
         &self,
         brew: &Path,
         args: &[String],
         cancel: &AtomicBool,
         line: &mut dyn FnMut(String),
-    ) -> io::Result<Option<i32>>;
+    ) -> io::Result<Exit>;
 }
 
 /// The real `brew`.
@@ -280,8 +303,10 @@ impl Runner for SystemRunner {
             }
             thread::sleep(POLL);
         };
+        let Exit { code, signal } = status.into();
         Ok(Output {
-            code: status.code(),
+            code,
+            signal,
             stdout: stdout.recv_timeout(DRAIN).unwrap_or_default(),
             stderr: stderr.recv_timeout(DRAIN).unwrap_or_default(),
             timed_out,
@@ -306,13 +331,13 @@ impl Runner for SystemRunner {
         args: &[String],
         cancel: &AtomicBool,
         line: &mut dyn FnMut(String),
-    ) -> io::Result<Option<i32>> {
+    ) -> io::Result<Exit> {
         let mut child = command(brew, args).spawn()?;
         let (sender, lines) = mpsc::channel();
         send_lines(child.stdout.take().expect("piped"), sender.clone());
         send_lines(child.stderr.take().expect("piped"), sender);
         let mut terminated_at: Option<Instant> = None;
-        let mut ended: Option<(Instant, Option<i32>)> = None;
+        let mut ended: Option<(Instant, Exit)> = None;
         loop {
             match lines.recv_timeout(POLL) {
                 Ok(text) => line(text),
@@ -326,7 +351,7 @@ impl Runner for SystemRunner {
             }
             if ended.is_none() {
                 if let Some(status) = child.try_wait()? {
-                    ended = Some((Instant::now(), status.code()));
+                    ended = Some((Instant::now(), status.into()));
                 } else if cancel.load(Ordering::SeqCst) {
                     match terminated_at {
                         None => {
@@ -352,7 +377,7 @@ impl Runner for SystemRunner {
         while let Ok(text) = lines.try_recv() {
             line(text);
         }
-        Ok(ended.and_then(|(_, code)| code))
+        Ok(ended.map(|(_, exit)| exit).unwrap_or_default())
     }
 }
 
@@ -524,6 +549,11 @@ mod tests {
             (output.code, output.stdout.as_str(), output.stderr.as_str()),
             (Some(3), "out\n", "err\n")
         );
+        assert_eq!(output.signal, None);
+        let killed = ["-c", "kill -KILL $$"];
+        let output = runner.read(sh, &killed, READ_TIMEOUT, &never).unwrap();
+        assert_eq!((output.code, output.signal), (None, Some(libc::SIGKILL)));
+        assert!(!output.timed_out);
         let slow = runner
             .read(
                 sh,
@@ -549,17 +579,18 @@ mod tests {
 
         let mut lines = Vec::new();
         let args = ["-c".to_string(), "echo a; echo b >&2; exit 0".to_string()];
-        let code = runner
+        let exit = runner
             .stream(sh, &args, &never, &mut |line| lines.push(line))
             .unwrap();
         lines.sort();
-        assert_eq!((code, lines), (Some(0), vec!["a".into(), "b".into()]));
+        assert_eq!((exit.code, exit.signal), (Some(0), None));
+        assert_eq!(lines, ["a", "b"]);
 
         let cancel = AtomicBool::new(true);
         let started = Instant::now();
         let args = ["-c".to_string(), "exec sleep 30".to_string()];
-        let code = runner.stream(sh, &args, &cancel, &mut |_| {}).unwrap();
-        assert_eq!(code, None, "ended by SIGTERM");
+        let exit = runner.stream(sh, &args, &cancel, &mut |_| {}).unwrap();
+        assert_eq!((exit.code, exit.signal), (None, Some(libc::SIGTERM)));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 

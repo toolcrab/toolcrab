@@ -1479,7 +1479,8 @@ pub fn mic_text(locale: &str, problem: &MicProblem) -> String {
 }
 
 /// The sentence for a refused change, in `locale`: "not running" for [`Error::Stopped`] only. It
-/// has no English in it: the [`reason`] of an error that it does not explain goes to the log.
+/// has no English in it: the [`reason`] of an error that it does not explain goes to the log, but
+/// not that of an [`Error::Logged`], which is there already.
 ///
 /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
 pub fn refusal_text(locale: &str, error: &Error) -> String {
@@ -1519,6 +1520,7 @@ pub fn refusal_text(locale: &str, error: &Error) -> String {
         Error::Busy => text(RECORDING_BUSY),
         Error::NoModel => text(NEEDS_MODEL),
         Error::Failed(fault) => logged(fault.cause.text()),
+        Error::Logged(fault) => text(fault.cause.text()),
         Error::NotRecording
         | Error::SystemTag
         | Error::UntaggedWithTags
@@ -1633,7 +1635,7 @@ pub fn reason(error: &Error) -> String {
         Error::PastEnd { duration_ms } => {
             format!("The recording is only {duration_ms} ms long; start before its end.")
         }
-        Error::Failed(fault) => fault.reason.clone(),
+        Error::Failed(fault) | Error::Logged(fault) => fault.reason.clone(),
         Error::Busy => {
             "A dictation or another phrase check is under way; try again after it.".into()
         }
@@ -2842,10 +2844,11 @@ mod tests {
             Error::NoRewriter,
             Error::TextOff,
         ];
-        all.extend(Cause::ALL.map(|cause| {
+        for cause in Cause::ALL {
             let reason = RAW.into();
-            Error::Failed(Fault { cause, reason })
-        }));
+            let fault = Fault { cause, reason };
+            all.extend([Error::Failed(fault.clone()), Error::Logged(fault)]);
+        }
         all
     }
 

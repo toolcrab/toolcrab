@@ -7,12 +7,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
+use gpui::{AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable, v_flex};
 use serde_json::json;
 use toolcrab_platform::UserFolders;
+use toolcrab_ui::clicks::{OnEachPress, OnFirstClick};
 use toolcrab_ui::{host, i18n, key, opener, tokens};
 
 use super::folders::with_added;
@@ -130,7 +131,7 @@ impl LauncherSection {
     }
 
     /// The offered folders that are checked, in the order they are offered.
-    fn checked_folders(&self, cx: &App) -> Vec<PathBuf> {
+    pub(super) fn checked_folders(&self, cx: &App) -> Vec<PathBuf> {
         let mut folders = self.model.read(cx).offered.clone();
         folders.retain(|folder| !self.card.unchecked.contains(folder));
         folders
@@ -138,6 +139,7 @@ impl LauncherSection {
 
     /// `lines`: how many its text takes.
     ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     /// Decision record: `docs/adr/0043-launcher-host-calls.md`.
     /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     pub(super) fn render_card(&self, lines: usize, cx: &Context<Self>) -> AnyElement {
@@ -155,13 +157,13 @@ impl LauncherSection {
             .w_full()
             .h(px(BUTTON_HEIGHT))
             .label(text(key!("launcher.section.card_more"), cx))
-            .on_click(|_, _, cx| {
+            .on_first_click(|_, _, cx| {
                 cx.defer(|cx| host::show_settings(ID, cx));
             });
         let card = v_flex()
             .debug_selector(|| "launcher-card".into())
             .track_focus(&self.card_focus)
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_each_press(None, |_, window, _| window.prevent_default())
             .w_full()
             .h(px(height(offered.len(), lines)))
             .flex_none()
@@ -192,7 +194,7 @@ impl LauncherSection {
             .h(px(BUTTON_HEIGHT))
             .label(text(key!("launcher.section.card_confirm"), cx))
             .disabled(self.checked_folders(cx).is_empty())
-            .on_click(move |_, window, cx| {
+            .on_first_click(move |_, window, cx| {
                 let Some(view) = view.upgrade() else { return };
                 let Some(folders) = folders_to_store(view.read(cx), cx) else {
                     return;
@@ -208,7 +210,10 @@ impl LauncherSection {
             .into_any_element()
     }
 
-    fn render_box(&self, i: usize, folder: &Path, cx: &Context<Self>) -> Checkbox {
+    /// The check box of `folder`, the offered one number `i`.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
+    fn render_box(&self, i: usize, folder: &Path, cx: &Context<Self>) -> Div {
         let name = SharedString::from(name(folder));
         let whole = folder.display().to_string();
         let folder = folder.to_path_buf();
@@ -222,7 +227,7 @@ impl LauncherSection {
             .child(div().truncate().child(name))
             .tooltip(toolcrab_ui::tooltip::text(whole))
             .checked(!self.card.unchecked.contains(&folder))
-            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+            .on_first_click(cx.listener(move |this, checked: &bool, _, cx| {
                 if *checked {
                     this.card.unchecked.remove(&folder);
                 } else {

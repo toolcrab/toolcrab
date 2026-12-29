@@ -17,7 +17,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
-use toolcrab_ui::clicks::first_click;
+use toolcrab_ui::clicks::{OnEachClick, OnFirstClick};
 use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, tokens};
 
 use super::apps_logic::banner_height;
@@ -719,7 +719,8 @@ impl Render for ClipboardCards {
                     t!("clipboard.section.previous"),
                 )
                 .disabled(!can_back)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .debug_selector(|| "clipboard-cards-previous".into())
+                .on_each_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.page(false, cx);
                 })),
@@ -731,7 +732,8 @@ impl Render for ClipboardCards {
                     t!("clipboard.section.next"),
                 )
                 .disabled(!can_on)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .debug_selector(|| "clipboard-cards-next".into())
+                .on_each_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.page(true, cx);
                 })),
@@ -1265,7 +1267,8 @@ impl ClipboardCards {
                 open_tooltip(missing),
             )
             .disabled(missing)
-            .on_click(move |_, window, cx| {
+            .debug_selector(move || format!("card-open-{open_id}"))
+            .on_first_click(move |_, window, cx| {
                 cx.stop_propagation();
                 super::open_entry(&target);
                 open_close(window, cx);
@@ -1280,7 +1283,11 @@ impl ClipboardCards {
                 Lucide::RemoveFormatting,
                 plain_tooltip(paste),
             )
-            .on_click(row_click(move |cx| {
+            .debug_selector({
+                let selector = format!("card-plain-{plain_id}");
+                move || selector
+            })
+            .on_first_click(row_click(move |cx| {
                 let choice = Choice::new(&plain_id, true);
                 choose(&model, &dispatch, true, choice, cx);
             }))
@@ -1314,7 +1321,7 @@ impl ClipboardCards {
                         let selector = format!("card-pin-{pin_id}");
                         move || selector
                     })
-                    .on_click(row_click(move |cx| {
+                    .on_first_click(row_click(move |cx| {
                         pin(command(pin_command, &pin_id), cx);
                     })),
                 )
@@ -1328,7 +1335,7 @@ impl ClipboardCards {
                         let selector = format!("card-delete-{delete_id}");
                         move || selector
                     })
-                    .on_click(delete_click(delete, delete_id)),
+                    .on_first_click(delete_click(delete, delete_id)),
                 ),
         };
 
@@ -1345,10 +1352,10 @@ impl ClipboardCards {
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |style| style.border_color(hover_border))
-            .on_click(first_click(move |event, _, cx| {
+            .on_first_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&choose_model, &choose_dispatch, true, choice, cx);
-            }))
+            })
             .child(
                 div()
                     .relative()
@@ -1401,6 +1408,62 @@ fn card_border(selected: bool, likely_secret: bool, hovered: bool) -> CardBorder
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use toolcrab_ui::Presentation;
+
+    use super::super::tests::{click_at, middle, opened, text_entry};
+
+    #[gpui::test]
+    fn a_double_click_on_the_eye_of_a_card_shows_the_password(cx: &mut TestAppContext) {
+        let likely = Some(crate::service::SecretMark::Likely);
+        let entries = vec![text_entry("a", "a", likely), text_entry("b", "b", likely)];
+        let (opened, cx) = opened(Presentation::Island, entries, cx);
+        let cards = opened.view.clone().downcast::<ClipboardCards>().unwrap();
+        let eye = middle("card-reveal-a", cx);
+        for (click_count, shows) in [(2, false), (1, true), (2, true), (3, true), (1, false)] {
+            click_at(eye, click_count, cx);
+            let revealed = cards.read_with(cx, |cards, _| cards.revealed.contains("a"));
+            assert_eq!(revealed, shows, "click {click_count}");
+        }
+        assert!(opened.sent.borrow().is_empty(), "the card is not chosen");
+    }
+
+    #[gpui::test]
+    fn each_fast_click_on_an_arrow_turns_a_page_unless_it_began_elsewhere(cx: &mut TestAppContext) {
+        let entries = (0..100).map(|n| text_entry(&n.to_string(), "x", None));
+        let (opened, cx) = opened(Presentation::Island, entries.collect(), cx);
+        let cards = opened.view.clone().downcast::<ClipboardCards>().unwrap();
+        let page = cards.read_with(cx, |cards, _| page_size(cards.viewport()));
+        assert!(100 > 5 * page, "room for the pages below");
+        let width = page as f32 * (tokens::CARD_WIDTH + tokens::CARD_GAP);
+        let pages = |cx: &mut VisualTestContext| {
+            cards.read_with(cx, |cards, _| {
+                (cards.destination() / width).round() as usize
+            })
+        };
+        let [privacy, back, on] = [
+            "clipboard-cards-privacy",
+            "clipboard-cards-previous",
+            "clipboard-cards-next",
+        ]
+        .map(|button| middle(button, cx));
+        for (at, click_count, expected) in [
+            (privacy, 1, 0),
+            (on, 2, 0),
+            (on, 1, 1),
+            (on, 2, 2),
+            (on, 3, 3),
+            (back, 4, 3),
+            (back, 1, 2),
+            (back, 2, 1),
+            (back, 3, 0),
+            (on, 1, 1),
+        ] {
+            click_at(at, click_count, cx);
+            assert_eq!(pages(cx), expected, "{at:?}, click {click_count}");
+        }
+        assert!(opened.sent.borrow().is_empty(), "no card is chosen");
+    }
 
     #[test]
     fn the_card_under_the_pointer_is_outlined_unlike_the_selected_one() {

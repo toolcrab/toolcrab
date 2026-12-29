@@ -24,6 +24,7 @@ mod cloud;
 mod dirs;
 mod double_tap;
 pub mod equalizer;
+pub mod error_kind;
 mod file_runs;
 mod geometry;
 mod hidden;
@@ -42,6 +43,7 @@ mod own_program;
 pub mod own_windows;
 pub mod owner_only;
 pub mod pasteboard_kind;
+mod plist;
 mod process;
 pub mod removal_watch;
 mod select_gesture;
@@ -77,12 +79,12 @@ pub use app_id::{AppId, AppIdKind};
 pub use app_list::AppListing;
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
-    BoostProblem, ChannelGains, DeviceFacts, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX,
-    OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapCounters, TapError, TapGain, TapLevels,
-    TapMeter, Transport, VolumeTap, audible_within, balance_of_sides, bluetooth_address,
-    checked_balance, clamp_volume, fade_frames, input_peak, is_listed_output, merge_burst,
-    one_bluetooth_headset, peak_of_bytes, rebased_before, relative_level, sides_with_balance,
-    unique_apps,
+    BoostProblem, ChannelGains, ControlState, DefaultDevice, DeviceFacts, MAX_MERGE, MERGE_WINDOW,
+    Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapCounters,
+    TapError, TapGain, TapLevels, TapMeter, Transport, VolumeTap, audible_within, balance_of_sides,
+    bluetooth_address, checked_balance, clamp_volume, fade_frames, input_peak, is_listed_output,
+    merge_burst, one_bluetooth_headset, peak_of_bytes, rebased_before, relative_level,
+    sides_with_balance, unique_apps,
 };
 
 pub use capabilities::{
@@ -115,7 +117,8 @@ pub use launch::{
     spawn_detached, spawn_detached_and_check,
 };
 pub use login_item::{
-    LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
+    LoginAction, LoginCommand, LoginEntry, LoginItem, ProgramProblem, login_action,
+    login_recheck_action,
 };
 pub use network::{
     is_network_folder, linux_mounts_that_can_go_away, linux_network_folder,
@@ -1517,9 +1520,10 @@ pub fn activate_app(app: &AppId) -> Result<()> {
     }
 }
 
-/// The system output mute of the default output device now; `None` when there is no device or
-/// it has no mute control. Talks to the audio server: not for the main thread.
-pub fn output_mute() -> Option<bool> {
+/// The system output mute of the default output device now; [`ControlState::Absent`] too where
+/// Toolcrab has no audio ([`Capabilities::per_app_volume`]). Talks to the audio server: not for
+/// the main thread.
+pub fn output_mute() -> ControlState<bool> {
     #[cfg(target_os = "macos")]
     return macos::current_mute(macos::MuteSide::Output);
 
@@ -1530,7 +1534,7 @@ pub fn output_mute() -> Option<bool> {
     return windows::audio::current_mute(AudioSide::Output);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    None
+    ControlState::Absent
 }
 
 /// Whether the default output is a Bluetooth headset whose own microphone records
@@ -2952,26 +2956,63 @@ impl Sounder for SystemSounder {
 /// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, `None` when
 /// the user cancelled (Esc or the desktop's dialog), or why the picker failed after it started
 /// (a portal that refused or broke, a hook that could not be set).
-pub type OnColorPicked = Box<dyn FnOnce(Result<Option<[f64; 3]>, String>) + Send>;
+pub type OnColorPicked =
+    Box<dyn FnOnce(std::result::Result<Option<[f64; 3]>, ColorPickFailure>) + Send>;
 
-/// A picker thread's run as [`OnColorPicked`] takes it: an error or a panic becomes the reason,
-/// which is also logged.
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-fn pick_outcome(
-    run: std::thread::Result<Result<Option<[f64; 3]>>>,
-) -> std::result::Result<Option<[f64; 3]>, String> {
-    let outcome = match run {
-        Ok(Ok(colour)) => Ok(colour),
-        Ok(Err(error)) => Err(format!("{error:#}")),
-        Err(panic) => Err(panic_text(panic.as_ref())),
-    };
-    if let Err(reason) = &outcome {
-        log::error!("the colour picker failed: {reason}");
-    }
-    outcome
+/// Why the desktop gave no colour, where a person can be told more than "it failed". Carried
+/// inside `anyhow::Error`, so callers can `downcast_ref` it.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickProblem {
+    /// The desktop offers no colour picker, or one too old.
+    NoPicker,
+    /// The desktop answered without a colour, and not because the user cancelled.
+    Refused,
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
+impl std::fmt::Display for ColorPickProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoPicker => "the desktop has no colour picker",
+            Self::Refused => "the desktop refused the colour pick",
+        })
+    }
+}
+
+impl std::error::Error for ColorPickProblem {}
+
+/// Why a colour pick that started gave no colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorPickFailure {
+    /// `None`: anything else.
+    pub problem: Option<ColorPickProblem>,
+    /// The raw detail for the log and for agents, in English; never for the screen.
+    pub detail: String,
+}
+
+/// A picker's run as [`OnColorPicked`] takes it: an error or a panic becomes the failure, whose
+/// detail is also logged.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+fn pick_outcome(
+    run: std::thread::Result<Result<Option<[f64; 3]>>>,
+) -> std::result::Result<Option<[f64; 3]>, ColorPickFailure> {
+    let failure = match run {
+        Ok(Ok(colour)) => return Ok(colour),
+        Ok(Err(error)) => ColorPickFailure {
+            problem: error.downcast_ref().copied(),
+            detail: format!("{error:#}"),
+        },
+        Err(panic) => ColorPickFailure {
+            problem: None,
+            detail: panic_text(panic.as_ref()),
+        },
+    };
+    log::warn!("the colour picker failed: {}", failure.detail);
+    Err(failure)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
@@ -3061,10 +3102,10 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     }
 }
 
-/// The microphone mute of the default input device now; `None` when there is no input device
-/// or it has no mute control. Reads a device property only (no audio input starts, so no
-/// microphone permission). Not for the main thread.
-pub fn input_mute() -> Option<bool> {
+/// The microphone mute of the default input device now; [`ControlState::Absent`] too where
+/// Toolcrab has no audio ([`Capabilities::per_app_volume`]). Reads a device property only (no
+/// audio input starts, so no microphone permission). Not for the main thread.
+pub fn input_mute() -> ControlState<bool> {
     #[cfg(target_os = "macos")]
     return macos::current_mute(macos::MuteSide::Input);
 
@@ -3075,7 +3116,7 @@ pub fn input_mute() -> Option<bool> {
     return windows::audio::current_mute(AudioSide::Input);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    None
+    ControlState::Absent
 }
 
 /// A place in the system's settings the app may send the user to.
@@ -3139,20 +3180,38 @@ pub trait AwakeGuard: Send {
     fn end(&mut self);
 }
 
+/// The desktop was asked to keep the machine awake and answered with an error. Carried inside
+/// `anyhow::Error`, so callers can `downcast_ref` it.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepAwakeRefused;
+
+impl std::fmt::Display for KeepAwakeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the desktop refused to keep the machine awake")
+    }
+}
+
+impl std::error::Error for KeepAwakeRefused {}
+
 /// Starts keeping the display and the system awake, until the guard ends or this app ends (also
-/// after a crash). [`Unsupported`] in a Windows test build.
+/// after a crash). The error is also logged: [`Unsupported`] where the session offers no way (and
+/// in a Windows test build), [`KeepAwakeRefused`], or the system's own error.
 pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
     #[cfg(target_os = "macos")]
-    return macos::keep_awake();
+    let started = macos::keep_awake();
 
     #[cfg(target_os = "linux")]
-    return linux::keep_awake();
+    let started = linux::keep_awake();
 
     #[cfg(target_os = "windows")]
-    return windows::awake::keep_awake();
+    let started = windows::awake::keep_awake();
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err(Unsupported("keeping the machine awake").into())
+    let started: Result<Box<dyn AwakeGuard>> = Err(Unsupported("keeping the machine awake").into());
+
+    started.inspect_err(|error| log::warn!("keep awake did not start: {error:#}"))
 }
 
 /// Opens the system's terminal app (in the home folder on Linux); offered where
@@ -3192,7 +3251,7 @@ pub fn drop_console_handles() {
 /// macOS, an XDG autostart entry on Linux, a `Run` value on Windows. [`Unsupported`] where
 /// [`Capabilities::launch_at_login`] is absent, as in every test build.
 pub fn launch_at_login(wanted: &LoginCommand) -> Result<LoginItem> {
-    if !capabilities().launch_at_login.usable() {
+    if !login_item::support().usable() {
         return Err(Unsupported("launching at login").into());
     }
     #[cfg(target_os = "macos")]
@@ -3246,7 +3305,7 @@ pub fn request_launch_at_login(command: &LoginCommand) -> bool {
 /// at the next login; nothing is started now. A program that is not a file now is an error and
 /// leaves the entry as it was.
 pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> {
-    if !capabilities().launch_at_login.usable() {
+    if !login_item::support().usable() {
         return Err(Unsupported("launching at login").into());
     }
     #[cfg(target_os = "linux")]
@@ -3272,7 +3331,7 @@ pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> 
 /// The program the OS's entry starts at login ([`launch_at_login`]); `None` when there is no
 /// entry. [`Unsupported`] where [`Capabilities::launch_at_login`] is absent, as in every test build.
 pub fn login_entry_program() -> Result<Option<EntryProgram>> {
-    if !capabilities().launch_at_login.usable() {
+    if !login_item::support().usable() {
         return Err(Unsupported("launching at login").into());
     }
     #[cfg(target_os = "macos")]
@@ -3311,6 +3370,17 @@ pub fn menu_entry_program(app_id: &str) -> Result<Option<EntryProgram>> {
     #[cfg(target_os = "linux")]
     if linux::PROBES_TOUCH_SYSTEM {
         return linux::desktop_entry::read_program(&linux::desktop_entry::own_data_home()?, app_id);
+    }
+    let _ = app_id;
+    Err(Unsupported("the user's apps menu").into())
+}
+
+/// Whether the icon added with the entry of `app_id` in the user's apps menu is there, also without
+/// the entry. Linux only: [`Unsupported`] on the other systems and in every test build.
+pub fn menu_icon_there(app_id: &str) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if linux::PROBES_TOUCH_SYSTEM {
+        return linux::desktop_entry::has_icon(&linux::desktop_entry::own_data_home()?, app_id);
     }
     let _ = app_id;
     Err(Unsupported("the user's apps menu").into())
@@ -3376,16 +3446,56 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     Err(Unsupported("audio").into())
 }
 
-/// Gives back the per-app volumes an earlier run changed and could not put back, also while
-/// the Per-app audio module is off: Windows (it crashed, or a boosted app closed while
-/// playing) as soon as those apps play again, Linux (it crashed) on the streams still open;
-/// nothing elsewhere. Once at start, after the modules started.
-pub fn give_back_app_volumes() {
+/// What became of the volumes and output devices of other apps that an earlier run left changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VolumesBack {
+    /// No list of changes was left, or the audio of this run keeps it.
+    NothingLeft,
+    All,
+    /// All but those of these apps, by name: they are closed, or the change was refused.
+    Except(Vec<String>),
+}
+
+impl VolumesBack {
+    /// [`VolumesBack::Except`] the apps `names`, each once and sorted; without any
+    /// [`VolumesBack::All`].
+    pub fn except(names: impl IntoIterator<Item = String>) -> Self {
+        let names: std::collections::BTreeSet<String> = names.into_iter().collect();
+        if names.is_empty() {
+            VolumesBack::All
+        } else {
+            VolumesBack::Except(names.into_iter().collect())
+        }
+    }
+}
+
+/// Whether a list of changed volumes of other apps is there: this or an earlier run changed some
+/// and did not give all back. Always false on macOS, where a changed volume ends with its process.
+pub fn app_volumes_left() -> bool {
     #[cfg(target_os = "windows")]
-    windows::audio::give_back_at_start();
+    return windows::audio::volumes_left();
 
     #[cfg(target_os = "linux")]
-    linux::audio::system::give_back_at_start();
+    return linux::audio::system::volumes_left();
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    false
+}
+
+/// Gives back the per-app volumes an earlier run changed and could not put back, also while the
+/// Per-app audio module is off: to the apps that have a sound stream open now. On Windows a running
+/// Toolcrab goes on with the others as they play again. An error when the sound system does not
+/// answer; the list stays then. Not before the modules started, and not beside another process that
+/// changes volumes. Blocking.
+pub fn give_back_app_volumes() -> Result<VolumesBack> {
+    #[cfg(target_os = "windows")]
+    return windows::audio::give_back_at_start();
+
+    #[cfg(target_os = "linux")]
+    return linux::audio::system::give_back_at_start();
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    Ok(VolumesBack::NothingLeft)
 }
 
 /// What the checks of the undocumented sound interfaces found, by name, in words for a problem
@@ -4070,15 +4180,34 @@ mod tests {
             Ok(None),
             "a cancel is no failure"
         );
-        let failed = Err(anyhow::anyhow!("denied").context("the portal refused"));
+        let failure = |problem, detail: &str| {
+            Err(ColorPickFailure {
+                problem,
+                detail: detail.into(),
+            })
+        };
+        let failed = Err(anyhow::anyhow!("os error 5").context("no hook"));
         assert_eq!(
             pick_outcome(Ok(failed)),
-            Err("the portal refused: denied".into()),
+            failure(None, "no hook: os error 5"),
             "with its causes"
         );
+        for problem in [ColorPickProblem::NoPicker, ColorPickProblem::Refused] {
+            let over = anyhow::anyhow!("denied").context(problem);
+            assert_eq!(
+                pick_outcome(Ok(Err(over))),
+                failure(Some(problem), &format!("{problem}: denied"))
+            );
+            let under = anyhow::Error::from(problem).context("no colour");
+            assert_eq!(
+                pick_outcome(Ok(Err(under))),
+                failure(Some(problem), &format!("no colour: {problem}")),
+                "found under a context"
+            );
+        }
         let panicked =
             std::panic::catch_unwind(|| -> Result<Option<[f64; 3]>> { panic!("the loupe broke") });
-        assert_eq!(pick_outcome(panicked), Err("the loupe broke".into()));
+        assert_eq!(pick_outcome(panicked), failure(None, "the loupe broke"));
     }
 
     /// What `request_with` does for `pane` when the system answers `answer` and opening a pane
