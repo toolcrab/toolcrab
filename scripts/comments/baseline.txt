@@ -98,7 +98,6 @@
 2	crates/toolcrab_platform/src/linux/clipboard.rs
 1	crates/toolcrab_platform/src/linux/files.rs
 1	crates/toolcrab_platform/src/linux/media.rs
-1	crates/toolcrab_platform/src/linux/primary.rs
 3	crates/toolcrab_platform/src/linux/remote_desktop.rs
 2	crates/toolcrab_platform/src/linux/selection.rs
 1	crates/toolcrab_platform/src/linux/shortcuts.rs
@@ -156,6 +155,5 @@
 4	crates/toolcrab_tts/src/prepare/mod.rs
 2	crates/toolcrab_tts/src/voices.rs
 2	crates/toolcrab_tts/tests/process.rs
-1	crates/toolcrab_ui/src/phrase.rs
 1	crates/toolcrab_ui/src/rows.rs
 1	crates/toolcrab_update/src/service/tests/stall.rs

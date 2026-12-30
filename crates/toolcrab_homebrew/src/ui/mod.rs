@@ -1130,6 +1130,7 @@ mod tests {
         let plain = section.read_with(cx, |section, cx| section.model.read(cx).wanted_height());
         assert_eq!(with_error, plain + error + tokens::GAP);
         *runner.outdated.lock().unwrap() = ok(OUTDATED);
+        shared.set_on_change(Arc::new(|| ()));
         shared.refresh();
         wait_for("the good check", || shared.state().check_error.is_none());
         section.update(cx, |_, cx| cx.notify());

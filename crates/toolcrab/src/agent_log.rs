@@ -2011,6 +2011,8 @@ widgets.move: changed | widgets.move place=island widget=cpu position=1
 widgets.move odd: widgets.move place=<place> widget=<widget> position=<position> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 widgets.wide: changed | widgets.wide place=island widget=cpu on=true
 widgets.wide odd: widgets.wide place=<place> widget=<widget> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+app.quit: changed | app.quit
+app.quit odd: app.quit x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 agents.permit: changed | agents.permit agent=claude_code decision=allowed clipboard_reads=true
 agents.permit odd: agents.permit agent=<agent> decision=<decision> clipboard_reads=<clipboard_reads> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 update.install: changed | update.install
