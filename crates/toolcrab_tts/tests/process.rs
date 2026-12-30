@@ -145,6 +145,16 @@ fn await_reaped(engine: &ProcessEngine, model: &ProcessLoaded) {
     }
 }
 
+/// Waits until `holder` has no model in memory; its unloading thread may still be at the unload
+/// when the call that set the new keep time returns.
+fn await_unloaded(holder: &SpeechHolder<ProcessEngine>) {
+    let started = Instant::now();
+    while holder.state().loaded.is_some() {
+        assert!(started.elapsed() < Duration::from_secs(5), "still loaded");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn no() -> AtomicBool {
     AtomicBool::new(false)
 }
@@ -413,7 +423,7 @@ fn a_cancel_mid_unit_keeps_the_held_helper_until_the_unload() {
     );
     assert_eq!(held_cancelled(&holder, "slow"), Err(Error::Cancelled));
     holder.configure(files, Keep::AtOnce);
-    assert_eq!(holder.state().loaded, None);
+    await_unloaded(&holder);
     assert!(
         gone(first),
         "the unload ended the helper with a unit left to drop"
@@ -723,7 +733,7 @@ fn the_holder_ends_the_helper_on_unload_and_starts_a_new_one_for_the_next_unit()
     );
     assert_eq!(pid(), first, "kept between units");
     holder.configure(files, Keep::AtOnce);
-    assert_eq!(holder.state().loaded, None);
+    await_unloaded(&holder);
     assert!(gone(first), "the unload ended the helper");
     let second = pid();
     assert_ne!(second, first);

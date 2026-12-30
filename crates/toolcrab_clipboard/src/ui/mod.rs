@@ -2356,11 +2356,13 @@ mod tests {
         }
     }
 
+    /// Parking is allowed as a real `file-look` thread wakes the section with its answer.
     #[gpui::test]
     fn a_double_click_on_open_opens_once_and_chooses_nothing(cx: &mut TestAppContext) {
         if !toolcrab_platform::REVEALS_FILES {
             return;
         }
+        cx.executor().allow_parking();
         let dir = crate::test_dir("clipboard-open-clicks");
         for (presentation, button) in [
             (Presentation::Window, "open-a"),
