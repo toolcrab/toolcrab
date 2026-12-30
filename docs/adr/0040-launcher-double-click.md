@@ -76,7 +76,9 @@ double click outlasts the guard.
 
 ## Consequences
 
-- Two fast clicks meant for two things at one place count as one.
+- Two fast clicks meant for two things at one place count as one. So a Cancel pressed at the same place
+  within the double-click time after the click that started a text action does nothing. The owner
+  accepted this limit on 2026-12-29.
 - The rule holds for every click handler, and Clippy checks it:
   [0141](0141-every-click-handler-says-first-or-each.md).
 

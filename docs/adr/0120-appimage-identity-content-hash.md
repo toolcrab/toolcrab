@@ -45,6 +45,8 @@ Silicon Mac.
   other content is lost.
 - Each start of an AppImage reads the whole file once. On a slow disk the worker answers its first
   request only after that; the window does not wait for it.
+- A write between the last hash and the rename is not seen, and neither is one during the hash in a part
+  already read when the file's times do not show it. The owner accepted this limit on 2026-12-29.
 
 ## Code
 

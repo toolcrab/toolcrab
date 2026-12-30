@@ -140,12 +140,12 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the three services, `TextService`, `DictationService` and `ReadAloudService`, each built once in `Services` and given to its module, the Text module registered right before dictation; the dictation service also gets the text service), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`), the days of lists grouped by day (`calendar`), where a floating panel opens (`PanelPlace`) |
-| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (up to 10 peak or shelf bands, the slider presets, a biquad cascade), played by a macOS tap and a Windows boost, and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text` |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share and the three services, `TextService`, `DictationService` and `ReadAloudService`, each built once in `Services` and given to its module, the Text module registered right before dictation; the dictation service also gets the text service), tray and hotkeys, popover, launcher window, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the uninstall (`uninstall.rs`) and the removal watcher (`removal_watcher.rs`; both in section 7), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`), the buttons at a selection (`pill.rs`, `pill/`). Outside `features.rs` it names the clipboard for the agent guard around its content and for the `[selection]` section the pill shares, and other features by their ids |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`), the shared watch and read of selections in other apps and the press of an app's own Copy (`selection`), the days of lists grouped by day (`calendar`), where a floating panel opens (`PanelPlace`), why something failed (`fault`: `Cause` for the person, `Fault` also with the raw detail for the log; [ADR 0140](docs/adr/0140-failures-say-why-in-the-apps-language.md)) |
+| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation; the pure `equalizer` (up to 10 peak or shelf bands, the slider presets, a biquad cascade), played by a macOS tap and a Windows boost, and used by `toolcrab_audio`; the paste keeper (`keeper`: copy for a paste, concealed, and put back what the clipboard held), shared by every feature that pastes, with its in-memory `keeper::Board` for tests (feature `test-support`). Each kept copy is recorded with what it stands for (`Pasteboard::keep_earlier`), so two keepers at once never lose the user's clipboard: the second, reading the first one's concealed copy, keeps the user's content instead of nothing. A copy for a paste whose write fails after it may have cleared the pasteboard writes back what the pasteboard held (`keeper::copy_keeping`, as `Pasteboard::put_back` does) and still returns its own error; an error that left the pasteboard untouched (`is_pasteboard_untouched`) writes nothing back. `keeper::RESTORE_DELAY`, from the paste keys to the put-back, is shared by dictation and `toolcrab_ui::paste::paste_text`. `error_kind` gives the `io::ErrorKind` of an OS error on every OS, the `windows` crate's errors included. For the uninstall (section 7): `os_entry` (whose an entry that starts a program is, and what became of its removal), `macos/permissions.rs` (resets the app's permissions with `tccutil`), `process_appimage` (the AppImage a process runs from) and `removal_watch` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), who asked for what a window shows (`opener`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), what is behind the content of every window (`glass`: decides the look from the chosen kind, the opacity and the system's settings; `glass::mask`: the shapes the blur is cut to and the glass panes are laid under), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `phrase`, `capture`), who asked for what a window shows (`opener`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`, and the frame of the panel window shown there, `shown_panel_frame`), the popup window outside that place (`panel::PopupWindow`: claims nothing, never takes the focus, `close` is safe from its own handlers) and its frame at a text selection (`panel::selection_frame`), the frame of a result window by a text selection (`panel::result_frame`: below it, else above, else the larger side shrunk; by the pointer without a rect), a tooltip in a no-focus window of its own beside a small window (`popup_tip`), the user's plain copy that the pill's and the text window's Copy make (`copy`: `copy_text`, skipped when the clipboard holds exactly that text, written off the main thread by `copy_in_background` through an `OpenBoard`), the paste into the app the user works in (`paste`: whether Paste is offered at a selection, `pastes`, and whether a paste meant for an app goes to the app in front, `pastes_into`; `paste_text`, a concealed copy that keeps what the clipboard held (`keeper::copy_keeping`), the paste keys once the focus left Toolcrab and the put-back `keeper::RESTORE_DELAY` later; a quit before the put-back puts back at once through `flush_pending`, which the app's quit hook calls before `release_put_back`), the one lookup of a registered selection action that is ready, for the pill and the text window (`feature::ready_action`), the top row and its Close shared by the dictation panel and the player bar (`panel_top_row`, `panel_close_button`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`), the hold of Escape while a panel wants it, or of another platform watch whose events carry a payload (`escape::EscapeHold`, `with_payload`), the width of a line of text in the theme's font (`text_width`) and as a window shapes it (`line_width`), the surface of the panels and the pill (`popup_surface`, `tokens::RADIUS_PANEL`), what is behind the content of every window (`glass`: decides the look from the chosen kind, the opacity and the system's settings; `glass::mask`: the shapes the blur is cut to and the glass panes are laid under), the row of text actions under a text, for every window that offers text actions (`action_row`: what fits, "More", the Translate split button and its languages, Undo, Cancel while an action works, filled from a borrowed `Row` view of the window's state; its `view` measures the labels in the window (`Measured`) and paints the buttons (`action_group`), each click going to the window as a `GroupClick`; the line over the row, `line`: the text model to get (`GET_MODEL`) or why the last action gave no text (`failure_text`, the `dictation.action.*` keys), its content painted by `line_content` in the window's own box), the sentence for each `Cause` in the user's language, why something failed and what to do (`fault`), which clicks of a double click a control takes (`clicks`; [ADR 0141](docs/adr/0141-every-click-handler-says-first-or-each.md)) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
 | `toolcrab_launcher` | The module "Launcher": the installed apps with a search and the most used first, opened through the platform (`launch_app`). `service` (no gpui): `launcher` (`Launcher`, one thread that scans and opens the apps and a thread per file that is opened, the OS behind its `System` trait), `files` (the index of the files in the chosen folders, in memory only, and `FileSearch`, one thread that searches it for the newest typed text (`find`: the matches counted by spans of time, a mass of files folded into one) and picks the files to go on with (`recent`), and `Pictures`, one thread that gets the picture of one file (`preview`); on and its folders by `[launcher] files` and `folders`, which the Settings page shows with the state of each folder), `score` (how well a query matches: prefix, initials, substring, letters in order, one typo), `rank` (the order: score, then usage, which loses half its weight every 30 days, then name) and `usage` (the opens per app, action and file; at most 500 files). `ui`: the section (search field, the chips All / Apps / Actions / Files, tiles of apps and actions, rows of files under headings by time, whose cut points `times` computes, the strip of these times above them (`strip`), the kind and the time in a phrase about files (`understand`), the pane of the selected file with its picture (`picture`), the drag of a file out of its row, the card that offers folders while none is chosen), its hotkey, the attention items of an app or a file that did not open and of an action that failed, and the Settings page. Its rules: section 6, "The launcher" |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute; the mixer section in two layouts (`[audio] layout`): rows, and vertical channel strips (`ui/strips.rs`, the default) in the island and the main window (the popover always shows rows, `ui::logic::shown_layout`) |
@@ -409,7 +409,7 @@ rule (both need `privacy_write`).
 | Commands | File | Notes |
 | --- | --- | --- |
 | `settings.list / get / set / reset` | `settings_commands.rs` | Parse, validate, `check_write`, store inside `settings::update`, apply (`live`), redraw. The Settings window uses the same path without the guard (`change_by_user`), so no control has its own setter. A table setting refuses `set` and names its command |
-| `island.*`, `popover.*`, `launcher_window.*`, `window.*`, `widgets.*`, `attention.list` | `ui_commands.rs` | Reuse the UI's own actions; `widgets.*` store through the `settings.set` path. A test checks every section, page, widget, quick item and feature is reachable by a command or setting |
+| `island.*`, `popover.*`, `launcher_window.*`, `window.*`, `widgets.*`, `attention.list`, `app.quit` | `ui_commands.rs` | Reuse the UI's own actions; `widgets.*` store through the `settings.set` path; `app.quit` is `user_only`. A test checks every section, page, widget, quick item and feature is reachable by a command or setting |
 | `toolcrab.capabilities` | `settings_commands.rs` | Version, features, commands, settings; only registry keys are read, so no content or unknown config key |
 | `agents.log` | `agent_log.rs` | The newest 50 rows |
 | `events.list` | `events.rs` | Polled; see below |
@@ -435,7 +435,9 @@ carries clipboard content. An agent without `clipboard_reads` gets no
 
 - **CLI** (`cli.rs`) asks for `commands`, then builds the `Command` from argv using the specs
   only (`--key value`, `--flag`, `x-positional` words, short forms like `toolcrab awake on`).
-  Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
+  Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running. `toolcrab uninstall`
+  (section 7) is no command but a word of the command line only: it runs without the app, no agent
+  can call it, and it refuses root.
 - **MCP** (`mcp.rs`) speaks JSON-RPC 2.0 over stdio. It answers the `initialize` handshake
   (2024-11-05 to 2025-11-25) and the stateless 2026-07-28 revision, chosen per request by
   `params._meta`. It also serves two ready-made prompts (`prompts/list`, `prompts/get`: `tour`,
@@ -1140,7 +1142,7 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Capture hiding | `NSWindow.sharingType` | absent | `WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+ |
 | Launch at login | LaunchAgent plist, never `launchctl` (`login_item.rs`) | XDG autostart entry (`login_item.rs`) | `HKCU\…\Run`, reads `StartupApproved` (`autostart.rs`, `run_key.rs`) |
 | Backup exclusion | `NSURLIsExcludedFromBackupKey` (`backup.rs`) | absent | absent |
-| Selection read (`selection_copy`) | a global mouse monitor feeds `select_gesture::pump_gestures`; Accessibility reads the text, else the app's Copy is pressed (`selection.rs`, `ax.rs`) | absent; the X11 reader (`primary.rs`) waits for its return | a `WH_MOUSE_LL` hook thread feeds `pump_gestures_except`; UI Automation's text pattern reads the text; no permission, never the app's Copy, no password field, no app with higher rights (`selection.rs`, rules in `selection_model.rs`) |
+| Selection read (`selection_copy`) | a global mouse monitor feeds `select_gesture::pump_gestures`; Accessibility reads the text, else the app's Copy is pressed (`selection.rs`, `ax.rs`) | absent | a `WH_MOUSE_LL` hook thread feeds `pump_gestures_except`; UI Automation's text pattern reads the text; no permission, never the app's Copy, no password field, no app with higher rights (`selection.rs`, rules in `selection_model.rs`) |
 | Key, Escape and app watches | key-down monitors, need Accessibility (`modifier_taps.rs`); the workspace's activation notice (`overlay.rs`) | absent | one `WH_KEYBOARD_LL` hook on the `toolcrab-keys` thread; a WinEvent foreground hook (`watches.rs`, rules in `watch_model.rs`) |
 | Dragging a file out of a window (`drag_out`) | gpui hands the drag to the system (`capabilities.rs`) | absent; gpui could on native Wayland, untried | absent |
 | GPU for the local models (`model_gpu`) | Metal on Apple silicon, absent on Intel (`capabilities.rs`) | absent | absent |
@@ -1156,7 +1158,7 @@ Windows has no Homebrew, no terminal opening, no `drag_out` and no `translucency
 the buttons at a selection, the Selection page, Read selection) is offered on macOS and on
 Windows where UI Automation starts (`windows::selection::support`); `starts_the_pill` also
 needs `global_pointer`. Linux answers it absent until the selection features work well on
-macOS and Windows, and keeps its X11 reader (`linux/primary.rs`) for its return. Read selection
+macOS and Windows. Read selection
 needs read aloud, so it stays on macOS.
 
 ### Portable types
@@ -1224,6 +1226,8 @@ needs read aloud, so it stays on macOS.
     volume the tap set in place of the app's own is not kept.
   - `reapply` handles first the taps whose copy must stop (`apply_order`): the copy of a parent app
     would otherwise also play a child app that is about to get its own.
+  - `toolcrab uninstall` gives back what is still listed once the app has quit, on Linux from the
+    list of `linux/audio/restore.rs` (`give_back_app_volumes`).
 - **Windows console.** `toolcrab.exe` is a GUI-subsystem program (no console flash). A CLI run
   joins its parent's console (`windows/console.rs`); terminals use `toolcrab-cli.exe`; MCP
   clients start `toolcrab.exe mcp` over pipes.
@@ -1248,7 +1252,7 @@ It lives in the binary because it is knowledge of other vendors' apps, with no O
 | Table | `agents.rs` (`AGENTS`) | Id, CLI, route (CLI, config merge, or CLI add + file remove), config env var |
 | Detection | `agents/detect.rs` | `PATH`, known folders, then one login-shell `command -v` (3 s). Runs no agent program and writes nothing. Blocks, so never on the UI thread |
 | Children | `toolcrab_platform::output_within` | Limit on exit, pipes drained, no shell, home as working folder. stdin is the null device; only Hermes' `mcp add` gets one line end, which takes the default answer of its questions. Errors keep ≤ 300 characters of stderr, never stdout (it may print the config), but for the one line in which Hermes' add says why it saved nothing |
-| Connect | `agents/connect.rs` | Idempotent. Status: not connected, connected, stale (another program path, or other arguments: Hermes' are compared whole, of the other agents' only the first, which must be `mcp`), turned off (`Status::Disabled`: our entry, switched off in the agent), kept off by a rule of the agent (`Status::Blocked`, with the agent's reason: Codex answers `enabled: false` with a `disabled_reason`), unknown. Connect leaves a blocked entry as it is and gives the reason. It removes a stale entry of a CLI agent and adds it again, and so a turned-off one of Codex and Hermes; a turned-off OpenCode entry only gets its switch set back in the file. All but Claude Desktop's is confirmed by a status read. Disconnecting Claude Code also takes its usage bridge out (`agents/status_bridge.rs`); a bridge that stays is told on the row |
+| Connect | `agents/connect.rs` | Idempotent. Status: not connected, connected, stale (another program path, or other arguments: all are compared, `connect::starts_server`), turned off (`Status::Disabled`: our entry, switched off in the agent), kept off by a rule of the agent (`Status::Blocked`, with the agent's reason: Codex answers `enabled: false` with a `disabled_reason`; only for our current command, with another one the entry is stale), unknown. Connect leaves a blocked entry as it is and gives the reason. It removes a stale entry of a CLI agent and adds it again, and so a turned-off one of Codex and Hermes; a turned-off OpenCode entry only gets its switch set back in the file. All but Claude Desktop's is confirmed by a status read. Disconnecting Claude Code also takes its usage bridge out (`agents/status_bridge.rs`); a bridge that stays is told on the row |
 | Config edit | `agents/config_file.rs`, `agents/jsonc.rs` | Edits JSON as text, never parse and serialise: splices one member and keeps every other byte. Refuses non-UTF-8, unparsable, duplicated keys. Backs up to `<file>.toolcrab-backup`, then `owner_only::replace_if_unchanged` refuses if the file changed since the plan |
 | Page | `settings_window/agents_page.rs`, `agent_rows.rs` | One shared `AgentsModel`; work on the background executor; nothing polls. `agent_rows::offered` gives a row's buttons by status: Disconnect stands beside Update (stale) and Connect (turned off), and is the only one of a blocked entry. Connect stores the agent allowed; a failure restores the record |
 
@@ -1265,7 +1269,50 @@ and the other Windows and Linux locations come from documentation.
   under `mcp.servers` (2.x) and `"enabled": false` under `mcp` (1.x), and a value that is no boolean
   counts as off there. Claude Desktop has no switch; Claude Code's list of servers turned off per
   project is not read.
+  With both OpenCode places filled, the version decides which entry counts (`config_file::Reads`).
+- **OpenCode's version** (`opencode --version`) is asked at most once for each check and each
+  Connect, and only when it matters: when the versions would read a different status from the file
+  (`connect::opencode_reads`), and for an entry to add or update, as the form of `mcp add` depends
+  on it (`connect::opencode_add`).
 - An answer that is not understood is "unknown", and Connect and Disconnect then change nothing.
+
+### Uninstall and the removal watcher
+
+`toolcrab uninstall` takes this copy of Toolcrab out of the system; another copy's entries stay
+([ADR 0137](docs/adr/0137-uninstall-one-plan-one-executor.md)). On macOS and Linux a removal
+watcher offers the same for the agents, the login entry and the downloaded files after the app was
+removed by hand ([ADR 0139](docs/adr/0139-removal-watcher-asks-never-acts-alone.md)). The Windows
+uninstaller (`packaging/windows/toolcrab.iss`) runs `toolcrab uninstall --yes` before it removes the
+program. Files are under `crates/toolcrab/src/`.
+
+| Part | File | Contract |
+| --- | --- | --- |
+| Facts | `uninstall/facts.rs`, `quit.rs`, `copies.rs`, `leftovers.rs`, `data.rs`, `program.rs` | Only read; `uninstall::planned` puts them together |
+| Plan | `uninstall/plan.rs` | Pure: facts → steps. `--dry-run` prints it and changes nothing |
+| Run | `uninstall/run.rs` | Runs the steps over the `Actions` trait, also after one that failed. After an app that did not quit, the other steps change nothing; after a failure that needs another run the program stays |
+| Words | `uninstall/report.rs` | All words of the command. `run` hands `Report` the outcomes of each step, which prints them before the next step starts |
+| Watcher's decision | `toolcrab_platform::removal_watch` | Pure: facts and time in, steps out. It asks, and never cleans up without a click; `reader` and `trigger` beside it do the reading and the system's job |
+| Watcher | `removal_watcher.rs`, `removal_watcher/this_system.rs` | `toolcrab watch-removal`, which the system's job starts from a kept copy of the program; it carries out the steps of the decision |
+| Watcher's window | `removal_watcher/window.rs` | The watcher runs on a thread of its own and GPUI on the main thread, started with the first question. The clean-up's lines and its result show in the question's window |
+| Clean-up | `removal_watcher/clean_up.rs`, `result_text.rs` | Runs `uninstall::after_removal`: the agents, the login entry, then the downloaded files by the same rule as the uninstall; the person's content stays. `result_text.rs` puts each `Line` into the user's language. The log gets the cause of each failure, never what an agent's own program said |
+| Upkeep | `removal_watcher/upkeep.rs` | `renew` installs or renews the watcher, or removes this copy's own when nothing is left to clean |
+
+- **Order of an uninstall** (`plan::plan`): the agents (`connect::disconnect_each`), the backups of
+  their config files (`agents/backups.rs`), the quit (`app.quit`), the volumes of other apps (Linux
+  and Windows), the watcher (macOS and Linux), the login entry, the menu entry (Linux), the
+  permissions (macOS), what updates left beside the app (macOS app, AppImage), the downloaded files
+  (`models` in the data folder, `updates` in the cache folder, never through a link), the names of
+  Toolcrab's own folders that stay, and last the program. Why the downloads go and the person's
+  content stays: [ADR 0142](docs/adr/0142-uninstall-deletes-downloads-keeps-content.md). Why the quit comes before
+  the system's entries: [ADR 0138](docs/adr/0138-uninstall-quits-the-app-first.md).
+  `--integrations-only` ends after the backups.
+- **Who gets a watcher.** The app calls `renew` at each start, on a thread of its own (`main.rs`,
+  `keep_removal_watcher`), and only a copy that may be watched gets one (`update::may_be_watched`: a
+  macOS app with our signature, an AppImage or the `.deb`), only while there is something to clean
+  (`uninstall::anything_to_clean`): in the agents, the login entry or the downloaded files.
+- **The watcher's end.** After the clean-up it deletes its job files and the kept copy, then shows
+  the result, and last unloads its job, which may end the process.
+
 
 ### Adding an OS backend
 
@@ -1339,7 +1386,7 @@ other apps (`duck_others`, `duck_percent`), given back on a pause and at the end
 reads in its `voice_<language>` voice (`auto`: `toolcrab_tts::voices::recommended_voice`), read
 at the start of a reading; `read_aloud.play_sample` (user only) plays the sample sentence in
 one. `read_aloud.portuguese_numbers` (`auto`, `brazil`, `portugal`) picks whose number words a
-Portuguese text takes. `auto` follows the system's first language (`portuguese_of`): Portugal's for
+Portuguese text takes. `auto` follows the first Portuguese in the system's languages (`portuguese_of`): Portugal's for
 `pt-PT` and the regions that CLDR's `parentLocales` puts under `pt_PT` (`EUROPEAN_REGIONS`),
 Brazil's for everything else. The player bar (`ui/player`, only where overlay windows are usable)
 claims the one panel place (`toolcrab_ui::panel`) over a dictation review and under a dictation at
@@ -1384,7 +1431,8 @@ and sentences (ru / uk / en abbreviations, decimals and initials do not split; `
 a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
 pieces. `text_language` answers, from the same letters and detector, which language a whole text
 is in, unsure as `None`; so is a text with a Cyrillic letter that no language of the detector has
-(Kazakh, Kyrgyz). The splitter does not know the sentence's language; a language may give a join
+(Kazakh, Kyrgyz), unless only capitalised names in a Russian or Ukrainian text have it, fewer than
+the common words of that language in it (`language::quotes_names`). The splitter does not know the sentence's language; a language may give a join
 table (`split::Joins`: German, Spanish, French, Italian and Portuguese; the ru / uk / en
 abbreviation list stays in the splitter) of where its sentence goes on after a lone dot: its short
 forms ("z. B.", "Mio.", "Goethestr.", "Sr.", "EE. UU.", "pág."), German weekdays, and,
@@ -1415,9 +1463,11 @@ Names are not evidence: for an L whose nouns are lower-case (`capital_nouns` fal
 part passes the check whole, passes it again without its capitalised words (a capital then a
 lower-case letter; ALL-CAPS words stay; the first word with a letter stays, whatever "¿", quote or
 list mark comes before it), and keeps at least `WORDS_LEFT` (2) words with a letter without them.
-A part with a letter of another script is evident in no L (`language::foreign_letter`), and one with
-more words only English writes than words only German writes is not German-evident
-(`language::more_english_than_german`, two short word lists).
+One quoted word or name of another script is left out of the check; a part is evident in no L when a
+number is next to such a word, when such words are in more than one place, or when over 2 letters of
+5 are foreign (`language::without_quoted_word`). A German part must also show a sign of German, one
+of at most 2 words by its whole sentence (`language::shows_german`), and not have more words that
+only English writes than German ones (`language::more_english_than_german`).
 So "Die Plaza de España ist 5 km vom Hotel Reina Victoria entfernt.", "El Niño brought 30 % more
 rain …", Title Case ("Del Mar Racetrack Draws 40.000 Fans.") and a part of nothing but names and
 numbers ("Plaza Mayor 5, Madrid.") are not Spanish-evident and go as written, as do short parts
@@ -1426,7 +1476,7 @@ alone). German keeps the detector's check on the whole part only (its nouns are 
 The rule is judged by the tests in `prepare/mod.rs`, not by a count:
 `only_evident_sentences_with_a_number_get_german_words` and its Spanish, French, Italian and
 Portuguese counterparts, `evidence_beats_each_rival`, `names_are_not_evidence_for_spanish` and
-`a_letter_of_another_script_keeps_a_part_as_written`. 3 words left would cost Spanish sentences
+`a_number_near_another_script_stays_as_written`. 3 words left would cost Spanish sentences
 such as "José Luis García, 45 años.". Of its rivals German needs to beat English only, so its labels
 and words are those it has without the Romance tables. Known ceilings: German text whose leftover words still look
 Spanish ("Die Casa de los Tiros liegt 200 m …"), Catalan next to a Spanish sentence, a Spanish name
@@ -1435,7 +1485,8 @@ or accented loanword as the first word of English or German text with a Spanish 
 same evidence holds for a sentence that is not joined: L with a number but not L-evident is "other"
 too, so words of a joining language go only into text that carries a number and is evident in it (L
 is German or a Romance language with tables; known ceilings: English that the detector rates German
-and that has none of the listed English words gets German words, and short Spanish sentences such as
+gets German words when it quotes a word that only German writes, or two that English writes too, and
+no listed English word outweighs them, and short Spanish sentences such as
 "Ayer compré 7 libros nuevos." are not Spanish-evident and stay as written). A line "N. " is a list
 item when N is 1 or the nearest numbered line ("N. " or "N) ") before or after it at the same level
 (digits that start or end at the same byte offset, so right-aligned " 9." / "10." count) has N − 1
@@ -1457,7 +1508,9 @@ measured on a corpus in the tests; a language outside en / de / es / fr / it / p
 The joined answer, when it is not English, must also beat English on the sentence alone (`whatlang`
 with English and it alone), else the sentence is "other". A German sentence that carries a number
 also needs the evidence above, so "I have 25 cats." among German sentences stays as written, not
-"fünfundzwanzig".
+"fünfundzwanzig". A sentence that is "other" is read in the voice of the nearest sentence with a
+language of its own, an earlier one first (`Piece::voice_language`); only a text without one is left
+to the language of the reading.
 An unsure sentence takes the assumed language (the default when it is Latin, else English) when it
 is under 8 words without a digit, or when `whatlang` without the six other Latin languages ranks the
 assumed one first and, when it is not English, `whatlang` with English and it alone gives it at least
@@ -1586,7 +1639,10 @@ glued after a bare hour ("18h30", "18 h 30", "21h": "dix-huit heures trente", "v
 heures"; `Time::mark_minutes`), ordinals 1–10 with "er", "re", "e" or "ème" glued ("e" / "ème"
 give words only where both genders agree, so "1e" stays), a Roman century with its mark glued
 before "siècle(s)" ("XXIe siècle"), phones of 10 digits from 0 in groups of 2–3 with two-digit
-groups as numbers ("zéro six, douze, …"; in one run or with a noun after them only with a cue),
+groups as numbers ("zéro six, douze, …"; in one run or with a noun after them only with a cue; as
+every phone starts with 0 and no amount does, a doubtful cue also counts anywhere earlier in the
+clause, "Appelez notre service client au 0612345678", unless the number starts with "00" or a word
+for a thing with a number of its own stands between, "facture", "dossier": `Phone::other_numbers`),
 "M", "Md", "Mds", "k" and "K" with a currency after them, by its sign or its name ("5 M€": "cinq
 millions d'euros", "2,5 Md d'euros", "1,5 k€": "mille cinq cents euros"; `fr::multiple`), and short
 forms (n°, M., Mme, p. ex., c.-à-d., env., av., etc.; "M." is "monsieur" before a capitalised word
@@ -1808,8 +1864,8 @@ is kept awake and the island shows an activity. Agents never record and never ru
     `Installing` only after the start returned); the installer relaunches the new version.
     AppImage: the new file downloads beside the old one (same file system) as
     `.toolcrab-update-<file>` and waits there; Restart checks its size and SHA-256 again,
-    records `pending`, renames it over the AppImage (unless the AppImage's identity, its
-    length and modification time included, changed since the start) and starts it with
+    records `pending`, renames it over the AppImage (unless the AppImage's
+    content, compared by SHA-256, changed since the start) and starts it with
     `--after-update`. Until then the running AppImage stays as it is (CLI callers must match its
     content).
   - macOS: the zip downloads to `<cache>/updates/` and is unpacked beside the installed app in
@@ -1824,7 +1880,9 @@ is kept awake and the island shows an activity. Agents never record and never ru
     `update::stranded` reads the state from the disk at each call (`bundle::stranded_at`), for the
     running app's place and for `Toolcrab.app` in `/Applications` and `~/Applications`, so the
     About page and the `stranded` field of `update.status` tell it until an app is back, whatever
-    a later check says.
+    a later check says. For an app in an Applications folder that is not the running one, the About
+    page has the button Move to Applications when the move fills the empty place
+    (`move_app::repairs`); `[update] move_declined` does not count there.
   - Everything else (`.deb`, a macOS app that Toolcrab cannot replace where it runs or that lacks
     our signature, an AppImage in an unwritable folder, a release without this system's file or
     without `SHA256SUMS`) only offers the release page.
@@ -1906,8 +1964,8 @@ Invariants:
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
   replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
   version is not bumped without a migration path, and the fixture tests fail when it is.
-  The clipboard history reads its entries one by one: a bad entry is left out after the file
-  is copied to `history.json.broken` (if no copy can be made, nothing is saved), and an
+  The clipboard history reads its entries one by one: the bad ones are left out and
+  written alone to `history.json.unread` (if that fails, nothing is saved), and an
   attention item names the kept file, as it does when the whole history was reset.
 - **Broken config.** A file that is not TOML or cannot be read is copied to `config.toml.broken`
   (numbered, never replaced) and the defaults are used, and nothing is saved over it until the
@@ -1945,9 +2003,15 @@ Invariants:
   until the undo ends, the service stops or, after a crash, the next start removes orphans. An
   entry put back goes below every copy made after it and above every older one, by a serial kept in
   memory (`History::put_back`).
-- **Clipboard files outlive the index that names them.** While `history.json` may still name a file
-  (the last save failed, or saving is off after a damaged load), no change deletes it: it waits for
-  the next successful save (`Shared::discard`), else for the orphan clean-up of a later start.
+- **Clipboard files and the index that names them.** While `history.json` may still name a file
+  (the last save failed, or saving is off after a damaged load), a file that a new copy replaced or
+  the limit dropped waits for the next successful save (`save`). The files of an entry that the user
+  or an agent removed do not wait for a save: they go at once, or when its undo ends
+  (`Shared::discard`), and a load leaves out an image entry whose image is gone. While saving is
+  off, each save first tries again to put the damaged part aside.
+- **What a damaged history left.** The user's clear also deletes the files set aside
+  (`history.json.broken*`, `history.json.unread*`) once the history is saved; an agent's clear
+  leaves them (`ClipboardService::clear`).
 
 ## 11. Testing
 

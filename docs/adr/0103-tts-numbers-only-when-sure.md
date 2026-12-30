@@ -121,7 +121,8 @@ Grammar:
 - German text with no word of the lists keeps its digits ("Rezept: 200 g Mehl, 3 Eier"), and so does
   a number next to a foreign word ("in Москва 3 Tage").
 - English that the detector rates German still gets German words when it quotes a word that only
-  German writes, or two of the shared ones, and has no listed English word to outweigh them.
+  German writes, or two of the shared ones, and has no listed English word to outweigh them. The
+  owner accepted this limit on 2026-12-29.
 - After a capitalised French word that is not in `BEFORE_MONSIEUR` "M." stays as written.
 - "5º" before a word of temperature that is on no list is said as an ordinal ("5º frio").
 - A new rule that cannot decide returns the token as written; it does not guess.

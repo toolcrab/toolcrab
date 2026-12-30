@@ -83,6 +83,7 @@ failed leaves the running copy where it was, for example in Downloads.
 - After a repair by a retry the hidden bundle stays until the next start or the next swap.
 - A bundle under the shared name stays on the disk when the proof is missing: after a repair of an
   app that an older release stranded, or when the updated app was first started by hand.
+  The owner accepted this limit on 2026-12-29.
 - New code that swaps or cleans a bundle must use the functions of `toolcrab_update::bundle`.
 - The state costs a look at the disk each time the About page draws.
 

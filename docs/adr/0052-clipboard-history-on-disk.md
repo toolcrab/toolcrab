@@ -88,7 +88,12 @@ on the watcher's thread while commands may already change it.
 - The service keeps in memory which entries with files the index on disk holds
   (`Superseded::saved`), as only that tells which files may go while a change is not saved.
 - After a crash while saving is off, the files of that run's copies are still there. The next load
-  that may delete orphans removes them. A load that cannot read the history deletes nothing.
+  that may delete orphans removes them. A load that cannot read the history deletes nothing,
+  so they stay while `history.json` can be neither read nor put aside. The owner accepted this limit on
+  2026-12-29.
+- A history that could not be opened at the start is not loaded in the same run when it can be read
+  later. The copies of that run are lost at the restart, and a deleted text comes back when the old
+  history holds it. The owner accepted this limit on 2026-12-29.
 - Code that merges entries must return the files it does not keep, or they stay on the disk.
 - `clear` must keep its order: save first, then delete the kept copies.
 - Entries that only a damaged file still held, pinned ones too, are gone after the user's `clear`.

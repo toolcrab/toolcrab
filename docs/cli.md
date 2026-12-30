@@ -23,8 +23,11 @@ These run without the app:
   Settings → Agents, it leaves what another copy of Toolcrab in another folder registered, as long
   as that copy's program is still there (an entry whose program is gone is removed), and it keeps
   the access you gave each agent. It prints one line per agent and exits 1 when one failed, with
-  the reason on stderr. The Windows uninstaller runs it; on macOS and Linux run it before you
-  delete Toolcrab.
+  the reason on stderr. It also looks into the config files of an agent whose program is missing, and
+  exits 1 when you must delete an entry there by hand.
+- `toolcrab uninstall [--integrations-only] [--dry-run] [--yes]` removes this copy of Toolcrab from
+  this computer: from the agents, from the system and last the program itself. See
+  [Removing Toolcrab](#removing-toolcrab).
 
 `doctor` and the app's commands take `--json` for the raw result.
 
@@ -114,6 +117,10 @@ toolcrab update check                              # look for a new version now
 toolcrab update install                            # download it (or skip, later, cancel)
 toolcrab update restart                            # quit and start the downloaded version
                                                    # (macOS: swaps the app bundle in place)
+
+# Quit and remove
+toolcrab app quit                                  # quit the app; agents cannot do this over MCP
+toolcrab uninstall --dry-run                       # what removing Toolcrab would do; changes nothing
 ```
 
 In the answer of `update status`, `stranded` is `true` while an installed macOS app is not in its
@@ -123,6 +130,76 @@ app in place nor put the installed one back. It looks at the app this copy runs 
 `Toolcrab.app` in `/Applications` and `~/Applications`. It is read from the disk at each call, so it
 stays `true` when a later check clears `error` or sets another one, and turns `false` once the app is
 back in its place. Elsewhere it is always `false`.
+
+### Removing Toolcrab
+
+`toolcrab uninstall` works without the app and asks before it changes anything. The question names
+what goes, the downloaded models and updates too, and says that your settings, history and
+recordings stay. It does this, in this order:
+
+1. It takes this copy of Toolcrab out of every agent: Claude Code's status line and hooks (your own
+   status line comes back; when it cannot be read, Toolcrab's is removed all the same and the
+   command says where to set yours again) and the MCP server entries. For Claude Code it looks at
+   the user scope and at the local scope of the home folder.
+2. It deletes the backups (`*.toolcrab-backup`) and unfinished copies (`*.toolcrab-tmp`) that
+   Toolcrab left beside the agents' config files. A backup stays while its file still has Toolcrab
+   in it.
+3. It quits the app and ends its helper processes. If the app cannot be quit, the steps below are
+   not done; only the folders of step 9 are still named.
+4. Linux and Windows: it gives other apps the volumes and output devices back that Toolcrab changed.
+5. It removes Toolcrab's entries in the system: the start at login, on macOS and Linux the
+   background job that notices when Toolcrab is deleted (see below), and on Linux the entry in the
+   apps menu with its icon. An entry that starts another program stays and is named.
+6. macOS: it resets Toolcrab's permissions in Privacy & Security, so a new install asks for them
+   again. When it finds another copy of the app, which has the same permissions, they stay and that
+   copy is named.
+7. macOS app and AppImage: it removes what updates left beside the app. An old app goes to the
+   Trash, prepared update files are deleted. An app that may be the only copy stays and is named.
+8. It deletes the models and updates that Toolcrab downloaded; a new install can download them again.
+   A folder that is a link to another place stays and is named: delete what it leads to yourself.
+9. It prints a line with the path for each of Toolcrab's own folders that stays, because your
+   settings, history or recordings can be in it. Delete such a folder by hand if you do not need it.
+   See [Where the files are](configuration.md#where-the-files-are).
+10. It removes the program: the macOS app goes to the Trash, an AppImage is deleted. A `.deb` stays:
+    run `sudo apt remove toolcrab`. A development build or a copy put there by hand stays too. On
+    Windows, remove an installed Toolcrab with its own uninstaller, which runs
+    `toolcrab uninstall --yes` first and then removes the program. When a step of the command fails,
+    the uninstaller says what is left to do by hand and goes on. A silent uninstall writes that only
+    to its log, when it was started with `/LOG`.
+
+| Option | What it does |
+| --- | --- |
+| `--integrations-only` | only steps 1 and 2; the app runs on |
+| `--dry-run` | prints one line per item, changes nothing and does not ask; it wins over `--yes` |
+| `--yes` | does not ask; needed when there is no terminal to ask in |
+
+What another copy of Toolcrab in another folder added stays, so run the command from each copy you
+remove. The downloads are shared: a copy that stays has to download its models again. Run it as the
+person who uses Toolcrab: with `sudo` it is refused on macOS and Linux, with exit code 2, and
+changes nothing.
+
+It prints a line for each item as its step ends, and at the end repeats on stderr the lines that
+need you. The exit code is 1 when a step failed or something is left that you have to remove by
+hand, such as the entry of an agent whose program was not found (Hermes Agent, or a Codex entry that
+names no program). After a failed step, such as downloaded models that could not be deleted, the
+program itself stays, so that you can run the command again. Answering no also gives 1.
+
+`--dry-run` runs no agent's program. "Would be checked" means that only the removal itself can tell
+what is there; "would not be removed" means that you will have to delete that entry by hand.
+
+**Deleting Toolcrab without the command.** On macOS and Linux Toolcrab notices when it was deleted
+another way: moved to the Trash, `apt remove`, a deleted AppImage. A window then asks whether to
+remove its MCP server entries in the agents, Claude Code's status line and hooks, the start at login,
+and the downloaded models and updates. "Remove them" removes these and nothing else: your settings,
+history and recordings stay. "Keep everything" changes nothing and ends the question. Without an
+answer it comes back at the next login. The window does not come while another Toolcrab AppImage is in
+the folder of the deleted one. Toolcrab sets this up when it starts, and only while there
+is something to clean up; downloaded models or updates alone are enough. It is not there:
+
+- on macOS for a copy without the developer's signature, such as one you built yourself, and on
+  Linux for a program that is neither the installed `.deb` nor an AppImage;
+- on Linux without a systemd user session: use `toolcrab uninstall` there;
+- for a user of the computer who never started Toolcrab.
 
 ### Equalizer commands
 
@@ -274,17 +351,20 @@ of Claude Code still disconnects it, leaves the status line and hooks, and says 
 
 Settings → Agents has a row per known agent. It shows whether the agent is installed and
 connected, with Connect, Update and Disconnect. Update shows when the entry is registered with
-another command: another program path, for example after the app moved, or other arguments. For
-Hermes Agent every argument counts. For the other agents only the first one does, which must be
-`mcp`, so an entry with `mcp --full` shows as connected. Disconnect stands beside Update, and beside
-the Connect of an entry that is turned off.
+another command: another program path, for example after the app moved, or other arguments. Every
+argument counts. For every agent but Hermes Agent, an entry with `--full` added and one with plain
+`mcp` still show as connected. Disconnect stands beside Update, and beside the Connect of an entry
+that is turned off.
 "Turned off in Codex" (or OpenCode, Hermes Agent) means that the entry is right but switched off in
 the agent, which then does not start it. Connect turns it on again: in OpenCode's config file it
 changes only the switch, in Codex and Hermes Agent it removes the entry and adds it anew, so
 settings you added to it are dropped. When Codex gives a reason why it keeps the entry off, the row
-shows that reason and offers only Disconnect; Toolcrab leaves the entry as it is. "Show what will
+shows that reason and offers only Disconnect; Toolcrab leaves the entry as it is. When that entry
+holds an old path of Toolcrab, the row offers Update. When an entry stays off after Connect, the row
+says that another config file of the agent may be the cause. "Show what will
 change" shows the command or entry Connect uses, with Copy, or names the file where it only turns the entry on, without changing anything.
-Update writes Toolcrab's standard arguments, so a `--full`
+For OpenCode it is there only when Connect or Update has something to do, and for Claude Code not
+when Update would refuse to change the entry. Update writes Toolcrab's standard arguments, so a `--full`
 you added by hand is dropped. Claude Desktop loads the entry when it starts and then runs
 `<Toolcrab> mcp --agent claude_desktop` as its child: its row asks for a restart while Claude
 Desktop runs without that server (after Update, without one of the new path). The row reads
@@ -298,7 +378,7 @@ as an unnamed agent: allow "Unnamed agents", or disconnect and connect again.
 | --- | --- | --- |
 | Claude Code | `claude_code` | `claude mcp add --scope user toolcrab -- <toolcrab> mcp --agent claude_code` |
 | Codex | `codex` | `codex mcp add toolcrab -- <toolcrab> mcp --agent codex` |
-| OpenCode | `opencode` | `opencode mcp add --global toolcrab -- <toolcrab> mcp --agent opencode` |
+| OpenCode | `opencode` | 2.x: `opencode mcp add --global toolcrab -- <toolcrab> mcp --agent opencode`; 1.17.0 and later 1.x: the same without `--global`; older versions cannot be connected |
 | Hermes Agent | `hermes` | `hermes mcp add toolcrab --command <toolcrab> --args mcp --agent hermes` |
 | Claude Desktop | `claude_desktop` | the entry below in `claude_desktop_config.json` |
 
@@ -365,6 +445,12 @@ settings.
 `clipboard.clear`). For 5 minutes the history shows a bar such as "Codex deleted 3 entries"
 with Undo, and the attention indicator lists it. Undo puts the entries back in their places
 with their pins. After 5 minutes, or when Toolcrab quits, they are gone.
+
+When the history cannot be saved, the answer to `clipboard delete` or `clipboard clear` has
+`"written": false`: the entries are deleted only until Toolcrab restarts. `damaged_files_left` is
+the number of damaged history files that are still on disk; they may hold deleted text. Your own
+`clipboard clear` deletes the damaged files that were kept aside and counts them in
+`damaged_files_deleted`; an agent's leaves them.
 
 **Not a security boundary.** The permission keeps well-behaved agents apart. The name an
 agent goes by is what the program that starts `toolcrab mcp` says it is. The app believes the
